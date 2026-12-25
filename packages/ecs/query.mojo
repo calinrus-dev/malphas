@@ -1,11 +1,11 @@
 from std.benchmark import keep
 from std.sys import size_of
-from std.sys.intrinsics import prefetch, PrefetchOptions
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
+from ecs.planar_views import slab_fma_col_4x, slab_prefetch_planar_rw
+from ecs.row_site import RowSite
 from ecs.types import DispatchJobsFn
 from ecs.slab import (
-    SLAB_HEADER_BYTES,
     SLAB_FLAG_HAS_SYNCED_ENTS,
     DIRTY_CH_XFORM,
     DIRTY_CH_KINEMATICS,
@@ -31,7 +31,6 @@ from ecs.slab import (
     COL_DATA_0,
     slab_header,
     slab_has_col,
-    slab_planar_base,
     slab_get_tile_epoch,
     slab_col_entity_ids,
     slab_mark_row_epoch,
@@ -47,6 +46,7 @@ from ecs.archetype import (
     Archetype,
     QueryCache,
     query_refresh_cache,
+    slab_table,
 )
 
 # System Access Declarations (64-bit bitmasks verified at comptime — zero runtime conflict checks)
@@ -76,47 +76,15 @@ def sincos_tile(x: TileF32) -> Tuple[TileF32, TileF32]:
     return sincos_tile_fast(x)
 
 
-@always_inline
-def _fma_col_4x(
-    dst_in: Pointer[Float32, MutUntrackedOrigin],
-    src_in: Pointer[Float32, MutUntrackedOrigin],
-    n_tiles: Int,
-    vdt: TileF32,
-):
-    """4x-unrolled base-only AVX2 FMA: pointer increments avoid indexed-addressing unlamination."""
-    var dst = dst_in
-    var src = src_in
-    var rem = n_tiles
-    while rem >= 4:
-        var v0 = src.unsafe_load[width=TILE_WIDTH](0)
-        var v1 = src.unsafe_load[width=TILE_WIDTH](TILE_WIDTH)
-        var v2 = src.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH)
-        var v3 = src.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH)
-        var p0 = dst.unsafe_load[width=TILE_WIDTH](0)
-        var p1 = dst.unsafe_load[width=TILE_WIDTH](TILE_WIDTH)
-        var p2 = dst.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH)
-        var p3 = dst.unsafe_load[width=TILE_WIDTH](3 * TILE_WIDTH)
-        dst.unsafe_store(0, v0.fma(vdt, p0))
-        dst.unsafe_store(TILE_WIDTH, v1.fma(vdt, p1))
-        dst.unsafe_store(2 * TILE_WIDTH, v2.fma(vdt, p2))
-        dst.unsafe_store(3 * TILE_WIDTH, v3.fma(vdt, p3))
-        dst = dst.unsafe_offset(4 * TILE_WIDTH)
-        src = src.unsafe_offset(4 * TILE_WIDTH)
-        rem -= 4
-    while rem > 0:
-        dst.unsafe_store(0, src.unsafe_load[width=TILE_WIDTH](0).fma(vdt, dst.unsafe_load[width=TILE_WIDTH](0)))
-        dst = dst.unsafe_offset(TILE_WIDTH)
-        src = src.unsafe_offset(TILE_WIDTH)
-        rem -= 1
-
-
 def _integrate_unsynced_rows(s_addr: UInt64, entities_ptr: UInt64, dt: Float32, epoch: UInt32):
     """External motion can share a tile with ordinary velocity rows."""
     var hdr = slab_header(s_addr)
     hdr[].slab_flags &= ~SLAB_FLAG_HAS_SYNCED_ENTS
     var ids = slab_col_entity_ids(s_addr)
     var has_ents = entities_ptr != 0
-    var entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(entities_ptr)) if has_ents else Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=64)
+    var entities = Pointer[EntityRecord, MutUntrackedOrigin].unsafe_dangling()
+    if has_ents:
+        entities = Pointer[EntityRecord, MutUntrackedOrigin](unsafe_from_address=Int(entities_ptr))
     for row in range(Int(hdr[].entity_count)):
         if has_ents:
             var idx = Int(entity_index(ids[unsafe_offset=row]))
@@ -128,23 +96,6 @@ def _integrate_unsynced_rows(s_addr: UInt64, entities_ptr: UInt64, dt: Float32, 
             var vel = slab_col_f32(s_addr, COL_VEL_X + axis)
             pos[unsafe_offset=row] += vel[unsafe_offset=row] * dt
         slab_mark_row_epoch(s_addr, row, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
-
-
-@always_inline
-def _prefetch_next_slab_kin(next_s_addr: UInt64, base_off: Int, vx_off: Int):
-    """Exact-offset slab-boundary prefetch (zero hardcoded sizes): hides L3 latency & RFO stalls."""
-    var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(next_s_addr))
-    comptime PF_R = PrefetchOptions().for_read().high_locality().to_data_cache()
-    comptime PF_W = PrefetchOptions().for_write().high_locality().to_data_cache()
-    prefetch[PF_R](np)
-    prefetch[PF_W](np.unsafe_offset(base_off))
-    prefetch[PF_W](np.unsafe_offset(base_off + 64))
-    prefetch[PF_W](np.unsafe_offset(base_off + 128))
-    prefetch[PF_W](np.unsafe_offset(base_off + 192))
-    prefetch[PF_R](np.unsafe_offset(vx_off))
-    prefetch[PF_R](np.unsafe_offset(vx_off + 64))
-    prefetch[PF_R](np.unsafe_offset(vx_off + 128))
-    prefetch[PF_R](np.unsafe_offset(vx_off + 192))
 
 
 @always_inline
@@ -165,32 +116,16 @@ def _integrate_slab_pure_avx2(
     if n_tiles <= 0:
         return
     if (hdr[].active_col_mask & 0x3F) == 0x3F:
-        var base_off = SLAB_HEADER_BYTES + Int(hdr[].epoch_col_bytes) + Int(hdr[].ent_col_bytes)
-        var st = Int(hdr[].col_stride_64) << 6
-        var vx_off = base_off + st * 3
-        if next_s_addr != 0:
-            _prefetch_next_slab_kin(next_s_addr, base_off, vx_off)
-        var base = Int(s_addr) + base_off
-        var px_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)
-        var vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(s_addr) + vx_off)
-        if n_tiles * 32 == st:
-            _fma_col_4x(px_p, vx_p, n_tiles * 3, vdt)
+        var chunk = RowSite.of(s_addr)
+        slab_prefetch_planar_rw(next_s_addr, chunk.col0_bytes, chunk.col0_bytes + chunk.stride * 3)
+        if n_tiles * 32 == chunk.stride:
+            slab_fma_col_4x(chunk.f32(0), chunk.f32(3), n_tiles * 3, vdt[0])
         else:
-            _fma_col_4x(px_p, vx_p, n_tiles, vdt)
-            _fma_col_4x(
-                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st),
-                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 4),
-                n_tiles, vdt,
-            )
-            _fma_col_4x(
-                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 2),
-                Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + st * 5),
-                n_tiles, vdt,
-            )
+            comptime for axis in range(3):
+                slab_fma_col_4x(chunk.f32(axis), chunk.f32(axis + 3), n_tiles, vdt[0])
     else:
-        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_X), slab_col_f32(s_addr, COL_VEL_X), n_tiles, vdt)
-        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_Y), slab_col_f32(s_addr, COL_VEL_Y), n_tiles, vdt)
-        _fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_Z), slab_col_f32(s_addr, COL_VEL_Z), n_tiles, vdt)
+        comptime for axis in range(3):
+            slab_fma_col_4x(slab_col_f32(s_addr, COL_LOCAL_X + axis), slab_col_f32(s_addr, COL_VEL_X + axis), n_tiles, vdt[0])
     slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
 
 
@@ -225,6 +160,12 @@ struct IntegrateJobCtx(TrivialRegisterPassable):
     var w15: UInt32
 
 
+@always_inline
+def _worker_flag(slots_addr: UInt64, worker: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """Set by a worker that took part. Each one has a cache line of its own."""
+    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slots_addr)).unsafe_offset(worker * 16)
+
+
 def _job_integrate_slabs(
     ctx_raw: UInt64,
     begin_idx: UInt32,
@@ -241,17 +182,15 @@ def _job_integrate_slabs(
     var w_slots = ctx[].pad0
     if w_slots != 0:
         if w_slots != 1 and worker_id < 16:
-            var wid = Int(worker_id)
-            var ws = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(w_slots) + (wid << 6))
-            if ws[] == 0:
-                ws[] = 1
+            var flag = _worker_flag(w_slots, Int(worker_id))
+            if flag[] == 0:
+                flag[] = 1
     elif worker_id < 16:
-        var wid = Int(worker_id)
-        var w_flags = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctx_raw) + 64)
-        if w_flags[unsafe_offset=wid] == 0:
-            w_flags[unsafe_offset=wid] = 1
+        var flag = Pointer(to=ctx[].w0).unsafe_offset(Int(worker_id))
+        if flag[] == 0:
+            flag[] = 1
 
-    var slabs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ctx[].slab_ptrs_addr))
+    var slabs = slab_table(ctx[].slab_ptrs_addr)
     var vdt = TileF32(ctx[].dt)
     var epoch = ctx[].epoch
     var ents_ptr = ctx[].entities_ptr
@@ -281,7 +220,7 @@ def _dispatch_slab_slice[track_workers: Bool = True](
         slot_cfg = worker_slots_addr
         if worker_slots_addr != 0:
             for wi in range(16):
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(worker_slots_addr) + (wi << 6))[] = 0
+                _worker_flag(worker_slots_addr, wi)[] = 0
     job_ctx_ptr[] = IntegrateJobCtx(
         slabs_addr, dt, epoch, 0,
         slot_cfg, entities_ptr, 0, 0, 0,
@@ -299,7 +238,7 @@ def _dispatch_slab_slice[track_workers: Bool = True](
     if worker_slots_addr != 0:
         var seen: UInt32 = 0
         for wi in range(16):
-            seen += Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(worker_slots_addr) + (wi << 6))[]
+            seen += _worker_flag(worker_slots_addr, wi)[]
         return seen
     var c = job_ctx_ptr[]
     return c.w0 + c.w1 + c.w2 + c.w3 + c.w4 + c.w5 + c.w6 + c.w7 + c.w8 + c.w9 + c.w10 + c.w11 + c.w12 + c.w13 + c.w14 + c.w15
@@ -317,13 +256,12 @@ def query_integrate_pos_vel_simd(
 ):
     """Cached single-threaded W=8 column-major AVX2 integration + O(1) uniform_epoch over contiguous slab_ptrs."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var vdt = TileF32(dt)
     for m in range(Int(qc.match_count)):
         var arch_p = archetypes.unsafe_offset(Int(matches[unsafe_offset=m]))
-        var s_ptrs = arch_p[].slab_ptrs_ptr
-        if s_ptrs != 0:
-            var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s_ptrs))
+        if arch_p[].slab_ptrs_ptr != 0:
+            var s_arr = arch_p[].slab_ptrs()
             var n_s = Int(arch_p[].slab_count)
             for s_i in range(n_s):
                 var nxt: UInt64 = s_arr[unsafe_offset=s_i + 1] if (s_i + 1 < n_s) else 0
@@ -390,7 +328,7 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < cnt) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             if slab_header(s_addr)[].entity_count > 0:
                 slab_scratch_ptr[unsafe_offset=n_slabs] = s_addr
                 n_slabs += 1
@@ -427,7 +365,7 @@ def query_frag_data_scale[accumulate: Bool = True](
 ) -> Float64:
     """Cached multi-archetype W=8 SIMD sweep over COMP_DATA + O(1) uniform_epoch."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var vscale = TileF32(scale)
     var acc_f64: Float64 = 0.0
     for m in range(Int(qc.match_count)):
@@ -437,15 +375,11 @@ def query_frag_data_scale[accumulate: Bool = True](
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             var n_ent = Int(h.entity_count)
             if n_ent > 0:
-                var dp = (
-                    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=slab_planar_base(s_addr, h))
-                    if h.active_col_mask == UInt16(1 << COL_DATA_0)
-                    else slab_col_f32(s_addr, COL_DATA_0)
-                )
+                var dp = slab_col_f32(s_addr, COL_DATA_0)
                 var full_tiles = n_ent >> 3
                 comptime if accumulate:
                     var tile_acc = TileF32(0.0)
@@ -518,7 +452,7 @@ def query_heavy_transform_simd(
 ) -> Float64:
     """General SIMD W=8 heavy transform workload (pos integration + 3D Y-rotation into world_pos)."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var vdt = TileF32(dt)
     var c01 = TileF32(0.1)
     var c005 = TileF32(0.05)
@@ -530,7 +464,7 @@ def query_heavy_transform_simd(
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             var hdr = slab_header(s_addr)
             var n_ent = Int(hdr[].entity_count)
             var full_tiles = n_ent >> 3
@@ -594,7 +528,7 @@ def query_changed_since_epoch(
     and exact per-tile granularity via max(uniform_epoch, tile_epochs[t]).
     """
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var last_ep = reader_last_epoch
     var total_f64: Float64 = 0.0
     for m in range(Int(qc.match_count)):
@@ -604,7 +538,7 @@ def query_changed_since_epoch(
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             if h.slab_max_epoch > last_ep:
                 var n_ent = Int(h.entity_count)
@@ -636,7 +570,7 @@ def query_sparse_changed_sweep(
 ) -> Float64:
     """Single-consumer hardware CTZ sparse sweep over changed_sim_mask (GPU/render consumer)."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var total_f64: Float64 = 0.0
     for m in range(Int(qc.match_count)):
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
@@ -645,7 +579,7 @@ def query_sparse_changed_sweep(
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:
@@ -697,7 +631,7 @@ def _job_dispatch_planar_slabs(
     if ctx_raw == 0:
         return
     var ctx = Pointer[SlabDispatchCtx, ImmAnyOrigin](unsafe_from_address=Int(ctx_raw))[]
-    var slabs = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(ctx.slabs_addr))
+    var slabs = slab_table(ctx.slabs_addr)
     var kfn_raw = ctx.kernel_fn_addr
     var kfn = Pointer(to=kfn_raw).unsafe_bitcast[SlabKernelFn]()[]
     var end_i = Int(end_idx)
@@ -710,7 +644,7 @@ def _job_dispatch_planar_slabs(
 
 
 def query_dispatch_arch_slabs(
-    arch_p: Pointer[Archetype, ImmAnyOrigin],
+    arch_p: Pointer[Archetype, MutUntrackedOrigin],
     kernel_fn: SlabKernelFn,
     user_ctx: UInt64,
     dispatch_jobs: Optional[DispatchJobsFn],

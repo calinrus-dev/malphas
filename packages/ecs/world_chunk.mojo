@@ -1,5 +1,3 @@
-from std.memory import OpaquePointer
-from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.slab import (
     SLAB_SMALL_BYTES,
@@ -38,8 +36,9 @@ from ecs.world_core import (
     _alloc_raw,
     _record_pal_fns,
     _round_page_4k,
-    _zero_u64_aligned,
     _copy_raw_bytes,
+    _zero_raw_bytes,
+    free_pages,
 )
 from ecs.world_arena import (
     _arena_alloc_slab,
@@ -72,8 +71,7 @@ def _arch_ensure_slab_ptrs_cap(
     if old_ptr != 0:
         if cur_cnt > 0:
             _copy_raw_bytes(new_ptr, old_ptr, cur_cnt * 8)
-        var old_bytes = _round_page_4k(UInt64(cur_cap * 8))
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(old_ptr)), old_bytes)
+        free_pages(free_fn, old_ptr, _round_page_4k(UInt64(cur_cap * 8)))
     arch_p[].slab_ptrs_ptr = new_ptr
     arch_p[].slab_ptrs_cap = UInt32(new_cap)
     return True
@@ -82,7 +80,7 @@ def _arch_ensure_slab_ptrs_cap(
 @always_inline
 def _arch_push_slab(arch_p: Pointer[Archetype, MutUntrackedOrigin], slab_addr: UInt64):
     var idx = Int(arch_p[].slab_count)
-    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=idx] = slab_addr
+    arch_p[].slab_ptrs()[unsafe_offset=idx] = slab_addr
     slab_header(slab_addr)[].slab_array_idx = UInt32(idx)
     arch_p[].slab_count = UInt32(idx + 1)
 
@@ -106,7 +104,7 @@ def _ensure_cold_slab(
     var ptr = _alloc_chunk_mem(world, alloc_fn, need, alloc_bytes, is_direct)
     if ptr == 0:
         return 0
-    _zero_u64_aligned(ptr, UInt64(alloc_bytes))
+    _zero_raw_bytes(ptr, alloc_bytes)
     hdr[].cold_slab_ptr = ptr
     hdr[].cold_capacity_bytes = UInt32(alloc_bytes)
     if is_direct:
@@ -179,7 +177,7 @@ def _promote_or_chain_fixed(
         slab_init_tiles(new_slab, alloc_bytes, nxt_tiles, arch_p[].comp_mask, b_cols, c_cols, s_flags)
         slab_promote_copy(
             tail, new_slab, arch_p[].blob_elem_sizes,
-            arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts_addr(),
+            arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts(),
         )
         var old_cold = hdr[].cold_slab_ptr
         if old_cold != 0:
@@ -203,7 +201,7 @@ def _promote_or_chain_fixed(
         )
         arch_p[].head_slab_ptr = new_slab
         arch_p[].tail_slab_ptr = new_slab
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
+        arch_p[].slab_ptrs()[] = new_slab
         slab_header(new_slab)[].slab_array_idx = 0
         if UInt16(nxt_tiles) > arch_p[].preferred_tier_tiles:
             arch_p[].preferred_tier_tiles = UInt16(nxt_tiles)
@@ -247,13 +245,13 @@ def _promote_or_chain_adaptive(
         slab_promote_copy(
             tail, new_slab, arch_p[].blob_elem_sizes,
             arch_p[].blob_planar_mask, arch_p[].blob_comp_ids,
-            world.comp_planar_layouts_addr(), Int(arch_p[].uniform_4b_leaf_count),
+            world.comp_planar_layouts(), Int(arch_p[].uniform_4b_leaf_count),
         )
         _promote_sync_entities(world, arch_p, new_slab)
         _arena_free_slab(world, tail, Int(hdr[].capacity_bytes))
         arch_p[].head_slab_ptr = new_slab
         arch_p[].tail_slab_ptr = new_slab
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=0] = new_slab
+        arch_p[].slab_ptrs()[] = new_slab
         slab_header(new_slab)[].slab_array_idx = 0
         var new_kib = UInt16(next_bytes >> 10)
         if new_kib > arch_p[].preferred_tier_kib:

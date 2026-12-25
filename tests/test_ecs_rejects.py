@@ -107,7 +107,7 @@ struct Parts:
 
 CASE = """\
 def case_{i}(mut w: World, var other: World, mut q: Query[{access}[Pos]], e: Entity, snap: Span[UInt8, _],
-    ents: Span[Entity, _], rows: Span[Pos, _], spawner: Spawner[Pos], mut schedule: Schedule) raises EcsError:
+    ents: Span[mut=True, Entity, _], rows: Span[Pos, _], spawner: Spawner[Pos], mut schedule: Schedule) raises EcsError:
 {body}
 
 """
@@ -141,6 +141,22 @@ TIER_BODIES = (
     "    for view in q.{tier}(w):\n        _ = w.despawn(e)  # change\n        {use}  # use\n        break\n",
     "    for view in q.{tier}(w):  # use\n        {use}\n        _ = w.despawn(e)  # change\n",
 )
+
+# Each call writes its results into a span that the caller lent for reading.
+READ_ONLY_OUTPUTS = """\
+
+
+def outputs(mut w: World, e: Entity, ents: ImmSpan[Entity, _], pos: ImmSpan[Pos, _], hits: ImmSpan[Hits, _],
+    data: ImmSpan[UInt8, _]):
+    _ = w.spawn_empty_batch[Pos](1, ents)  # output
+    _ = w.spawn_batch_into[Pos](pos, ents)  # output
+    _ = w.spawn_batch_into[Pos, Hits](pos, hits, ents)  # output
+    _ = w.spawn_batch_into[Pos, Hits, Entity](pos, hits, ents, ents)  # output
+    _ = w.relation_targets[Parts](e, ents)  # output
+    _ = w.relation_sources[Parts](e, ents)  # output
+    _ = w.instantiate_prefab(e, 1, ents)  # output
+    _ = w.save_snapshot(data)  # output
+"""
 
 KEEPS_VIEWS = """\
     for i in range(601):
@@ -193,6 +209,11 @@ class StorageViews(unittest.TestCase):
             r".*\n.*\n.*:(\d+):\d+: note: origin was invalidated here", result.stderr)
         self.assertEqual(sorted(found), sorted(zip(uses, changes)), result.stderr)
         self.assertEqual(result.stderr.count("error: "), len(bodies) + 1, result.stderr)   # and the closing line of the compiler
+
+    def test_an_output_span_must_be_mutable(self):
+        source, result = self.run_program("Entity, Sparse, World", READ_ONLY_OUTPUTS)
+        outputs = [str(i) for i, line in enumerate(source.splitlines(), 1) if line.endswith("# output")]
+        self.assertEqual(re.findall(r":(\d+):\d+: error: (?:invalid call|no matching)", result.stderr), outputs, result.stderr)
 
     def test_deferred_changes_and_kept_columns_compile(self):
         _, result = self.run_program("Mut, Read, Sparse, StorageOrigin, World", KEEPS_VIEWS)

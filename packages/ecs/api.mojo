@@ -26,14 +26,14 @@ from ecs.query_cursor import (
     _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_change_column, _has_sparse_filter,
     _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
-from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter
+from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter, _Reading
 from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
 from ecs.views import MutSlab, MutTile, _query_has_changed, _query_has_mut, _query_writes_cold
-from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init
+from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init, world_at
 from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_reparent
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
@@ -71,13 +71,13 @@ struct EventReader[Ev: TrivialRegisterPassable](TrivialRegisterPassable):
     def read[o: ImmOrigin, //](mut self, ref [o] world: World) -> EventIter[Self.Ev, o]:
         var cid = Int(self._channel_id)
         if cid < 0 or cid >= Int(world._raw.event_channel_count) or world._raw.events_ptr == 0:
-            return EventIter[Self.Ev, o](Pointer[EventRecord, o](unsafe_from_address=64), 0, 0, 0, 0, 0, 0, 0)
+            return EventIter[Self.Ev, o](Pointer[EventRecord, o].unsafe_dangling(), 0, 0, 0, 0, 0, 0, 0)
         var ch = world._raw.event_channels()[unsafe_offset=cid]
         var start_seq = max(self._next_seq, ch.base_seq)
         var end_seq = ch.base_seq + UInt64(ch.prev_count) + UInt64(ch.cur_count)
         self._next_seq = end_seq
         return EventIter[Self.Ev, o](
-            Pointer[EventRecord, o](unsafe_from_address=Int(world._raw.events_ptr)),
+            world._raw.events().as_imm().unsafe_origin_cast[o](),
             cid, 1 - Int(ch.cur_bank), Int(ch.cur_bank),
             ch.base_seq, ch.base_seq + UInt64(ch.prev_count), start_seq, end_seq,
         )
@@ -117,12 +117,22 @@ struct Schedule(Movable):
 # =========================================================================
 def _world_place[o: Origin]() -> ref [o] World:
     """Names a `World` inside `origin_of`, which never runs it."""
-    return Pointer[World, o](unsafe_from_address=64)[]
+    return Pointer[World, o].unsafe_dangling()[]
 
 
 # Origin of the rows of a world. A call that may change the world invalidates it, so views used after one do not compile.
 # `Commands`, `EventWriter` and `ResMut` borrow sibling fields of `EcsWorld`, so their writes leave views valid.
 comptime StorageOrigin[o: Origin] = origin_of(_world_place[o]()._raw.archetypes_ptr)._get_owned_interior["storage"]
+
+
+@fieldwise_init
+struct _SlabJob[Ctx: AnyType, markers: Int](TrivialRegisterPassable):
+    """What `par_each_slab` hands to its workers. The call keeps the three referents alive until every worker returns."""
+    var world: Pointer[EcsWorld, MutUntrackedOrigin]
+    var comp_ids: Pointer[Array[Int16, Self.markers], ImmUntrackedOrigin]
+    var ctx: Pointer[Self.Ctx, ImmUntrackedOrigin]
+    var epoch: UInt32
+    var since_epoch: UInt32
 
 
 struct Query[*Ts: AccessMarker](Copyable, Movable):
@@ -184,8 +194,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
                 continue
             self._matches[a >> 6] |= UInt64(1) << UInt64(a & 63)
             if m < _Q_CACHE_ARCHS:
-                var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(archs.unsafe_offset(a)))
-                var sl = _resolve_arch_slots[*Self.Ts](ap, self._comp_ids)
+                var sl = _resolve_arch_slots[*Self.Ts](archs.unsafe_offset(a), self._comp_ids)
                 comptime for i in range(N):
                     self._arch_slots[i][m] = sl[i]
             m += 1
@@ -254,20 +263,12 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         return ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
 
     def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        var cur = self._begin_slabs(world)
-        while cur.next_slab():
-            var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            cur.resolve(True, bases)
-            _mark_mut_from_slots[*Self.Ts](cur.cur_slab, cur.cur_slots, cur.cur_count, cur.cur_epoch)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](cur.cur_slab, bases^, UInt32(cur.cur_count), UInt32(cur.cur_cap)))
+        for slab in self.slabs(world):
+            func(slab)
 
     def each_slab_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        var cur = self._begin_slabs(world)
-        while cur.next_slab():
-            var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            cur.resolve(True, bases)
-            _mark_mut_from_slots[*Self.Ts](cur.cur_slab, cur.cur_slots, cur.cur_count, cur.cur_epoch)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](cur.cur_slab, bases^, UInt32(cur.cur_count), UInt32(cur.cur_cap)), ctx)
+        for slab in self.slabs(world):
+            func(slab, ctx)
 
     def each_tiles[func: def[o: MutOrigin](MutTile[o, *Self.Ts]) thin -> None](mut self, mut world: World):
         for tile in self.tiles(world):
@@ -279,38 +280,39 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
 
     def par_each_slab[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], Ctx) thin -> None](mut self, mut world: World, ctx: Ctx) -> UInt32:
         var cur = self._begin_slabs(world); var comp_ids = self._comp_ids.copy()
+        var reading = _Reading(cur.world_addr)
         # Workers must not allocate: commit the cold chunks they will write first.
         comptime if _query_writes_cold[*Self.Ts]():
             var warm = cur.copy(); var bases = Array[UInt64, len(Self.Ts)](fill=0)
             while warm.next_slab(): warm.resolve(True, bases)
 
-        def _run_one(arch_addr: UInt64, s_addr: UInt64, nxt_addr: UInt64, payload_addr: UInt64) abi("C"):
-            var pp = Pointer[Tuple[UInt64, UInt64, UInt64, UInt32, UInt32], ImmAnyOrigin](unsafe_from_address=Int(payload_addr))
-            var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(pp[][0]))
-            var cp = Pointer[Array[Int16, len(Self.Ts)], ImmAnyOrigin](unsafe_from_address=Int(pp[][1]))
-            var up = Pointer[Ctx, ImmAnyOrigin](unsafe_from_address=Int(pp[][2]))
-            var ap = Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(arch_addr))
+        def _run_one(arch_addr: UInt64, s_addr: UInt64, nxt_addr: UInt64, job_addr: UInt64) abi("C"):
+            ref job = Pointer[_SlabJob[Ctx, len(Self.Ts)], ImmAnyOrigin](unsafe_from_address=Int(job_addr))[]
+            var ap = Pointer[Archetype, MutUntrackedOrigin](unsafe_from_address=Int(arch_addr))
             var hp = slab_header(s_addr); var cnt = Int(hp[].entity_count)
             if cnt == 0:
                 return
-            var slots = _resolve_arch_slots[*Self.Ts](ap, cp[])
+            var slots = _resolve_arch_slots[*Self.Ts](ap, job.comp_ids[])
             comptime if _query_has_changed[*Self.Ts]():
-                if _changed_tiles[*Self.Ts](s_addr, slots, pp[][4]) == 0:
+                if _changed_tiles[*Self.Ts](s_addr, slots, job.since_epoch) == 0:
                     return
             var bases = Array[UInt64, len(Self.Ts)](fill=0)
-            var af = Pointer(to=wp[].alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-            _resolve_slab_from_slots[*Self.Ts](wp[], af, ap, s_addr, slots, False, bases)
+            var af = Pointer(to=job.world[].alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
+            _resolve_slab_from_slots[*Self.Ts](job.world[], af, ap, s_addr, slots, False, bases)
             _prefetch_next_slab[*Self.Ts](s_addr, nxt_addr, bases)
-            func(MutSlab[MutAnyOrigin, *Self.Ts](s_addr, bases^, UInt32(cnt), UInt32(hp[].entity_capacity)), up[])
-            _mark_mut_from_slots[*Self.Ts](s_addr, slots, cnt, pp[][3])
+            func(MutSlab[MutAnyOrigin, *Self.Ts](s_addr, bases^, UInt32(cnt), UInt32(hp[].entity_capacity)), job.ctx[])
+            _mark_mut_from_slots[*Self.Ts](s_addr, slots, cnt, job.epoch)
 
-        var pack = Tuple[UInt64, UInt64, UInt64, UInt32, UInt32](
-            cur.world_addr, UInt64(Int(Pointer(to=comp_ids))), UInt64(Int(Pointer(to=ctx))), cur.cur_epoch, cur.since_epoch
+        var job = _SlabJob[Ctx, len(Self.Ts)](
+            world_at[MutUntrackedOrigin](cur.world_addr),
+            Pointer(to=comp_ids).as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            Pointer(to=ctx).unsafe_origin_cast[ImmUntrackedOrigin](),
+            cur.cur_epoch, cur.since_epoch,
         )
         var visited: UInt32 = 0
         while cur.next_arch():
-            visited += query_dispatch_arch_slabs(cur.arch_ptr(), _run_one, UInt64(Int(Pointer(to=pack))), world._dispatch)
-        keep(pack); keep(comp_ids)
+            visited += query_dispatch_arch_slabs(cur.cur_arch, _run_one, UInt64(Int(Pointer(to=job))), world._dispatch)
+        keep(job); keep(comp_ids); _ = reading^
         return visited
 
 
@@ -507,7 +509,7 @@ struct World(Movable):
                     _ = ecs_set_typed[Ts[i]](self._raw, self._alloc, self._free, eid, cids[i], comps[i])
         return Entity.from_raw(eid)
 
-    def spawn_empty_batch[*Ts: Copyable & Deinitable](mut self, count: Int, out_ents: Span[Entity, _]) -> Int:
+    def spawn_empty_batch[*Ts: Copyable & Deinitable](mut self, count: Int, out_ents: Span[mut=True, Entity, _]) -> Int:
         var mask = CompMask256.zero()
         comptime for i in range(len(Ts)):
             var cid = _ensure_comp_id[Ts[i]](self._raw, self._alloc, self._free)
@@ -518,21 +520,21 @@ struct World(Movable):
         var n = min(count, len(out_ents)) if len(out_ents) > 0 else count
         return ecs_spawn_batch_dynamic_256(self._raw, self._alloc, self._free, n, mask, UInt64(Int(out_ents.unsafe_ptr())) if len(out_ents) > 0 else UInt64(0))
 
-    def spawn_batch_into[T1: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], out_ents: Span[Entity, _]) -> Int:
+    def spawn_batch_into[T1: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], out_ents: Span[mut=True, Entity, _]) -> Int:
         var c1 = _ensure_comp_id[T1](self._raw, self._alloc, self._free)
         if c1 < 0:
             return 0
         var n = min(len(s1), len(out_ents)) if len(out_ents) > 0 else len(s1)
         return ecs_spawn_batch_planar_1[T1](self._raw, self._alloc, self._free, c1, UInt64(Int(s1.unsafe_ptr())), n, UInt64(Int(out_ents.unsafe_ptr())) if len(out_ents) > 0 else UInt64(0))
 
-    def spawn_batch_into[T1: TrivialRegisterPassable, T2: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], s2: ImmSpan[T2, _], out_ents: Span[Entity, _]) -> Int:
+    def spawn_batch_into[T1: TrivialRegisterPassable, T2: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], s2: ImmSpan[T2, _], out_ents: Span[mut=True, Entity, _]) -> Int:
         var c1 = _ensure_comp_id[T1](self._raw, self._alloc, self._free); var c2 = _ensure_comp_id[T2](self._raw, self._alloc, self._free)
         if c1 < 0 or c2 < 0:
             return 0
         var n = min(min(len(s1), len(s2)), len(out_ents)) if len(out_ents) > 0 else min(len(s1), len(s2))
         return ecs_spawn_batch_planar_2[T1, T2](self._raw, self._alloc, self._free, c1, UInt64(Int(s1.unsafe_ptr())), c2, UInt64(Int(s2.unsafe_ptr())), n, UInt64(Int(out_ents.unsafe_ptr())) if len(out_ents) > 0 else UInt64(0))
 
-    def spawn_batch_into[T1: TrivialRegisterPassable, T2: TrivialRegisterPassable, T3: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], s2: ImmSpan[T2, _], s3: ImmSpan[T3, _], out_ents: Span[Entity, _]) -> Int:
+    def spawn_batch_into[T1: TrivialRegisterPassable, T2: TrivialRegisterPassable, T3: TrivialRegisterPassable](mut self, s1: ImmSpan[T1, _], s2: ImmSpan[T2, _], s3: ImmSpan[T3, _], out_ents: Span[mut=True, Entity, _]) -> Int:
         var c1 = _ensure_comp_id[T1](self._raw, self._alloc, self._free); var c2 = _ensure_comp_id[T2](self._raw, self._alloc, self._free); var c3 = _ensure_comp_id[T3](self._raw, self._alloc, self._free)
         if c1 < 0 or c2 < 0 or c3 < 0:
             return 0
@@ -636,21 +638,28 @@ struct World(Movable):
         keep(copy_v)
         return ok
 
-    def resource[T: AnyType](self) -> Optional[Res[T, origin_of(self)]]:
-        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
-        var addr = ecs_get_resource(self._raw, rid) if rid >= 0 else UInt64(0)
+    @always_inline
+    def _resource_value[T: AnyType, origin: Origin](self, rid: Int) -> Optional[Pointer[T, origin]]:
+        var addr = ecs_get_resource(self._raw, rid)
         if addr == 0:
             return None
-        return Res[T, origin_of(self)](Pointer[T, origin_of(self)](unsafe_from_address=Int(addr)), self._raw.resources()[unsafe_offset=rid].changed_epoch)
+        return Pointer[T, origin](unsafe_from_address=Int(addr))
+
+    def resource[T: AnyType](self) -> Optional[Res[T, origin_of(self)]]:
+        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        var value = self._resource_value[T, origin_of(self)](rid)
+        if not value:
+            return None
+        return Res[T, origin_of(self)](value.value(), self._raw.resources()[unsafe_offset=rid].changed_epoch)
 
     def resource_mut[T: AnyType](mut self) -> Optional[ResMut[T, origin_of(self._raw.resource_arena_used)]]:
         var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
-        var addr = ecs_get_resource(self._raw, rid) if rid >= 0 else UInt64(0)
-        if addr == 0:
+        var value = self._resource_value[T, origin_of(self._raw.resource_arena_used)](rid)
+        if not value:
             return None
         var slots = self._raw.resources(); var slot = slots[unsafe_offset=rid]
         slot.changed_epoch = self._raw.change_epoch; slots[unsafe_offset=rid] = slot
-        return ResMut(Pointer[T, origin_of(self._raw.resource_arena_used)](unsafe_from_address=Int(addr)), slot.changed_epoch)
+        return ResMut(value.value(), slot.changed_epoch)
 
     def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw.events_ptr)]:
         comptime assert size_of[E]() <= size_of[EventRecord](), "Event type must fit in 32-byte EventRecord"
@@ -716,19 +725,19 @@ struct World(Movable):
         var rid = _relation_id[R](self._raw)
         return False if rid == 0 else ecs_has_relation(self._raw, src.raw(), rid, WILDCARD_TARGET)
 
-    def relation_targets[R: AnyType](self, src: Entity, out_buf: Span[Entity, _]) -> Int:
+    def relation_targets[R: AnyType](self, src: Entity, out_buf: Span[mut=True, Entity, _]) -> Int:
         var rid = _relation_id[R](self._raw)
         if rid == 0 or len(out_buf) == 0:
             return 0
-        return ecs_query_relation_targets(self._raw, src.raw(), rid, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr())), len(out_buf))
+        return ecs_query_relation_targets(self._raw, src.raw(), rid, out_buf.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), len(out_buf))
 
-    def relation_sources[R: AnyType](self, dst: Entity, out_buf: Span[Entity, _]) -> Int:
+    def relation_sources[R: AnyType](self, dst: Entity, out_buf: Span[mut=True, Entity, _]) -> Int:
         var rid = _relation_id[R](self._raw)
         if rid == 0 or len(out_buf) == 0:
             return 0
-        return ecs_query_relation_sources(self._raw, rid, dst.raw(), Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr())), len(out_buf))
+        return ecs_query_relation_sources(self._raw, rid, dst.raw(), out_buf.unsafe_ptr().unsafe_bitcast[UInt64]().unsafe_origin_cast[MutUntrackedOrigin](), len(out_buf))
 
-    def instantiate_prefab(mut self, prefab: Entity, count: Int, out_ents: Span[Entity, _]) -> Int:
+    def instantiate_prefab(mut self, prefab: Entity, count: Int, out_ents: Span[mut=True, Entity, _]) -> Int:
         var n = min(count, len(out_ents)) if len(out_ents) > 0 else count
         return ecs_instantiate_prefab(self._raw, self._alloc, self._free, prefab.raw(), n, UInt64(Int(out_ents.unsafe_ptr())) if len(out_ents) > 0 else UInt64(0))
 
@@ -742,7 +751,7 @@ struct World(Movable):
             var res = out_p[].copy(); keep(buf); return res^
         return None
 
-    def save_snapshot(self, out_buf: Span[UInt8, _], exact_handles: Bool = False) -> Int:
+    def save_snapshot(self, out_buf: Span[mut=True, UInt8, _], exact_handles: Bool = False) -> Int:
         return 0 if len(out_buf) == 0 else Int(ecs_world_snapshot_save(self._raw, UInt64(Int(out_buf.unsafe_ptr())), UInt64(len(out_buf)), exact_handles))
 
     def load_snapshot(mut self, data: ImmSpan[UInt8, _], replace_existing: Bool = True) raises EcsError -> Int:

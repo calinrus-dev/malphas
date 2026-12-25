@@ -12,9 +12,10 @@ from ecs.slab import (
     SLAB_SMALL_BYTES, SLAB_LARGE_BYTES, CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES,
     SlabHeader, slab_blob_col_addr, slab_col0_block, slab_col_entity_ids, slab_header,
 )
+from ecs.row_site import RowSite
 from ecs.slab_ops import slab_mark_all_slots
 from ecs.planar_scatter import _resolve_planar_leaves, _scatter_planar_8_lanes, _scatter_planar_aos_row
-from ecs.world_core import EcsWorld, _alloc_entity_handle, _fire_entity_callbacks, _has_callbacks, ecs_is_alive
+from ecs.world_core import EcsWorld, _alloc_entity_handle, _fire_entity_callbacks, _has_callbacks, ecs_is_alive, entity_buffer
 from ecs.world_arena import _find_or_create_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity
 
@@ -35,7 +36,7 @@ def _write_ents_8wide(
     da: UInt8,
 ):
     comptime assert size_of[EntityRecord]() == 16, "EntityRecord must be 16 bytes for SIMD batch store"
-    var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
+    var ents_u64 = ents.unsafe_bitcast[UInt64]()
     var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
     var step2 = SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
     var step4 = SIMD[DType.uint64, 4](0, UInt64(4) << 16, 0, UInt64(4) << 16)
@@ -133,8 +134,6 @@ def _spawn_pv_fused_8wide(
     pos_in: Pointer[Float32, MutUntrackedOrigin],
     vel_in: Pointer[Float32, MutUntrackedOrigin],
     slab: UInt64,
-    p_base: Int,
-    p_st: Int,
     base_eidx: Int,
     start_row: Int,
     spawned: Int,
@@ -145,13 +144,14 @@ def _spawn_pv_fused_8wide(
 ):
     """Single-pass L1-resident 8-wide fused entity-record + Pos/Vel AoS->SoA transpose."""
     comptime assert size_of[EntityRecord]() == 16, "EntityRecord must be 16 bytes for SIMD batch store"
-    var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
-    var lx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base)
-    var ly_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st)
-    var lz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 2)
-    var vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 3)
-    var vy_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 4)
-    var vz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 5)
+    var ents_u64 = ents.unsafe_bitcast[UInt64]()
+    var chunk = RowSite.of(slab)
+    var lx_p = chunk.f32(0)
+    var ly_p = chunk.f32(1)
+    var lz_p = chunk.f32(2)
+    var vx_p = chunk.f32(3)
+    var vy_p = chunk.f32(4)
+    var vz_p = chunk.f32(5)
     var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
     var step2 = SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
     var step4 = SIMD[DType.uint64, 4](0, UInt64(4) << 16, 0, UInt64(4) << 16)
@@ -269,7 +269,7 @@ def _spawn_planar_fused_8wide_1[T1: TrivialRegisterPassable](
     da: UInt8,
 ):
     comptime assert size_of[EntityRecord]() == 16
-    var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
+    var ents_u64 = ents.unsafe_bitcast[UInt64]()
     var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
     var rec0 = SIMD[DType.uint64, 4](slab, base_meta | (UInt64(start_row) << 16), slab, base_meta | (UInt64(start_row + 1) << 16))
     var rec1 = rec0 + SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
@@ -313,7 +313,7 @@ def _spawn_planar_fused_8wide_2[T1: TrivialRegisterPassable, T2: TrivialRegister
     da: UInt8,
 ):
     comptime assert size_of[EntityRecord]() == 16
-    var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
+    var ents_u64 = ents.unsafe_bitcast[UInt64]()
     var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
     var rec0 = SIMD[DType.uint64, 4](slab, base_meta | (UInt64(start_row) << 16), slab, base_meta | (UInt64(start_row + 1) << 16))
     var rec1 = rec0 + SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
@@ -363,7 +363,7 @@ def _spawn_planar_fused_8wide_3[
     da: UInt8,
 ):
     comptime assert size_of[EntityRecord]() == 16
-    var ents_u64 = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ents))
+    var ents_u64 = ents.unsafe_bitcast[UInt64]()
     var base_meta = UInt64(a16) | (UInt64(col0_blk) << 48) | (UInt64(da) << 56)
     var rec0 = SIMD[DType.uint64, 4](slab, base_meta | (UInt64(start_row) << 16), slab, base_meta | (UInt64(start_row + 1) << 16))
     var rec1 = rec0 + SIMD[DType.uint64, 4](0, UInt64(2) << 16, 0, UInt64(2) << 16)
@@ -469,7 +469,7 @@ def ecs_spawn_batch_planar_1[T1: TrivialRegisterPassable](
         return 0
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var ents = world.entities()
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var out_eids = entity_buffer(out_entities_ptr)
     var init_b = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
     var init_t = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
     var spawned = 0
@@ -517,7 +517,7 @@ def ecs_spawn_batch_planar_2[T1: TrivialRegisterPassable, T2: TrivialRegisterPas
         return 0
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var ents = world.entities()
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var out_eids = entity_buffer(out_entities_ptr)
     var init_b = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
     var init_t = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
     var spawned = 0
@@ -569,7 +569,7 @@ def ecs_spawn_batch_planar_3[
         return 0
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var ents = world.entities()
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var out_eids = entity_buffer(out_entities_ptr)
     var init_b = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
     var init_t = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
     var spawned = 0

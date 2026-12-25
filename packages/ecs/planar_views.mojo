@@ -5,7 +5,6 @@ from std.sys import size_of
 from std.sys.intrinsics import prefetch, PrefetchOptions
 from math.vec import TILE_WIDTH, TileF32
 from ecs.slab import (
-    SLAB_HEADER_BYTES,
     SlabHeader,
     align_up_64,
     slab_header,
@@ -13,6 +12,14 @@ from ecs.slab import (
     cold_slab_col_addr,
 )
 from ecs.archetype import Archetype
+from ecs.world_memory import copy_leaf
+
+
+@always_inline
+def _leaf_ptr[dt: DType, origin: Origin](addrs: SIMD[DType.uint64, 16], leaf: Int) -> Pointer[Scalar[dt], origin]:
+    """Column of one leaf, as an offset from leaf 0: a pointer made from an address tests for null each time."""
+    var base = Pointer[UInt8, origin](unsafe_from_address=Int(addrs[0]))
+    return base.unsafe_offset(Int(addrs[leaf] - addrs[0])).unsafe_bitcast[Scalar[dt]]()
 
 
 @fieldwise_init
@@ -45,21 +52,15 @@ struct SoATileView(TrivialRegisterPassable):
 
     @always_inline
     def load_f32(self, row: Int, field_byte_off: Int = 0) -> Float32:
-        return Pointer[Float32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.col_base_addr) + row * Int(self.elem_bytes) + field_byte_off
-        )[]
+        return self.ptr_at[Float32](row, field_byte_off)[]
 
     @always_inline
     def store_f32(self, row: Int, val: Float32, field_byte_off: Int = 0):
-        Pointer[Float32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.col_base_addr) + row * Int(self.elem_bytes) + field_byte_off
-        )[] = val
+        self.ptr_at[Float32](row, field_byte_off)[] = val
 
     @always_inline
-    def ptr_at[T: AnyType](self, row: Int) -> Pointer[T, MutUntrackedOrigin]:
-        return Pointer[T, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.col_base_addr) + row * Int(self.elem_bytes)
-        )
+    def ptr_at[T: AnyType](self, row: Int, field_byte_off: Int = 0) -> Pointer[T, MutUntrackedOrigin]:
+        return _blob_field(self.col_base_addr, Int(self.elem_bytes), row, field_byte_off).unsafe_bitcast[T]()
 
 
 @fieldwise_init
@@ -90,9 +91,7 @@ struct PlanarView[T: AnyType](TrivialRegisterPassable):
 
     @always_inline
     def col_ptr[dt: DType](self, leaf_idx: Int) -> Pointer[Scalar[dt], MutUntrackedOrigin]:
-        return Pointer[Scalar[dt], MutUntrackedOrigin](
-            unsafe_from_address=Int(self.leaf_col_addrs[leaf_idx])
-        )
+        return _leaf_ptr[dt, MutUntrackedOrigin](self.leaf_col_addrs, leaf_idx)
 
     @always_inline
     def col_f32(self, leaf_idx: Int) -> Pointer[Float32, MutUntrackedOrigin]:
@@ -124,6 +123,12 @@ struct PlanarView[T: AnyType](TrivialRegisterPassable):
 
 
 @always_inline
+def _blob_field(col_base_addr: UInt64, elem_bytes: Int, row: Int, field_byte_off: Int) -> Pointer[UInt8, MutUntrackedOrigin]:
+    """A field in one row of a column whose values have a size known at run time."""
+    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(col_base_addr)).unsafe_offset(row * elem_bytes + field_byte_off)
+
+
+@always_inline
 def slab_load_blob_f32_tile(
     col_base_addr: UInt64,
     elem_bytes: Int,
@@ -131,19 +136,13 @@ def slab_load_blob_f32_tile(
     field_byte_off: Int = 0,
 ) -> TileF32:
     """Loads a W=8 Float32 SIMD tile from a 64B-aligned blob column (contiguous AVX2 when elem_bytes == 4)."""
-    var base = Int(col_base_addr) + row_start * elem_bytes + field_byte_off
+    var first = _blob_field(col_base_addr, elem_bytes, row_start, field_byte_off)
     if elem_bytes == 4:
-        return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base).unsafe_load[width=TILE_WIDTH](0)
-    return TileF32(
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 2 * elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 3 * elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 4 * elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 5 * elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 6 * elem_bytes)[],
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 7 * elem_bytes)[],
-    )
+        return first.unsafe_bitcast[Float32]().unsafe_load[width=TILE_WIDTH](0)
+    var out = TileF32(0.0)
+    comptime for lane in range(TILE_WIDTH):
+        out[lane] = first.unsafe_offset(lane * elem_bytes).unsafe_bitcast[Float32]()[]
+    return out
 
 
 @always_inline
@@ -155,18 +154,12 @@ def slab_store_blob_f32_tile(
     field_byte_off: Int = 0,
 ):
     """Stores a W=8 Float32 SIMD tile to a 64B-aligned blob column (contiguous AVX2 when elem_bytes == 4)."""
-    var base = Int(col_base_addr) + row_start * elem_bytes + field_byte_off
+    var first = _blob_field(col_base_addr, elem_bytes, row_start, field_byte_off)
     if elem_bytes == 4:
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base).unsafe_store(0, v)
+        first.unsafe_bitcast[Float32]().unsafe_store(0, v)
         return
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)[] = v[0]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + elem_bytes)[] = v[1]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 2 * elem_bytes)[] = v[2]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 3 * elem_bytes)[] = v[3]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 4 * elem_bytes)[] = v[4]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 5 * elem_bytes)[] = v[5]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 6 * elem_bytes)[] = v[6]
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 7 * elem_bytes)[] = v[7]
+    comptime for lane in range(TILE_WIDTH):
+        first.unsafe_offset(lane * elem_bytes).unsafe_bitcast[Float32]()[] = v[lane]
 
 
 @always_inline
@@ -203,7 +196,7 @@ def slab_prefetch_planar_rw(next_slab_addr: UInt64, write_off: Int, read_off: In
     """Exact-offset slab-boundary prefetch: hides L3 latency & RFO stalls on arbitrary planar slabs."""
     if next_slab_addr == 0:
         return
-    var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(next_slab_addr))
+    var np = slab_header(next_slab_addr).unsafe_bitcast[UInt8]()
     comptime PF_R = PrefetchOptions().for_read().high_locality().to_data_cache()
     comptime PF_W = PrefetchOptions().for_write().high_locality().to_data_cache()
     prefetch[PF_R](np)
@@ -220,10 +213,12 @@ def slab_prefetch_planar_rw(next_slab_addr: UInt64, write_off: Int, read_off: In
 
 
 @always_inline
-def slab_fma_col_4x(dst_addr: UInt64, src_addr: UInt64, n_tiles: Int, scale: Float32):
+def slab_fma_col_4x[do: MutOrigin, so: ImmOrigin](
+    dst_in: Pointer[Float32, do], src_in: Pointer[Float32, so], n_tiles: Int, scale: Float32
+):
     """4x-unrolled base-only AVX2 FMA over any 64B-aligned Float32 planar column."""
-    var dst = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
-    var src = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
+    var dst = dst_in
+    var src = src_in
     var vdt = TileF32(scale)
     var rem = n_tiles
     while rem >= 4:
@@ -250,9 +245,9 @@ def slab_fma_col_4x(dst_addr: UInt64, src_addr: UInt64, n_tiles: Int, scale: Flo
 
 
 @always_inline
-def slab_scale_col_4x(dst_addr: UInt64, n_tiles: Int, scale: Float32):
+def slab_scale_col_4x[do: MutOrigin](dst_in: Pointer[Float32, do], n_tiles: Int, scale: Float32):
     """4x-unrolled base-only AVX2 multiply over any 64B-aligned Float32 planar column."""
-    var dst = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
+    var dst = dst_in
     var vs = TileF32(scale)
     var rem = n_tiles
     while rem >= 4:
@@ -298,54 +293,17 @@ def planar_is_all_4b[T: AnyType]() -> Bool:
 
 
 @always_inline
-def _gather_u4_leaves[T: AnyType](mut dst: T, mut bp: Pointer[UInt8, ImmAnyOrigin], stride_4b: Int, row: Int):
-    comptime if _planar_is_scalar_leaf[T]():
-        Pointer(to=dst).unsafe_bitcast[UInt32]()[] = bp.unsafe_bitcast[UInt32]()[unsafe_offset=row]
-        bp = bp.unsafe_offset(stride_4b)
-    else:
-        comptime n = reflect[T].field_count()
-        comptime for i in range(n):
-            _gather_u4_leaves(reflect[T].field_ref[i](dst), bp, stride_4b, row)
-
-
-@always_inline
 def _gather_strided_leaves[T: AnyType](
     mut dst: T, mut bp: Pointer[UInt8, ImmAnyOrigin], cap: Int, stride_4b: Int, row: Int
 ):
     comptime if _planar_is_scalar_leaf[T]():
         comptime sz = size_of[T]()
-        comptime if sz == 4:
-            Pointer(to=dst).unsafe_bitcast[UInt32]()[] = bp.unsafe_bitcast[UInt32]()[unsafe_offset=row]
-            bp = bp.unsafe_offset(stride_4b)
-        elif sz == 8:
-            Pointer(to=dst).unsafe_bitcast[UInt64]()[] = bp.unsafe_bitcast[UInt64]()[unsafe_offset=row]
-            bp = bp.unsafe_offset(align_up_64(cap * 8))
-        elif sz == 2:
-            Pointer(to=dst).unsafe_bitcast[UInt16]()[] = bp.unsafe_bitcast[UInt16]()[unsafe_offset=row]
-            bp = bp.unsafe_offset(align_up_64(cap * 2))
-        elif sz == 1:
-            Pointer(to=dst).unsafe_bitcast[UInt8]()[] = bp[unsafe_offset=row]
-            bp = bp.unsafe_offset(align_up_64(cap))
-        else:
-            var dp = Pointer(to=dst).unsafe_bitcast[UInt8]()
-            var sp = bp.unsafe_offset(row * sz)
-            for b in range(sz):
-                dp[unsafe_offset=b] = sp[unsafe_offset=b]
-            bp = bp.unsafe_offset(align_up_64(cap * sz))
+        copy_leaf[sz](Pointer(to=dst).unsafe_bitcast[UInt8](), bp.unsafe_offset(row * sz))
+        bp = bp.unsafe_offset(stride_4b if sz == 4 else align_up_64(cap * sz))
     else:
         comptime n = reflect[T].field_count()
         comptime for i in range(n):
             _gather_strided_leaves(reflect[T].field_ref[i](dst), bp, cap, stride_4b, row)
-
-
-@always_inline
-def planar_gather_uniform_4b[T: Copyable & Deinitable](base_addr: Int, stride_4b: Int, row: Int) -> T:
-    """Zero-spill comptime gather for all-4B-leaf planar structs (SROA straight into registers)."""
-    var slot = Array[T, 1](uninitialized=True)
-    var bp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=base_addr)
-    _gather_u4_leaves(slot.unsafe_ptr()[], bp, stride_4b, row)
-    var out = slot.unsafe_ptr()[].copy()
-    return out^
 
 
 @always_inline
@@ -359,14 +317,9 @@ def planar_gather_strided[T: Copyable & Deinitable](base_addr: Int, cap: Int, st
 
 
 @always_inline
-def _scatter_u4_leaves[T: AnyType](val: T, mut bp: Pointer[UInt8, MutUntrackedOrigin], stride_4b: Int, row: Int):
-    comptime if _planar_is_scalar_leaf[T]():
-        bp.unsafe_bitcast[UInt32]()[unsafe_offset=row] = Pointer(to=val).unsafe_bitcast[UInt32]()[]
-        bp = bp.unsafe_offset(stride_4b)
-    else:
-        comptime n = reflect[T].field_count()
-        comptime for i in range(n):
-            _scatter_u4_leaves(reflect[T].field_ref[i](val), bp, stride_4b, row)
+def planar_gather_uniform_4b[T: Copyable & Deinitable](base_addr: Int, stride_4b: Int, row: Int) -> T:
+    """`planar_gather_strided` for a struct with only 4-byte leaves, where the capacity does not matter."""
+    return planar_gather_strided[T](base_addr, 0, stride_4b, row)
 
 
 @always_inline
@@ -375,24 +328,8 @@ def _scatter_strided_leaves[T: AnyType](
 ):
     comptime if _planar_is_scalar_leaf[T]():
         comptime sz = size_of[T]()
-        comptime if sz == 4:
-            bp.unsafe_bitcast[UInt32]()[unsafe_offset=row] = Pointer(to=val).unsafe_bitcast[UInt32]()[]
-            bp = bp.unsafe_offset(stride_4b)
-        elif sz == 8:
-            bp.unsafe_bitcast[UInt64]()[unsafe_offset=row] = Pointer(to=val).unsafe_bitcast[UInt64]()[]
-            bp = bp.unsafe_offset(align_up_64(cap * 8))
-        elif sz == 2:
-            bp.unsafe_bitcast[UInt16]()[unsafe_offset=row] = Pointer(to=val).unsafe_bitcast[UInt16]()[]
-            bp = bp.unsafe_offset(align_up_64(cap * 2))
-        elif sz == 1:
-            bp[unsafe_offset=row] = Pointer(to=val).unsafe_bitcast[UInt8]()[]
-            bp = bp.unsafe_offset(align_up_64(cap))
-        else:
-            var sp = Pointer(to=val).unsafe_bitcast[UInt8]()
-            var dp = bp.unsafe_offset(row * sz)
-            for b in range(sz):
-                dp[unsafe_offset=b] = sp[unsafe_offset=b]
-            bp = bp.unsafe_offset(align_up_64(cap * sz))
+        copy_leaf[sz](bp.unsafe_offset(row * sz), Pointer(to=val).unsafe_bitcast[UInt8]())
+        bp = bp.unsafe_offset(stride_4b if sz == 4 else align_up_64(cap * sz))
     else:
         comptime n = reflect[T].field_count()
         comptime for i in range(n):
@@ -400,17 +337,16 @@ def _scatter_strided_leaves[T: AnyType](
 
 
 @always_inline
-def planar_scatter_uniform_4b[T: AnyType](val: T, base_addr: Int, stride_4b: Int, row: Int):
-    """Zero-spill comptime scatter for all-4B-leaf planar structs."""
-    var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=base_addr)
-    _scatter_u4_leaves(val, bp, stride_4b, row)
-
-
-@always_inline
 def planar_scatter_strided[T: AnyType](val: T, base_addr: Int, cap: Int, stride_4b: Int, row: Int):
     """Zero-spill comptime scatter for arbitrary 1B/2B/4B/8B planar structs."""
     var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=base_addr)
     _scatter_strided_leaves(val, bp, cap, stride_4b, row)
+
+
+@always_inline
+def planar_scatter_uniform_4b[T: AnyType](val: T, base_addr: Int, stride_4b: Int, row: Int):
+    """`planar_scatter_strided` for a struct with only 4-byte leaves, where the capacity does not matter."""
+    planar_scatter_strided[T](val, base_addr, 0, stride_4b, row)
 
 
 @always_inline
@@ -493,7 +429,7 @@ def fma_col_4x[do: MutOrigin, so: ImmOrigin](dst: Span[Float32, do], src: Span[F
     """Bounds-safe 4x-unrolled AVX2 FMA (`dst[i] += src[i] * scale`) over tracked Spans."""
     var n = min(len(dst), len(src)); var full = n >> 3
     if full > 0:
-        slab_fma_col_4x(UInt64(Int(dst.unsafe_ptr())), UInt64(Int(src.unsafe_ptr())), full, scale)
+        slab_fma_col_4x(dst.unsafe_ptr(), src.unsafe_ptr(), full, scale)
     for i in range(full * TILE_WIDTH, n):
         dst[i] += src[i] * scale
 
@@ -503,7 +439,7 @@ def scale_col_4x[do: MutOrigin](dst: Span[Float32, do], scale: Float32):
     """Bounds-safe 4x-unrolled AVX2 multiply (`dst[i] *= scale`) over a tracked Span."""
     var n = len(dst); var full = n >> 3
     if full > 0:
-        slab_scale_col_4x(UInt64(Int(dst.unsafe_ptr())), full, scale)
+        slab_scale_col_4x(dst.unsafe_ptr(), full, scale)
     for i in range(full * TILE_WIDTH, n):
         dst[i] *= scale
 

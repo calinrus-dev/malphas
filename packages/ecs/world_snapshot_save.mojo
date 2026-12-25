@@ -2,7 +2,6 @@
 
 from std.bit import pop_count
 from ecs.registry import CompPlanarLayout
-from ecs.sparse_rel import RelationEdge, RelationTypeDesc
 from ecs.slab import align_up_64, slab_header, slab_col_entity_ids, slab_blob_col_addr, cold_slab_col_addr
 from ecs.archetype import entity_index
 from ecs.world_core import SNAPSHOT_MAGIC, EcsWorld, _copy_raw_bytes, _zero_raw_bytes
@@ -259,14 +258,14 @@ def ecs_world_snapshot_save(
             _write_u16(out_buf_addr + off + 10, pool.elem_bytes)
             _write_u32(out_buf_addr + off + 12, pool.count)
             off += 16
-            var dents = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(pool.dense_ents_ptr))
-            var deps = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(pool.dense_epoch_ptr))
+            var dents = pool.entities()
+            var deps = pool.epochs()
             var pad = Int(_align_up_4(UInt64(eb)) - UInt64(eb))
             for k in range(Int(pool.count)):
                 _write_u32(out_buf_addr + off, entity_index(dents[unsafe_offset=k]))
                 _write_u32(out_buf_addr + off + 4, deps[unsafe_offset=k])
                 off += 8
-                _copy_raw_bytes(out_buf_addr + off, pool.dense_data_ptr + UInt64(k * eb), eb)
+                _copy_raw_bytes(out_buf_addr + off, pool.data_at(k), eb)
                 off += UInt64(eb)
                 if pad > 0:
                     _zero_raw_bytes(out_buf_addr + off, pad)
@@ -277,14 +276,14 @@ def ecs_world_snapshot_save(
         var rel_need = UInt64(rel_type_cnt) * 16 + UInt64(rel_edge_cnt) * 16
         if rel_need > buf_bytes - off:
             return 0
-        var t_arr = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
+        var t_arr = world.relations.types()
         for t in range(Int(rel_type_cnt)):
             var rt = t_arr[unsafe_offset=t]
             _write_u64_align4(out_buf_addr + off, rt.name_hash)
             _write_u32(out_buf_addr + off + 8, rt.flags)
             _write_u32(out_buf_addr + off + 12, rt.rel_id)
             off += 16
-        var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
+        var edges = world.relations.edges()
         var written_edges: UInt32 = 0
         for e_i in range(Int(world.relations.edge_used)):
             var ed = edges[unsafe_offset=e_i]

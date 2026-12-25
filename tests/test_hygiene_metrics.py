@@ -226,6 +226,15 @@ class HygieneMetrics(unittest.TestCase):
         self.assertIn("pure ECS violation (engine/demo identifier '" + "PREFAB_" + "MONOLITH')", joined)
         self.assertIn("pure ECS violation (engine/demo identifier '" + "synced_" + "entities_ptr')", joined)
 
+    def test_ecs_raw_address_budget_only_goes_down(self):
+        site = "var p = Pointer[Int, ImmAnyOrigin](" + "unsafe_from_" + "address=1)\n"
+        self.assertEqual(check_hygiene.check_ecs_raw_addresses(self.root, 5), [])
+        self.write("packages/ecs/slab.mojo", site + "# " + site)
+        self.write("packages/ecs/storage/pool.mojo", site)
+        self.assertEqual(check_hygiene.check_ecs_raw_addresses(self.root, 2), [])
+        self.assertIn("2 pointers made from a raw address, budget 1", check_hygiene.check_ecs_raw_addresses(self.root, 1)[0])
+        self.assertIn("lower ECS_RAW_ADDRESS_BUDGET to 2", check_hygiene.check_ecs_raw_addresses(self.root, 3)[0])
+
     def test_bench_malphas_anti_smoke_guard(self):
         self.write(
             "bench/malphas/bench_malphas_lib.mojo",

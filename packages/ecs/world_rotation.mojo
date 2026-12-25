@@ -165,13 +165,12 @@ def ecs_frame(world: EcsWorld, entity_id: UInt64) -> EntityFrame:
 def _first_child(world: EcsWorld, entity_id: UInt64) -> Int:
     if world.relations.edges_ptr == 0 or world.childof_rel_id == 0:
         return -1
-    var heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
-    return _next_child(world, Int(heads[unsafe_offset=Int(entity_index(entity_id))]))
+    return _next_child(world, Int(world.relations.tgt_heads()[unsafe_offset=Int(entity_index(entity_id))]))
 
 
 def _next_child(world: EcsWorld, edge: Int) -> Int:
     """The first edge from `edge` on that belongs to a live child."""
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
+    var edges = world.relations.edges()
     var cur = edge
     while cur >= 0:
         var e = edges[unsafe_offset=cur]
@@ -183,7 +182,7 @@ def _next_child(world: EcsWorld, edge: Int) -> Int:
 
 @always_inline
 def _edge(world: EcsWorld, i: Int) -> RelationEdge:
-    return Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))[unsafe_offset=i]
+    return world.relations.edges()[unsafe_offset=i]
 
 
 def _give_basis(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, entity_id: UInt64) -> Bool:

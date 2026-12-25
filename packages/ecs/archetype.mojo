@@ -184,6 +184,12 @@ struct ArchetypeEdge(TrivialRegisterPassable):
     var pad0: UInt32
 
 
+@always_inline
+def slab_table(addr: UInt64) -> Pointer[UInt64, MutUntrackedOrigin]:
+    """A table of chunk addresses: that of an archetype, or the part of it that a job receives."""
+    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+
+
 @fieldwise_init
 struct Archetype(TrivialRegisterPassable):
     """Strictly 512-byte contiguous archetype with hot/cold chunks and inline edges.
@@ -271,6 +277,11 @@ struct Archetype(TrivialRegisterPassable):
     @always_inline
     def is_fixed_tile_mode(self) -> Bool:
         return (self.blob_col_count > 0 or self.cold_blob_col_count > 0) and not self.is_adaptive_planar_mode()
+
+    @always_inline
+    def slab_ptrs(ref self) -> Pointer[UInt64, MutUntrackedOrigin]:
+        """The `slab_count` chunks. Only while `slab_ptrs_ptr` is not 0."""
+        return slab_table(self.slab_ptrs_ptr)
 
     @always_inline
     def find_blob_slot(self, comp_id: UInt8) -> Int:
@@ -426,6 +437,11 @@ struct QueryCache(TrivialRegisterPassable):
             matches_ptr, 0, 0,
         )
 
+    @always_inline
+    def matches(ref self) -> Pointer[UInt16, MutUntrackedOrigin]:
+        """Indices of the `match_count` archetypes that matched at the last refresh."""
+        return Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(self.matches_ptr))
+
 
 @always_inline
 def archetype_matches(arch: Archetype, qc: QueryCache) -> Bool:
@@ -467,7 +483,7 @@ def query_refresh_cache(
     """Refreshes composable 256-bit cached archetype match list ONLY when new archetypes are created."""
     if qc.cached_gen == world_arch_gen:
         return
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var cnt = 0
     for a in range(arch_count):
         if cnt < MAX_QUERY_CACHE_MATCHES and archetype_matches(archetypes[unsafe_offset=a], qc):

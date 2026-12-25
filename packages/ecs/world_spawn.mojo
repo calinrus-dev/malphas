@@ -1,5 +1,4 @@
 from std.bit import pop_count
-from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from math.vec import TILE_WIDTH, TileF32
 from ecs.registry import CompMask256
@@ -15,7 +14,7 @@ from ecs.slab import (
     COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_YAW, COL_PACKED_META, COL_GPU_SLOT, COL_DATA_0, INVALID_GPU_SLOT,
-    SlabHeader, slab_header, slab_planar_base, slab_col0_block, slab_col_entity_ids,
+    SlabHeader, slab_header, slab_col0_block, slab_col_entity_ids,
     slab_col_f32, slab_col_u32, slab_blob_col_addr, slab_mark_row_epoch, slab_mark_all_epochs,
     pack_render_meta, slab_mark_cold_all_epochs, slab_mark_cold_row_epoch,
 )
@@ -26,14 +25,14 @@ from ecs.archetype import (
 )
 from ecs.world_core import (
     EcsWorld, _zero_raw_bytes, ecs_is_alive, _alloc_entity_handle, _release_unused_entity_slot,
-    _fire_entity_callbacks, _has_callbacks,
+    _fire_entity_callbacks, _has_callbacks, entity_buffer,
 )
 from ecs.world_arena import _find_or_create_archetype_256, _find_or_create_archetype
 from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
 from ecs.world_storage import _ensure_relations_init
 from ecs.world_hierarchy import _depth_bucket_add, _ensure_root_in_wave0
 from ecs.planar_views import planar_is_all_4b, planar_scatter_uniform_4b, planar_write_slot_val
-from ecs.world_despawn import RowSite
+from ecs.row_site import RowSite
 from ecs.world_spawn_simd import (
     _fire_batch_on_add, _write_ents_8wide, _transpose_vec3_aos_to_soa, _spawn_pv_fused_8wide,
     ecs_spawn_batch_planar_1, ecs_spawn_batch_planar_2, ecs_spawn_batch_planar_3,
@@ -69,12 +68,9 @@ def ecs_spawn_dynamic_archetype_256(
     hdr[].entity_count = UInt16(row + 1)
     slab_col_entity_ids(slab)[unsafe_offset=row] = eid
 
-    var p_cols = Int(pop_count(h_val.active_col_mask))
-    if p_cols > 0:
-        var p_base = Int(slab) + SLAB_HEADER_BYTES + Int(h_val.epoch_col_bytes) + Int(h_val.ent_col_bytes)
-        var stride = Int(h_val.col_stride_64) << 6
-        for c in range(p_cols):
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p_base + c * stride)[unsafe_offset=row] = 0
+    var at = RowSite.of(slab, row)
+    for c in range(Int(pop_count(h_val.active_col_mask))):
+        at.leaf(c)[] = 0
     if (w0 & COMP_RENDER) != 0:
         slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = 1.0
         slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = 1.0
@@ -153,7 +149,7 @@ def ecs_spawn_batch_dynamic_256(
         return 0
     var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var ents = world.entities()
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var out_eids = entity_buffer(out_entities_ptr)
     var init_tiles = CHUNK_TIER_2_TILES if count > 64 else (CHUNK_TIER_1_TILES if count > 8 else CHUNK_TIER_0_TILES)
     var init_bytes = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
     var n_blobs = Int(arch_p[].blob_col_count)
@@ -336,9 +332,7 @@ def ecs_spawn_archetype(
     var dirty_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if (comp_mask & COMP_RENDER) != 0 else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
     slab_mark_row_epoch(slab, row, world.change_epoch, dirty_ch)
 
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
     arch_p[].entity_count += 1
 
     var ents = world.entities()
@@ -369,6 +363,14 @@ def ecs_spawn_archetype(
     return eid
 
 
+@always_inline
+def _vec3_buffer(addr: UInt64) -> Pointer[Float32, MutUntrackedOrigin]:
+    """Packed x, y, z values of a caller. Address 0 stands for no buffer, which nobody may read."""
+    if addr == 0:
+        return Pointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+
+
 def ecs_spawn_batch_from_buffers(
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,
@@ -394,12 +396,10 @@ def ecs_spawn_batch_from_buffers(
     var has_render = (comp_mask & COMP_RENDER) != 0
     var has_data = (comp_mask & COMP_DATA) != 0
     var ents = world.entities()
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
-    var pos_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pos_aos_ptr)) if pos_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var vel_in = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(vel_aos_ptr)) if vel_aos_ptr != 0 else Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out_entities_ptr)) if out_entities_ptr != 0 else Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
+    var pos_in = _vec3_buffer(pos_aos_ptr)
+    var vel_in = _vec3_buffer(vel_aos_ptr)
+    var out_eids = entity_buffer(out_entities_ptr)
     var init_tier = SLAB_LARGE_BYTES if count > 56 else SLAB_SMALL_BYTES
     var can_fuse_pv = has_pos_in and has_vel and out_entities_ptr != 0 and not has_world and not has_render and not has_data
     var spawned = 0
@@ -416,8 +416,7 @@ def ecs_spawn_batch_from_buffers(
         var col0_blk = slab_col0_block(h)
         var eids_p = slab_col_entity_ids(slab)
         var fast_pv = (h.active_col_mask & 0x3F) == 0x3F
-        var p_base = slab_planar_base(slab, h)
-        var p_st = Int(h.col_stride_64) << 6
+        var chunk = RowSite.of(slab)
 
         if world.free_count == 0 and can_fuse_pv and fast_pv:
             var rem_cap = Int(world.max_entities) - Int(world.next_entity_index)
@@ -428,7 +427,7 @@ def ecs_spawn_batch_from_buffers(
             var base_eidx = Int(world.next_entity_index)
             world.next_entity_index = UInt32(base_eidx + batch)
             _spawn_pv_fused_8wide(
-                ents, eids_p, out_eids, pos_in, vel_in, slab, p_base, p_st,
+                ents, eids_p, out_eids, pos_in, vel_in, slab,
                 base_eidx, start_row, spawned, batch, UInt16(arch_idx), col0_blk, make_depth_alive(0, 1),
             )
         else:
@@ -459,14 +458,14 @@ def ecs_spawn_batch_from_buffers(
                         slab, UInt16(arch_idx), UInt16(row), UInt16(0), col0_blk, make_depth_alive(0, 1)
                     )
             if has_pos_in:
-                var lx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base) if fast_pv else slab_col_f32(slab, COL_LOCAL_X)
-                var ly_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st) if fast_pv else slab_col_f32(slab, COL_LOCAL_Y)
-                var lz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 2) if fast_pv else slab_col_f32(slab, COL_LOCAL_Z)
+                var lx_p = chunk.f32(0) if fast_pv else slab_col_f32(slab, COL_LOCAL_X)
+                var ly_p = chunk.f32(1) if fast_pv else slab_col_f32(slab, COL_LOCAL_Y)
+                var lz_p = chunk.f32(2) if fast_pv else slab_col_f32(slab, COL_LOCAL_Z)
                 _transpose_vec3_aos_to_soa(pos_in, lx_p, ly_p, lz_p, spawned * 3, start_row, batch)
             if has_vel:
-                var vx_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 3) if fast_pv else slab_col_f32(slab, COL_VEL_X)
-                var vy_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 4) if fast_pv else slab_col_f32(slab, COL_VEL_Y)
-                var vz_p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=p_base + p_st * 5) if fast_pv else slab_col_f32(slab, COL_VEL_Z)
+                var vx_p = chunk.f32(3) if fast_pv else slab_col_f32(slab, COL_VEL_X)
+                var vy_p = chunk.f32(4) if fast_pv else slab_col_f32(slab, COL_VEL_Y)
+                var vz_p = chunk.f32(5) if fast_pv else slab_col_f32(slab, COL_VEL_Z)
                 _transpose_vec3_aos_to_soa(vel_in, vx_p, vy_p, vz_p, spawned * 3, start_row, batch)
             if has_world and (comp_mask & COMP_TRANSFORM) != 0:
                 var lx_p = slab_col_f32(slab, COL_LOCAL_X)

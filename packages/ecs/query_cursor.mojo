@@ -19,7 +19,7 @@ from ecs.slab import (
 from ecs.slab_ops import slab_slot_changed_mask, slab_slot_mark_all, slab_slot_mark_row
 from ecs.types import AllocPagesFn
 from ecs.world_chunk import _ensure_cold_slab
-from ecs.world_core import EcsWorld
+from ecs.world_core import EcsWorld, world_at
 from ecs.world_storage import ecs_get_sparse_component
 
 
@@ -28,7 +28,7 @@ def _arch_slab_at(arch: Archetype, slab_idx: Int) -> UInt64:
     if slab_idx == 0:
         return arch.head_slab_ptr
     if arch.slab_ptrs_ptr != 0:
-        return Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=slab_idx]
+        return arch.slab_ptrs()[unsafe_offset=slab_idx]
     var cur = arch.head_slab_ptr
     for _ in range(slab_idx):
         if cur == 0:
@@ -47,7 +47,7 @@ def _first_marker_kind[kind: UInt8, *Ts: AccessMarker]() -> Int:
 
 @always_inline
 def _resolve_arch_slots[*Ts: AccessMarker](
-    arch_p: Pointer[Archetype, ImmAnyOrigin], comp_ids: Array[Int16, len(Ts)]
+    arch_p: Pointer[Archetype, MutUntrackedOrigin], comp_ids: Array[Int16, len(Ts)]
 ) -> Array[Int8, len(Ts)]:
     """Encodes per-marker slots once per archetype: >=0 hot blob/planar, <=-2 cold -(c+2), -1 absent."""
     var slots = Array[Int8, len(Ts)](fill=-1)
@@ -68,7 +68,7 @@ def _resolve_arch_slots[*Ts: AccessMarker](
 
 @always_inline
 def _resolve_slab_from_slots[*Ts: AccessMarker](
-    mut world: EcsWorld, alloc_fn: AllocPagesFn, arch_p: Pointer[Archetype, ImmAnyOrigin],
+    mut world: EcsWorld, alloc_fn: AllocPagesFn, arch_p: Pointer[Archetype, MutUntrackedOrigin],
     s_addr: UInt64, slots: Array[Int8, len(Ts)], ensure_cold: Bool,
     mut out_bases: Array[UInt64, len(Ts)],
 ):
@@ -88,7 +88,7 @@ def _resolve_slab_from_slots[*Ts: AccessMarker](
             elif sl <= -2:
                 var cslot = -(sl + 2)
                 if hdr_p[].cold_slab_ptr == 0 and ensure_cold and k == ACCESS_MUT:
-                    _ = _ensure_cold_slab(world, alloc_fn, s_addr, Pointer[Archetype, MutUntrackedOrigin](unsafe_from_address=Int(arch_p)))
+                    _ = _ensure_cold_slab(world, alloc_fn, s_addr, arch_p)
                 var cp = hdr_p[].cold_slab_ptr
                 out_bases[i] = cold_slab_col_addr(cp, cap, cslot, arch_p[].cold_blob_elem_sizes) if cp != 0 else COLD_UNWRITTEN
             else:
@@ -193,7 +193,7 @@ def _reads_column[M: AccessMarker]() -> Bool:
 
 @no_inline
 def _resolve_uncached_slots[*Ts: AccessMarker](
-    arch_p: Pointer[Archetype, ImmAnyOrigin], comp_ids: Array[Int16, len(Ts)]
+    arch_p: Pointer[Archetype, MutUntrackedOrigin], comp_ids: Array[Int16, len(Ts)]
 ) -> Array[Int8, len(Ts)]:
     """Out of line: only queries that match more than `_Q_CACHE_ARCHS` archetypes get here."""
     return _resolve_arch_slots[*Ts](arch_p, comp_ids)
@@ -204,7 +204,7 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
     comptime SHARES_OFFSETS = _first_marker_kind[ACCESS_MUT, *Self.Ts]() >= 0 or _first_marker_kind[ACCESS_CHANGED, *Self.Ts]() >= 0
     var world_addr: UInt64
     var matches: SIMD[DType.uint64, _Q_MATCH_WORDS]; var match_count: Int; var slots_cache: Array[SIMD[DType.int8, _Q_CACHE_ARCHS], max(len(Self.Ts), 1)]
-    var bits: UInt64; var word: Int; var m_idx: Int; var s_idx: Int; var s_count: Int; var cur_arch_idx: Int
+    var bits: UInt64; var word: Int; var m_idx: Int; var s_idx: Int; var s_count: Int; var cur_arch: Pointer[Archetype, MutUntrackedOrigin]
     var cur_slab: UInt64; var nxt_slab: UInt64; var cur_count: Int; var cur_cap: Int
     var tile_mask: UInt64; var tile_idx: Int; var row_idx: Int; var row_end: Int
     var since_epoch: UInt32; var cur_epoch: UInt32
@@ -218,17 +218,12 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
         comp_ids: Array[Int16, len(Self.Ts)], alloc: AllocPagesFn, since_epoch: UInt32, cur_epoch: UInt32,
     ):
         self.world_addr = world_addr; self.matches = matches; self.match_count = match_count; self.slots_cache = slots_cache.copy()
-        self.bits = matches[0]; self.word = 0; self.m_idx = 0; self.s_idx = 0; self.s_count = 0; self.cur_arch_idx = -1
+        self.bits = matches[0]; self.word = 0; self.m_idx = 0; self.s_idx = 0; self.s_count = 0; self.cur_arch = Pointer[Archetype, MutUntrackedOrigin].unsafe_dangling()
         self.cur_slab = 0; self.nxt_slab = 0; self.cur_count = 0; self.cur_cap = 0
         self.tile_mask = 0; self.tile_idx = 0; self.row_idx = 0; self.row_end = 0
         self.since_epoch = since_epoch; self.cur_epoch = cur_epoch
         self.comp_ids = comp_ids.copy(); self.cur_slots = Array[Int8, len(Self.Ts)](fill=-1); self.alloc = alloc
         self.col_offs = Array[UInt64, len(Self.Ts)](fill=0); self.offs_cap = 0
-
-    @always_inline
-    def arch_ptr(self) -> Pointer[Archetype, ImmAnyOrigin]:
-        var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self.world_addr))
-        return Pointer[Archetype, ImmAnyOrigin](unsafe_from_address=Int(wp[].archetypes()) + self.cur_arch_idx * size_of[Archetype]())
 
     @always_inline
     def next_arch(mut self) -> Bool:
@@ -239,8 +234,8 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
         while self.bits == 0:
             self.word += 1
             self.bits = self.matches[self.word]
-        self.cur_arch_idx = self.word * 64 + pop_next_dirty_tile(self.bits)
-        var ap = self.arch_ptr()
+        var ap = world_at[ImmAnyOrigin](self.world_addr)[].archetypes().unsafe_offset(self.word * 64 + pop_next_dirty_tile(self.bits))
+        self.cur_arch = ap
         self.s_idx = 0; self.s_count = Int(ap[].slab_count); self.offs_cap = 0
         if likely(self.m_idx < _Q_CACHE_ARCHS):
             comptime for i in range(N): self.cur_slots[i] = self.slots_cache[i][self.m_idx]
@@ -255,7 +250,7 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
         while True:
             while self.s_idx >= self.s_count:
                 if not self.next_arch(): return False
-            var ap = self.arch_ptr()
+            var ap = self.cur_arch
             var s_addr = _arch_slab_at(ap[], self.s_idx)
             var nxt_addr = _arch_slab_at(ap[], self.s_idx + 1) if (self.s_idx + 1 < self.s_count) else UInt64(0)
             self.s_idx += 1
@@ -286,7 +281,7 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
             comptime k = Self.Ts[i].ACCESS_KIND
             comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_WITH or k == ACCESS_WITHOUT:
                 comptime if is_sparse_type[Self.Ts[i].Target]():
-                    var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self.world_addr))
+                    var wp = world_at[ImmAnyOrigin](self.world_addr)
                     var eid = slab_col_entity_ids(self.cur_slab)[unsafe_offset=row]
                     if (ecs_get_sparse_component(wp[], eid, Int(self.comp_ids[i])) != 0) == (k == ACCESS_WITHOUT):
                         return False
@@ -299,8 +294,8 @@ struct _QueryCursor[*Ts: AccessMarker](Copyable, Movable):
             comptime for i in range(len(Self.Ts)):
                 comptime if _reads_column[Self.Ts[i]](): bases[i] = self.cur_slab + self.col_offs[i]
         else:
-            var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self.world_addr))
-            _resolve_slab_from_slots[*Self.Ts](wp[], self.alloc, self.arch_ptr(), self.cur_slab, self.cur_slots, ensure_cold, bases)
+            var wp = world_at[MutAnyOrigin](self.world_addr)
+            _resolve_slab_from_slots[*Self.Ts](wp[], self.alloc, self.cur_arch, self.cur_slab, self.cur_slots, ensure_cold, bases)
             comptime if Self.SHARES_OFFSETS:
                 var all_hot = True
                 comptime for i in range(len(Self.Ts)):

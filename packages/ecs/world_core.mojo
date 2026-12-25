@@ -1,11 +1,10 @@
-from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
 from ecs.registry import (
     MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
     CompMask256, LifecycleFn, FieldDesc, CompPlanarLayout, CompNameEntry,
-    ComponentDesc, ResourceSlot, EventChannel, verify_registry_layouts,
+    ComponentDesc, ResourceSlot, EventChannel, EventRecord, verify_registry_layouts,
 )
 from ecs.sparse_rel import (
     SparsePoolHeader, RelationStore, sparse_pool_destroy, relation_store_destroy, verify_sparse_rel_layouts,
@@ -39,7 +38,7 @@ from ecs.world_layout import (
 )
 from ecs.world_memory import (
     _alloc_raw, _fn_alloc_to_u64, _fn_free_to_u64, _round_page_4k,
-    _zero_u64_aligned, _copy_raw_bytes, _zero_raw_bytes,
+    _copy_raw_bytes, _zero_raw_bytes, entity_buffer, free_link, free_pages,
 )
 
 @fieldwise_init
@@ -127,6 +126,8 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def generations(self) -> Pointer[UInt32, MutUntrackedOrigin]:
+        """One generation per entity index, after the records."""
+        # As an offset from `entities()` the sum joins the index of every liveness check and costs lookups 1 %.
         var off = Int(self.max_entities) * size_of[EntityRecord]()
         return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.entities_ptr) + off)
 
@@ -135,48 +136,49 @@ struct EcsWorld(Copyable, Movable):
         return self.generations()[unsafe_offset=idx]
 
     @always_inline
+    def _pool[T: AnyType](self, off: Int) -> Pointer[T, MutUntrackedOrigin]:
+        """The table of `T` that `world_layout` places at the `OFF_*` offset `off` of the archetype pool."""
+        return Pointer[T, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + off)
+
+    @always_inline
     def archetypes(self) -> Pointer[Archetype, MutUntrackedOrigin]:
-        return Pointer[Archetype, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_ARCHETYPES)
+        return self._pool[Archetype](OFF_ARCHETYPES)
 
     @always_inline
     def arch_hash(self) -> Pointer[Int16, MutUntrackedOrigin]:
-        return Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_ARCH_HASH)
+        return self._pool[Int16](OFF_ARCH_HASH)
 
     @always_inline
     def world_hooks(self) -> Pointer[WorldHookEntry, MutUntrackedOrigin]:
-        return Pointer[WorldHookEntry, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_WORLD_HOOKS)
+        return self._pool[WorldHookEntry](OFF_WORLD_HOOKS)
 
     @always_inline
     def observers(self) -> Pointer[ObserverEntry, MutUntrackedOrigin]:
-        return Pointer[ObserverEntry, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_OBSERVERS)
+        return self._pool[ObserverEntry](OFF_OBSERVERS)
 
     @always_inline
     def comp_descs(self) -> Pointer[ComponentDesc, MutUntrackedOrigin]:
-        return Pointer[ComponentDesc, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_COMP_REGISTRY)
+        return self._pool[ComponentDesc](OFF_COMP_REGISTRY)
 
     @always_inline
     def field_descs(self) -> Pointer[FieldDesc, MutUntrackedOrigin]:
-        return Pointer[FieldDesc, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_FIELD_DESCS)
-
-    @always_inline
-    def comp_planar_layouts_addr(self) -> UInt64:
-        return self.archetypes_ptr + UInt64(OFF_COMP_PLANAR_LAYOUTS)
+        return self._pool[FieldDesc](OFF_FIELD_DESCS)
 
     @always_inline
     def comp_planar_layouts(self) -> Pointer[CompPlanarLayout, MutUntrackedOrigin]:
-        return Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_COMP_PLANAR_LAYOUTS)
+        return self._pool[CompPlanarLayout](OFF_COMP_PLANAR_LAYOUTS)
 
     @always_inline
     def comp_names(self) -> Pointer[CompNameEntry, MutUntrackedOrigin]:
-        return Pointer[CompNameEntry, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_COMP_NAMES)
+        return self._pool[CompNameEntry](OFF_COMP_NAMES)
 
     @always_inline
     def sparse_pools(self) -> Pointer[SparsePoolHeader, MutUntrackedOrigin]:
-        return Pointer[SparsePoolHeader, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_SPARSE_POOLS)
+        return self._pool[SparsePoolHeader](OFF_SPARSE_POOLS)
 
     @always_inline
     def resources(self) -> Pointer[ResourceSlot, MutUntrackedOrigin]:
-        return Pointer[ResourceSlot, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_RESOURCES)
+        return self._pool[ResourceSlot](OFF_RESOURCES)
 
     @always_inline
     def resource_arena_addr(self) -> UInt64:
@@ -184,11 +186,16 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def event_channels(self) -> Pointer[EventChannel, MutUntrackedOrigin]:
-        return Pointer[EventChannel, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_EVENT_CHANNELS)
+        return self._pool[EventChannel](OFF_EVENT_CHANNELS)
+
+    @always_inline
+    def events(self) -> Pointer[EventRecord, MutUntrackedOrigin]:
+        """Two banks of `EVENT_CHANNEL_CAP` records per channel. Only once a channel exists."""
+        return Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(self.events_ptr))
 
     @always_inline
     def arena_blocks(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_ARENA_BLOCKS)
+        return self._pool[UInt64](OFF_ARENA_BLOCKS)
 
     @always_inline
     def query_scratch(self, slot: Int) -> UInt64:
@@ -197,15 +204,11 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def worker_cmd_count_ptr(self, worker_id: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return Pointer[UInt32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.archetypes_ptr) + OFF_WORKER_CMD_COUNTS + (worker_id & (MAX_WORKERS - 1)) * 64
-        )
+        return self._pool[UInt32](OFF_WORKER_CMD_COUNTS + (worker_id & (MAX_WORKERS - 1)) * 64)
 
     @always_inline
     def worker_payload_used_ptr(self, worker_id: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return Pointer[UInt32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.archetypes_ptr) + OFF_WORKER_CMD_COUNTS + (worker_id & (MAX_WORKERS - 1)) * 64 + 4
-        )
+        return self.worker_cmd_count_ptr(worker_id).unsafe_offset(1)
 
     @always_inline
     def worker_payload_base(self, worker_id: Int) -> UInt64:
@@ -213,19 +216,19 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def depth_level_ptrs(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_DEPTH_LEVEL_PTRS)
+        return self._pool[UInt64](OFF_DEPTH_LEVEL_PTRS)
 
     @always_inline
     def depth_level_caps(self) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_DEPTH_LEVEL_CAPS)
+        return self._pool[UInt32](OFF_DEPTH_LEVEL_CAPS)
 
     @always_inline
     def depth_counts(self) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_DEPTH_COUNTS)
+        return self._pool[UInt32](OFF_DEPTH_COUNTS)
 
     @always_inline
     def depth_clean(self) -> Pointer[UInt8, MutUntrackedOrigin]:
-        return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.archetypes_ptr) + OFF_DEPTH_CLEAN)
+        return self._pool[UInt8](OFF_DEPTH_CLEAN)
 
     @always_inline
     def depth_bucket_at(self, d: Int) -> Pointer[HierarchyNode, MutUntrackedOrigin]:
@@ -243,24 +246,27 @@ struct EcsWorld(Copyable, Movable):
 
     @always_inline
     def wave_slot_of(self, idx: Int) -> UInt32:
-        if self.wave_slots_ptr == 0:
-            return 0
-        return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(self.wave_slots_ptr))[unsafe_offset=idx]
+        return self.wave_slots()[unsafe_offset=idx] if self.wave_slots_ptr != 0 else UInt32(0)
 
     @always_inline
     def job_ctx(self) -> Pointer[IntegrateJobCtx, MutUntrackedOrigin]:
-        var off = Int(self.max_entities) * 4
-        return Pointer[IntegrateJobCtx, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + off)
+        """The job context follows the free list, and the slab scratch follows the context."""
+        return self.free_list().unsafe_offset(Int(self.max_entities)).unsafe_bitcast[IntegrateJobCtx]()
 
     @always_inline
     def slab_scratch(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        var off = Int(self.max_entities) * 4 + 128
-        return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(self.aux_ptr) + off)
+        return self.job_ctx().unsafe_offset(1).unsafe_bitcast[UInt64]()
 
     @always_inline
     def worker_cmds(self, worker_id: Int) -> Pointer[DeferredCommand, MutUntrackedOrigin]:
-        var base = Int(self.cmds_ptr) + (worker_id & (MAX_WORKERS - 1)) * CMDS_PER_WORKER * size_of[DeferredCommand]()
-        return Pointer[DeferredCommand, MutUntrackedOrigin](unsafe_from_address=base)
+        var ring = (worker_id & (MAX_WORKERS - 1)) * CMDS_PER_WORKER
+        return Pointer[DeferredCommand, MutUntrackedOrigin](unsafe_from_address=Int(self.cmds_ptr)).unsafe_offset(ring)
+
+
+@always_inline
+def world_at[origin: Origin](world_addr: UInt64) -> Pointer[EcsWorld, origin]:
+    """The world whose address a C callback, a job or a query cursor carries."""
+    return Pointer[EcsWorld, origin](unsafe_from_address=Int(world_addr))
 
 
 @always_inline
@@ -287,18 +293,14 @@ def ecs_world_init(
     var xp = _alloc_raw(alloc_fn, aux_bytes)
     if ep == 0 or ap == 0 or xp == 0:
         if free_fn:
-            var ff = free_fn.value()
-            if ep != 0:
-                ff(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ep)), ent_bytes)
-            if ap != 0:
-                ff(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ap)), POOL_ARCHETYPES_BYTES)
-            if xp != 0:
-                ff(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(xp)), aux_bytes)
+            free_pages(free_fn.value(), ep, ent_bytes)
+            free_pages(free_fn.value(), ap, POOL_ARCHETYPES_BYTES)
+            free_pages(free_fn.value(), xp, aux_bytes)
         return -1
 
-    _zero_u64_aligned(ep, ent_bytes)
-    _zero_u64_aligned(ap + UInt64(OFF_WORLD_HOOKS), UInt64(OFF_QUERY_SCRATCH - OFF_WORLD_HOOKS))
-    _zero_u64_aligned(ap + UInt64(OFF_FIELD_DESCS), POOL_ARCHETYPES_BYTES - UInt64(OFF_FIELD_DESCS))
+    _zero_raw_bytes(ep, Int(ent_bytes))
+    _zero_raw_bytes(ap + UInt64(OFF_WORLD_HOOKS), OFF_QUERY_SCRATCH - OFF_WORLD_HOOKS)
+    _zero_raw_bytes(ap + UInt64(OFF_FIELD_DESCS), Int(POOL_ARCHETYPES_BYTES) - OFF_FIELD_DESCS)
 
     var alloc_addr = _fn_alloc_to_u64(alloc_fn)
     var free_addr: UInt64 = _fn_free_to_u64(free_fn.value()) if free_fn else UInt64(0)
@@ -388,65 +390,63 @@ def _fire_world_hooks_snapshot(mut world: EcsWorld, alloc_fn: AllocPagesFn):
             fp(w_addr, a_addr)
 
 
+def _release_chunks(mut world: EcsWorld, free_fn: FreePagesFn):
+    """Frees every chunk, chunk table, arena block and depth bucket."""
+    var archs = world.archetypes()
+    for a in range(Int(world.archetype_count)):
+        ref arch = archs[unsafe_offset=a]
+        var cur = arch.head_slab_ptr
+        while cur != 0:
+            var hdr = slab_header(cur)[]
+            if (hdr.slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0:
+                free_pages(free_fn, hdr.cold_slab_ptr, UInt64(hdr.cold_capacity_bytes))
+            if (hdr.slab_flags & SLAB_FLAG_DIRECT_PAL) != 0:
+                free_pages(free_fn, cur, UInt64(hdr.capacity_bytes))
+            cur = hdr.next_slab_ptr
+        free_pages(free_fn, arch.slab_ptrs_ptr, _round_page_4k(UInt64(arch.slab_ptrs_cap) * 8))
+
+    while world.retired_direct_slabs != 0:
+        var slab = world.retired_direct_slabs
+        world.retired_direct_slabs = free_link(slab)[]
+        free_pages(free_fn, slab, free_link(slab)[unsafe_offset=1])
+
+    var blocks = world.arena_blocks()
+    for b in range(Int(world.arena_block_count)):
+        free_pages(free_fn, blocks[unsafe_offset=b], SLAB_ARENA_BLOCK_BYTES)
+    world.arena_block_count = 0
+    world.arena_cur_ptr = 0
+    world.arena_end_ptr = 0
+    world.free_slab_1k = 0
+    world.free_slab_2k = 0
+    world.free_slab_4k = 0
+    world.free_slab_16k = 0
+
+    var buckets = world.depth_level_ptrs()
+    var caps = world.depth_level_caps()
+    for d in range(MAX_DEPTH_LEVELS):
+        free_pages(
+            free_fn, buckets[unsafe_offset=d], _round_page_4k(UInt64(Int(caps[unsafe_offset=d]) * size_of[HierarchyNode]()))
+        )
+        buckets[unsafe_offset=d] = 0
+        caps[unsafe_offset=d] = 0
+
+
 def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
     if world.archetypes_ptr != 0:
         _fire_world_hooks_destroy(world, free_fn)
-        var archs = world.archetypes()
-        for a in range(Int(world.archetype_count)):
-            var arch = archs[unsafe_offset=a]
-            var cur = arch.head_slab_ptr
-            while cur != 0:
-                var hdr = slab_header(cur)[]
-                var nxt = hdr.next_slab_ptr
-                if hdr.cold_slab_ptr != 0 and (hdr.slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0:
-                    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(hdr.cold_slab_ptr)), UInt64(hdr.cold_capacity_bytes))
-                if (hdr.slab_flags & SLAB_FLAG_DIRECT_PAL) != 0:
-                    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(cur)), UInt64(hdr.capacity_bytes))
-                cur = nxt
-            if arch.slab_ptrs_ptr != 0 and arch.slab_ptrs_cap > 0:
-                var arr_bytes = _round_page_4k(UInt64(Int(arch.slab_ptrs_cap) * 8))
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr)), arr_bytes)
-
-        var ret = world.retired_direct_slabs
-        while ret != 0:
-            var nxt = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ret))[unsafe_offset=0]
-            var rbytes = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ret))[unsafe_offset=1]
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ret)), rbytes)
-            ret = nxt
-
-        var blocks = world.arena_blocks()
-        for b in range(Int(world.arena_block_count)):
-            var bp = blocks[unsafe_offset=b]
-            if bp != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(bp)), SLAB_ARENA_BLOCK_BYTES)
+        _release_chunks(world, free_fn)
         var pools = world.sparse_pools()
         for sp in range(Int(world.sparse_pool_count)):
             sparse_pool_destroy(pools[unsafe_offset=sp], free_fn)
-        var d_ptrs = world.depth_level_ptrs()
-        var d_caps = world.depth_level_caps()
-        for d in range(MAX_DEPTH_LEVELS):
-            var dp = d_ptrs[unsafe_offset=d]
-            if dp != 0:
-                var bytes = _round_page_4k(UInt64(Int(d_caps[unsafe_offset=d]) * size_of[HierarchyNode]()))
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(dp)), bytes)
     relation_store_destroy(world.relations, free_fn)
-    if world.entities_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.entities_ptr)), world.entities_bytes)
-    if world.archetypes_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.archetypes_ptr)), POOL_ARCHETYPES_BYTES)
-    if world.aux_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.aux_ptr)), world.aux_bytes)
-    if world.wave_slots_ptr != 0:
-        var ws_bytes = _round_page_4k(UInt64(Int(world.max_entities) * 4))
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_slots_ptr)), ws_bytes)
-    if world.wave_plan_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
-    if world.cmds_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.cmds_ptr)), POOL_CMDS_BYTES)
-    if world.cmd_payload_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.cmd_payload_ptr)), POOL_CMD_PAYLOAD_BYTES)
-    if world.events_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.events_ptr)), POOL_EVENTS_BYTES)
+    free_pages(free_fn, world.entities_ptr, world.entities_bytes)
+    free_pages(free_fn, world.archetypes_ptr, POOL_ARCHETYPES_BYTES)
+    free_pages(free_fn, world.aux_ptr, world.aux_bytes)
+    free_pages(free_fn, world.wave_slots_ptr, _round_page_4k(UInt64(world.max_entities) * 4))
+    free_pages(free_fn, world.wave_plan_ptr, world.wave_plan_bytes)
+    free_pages(free_fn, world.cmds_ptr, POOL_CMDS_BYTES)
+    free_pages(free_fn, world.cmd_payload_ptr, POOL_CMD_PAYLOAD_BYTES)
+    free_pages(free_fn, world.events_ptr, POOL_EVENTS_BYTES)
     world = EcsWorld.empty()
 
 

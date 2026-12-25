@@ -1,11 +1,9 @@
-from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros, pop_count
-from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB, STORAGE_TABLE_COLD, STORAGE_SPARSE_SET, CompMask256,
 )
-from ecs.sparse_rel import RelationTypeDesc, sparse_pool_set
+from ecs.sparse_rel import sparse_pool_set
 from ecs.slab import (
     align_up_64, SLAB_HEADER_BYTES, SLAB_SMALL_BYTES, SLAB_LARGE_BYTES,
     CHUNK_TIER_0_TILES, CHUNK_TIER_1_TILES, CHUNK_TIER_2_TILES, COMP_RENDER, COMP_HIERARCHY, COL_GPU_SLOT,
@@ -13,10 +11,10 @@ from ecs.slab import (
     slab_col_byte_offset, slab_blob_col_addr, cold_slab_col_addr, slab_mark_cold_all_epochs,
 )
 from ecs.slab_ops import slab_mark_all_slots
-from ecs.archetype import ENTITY_GEN_MASK, INVALID_ENTITY, Archetype, EntityRecord, entity_generation, entity_index, make_depth_alive
+from ecs.archetype import ENTITY_GEN_MASK, INVALID_ENTITY, EntityRecord, entity_generation, entity_index, make_depth_alive
 from ecs.world_core import (
-    EcsWorld, _alloc_raw, _round_page_4k, _zero_u64_aligned,
-    _copy_raw_bytes, _fire_world_hooks_snapshot,
+    EcsWorld, _alloc_raw, _round_page_4k, _zero_raw_bytes,
+    _copy_raw_bytes, _fire_world_hooks_snapshot, entity_buffer, free_pages,
 )
 from ecs.world_arena import _find_or_create_archetype_256
 from ecs.world_chunk import _ensure_cold_slab, _ensure_slab_capacity
@@ -115,7 +113,7 @@ def ecs_world_snapshot_load(
             return rc
     var restored = _snapshot_load_matched(world, alloc_fn, free_fn, addr, buf_bytes, migrate_add_mask, replace_existing)
     if addr != in_buf_addr:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), _round_page_4k(buf_bytes))
+        free_pages(free_fn, addr, _round_page_4k(buf_bytes))
     return restored
 
 
@@ -138,23 +136,22 @@ def _snapshot_load_matched(
         ent_map_ptr = _alloc_raw(alloc_fn, ent_map_bytes)
         if ent_map_ptr == 0:
             return -4
-        _zero_u64_aligned(ent_map_ptr, ent_map_bytes)
+        _zero_raw_bytes(ent_map_ptr, Int(ent_map_bytes))
 
-    var ent_map = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr) if ent_map_ptr != 0 else 64)
+    var ent_map = entity_buffer(ent_map_ptr)
     # Validate both identities before replacing a live world.
     var slot_owners = ent_map
     var has_slots = False
     if exact_handles and ent_map_ptr != 0:
         slot_owners = ent_map.unsafe_offset(Int(val.max_src_idx) + 1)
         if not _map_exact_handles(in_buf_addr, val, ent_map, slot_owners, has_slots):
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            free_pages(free_fn, ent_map_ptr, ent_map_bytes)
             return -5
 
     if replace_existing:
         ecs_world_reset(world, free_fn)
     if (val.section_flags & SNAP_FLAG_HAS_SCHEMAS) != 0 and not _snapshot_register_schemas(world, alloc_fn, free_fn, in_buf_addr):
-        if ent_map_ptr != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+        free_pages(free_fn, ent_map_ptr, ent_map_bytes)
         return -4
     if val.saved_epoch > world.change_epoch:
         world.change_epoch = val.saved_epoch
@@ -197,8 +194,7 @@ def _snapshot_load_matched(
         var dst_w0 = w0 | migrate_add_mask
         var arch_idx = _find_or_create_archetype_256(world, dst_w0, w1, w2, w3, pf_pair)
         if arch_idx < 0:
-            if ent_map_ptr != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            free_pages(free_fn, ent_map_ptr, ent_map_bytes)
             return -4
         if n_ent == 0:
             continue
@@ -225,10 +221,9 @@ def _snapshot_load_matched(
         var spawned_eids_bytes = _round_page_4k(UInt64(n_ent * 8))
         var spawned_eids_ptr = _alloc_raw(alloc_fn, spawned_eids_bytes)
         if spawned_eids_ptr == 0:
-            if ent_map_ptr != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            free_pages(free_fn, ent_map_ptr, ent_map_bytes)
             return -4
-        var sp_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(spawned_eids_ptr))
+        var sp_eids = entity_buffer(spawned_eids_ptr)
 
         var got_n = 0
         if exact_handles:
@@ -253,9 +248,8 @@ def _snapshot_load_matched(
                 got_n += 1
 
         if got_n != n_ent:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(spawned_eids_ptr)), spawned_eids_bytes)
-            if ent_map_ptr != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+            free_pages(free_fn, spawned_eids_ptr, spawned_eids_bytes)
+            free_pages(free_fn, ent_map_ptr, ent_map_bytes)
             return -4
 
         if has_ent_ids and not exact_handles and ent_map_ptr != 0:
@@ -264,9 +258,7 @@ def _snapshot_load_matched(
                 ent_map[unsafe_offset=sidx] = sp_eids[unsafe_offset=k]
 
         var ents = world.entities()
-        var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-            unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-        )
+        var arch_p = world.archetypes().unsafe_offset(arch_idx)
 
         # Copy planar columns (column-major with contiguous run coalescing)
         var scan_c = UInt64(src_col_mask)
@@ -382,7 +374,7 @@ def _snapshot_load_matched(
                     k += run
             off += _align_up_4(raw_b)
 
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(spawned_eids_ptr)), spawned_eids_bytes)
+        free_pages(free_fn, spawned_eids_ptr, spawned_eids_bytes)
         restored += Int32(n_ent)
 
     # Trailing Section Counts
@@ -417,7 +409,7 @@ def _snapshot_load_matched(
     if val.rel_type_cnt > 0 or val.rel_edge_cnt > 0:
         if _ensure_relations_init(world, alloc_fn, free_fn):
             var rel_map = SIMD[DType.uint32, 32](0)
-            var existing_t = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
+            var existing_t = world.relations.types()
             for _ in range(Int(val.rel_type_cnt)):
                 var nh = _read_u64_align4(in_buf_addr + off)
                 var fl = _read_u32(in_buf_addr + off + 8)
@@ -488,6 +480,5 @@ def _snapshot_load_matched(
     if any_hierarchy or val.rel_edge_cnt > 0:
         _rebuild_restored_hierarchy_buckets(world, alloc_fn, free_fn)
 
-    if ent_map_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ent_map_ptr)), ent_map_bytes)
+    free_pages(free_fn, ent_map_ptr, ent_map_bytes)
     return restored

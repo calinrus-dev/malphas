@@ -8,6 +8,7 @@ from ecs.slab import (
     align_up_64, SLAB_FLAG_HAS_SYNCED_ENTS,
     DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
     COMP_TRANSFORM, COMP_VELOCITY, COMP_RENDER, COMP_HIERARCHY,
+    COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COL_YAW, COL_PACKED_META, COL_GPU_SLOT, INVALID_GPU_SLOT,
     slab_header, slab_has_col, slab_col0_block, slab_col_entity_ids, slab_col_f32,
     slab_col_u32, slab_blob_col_addr, cold_slab_col_addr, slab_mark_row_epoch,
@@ -18,6 +19,7 @@ from ecs.slab_ops import (
     slab_mark_row_all_slots, cold_slab_copy_row_shared,
 )
 from ecs.planar_views import planar_is_all_4b, planar_scatter_strided, planar_scatter_uniform_4b, planar_write_slot_val
+from ecs.row_site import RowSite
 from ecs.archetype import (
     OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET, ENTITY_FLAG_POSITION_SYNCED, HOOK_MASK_DYN_SENTINEL,
     Archetype, EntityRecord, entity_index, entity_generation,
@@ -28,7 +30,7 @@ from ecs.world_core import (
 )
 from ecs.world_arena import _find_or_create_archetype_256
 from ecs.world_chunk import _ensure_slab_capacity, _ensure_cold_slab
-from ecs.world_despawn import RowSite, _backfill_row, _slab_swap_remove_row
+from ecs.world_despawn import _backfill_row, _slab_swap_remove_row
 from ecs.world_hierarchy import _detach_hierarchy_node, _sync_node_self_ptr, ecs_reparent
 from ecs.world_storage import _find_exclusive_target
 
@@ -102,12 +104,7 @@ def ecs_set_dynamic_blob(
             var foff = Int(lay.leaf_struct_offsets[k])
             var dst = leaf_base + UInt64(row * lsz)
             if data_addr != 0 and foff + lsz <= size_bytes:
-                if lsz == 4:
-                    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(dst))[] = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(data_addr) + foff)[]
-                elif lsz == 8:
-                    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dst))[] = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(data_addr) + foff)[]
-                else:
-                    _copy_raw_bytes(dst, data_addr + UInt64(foff), lsz)
+                _copy_raw_bytes(dst, data_addr + UInt64(foff), lsz)
             else:
                 _zero_raw_bytes(dst, lsz)
             leaf_base += UInt64(align_up_64(cap * lsz))
@@ -254,7 +251,7 @@ def _ecs_transition_comp_id_slow(
         src_arch_p[].blob_comp_ids, src_arch_p[].blob_elem_sizes,
         dst_arch_p[].blob_comp_ids, dst_arch_p[].blob_elem_sizes,
         src_arch_p[].blob_planar_mask, dst_arch_p[].blob_planar_mask,
-        world.comp_planar_layouts_addr(),
+        world.comp_planar_layouts(),
     )
     if dst_arch_p[].cold_blob_col_count > 0 and dst_hdr[].cold_slab_ptr != 0:
         cold_slab_copy_row_shared(
@@ -316,7 +313,7 @@ def _copy_row_across(
         src_arch_p[].blob_comp_ids, src_arch_p[].blob_elem_sizes,
         dst_arch_p[].blob_comp_ids, dst_arch_p[].blob_elem_sizes,
         src_arch_p[].blob_planar_mask, dst_arch_p[].blob_planar_mask,
-        world.comp_planar_layouts_addr(),
+        world.comp_planar_layouts(),
     )
 
 
@@ -499,11 +496,10 @@ def ecs_set_local_pos(mut world: EcsWorld, entity_id: UInt64, x: Float32, y: Flo
     if (hdr.comp_mask & COMP_TRANSFORM) == 0:
         return
     var r = Int(rec.row_in_slab)
-    var base = Int(rec.slab_ptr) + (Int(rec.col0_block) << 6)
-    var stride = Int(hdr.col_stride_64) << 6
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base)[unsafe_offset=r] = x
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + stride)[unsafe_offset=r] = y
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base + 2 * stride)[unsafe_offset=r] = z
+    var chunk = RowSite.of(rec.slab_ptr)
+    chunk.f32(COL_LOCAL_X)[unsafe_offset=r] = x
+    chunk.f32(COL_LOCAL_Y)[unsafe_offset=r] = y
+    chunk.f32(COL_LOCAL_Z)[unsafe_offset=r] = z
     slab_mark_row_epoch(rec.slab_ptr, r, world.change_epoch)
     _fire_observers(world, COMP_TRANSFORM, OBS_ON_SET, entity_id)
 
@@ -523,11 +519,10 @@ def ecs_get_pos_checked(
     if (hdr_p[].comp_mask & COMP_TRANSFORM) == 0:
         return False
     var r = Int(rec.row_in_slab)
-    var base = Int(rec.slab_ptr) + (Int(rec.col0_block) << 6)
-    var stride = Int(hdr_p[].col_stride_64) << 6
-    out_x = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=base)[unsafe_offset=r]
-    out_y = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=base + stride)[unsafe_offset=r]
-    out_z = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=base + 2 * stride)[unsafe_offset=r]
+    var chunk = RowSite.of(rec.slab_ptr)
+    out_x = chunk.f32(COL_LOCAL_X)[unsafe_offset=r]
+    out_y = chunk.f32(COL_LOCAL_Y)[unsafe_offset=r]
+    out_z = chunk.f32(COL_LOCAL_Z)[unsafe_offset=r]
     return True
 
 

@@ -23,7 +23,7 @@ from ecs.registry import (
 from ecs.sparse_rel import REL_FLAG_EXCLUSIVE, REL_FLAG_ON_DELETE_CASCADE, REL_FLAG_ON_DELETE_REMOVE
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.world_core import EcsWorld, ecs_is_alive
+from ecs.world_core import EcsWorld, ecs_is_alive, world_at
 from ecs.world_mutate import ecs_insert_planar_fast
 from ecs.world_runtime import (
     ecs_cmd_push_blob_worker, ecs_cmd_push_event_worker, ecs_cmd_push_relation_worker,
@@ -547,21 +547,21 @@ struct WorldRef(TrivialRegisterPassable):
 
     @always_inline
     def is_alive(self, e: Entity) -> Bool:
-        return ecs_is_alive(Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self._world_addr))[], e.raw())
+        return ecs_is_alive(world_at[ImmAnyOrigin](self._world_addr)[], e.raw())
 
     @always_inline
     def epoch(self) -> UInt32:
-        return Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self._world_addr))[].change_epoch
+        return world_at[ImmAnyOrigin](self._world_addr)[].change_epoch
 
     @always_inline
     def get[T: Copyable & Deinitable](self, e: Entity) -> Optional[T]:
-        var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self._world_addr))
+        var wp = world_at[ImmAnyOrigin](self._world_addr)
         var cid = ecs_find_component_by_hash(wp[], PlanarSchema[T].SCHEMA_HASH)
         return None if cid < 0 else _world_get_by_cid[T](wp[], e, cid)
 
     @always_inline
     def set[T: Copyable & Deinitable](mut self, e: Entity, val: T) -> Bool:
-        var wp = Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self._world_addr))
+        var wp = world_at[MutAnyOrigin](self._world_addr)
         var cid = ecs_find_component_by_hash(wp[], PlanarSchema[T].SCHEMA_HASH)
         if cid < 0 or wp[].alloc_fn_addr == 0 or wp[].free_fn_addr == 0:
             return False
@@ -582,10 +582,7 @@ struct SystemCtx(TrivialRegisterPassable):
 
     @always_inline
     def commands(self) -> Commands[MutAnyOrigin]:
-        return Commands[MutAnyOrigin](
-            Pointer[EcsWorld, MutAnyOrigin](unsafe_from_address=Int(self.world._world_addr)),
-            self.worker_id,
-        )
+        return Commands[MutAnyOrigin](world_at[MutAnyOrigin](self.world._world_addr), self.worker_id)
 
 
 def _observer_trampoline[cb: def(mut WorldRef, Entity) thin -> None](

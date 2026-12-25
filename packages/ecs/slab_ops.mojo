@@ -1,7 +1,9 @@
 from std.bit import pop_count
 from std.memory import pack_bits
 from math.vec import TILE_WIDTH
+from ecs.planar_views import _copy_tiles_4x
 from ecs.registry import CompPlanarLayout
+from ecs.row_site import RowSite
 from ecs.slab import (
     SLAB_HEADER_BYTES,
     DIRTY_CH_XFORM,
@@ -14,14 +16,13 @@ from ecs.slab import (
     slab_header,
     slab_tile_epochs,
     slab_col_entity_ids,
-    slab_planar_base,
-    slab_blob_section_base,
     slab_get_tile_epoch,
     SLAB_FLAG_HAS_SYNCED_ENTS,
     slab_mark_row_epoch,
     slab_mark_all_epochs,
     pop_next_dirty_tile,
 )
+from ecs.world_memory import _copy_raw_bytes, _zero_raw_bytes, copy_bytes, copy_leaf, zero_bytes
 
 
 # =========================================================================
@@ -32,14 +33,14 @@ def slab_slot_meta_ptr(slab_addr: UInt64, h: SlabHeader, slot: Int) -> Pointer[U
     """Pointer to [max_epoch, uniform_epoch] for hot blob slot >= 1."""
     var lane = slab_tile_epoch_lane_bytes(Int(h.entity_capacity) >> 3)
     var off = SLAB_HEADER_BYTES + Int(h.blob_col_count) * lane + (slot - 1) * 8
-    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + off)
+    return slab_header(slab_addr).unsafe_bitcast[UInt8]().unsafe_offset(off).unsafe_bitcast[UInt32]()
 
 
 @always_inline
 def slab_slot_tile_epochs(slab_addr: UInt64, h: SlabHeader, slot: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
     """Per-tile UInt32 write epoch array for hot blob slot `slot` (0..blob_col_count-1)."""
     var lane = slab_tile_epoch_lane_bytes(Int(h.entity_capacity) >> 3)
-    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + SLAB_HEADER_BYTES + slot * lane)
+    return slab_header(slab_addr).unsafe_bitcast[UInt8]().unsafe_offset(SLAB_HEADER_BYTES + slot * lane).unsafe_bitcast[UInt32]()
 
 
 @always_inline
@@ -145,40 +146,6 @@ def slab_mark_all_slots(
 
 
 @always_inline
-def _copy_raw_elem(dst_addr: Int, src_addr: Int, elem_bytes: Int):
-    var i = 0
-    while i + 8 <= elem_bytes:
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = (
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=src_addr + i)[]
-        )
-        i += 8
-    while i + 4 <= elem_bytes:
-        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = (
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=src_addr + i)[]
-        )
-        i += 4
-    while i < elem_bytes:
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = (
-            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=src_addr + i)[]
-        )
-        i += 1
-
-
-@always_inline
-def _zero_raw_elem(dst_addr: Int, elem_bytes: Int):
-    var i = 0
-    while i + 8 <= elem_bytes:
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = 0
-        i += 8
-    while i + 4 <= elem_bytes:
-        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = 0
-        i += 4
-    while i < elem_bytes:
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=dst_addr + i)[] = 0
-        i += 1
-
-
-@always_inline
 def cold_slab_zero_row(
     cold_slab: UInt64,
     entity_capacity: Int,
@@ -191,7 +158,7 @@ def cold_slab_zero_row(
     var off = Int(cold_slab)
     for b in range(cold_col_count):
         var eb = Int(cold_elem_sizes[b])
-        _zero_raw_elem(off + row * eb, eb)
+        _zero_raw_bytes(UInt64(off + row * eb), eb)
         off += align_up_64(entity_capacity * eb)
 
 
@@ -215,7 +182,7 @@ def cold_slab_copy_row_same_mask(
     var db = Int(dst_cold)
     for b in range(cold_col_count):
         var eb = Int(cold_elem_sizes[b])
-        _copy_raw_elem(db + dst_row * eb, sb + src_row * eb, eb)
+        _copy_raw_bytes(UInt64(db + dst_row * eb), UInt64(sb + src_row * eb), eb)
         sb += align_up_64(src_cap * eb)
         db += align_up_64(dst_cap * eb)
 
@@ -250,12 +217,12 @@ def cold_slab_copy_row_shared(
         for sb in range(src_n_cold):
             var seb = Int(src_cold_sizes[sb])
             if src_cold_ids[sb] == did and seb == deb:
-                _copy_raw_elem(db_off + dst_row * deb, sb_off + src_row * seb, deb)
+                _copy_raw_bytes(UInt64(db_off + dst_row * deb), UInt64(sb_off + src_row * seb), deb)
                 found = True
                 break
             sb_off += align_up_64(src_cap * seb)
         if not found:
-            _zero_raw_elem(db_off + dst_row * deb, deb)
+            _zero_raw_bytes(UInt64(db_off + dst_row * deb), deb)
         db_off += align_up_64(dst_cap * deb)
 
 
@@ -274,88 +241,77 @@ def cold_slab_promote_copy(
     var db = Int(new_cold)
     for b in range(cold_col_count):
         var eb = Int(cold_elem_sizes[b])
-        _copy_raw_elem(db, sb, entity_count * eb)
+        _copy_raw_bytes(UInt64(db), UInt64(sb), entity_count * eb)
         sb += align_up_64(old_cap * eb)
         db += align_up_64(new_cap * eb)
 
 
 @always_inline
+def copy_leaf_value(dst: Pointer[UInt8, MutUntrackedOrigin], src: Pointer[UInt8, MutUntrackedOrigin], size: Int):
+    """`copy_leaf` for a size known at run time. Few leaves have other than 4 or 8 bytes."""
+    if size == 4:
+        copy_leaf[4](dst, src)
+    elif size == 8:
+        copy_leaf[8](dst, src)
+    else:
+        copy_bytes(dst, src, size)
+
+
+@always_inline
 def _planar_copy_row(
-    dst_slot_base: Int,
+    dst_slot: Pointer[UInt8, MutUntrackedOrigin],
     dst_cap: Int,
     dst_row: Int,
-    src_slot_base: Int,
+    src_slot: Pointer[UInt8, MutUntrackedOrigin],
     src_cap: Int,
     src_row: Int,
     layout: CompPlanarLayout,
 ):
     """Copies one entity row across all 64B-aligned scalar leaf columns of a STORAGE_TABLE_PLANAR_SOA slot."""
-    var d_off = dst_slot_base
-    var s_off = src_slot_base
-    var n_leaves = Int(layout.leaf_count)
-    for k in range(n_leaves):
+    var d = dst_slot
+    var s = src_slot
+    for k in range(Int(layout.leaf_count)):
         var lsz = Int(layout.leaf_sizes[k])
-        if lsz == 4:
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = (
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_off)[unsafe_offset=src_row]
-            )
-        elif lsz == 8:
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = (
-                Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=s_off)[unsafe_offset=src_row]
-            )
-        else:
-            _copy_raw_elem(d_off + dst_row * lsz, s_off + src_row * lsz, lsz)
-        d_off += align_up_64(dst_cap * lsz)
-        s_off += align_up_64(src_cap * lsz)
+        copy_leaf_value(d.unsafe_offset(dst_row * lsz), s.unsafe_offset(src_row * lsz), lsz)
+        d = d.unsafe_offset(align_up_64(dst_cap * lsz))
+        s = s.unsafe_offset(align_up_64(src_cap * lsz))
 
 
 @always_inline
 def _planar_zero_row(
-    dst_slot_base: Int,
+    dst_slot: Pointer[UInt8, MutUntrackedOrigin],
     dst_cap: Int,
     dst_row: Int,
     layout: CompPlanarLayout,
 ):
     """Zeroes one entity row across all 64B-aligned scalar leaf columns of a STORAGE_TABLE_PLANAR_SOA slot."""
-    var d_off = dst_slot_base
-    var n_leaves = Int(layout.leaf_count)
-    for k in range(n_leaves):
+    var d = dst_slot
+    for k in range(Int(layout.leaf_count)):
         var lsz = Int(layout.leaf_sizes[k])
-        if lsz == 4:
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = 0
-        elif lsz == 8:
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=d_off)[unsafe_offset=dst_row] = 0
-        else:
-            _zero_raw_elem(d_off + dst_row * lsz, lsz)
-        d_off += align_up_64(dst_cap * lsz)
+        zero_bytes(d.unsafe_offset(dst_row * lsz), lsz)
+        d = d.unsafe_offset(align_up_64(dst_cap * lsz))
 
 
 @always_inline
 def _planar_promote_slot(
-    dst_slot_base: Int,
+    dst_slot: Pointer[UInt8, MutUntrackedOrigin],
     dst_cap: Int,
-    src_slot_base: Int,
+    src_slot: Pointer[UInt8, MutUntrackedOrigin],
     src_cap: Int,
     entity_count: Int,
     layout: CompPlanarLayout,
 ):
     """Bulk-copies all entity_count rows leaf-by-leaf during chunk promotion."""
-    var d_off = dst_slot_base
-    var s_off = src_slot_base
-    var n_leaves = Int(layout.leaf_count)
-    var n_tiles = (entity_count + TILE_WIDTH - 1) >> 3
-    for k in range(n_leaves):
+    var d = dst_slot
+    var s = src_slot
+    for k in range(Int(layout.leaf_count)):
         var lsz = Int(layout.leaf_sizes[k])
         if lsz == 4:
-            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_off)
-            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_off)
-            for t in range(n_tiles):
-                var off = t * TILE_WIDTH
-                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
+            _copy_tiles_4x(d.unsafe_bitcast[Float32](), s.unsafe_bitcast[Float32](), (entity_count + TILE_WIDTH - 1) >> 3)
         else:
-            _copy_raw_elem(d_off, s_off, entity_count * lsz)
-        d_off += align_up_64(dst_cap * lsz)
-        s_off += align_up_64(src_cap * lsz)
+            copy_bytes(d, s, entity_count * lsz)
+        d = d.unsafe_offset(align_up_64(dst_cap * lsz))
+        s = s.unsafe_offset(align_up_64(src_cap * lsz))
 
 
 @always_inline
@@ -364,39 +320,28 @@ def slab_copy_row_same_mask(
     src_row: Int,
     dst_slab: UInt64,
     dst_row: Int,
-    blob_elem_sizes: SIMD[DType.uint16, 32] = SIMD[DType.uint16, 32](0),
-    blob_planar_mask: UInt32 = 0,
-    blob_comp_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
-    planar_layouts_addr: UInt64 = 0,
+    blob_elem_sizes: SIMD[DType.uint16, 32],
+    blob_planar_mask: UInt32,
+    blob_comp_ids: SIMD[DType.uint8, 32],
+    layouts: Pointer[CompPlanarLayout, MutUntrackedOrigin],
 ):
     """General O(active_cols + hot_blob/planar_cols) row copy between chunks with identical schema."""
-    var sh = slab_header(src_slab)[]
-    var dh = slab_header(dst_slab)[]
-    slab_col_entity_ids(dst_slab)[unsafe_offset=dst_row] = slab_col_entity_ids(src_slab)[unsafe_offset=src_row]
-    var s_base = slab_planar_base(src_slab, sh)
-    var d_base = slab_planar_base(dst_slab, dh)
-    var s_stride = Int(sh.col_stride_64) << 6
-    var d_stride = Int(dh.col_stride_64) << 6
-    var n_cols = Int(pop_count(sh.active_col_mask))
-    for c in range(n_cols):
-        Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
-        )
-    var n_blobs = Int(sh.blob_col_count)
-    if n_blobs > 0:
-        var sb = s_base + n_cols * s_stride
-        var db = d_base + n_cols * d_stride
-        var s_cap = Int(sh.entity_capacity)
-        var d_cap = Int(dh.entity_capacity)
-        for b in range(n_blobs):
-            if ((blob_planar_mask >> UInt32(b)) & 1) != 0 and planar_layouts_addr != 0:
-                var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(blob_comp_ids[b])]
-                _planar_copy_row(db, d_cap, dst_row, sb, s_cap, src_row, lay)
-            else:
-                var eb = Int(blob_elem_sizes[b])
-                _copy_raw_elem(db + dst_row * eb, sb + src_row * eb, eb)
-            sb += blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask)
-            db += blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask)
+    var src = RowSite.of(src_slab, src_row)
+    var dst = RowSite.of(dst_slab, dst_row)
+    var n_cols = Int(pop_count(src.hdr()[].active_col_mask))
+    dst.copy_uniform_4b(src, n_cols)
+    var sb = src.column(n_cols)
+    var db = dst.column(n_cols)
+    var s_cap = Int(src.hdr()[].entity_capacity)
+    var d_cap = Int(dst.hdr()[].entity_capacity)
+    for b in range(Int(src.hdr()[].blob_col_count)):
+        if ((blob_planar_mask >> UInt32(b)) & 1) != 0:
+            _planar_copy_row(db, d_cap, dst_row, sb, s_cap, src_row, layouts[unsafe_offset=Int(blob_comp_ids[b])])
+        else:
+            var eb = Int(blob_elem_sizes[b])
+            copy_bytes(db.unsafe_offset(dst_row * eb), sb.unsafe_offset(src_row * eb), eb)
+        sb = sb.unsafe_offset(blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask))
+        db = db.unsafe_offset(blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask))
 
 
 @always_inline
@@ -405,98 +350,71 @@ def slab_copy_row_shared(
     src_row: Int,
     dst_slab: UInt64,
     dst_row: Int,
-    src_blob_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
-    src_blob_sizes: SIMD[DType.uint16, 32] = SIMD[DType.uint16, 32](0),
-    dst_blob_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
-    dst_blob_sizes: SIMD[DType.uint16, 32] = SIMD[DType.uint16, 32](0),
-    src_planar_mask: UInt32 = 0,
-    dst_planar_mask: UInt32 = 0,
-    planar_layouts_addr: UInt64 = 0,
+    src_blob_ids: SIMD[DType.uint8, 32],
+    src_blob_sizes: SIMD[DType.uint16, 32],
+    dst_blob_ids: SIMD[DType.uint8, 32],
+    dst_blob_sizes: SIMD[DType.uint16, 32],
+    src_planar_mask: UInt32,
+    dst_planar_mask: UInt32,
+    layouts: Pointer[CompPlanarLayout, MutUntrackedOrigin],
 ):
     """
     General schema-driven row migration across arbitrary planar + hot blob/planar-SoA archetypes:
     copies every shared column and zeroes newly added columns (zero hardcoded mask shortcuts).
     """
-    var sh = slab_header(src_slab)[]
-    var dh = slab_header(dst_slab)[]
-    slab_col_entity_ids(dst_slab)[unsafe_offset=dst_row] = slab_col_entity_ids(src_slab)[unsafe_offset=src_row]
-    var s_mask = sh.active_col_mask
-    var d_mask = dh.active_col_mask
-    var s_base = slab_planar_base(src_slab, sh)
-    var d_base = slab_planar_base(dst_slab, dh)
-    var s_stride = Int(sh.col_stride_64) << 6
-    var d_stride = Int(dh.col_stride_64) << 6
-
-    if s_mask == d_mask:
-        var n_cols = Int(pop_count(s_mask))
-        for c in range(n_cols):
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
-            )
+    var src = RowSite.of(src_slab, src_row)
+    var dst = RowSite.of(dst_slab, dst_row)
+    var s_mask = src.hdr()[].active_col_mask
+    var d_mask = dst.hdr()[].active_col_mask
+    var shared = UInt64(s_mask & d_mask)
+    var dst_only = UInt64(d_mask & ~s_mask)
+    # Columns of equal masks, or shared ones that come first in both, have the same slots on both sides.
+    if s_mask == d_mask or (shared & (shared + 1)) == 0:
+        dst.copy_uniform_4b(src, Int(pop_count(shared)))
     else:
-        var shared = UInt64(s_mask & d_mask)
-        var dst_only = UInt64(d_mask & ~s_mask)
-        if shared != 0 and ((shared & (shared + 1)) == 0) and ((s_mask & UInt16(shared)) == UInt16(shared)) and ((d_mask & UInt16(shared)) == UInt16(shared)):
-            var k_shared = Int(pop_count(shared))
-            for c in range(k_shared):
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)[unsafe_offset=dst_row] = (
-                    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)[unsafe_offset=src_row]
-                )
-        else:
-            while shared != 0:
-                var col = pop_next_dirty_tile(shared)
-                var lower = UInt16((1 << col) - 1)
-                var s_slot = Int(pop_count(s_mask & lower))
-                var d_slot = Int(pop_count(d_mask & lower))
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + d_slot * d_stride)[unsafe_offset=dst_row] = (
-                    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=s_base + s_slot * s_stride)[unsafe_offset=src_row]
-                )
-        while dst_only != 0:
-            var col = pop_next_dirty_tile(dst_only)
-            var d_slot = Int(pop_count(d_mask & UInt16((1 << col) - 1)))
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=d_base + d_slot * d_stride)[unsafe_offset=dst_row] = 0
+        dst.entity()[] = src.entity()[]
+        while shared != 0:
+            var below = UInt16((1 << pop_next_dirty_tile(shared)) - 1)
+            dst.leaf(Int(pop_count(d_mask & below)))[] = src.leaf(Int(pop_count(s_mask & below)))[]
+    while dst_only != 0:
+        var below = UInt16((1 << pop_next_dirty_tile(dst_only)) - 1)
+        dst.leaf(Int(pop_count(d_mask & below)))[] = 0
 
-    var dn_blobs = Int(dh.blob_col_count)
-    if dn_blobs > 0:
-        var sn_blobs = Int(sh.blob_col_count)
-        var s_cap = Int(sh.entity_capacity)
-        var d_cap = Int(dh.entity_capacity)
-        var db_off = slab_blob_section_base(dst_slab, dh)
-        var sb_base = slab_blob_section_base(src_slab, sh)
-        for db in range(dn_blobs):
-            var did = dst_blob_ids[db]
-            var deb = Int(dst_blob_sizes[db])
-            var d_is_planar = ((dst_planar_mask >> UInt32(db)) & 1) != 0 and planar_layouts_addr != 0
-            var found = False
-            var sb_off = sb_base
-            for sb in range(sn_blobs):
-                var seb = Int(src_blob_sizes[sb])
-                var s_is_planar = ((src_planar_mask >> UInt32(sb)) & 1) != 0 and planar_layouts_addr != 0
-                if src_blob_ids[sb] == did and seb == deb and s_is_planar == d_is_planar:
-                    if d_is_planar:
-                        var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(did)]
-                        _planar_copy_row(db_off, d_cap, dst_row, sb_off, s_cap, src_row, lay)
-                    else:
-                        _copy_raw_elem(db_off + dst_row * deb, sb_off + src_row * seb, deb)
-                    found = True
-                    break
-                sb_off += blob_slot_span_bytes(s_cap, sb, src_blob_sizes, src_planar_mask)
-            if not found:
+    var sn_blobs = Int(src.hdr()[].blob_col_count)
+    var s_cap = Int(src.hdr()[].entity_capacity)
+    var d_cap = Int(dst.hdr()[].entity_capacity)
+    var d_slot = dst.column(Int(pop_count(d_mask)))
+    for db in range(Int(dst.hdr()[].blob_col_count)):
+        var did = dst_blob_ids[db]
+        var deb = Int(dst_blob_sizes[db])
+        var d_is_planar = ((dst_planar_mask >> UInt32(db)) & 1) != 0
+        var found = False
+        var s_slot = src.column(Int(pop_count(s_mask)))
+        for sb in range(sn_blobs):
+            var s_is_planar = ((src_planar_mask >> UInt32(sb)) & 1) != 0
+            if src_blob_ids[sb] == did and Int(src_blob_sizes[sb]) == deb and s_is_planar == d_is_planar:
                 if d_is_planar:
-                    var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(did)]
-                    _planar_zero_row(db_off, d_cap, dst_row, lay)
+                    _planar_copy_row(d_slot, d_cap, dst_row, s_slot, s_cap, src_row, layouts[unsafe_offset=Int(did)])
                 else:
-                    _zero_raw_elem(db_off + dst_row * deb, deb)
-            db_off += blob_slot_span_bytes(d_cap, db, dst_blob_sizes, dst_planar_mask)
+                    copy_bytes(d_slot.unsafe_offset(dst_row * deb), s_slot.unsafe_offset(src_row * deb), deb)
+                found = True
+                break
+            s_slot = s_slot.unsafe_offset(blob_slot_span_bytes(s_cap, sb, src_blob_sizes, src_planar_mask))
+        if not found:
+            if d_is_planar:
+                _planar_zero_row(d_slot, d_cap, dst_row, layouts[unsafe_offset=Int(did)])
+            else:
+                zero_bytes(d_slot.unsafe_offset(dst_row * deb), deb)
+        d_slot = d_slot.unsafe_offset(blob_slot_span_bytes(d_cap, db, dst_blob_sizes, dst_planar_mask))
 
 
 def slab_promote_copy(
     old_slab: UInt64,
     new_slab: UInt64,
-    blob_elem_sizes: SIMD[DType.uint16, 32] = SIMD[DType.uint16, 32](0),
-    blob_planar_mask: UInt32 = 0,
-    blob_comp_ids: SIMD[DType.uint8, 32] = SIMD[DType.uint8, 32](0),
-    planar_layouts_addr: UInt64 = 0,
+    blob_elem_sizes: SIMD[DType.uint16, 32],
+    blob_planar_mask: UInt32,
+    blob_comp_ids: SIMD[DType.uint8, 32],
+    layouts: Pointer[CompPlanarLayout, MutUntrackedOrigin],
     uniform_4b_leaves: Int = 0,
 ):
     """Vectorized bulk column + per-slot epoch copy during adaptive or fixed-tile chunk promotion."""
@@ -533,41 +451,26 @@ def slab_promote_copy(
         dm[unsafe_offset=0] = slab_slot_max_epoch(old_slab, sh_val, s)
         dm[unsafe_offset=1] = slab_slot_uniform_epoch(old_slab, sh_val, s)
 
-    var s_base = slab_planar_base(old_slab, sh_val)
-    var d_base = slab_planar_base(new_slab, dh_val)
-    var s_stride = Int(sh_val.col_stride_64) << 6
-    var d_stride = Int(dh_val.col_stride_64) << 6
-
+    var src = RowSite.of(old_slab)
+    var dst = RowSite.of(new_slab)
     if uniform_4b_leaves > 0 and sh_val.active_col_mask == 0:
         for c in range(uniform_4b_leaves):
-            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)
-            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)
-            for t in range(n_tiles):
-                var off = t * TILE_WIDTH
-                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
+            _copy_tiles_4x(dst.f32(c), src.f32(c), n_tiles)
     else:
         var n_cols = Int(pop_count(sh_val.active_col_mask))
         for c in range(n_cols):
-            var sp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=s_base + c * s_stride)
-            var dp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=d_base + c * d_stride)
-            for t in range(n_tiles):
-                var off = t * TILE_WIDTH
-                dp.unsafe_store(off, sp.unsafe_load[width=TILE_WIDTH](off))
-
-        if n_blobs > 0:
-            var sb = s_base + n_cols * s_stride
-            var db = d_base + n_cols * d_stride
-            var s_cap = Int(sh_val.entity_capacity)
-            var d_cap = Int(dh_val.entity_capacity)
-            for b in range(n_blobs):
-                if ((blob_planar_mask >> UInt32(b)) & 1) != 0 and planar_layouts_addr != 0:
-                    var lay = Pointer[CompPlanarLayout, MutUntrackedOrigin](unsafe_from_address=Int(planar_layouts_addr))[unsafe_offset=Int(blob_comp_ids[b])]
-                    _planar_promote_slot(db, d_cap, sb, s_cap, n, lay)
-                else:
-                    var eb = Int(blob_elem_sizes[b])
-                    _copy_raw_elem(db, sb, n * eb)
-                sb += blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask)
-                db += blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask)
+            _copy_tiles_4x(dst.f32(c), src.f32(c), n_tiles)
+        var sb = src.column(n_cols)
+        var db = dst.column(n_cols)
+        var s_cap = Int(sh_val.entity_capacity)
+        var d_cap = Int(dh_val.entity_capacity)
+        for b in range(n_blobs):
+            if ((blob_planar_mask >> UInt32(b)) & 1) != 0:
+                _planar_promote_slot(db, d_cap, sb, s_cap, n, layouts[unsafe_offset=Int(blob_comp_ids[b])])
+            else:
+                copy_bytes(db, sb, n * Int(blob_elem_sizes[b]))
+            sb = sb.unsafe_offset(blob_slot_span_bytes(s_cap, b, blob_elem_sizes, blob_planar_mask))
+            db = db.unsafe_offset(blob_slot_span_bytes(d_cap, b, blob_elem_sizes, blob_planar_mask))
 
     dh[].entity_count = sh_val.entity_count
     dh[].dirty_pos = sh_val.dirty_pos

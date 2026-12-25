@@ -5,16 +5,15 @@ from std.sys.intrinsics import assume
 from ecs.access import AccessMarker
 from ecs.query_cursor import _QueryCursor, _mark_mut_from_slots, _mark_mut_tile_from_slots
 from ecs.views import MutRow, MutSlab, MutTile, ReadRow, ReadSlab, ReadTile
-from ecs.world_core import EcsWorld
+from ecs.world_core import world_at
 
 
 struct _Reading(Movable):
-    """Counts a query loop in `EcsWorld.readers` while it lives. Systems on several threads read at once."""
+    """Counts a query loop in `readers` of its world while it lives. Systems on several threads read at once."""
     var _readers: Pointer[Atomic[UInt32], MutUntrackedOrigin]
     @always_inline
     def __init__(out self, world_addr: UInt64):
-        var world = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-        self._readers = Pointer(to=world[].readers).unsafe_bitcast[Atomic[UInt32]]()
+        self._readers = Pointer(to=world_at[MutUntrackedOrigin](world_addr)[].readers).unsafe_bitcast[Atomic[UInt32]]()
         _ = self._readers[].fetch_add[ordering=Ordering.relaxed](1)
     @always_inline
     def __deinit__(deinit self):

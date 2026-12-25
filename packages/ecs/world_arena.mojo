@@ -1,4 +1,3 @@
-from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros, pop_count
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -33,6 +32,8 @@ from ecs.world_core import (
     EcsWorld,
     _alloc_raw,
     _round_page_4k,
+    free_link,
+    free_pages,
 )
 
 
@@ -43,19 +44,19 @@ from ecs.world_core import (
 def _arena_alloc_slab(mut world: EcsWorld, alloc_fn: AllocPagesFn, size_bytes: Int) -> UInt64:
     if size_bytes == SLAB_LARGE_BYTES and world.free_slab_16k != 0:
         var s = world.free_slab_16k
-        world.free_slab_16k = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s))[]
+        world.free_slab_16k = free_link(s)[]
         return s
     if size_bytes == SLAB_MEDIUM_BYTES and world.free_slab_4k != 0:
         var s = world.free_slab_4k
-        world.free_slab_4k = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s))[]
+        world.free_slab_4k = free_link(s)[]
         return s
     if size_bytes == SLAB_SMALL_2K_BYTES and world.free_slab_2k != 0:
         var s = world.free_slab_2k
-        world.free_slab_2k = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s))[]
+        world.free_slab_2k = free_link(s)[]
         return s
     if size_bytes == SLAB_SMALL_BYTES and world.free_slab_1k != 0:
         var s = world.free_slab_1k
-        world.free_slab_1k = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(s))[]
+        world.free_slab_1k = free_link(s)[]
         return s
 
     var sz = UInt64(size_bytes)
@@ -79,7 +80,7 @@ def _arena_alloc_slab(mut world: EcsWorld, alloc_fn: AllocPagesFn, size_bytes: I
 
 @always_inline
 def _arena_free_slab(mut world: EcsWorld, slab_addr: UInt64, size_bytes: Int):
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr))
+    var p = free_link(slab_addr)
     if size_bytes == SLAB_LARGE_BYTES:
         p[] = world.free_slab_16k
         world.free_slab_16k = slab_addr
@@ -134,9 +135,9 @@ def _free_chunk_mem(mut world: EcsWorld, addr: UInt64, alloc_bytes: Int, is_dire
         return
     if world.free_fn_addr != 0:
         var ff = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
-        ff(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), UInt64(alloc_bytes))
+        free_pages(ff, addr, UInt64(alloc_bytes))
         return
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+    var p = free_link(addr)
     p[unsafe_offset=0] = world.retired_direct_slabs
     p[unsafe_offset=1] = UInt64(alloc_bytes)
     world.retired_direct_slabs = addr
