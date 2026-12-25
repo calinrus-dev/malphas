@@ -1,7 +1,7 @@
 """Scene simulation step orchestration and optional Sanctum demo motion."""
 
 from math.vec import TILE_WIDTH, TileF32
-from ecs.archetype import DEFAULT_MAX_ENTITIES, RESIDENCY_CPU_HOT
+from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, RESIDENCY_CPU_HOT
 from ecs.query import (
     SYS_GPU_FLUSH_READ,
     SYS_GPU_FLUSH_WRITE,
@@ -36,6 +36,15 @@ from ecs.world import (
 )
 from scene.gpu_slots import scene_attach_gpu_slots, scene_gpu_slot_count
 from scene.scene_state import scene_state_bind_hooks, scene_state_get, scene_state_init, scene_state_set
+
+
+@always_inline
+def arch_slab_ptrs(ref arch: Archetype) -> Span[UInt64, origin_of(arch)]:
+    """Slab addresses of an archetype. Empty while it chains its slabs instead (`slab_ptrs_ptr == 0`)."""
+    if arch.slab_ptrs_ptr == 0:
+        return Span[UInt64, origin_of(arch)]()
+    var p = Pointer[UInt64, origin_of(arch)](unsafe_from_address=Int(arch.slab_ptrs_ptr))
+    return Span(unsafe_ptr=p, length=Int(arch.slab_count))
 
 
 def scene_world_init(
@@ -78,11 +87,7 @@ def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < cnt) if use_arr else (cur != 0):
-            var s_addr = (
-                Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i]
-                if use_arr
-                else cur
-            )
+            var s_addr = arch_slab_ptrs(arch)[s_i] if use_arr else cur
             var hdr = slab_header(s_addr)[]
             if hdr.entity_count > 0 and (hdr.slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS) == 0 and slab_has_col(hdr, COL_YAW):
                 var vy_p = slab_col_f32(s_addr, COL_VEL_Y)
