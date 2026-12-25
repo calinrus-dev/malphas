@@ -258,7 +258,10 @@ PACKAGES: tuple[StandalonePackage, ...] = (
             for name in ("solver", "joints", "drives", "queries", "hull", "mesh", "snapshot", "threads")
         ),
     ),
-    StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
+    StandalonePackage(
+        "malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo",
+        more_tests=("tests/test_animation_ragdoll_cloth.mojo",),
+    ),
     StandalonePackage("malphas_render_graph", "render_graph", ("render_graph",), "tests/test_render_graph_standalone.mojo"),
 )
 
