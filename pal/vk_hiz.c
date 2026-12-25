@@ -5,6 +5,13 @@
 #include "vk_internal.h"
 #include <string.h>
 
+#define HIZ_MIPS_PER_DISPATCH 6u /* shaders/hiz_build.slang */
+MALPHAS_STATIC_ASSERT(MALPHAS_BINDLESS_MAX_STORAGE_IMAGES <= 64u, "Hi-Z push constants pack storage slots in 6 bits");
+
+static uint32_t hiz_mip_extent(uint32_t extent, uint32_t mip) {
+    return (extent >> mip) > 0u ? extent >> mip : 1u;
+}
+
 static uint32_t prev_pow2_u32(uint32_t v) {
     if (v <= 1u) return 1u;
     uint32_t p = 1u;
@@ -100,36 +107,21 @@ void malphas_vk_hiz_record_build(MalphasVkRenderer* r, VkCommandBuffer cb) {
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->hiz_build_pipe);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->hiz_build_layout, 0u, 1u, &r->desc_set, 0u, NULL);
 
-    uint32_t cur_w = r->hiz_w;
-    uint32_t cur_h = r->hiz_h;
-    for (uint32_t m = 0u; m < r->hiz_mips; ++m) {
+    /* Each dispatch reduces its source into HIZ_MIPS_PER_DISPATCH mips, 32x32 texels of the first one per group. */
+    for (uint32_t m = 0u; m < r->hiz_mips; m += HIZ_MIPS_PER_DISPATCH) {
         HizBuildPushGPU pc;
         memset(&pc, 0, sizeof(pc));
-        if (m == 0u) {
-            pc.src_slot     = r->depth_bindless_slot;
-            pc.dst_slot     = r->hiz_mip_slots[0];
-            pc.src_w        = r->width;
-            pc.src_h        = r->height;
-            pc.dst_w        = cur_w;
-            pc.dst_h        = cur_h;
-            pc.is_depth_src = 1u;
-        } else {
-            uint32_t prev_w = cur_w;
-            uint32_t prev_h = cur_h;
-            cur_w = prev_w > 1u ? (prev_w >> 1u) : 1u;
-            cur_h = prev_h > 1u ? (prev_h >> 1u) : 1u;
-            pc.src_slot     = r->hiz_mip_slots[m - 1u];
-            pc.dst_slot     = r->hiz_mip_slots[m];
-            pc.src_w        = prev_w;
-            pc.src_h        = prev_h;
-            pc.dst_w        = cur_w;
-            pc.dst_h        = cur_h;
-            pc.is_depth_src = 0u;
+        pc.is_depth_src = m == 0u;
+        pc.src_slot     = m == 0u ? r->depth_bindless_slot : r->hiz_mip_slots[m - 1u];
+        pc.src_w        = m == 0u ? r->width : hiz_mip_extent(r->hiz_w, m - 1u);
+        pc.src_h        = m == 0u ? r->height : hiz_mip_extent(r->hiz_h, m - 1u);
+        pc.dst_slot     = r->hiz_mip_slots[m];
+        pc.dst_w        = hiz_mip_extent(r->hiz_w, m);
+        pc.dst_h        = hiz_mip_extent(r->hiz_h, m);
+        for (uint32_t k = 1u; k < HIZ_MIPS_PER_DISPATCH && m + k < r->hiz_mips; ++k) {
+            pc.pad0 |= r->hiz_mip_slots[m + k] << (6u * (k - 1u)); /* tail_slots in the shader */
         }
-        r->cmd_push_constants(cb, r->hiz_build_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(pc), &pc);
-        r->cmd_dispatch(cb, (cur_w + 7u) / 8u, (cur_h + 7u) / 8u, 1u);
-
-        if (m + 1u < r->hiz_mips) {
+        if (m > 0u) {
             VkMemoryBarrier2 mb = {
                 VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -138,6 +130,8 @@ void malphas_vk_hiz_record_build(MalphasVkRenderer* r, VkCommandBuffer cb) {
             VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0u, 1u, &mb, 0u, NULL, 0u, NULL };
             r->cmd_barrier2(cb, &dep);
         }
+        r->cmd_push_constants(cb, r->hiz_build_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(pc), &pc);
+        r->cmd_dispatch(cb, (pc.dst_w + 31u) / 32u, (pc.dst_h + 31u) / 32u, 1u);
     }
 }
 
