@@ -1,24 +1,65 @@
 """Inertialization (Bollo, GDC 2018): after a transition only the target clip plays, and the offset to the pose
 that was on screen decays to zero in value, velocity and acceleration."""
 
-from std.math import cos, sin
-from math.vec import Vec3f
-from .types import MAX_ANIM_BONES, BoneTransform, PoseBuffer, quat_exp, quat_log
+from std.math import sqrt
+from math.vec import HALF_PI, QUARTER_PI, TILE_WIDTH, TileF32, Vec3Tile
+from math.xform import QuatTile, quat_mul_tile, quat_normalize_tile, sincos_tile_fast
+from .blend import BoneTile
+from .types import MAX_ANIM_BONES, PoseBuffer
 
 comptime ANIM_VELOCITY_STEP_S: Float32 = 1.0 / 1024.0
 """Spacing of the two samples that give a clip's velocity."""
 
 
 @always_inline
-def _rotvec_rate(r: Vec3f, omega: Vec3f) -> Vec3f:
-    """`dr/dt` of `exp(r)` spinning at `omega`: the inverse left Jacobian of SO(3) applied to `omega`."""
-    var angle = r.length()
-    var c = Float32(1.0 / 12.0)
-    if angle > Float32(1e-2):
-        var half = angle * Float32(0.5)
-        c = (Float32(1.0) - half * cos(half) / sin(half)) / (angle * angle)
-    var cross = r.cross(omega)
-    return omega - cross * Float32(0.5) + r.cross(cross) * c
+def _angle_tile(y: TileF32, x: TileF32) -> TileF32:
+    """`atan2(y, x)` for `y, x >= 0`, not both zero, within 2e-7 of its value."""
+    var lo = min(y, x)
+    var hi = max(y, x)
+    # Above tan(pi / 8), atan(t) = pi / 4 + atan((t - 1) / (t + 1)).
+    var upper = lo.gt(hi * TileF32(0.41421356))
+    var t = upper.select(lo - hi, lo) / upper.select(lo + hi, hi)
+    var z = t * t
+    var p = z.fma(TileF32(8.05374449538e-2), TileF32(-1.38776856032e-1))
+    p = z.fma(p, TileF32(1.99777106478e-1))
+    p = z.fma(p, TileF32(-3.33329491539e-1))
+    var a = (p * z).fma(t, t) + upper.select(TileF32(QUARTER_PI), TileF32(0.0))
+    return y.gt(x).select(TileF32(HALF_PI) - a, a)
+
+
+@always_inline
+def _turn(to: QuatTile, start: QuatTile) -> QuatTile:
+    """`to * conjugate(start)`. The step between samples amplifies its rounding a thousand times, so the terms keep
+    the order of `Quat.mul`."""
+    var b = QuatTile(-start.x, -start.y, -start.z, start.w)
+    return QuatTile(
+        to.w * b.x + to.x * b.w + to.y * b.z - to.z * b.y,
+        to.w * b.y - to.x * b.z + to.y * b.w + to.z * b.x,
+        to.w * b.z + to.x * b.y - to.y * b.x + to.z * b.w,
+        to.w * b.w - to.x * b.x - to.y * b.y - to.z * b.z,
+    )
+
+
+@always_inline
+def _rotate(q: QuatTile, v: Vec3Tile) -> Vec3Tile:
+    var u = Vec3Tile(q.x, q.y, q.z)
+    var t = u.cross(v) * TileF32(2.0)
+    return v + t * q.w + u.cross(t)
+
+
+@always_inline
+def _log_and_curvature(q: QuatTile) -> Tuple[Vec3Tile, TileF32]:
+    """`quat_log` per lane, and the `c` of the inverse left Jacobian `w - r x w / 2 + c r x (r x w)` there."""
+    var flip = q.w.lt(TileF32(0.0))
+    var v = Vec3Tile(flip.select(-q.x, q.x), flip.select(-q.y, q.y), flip.select(-q.z, q.z))
+    var w = abs(q.w)
+    var n = sqrt(v.dot(v))
+    var half = _angle_tile(n, w)
+    var inv_n = TileF32(1.0) / n
+    var scale = n.lt(TileF32(1e-8)).select(TileF32(2.0), TileF32(2.0) * half * inv_n)
+    var angle = TileF32(2.0) * half
+    var c = (TileF32(1.0) - half * w * inv_n) / (angle * angle)
+    return (v * scale, angle.gt(TileF32(1e-2)).select(c, TileF32(1.0 / 12.0)))
 
 
 @always_inline
@@ -33,32 +74,45 @@ def anim_velocity_sample(
     return (other, dt_s)
 
 
-@fieldwise_init
-struct _BoneOffset(Copyable, Movable, TrivialRegisterPassable):
-    """72-byte offset and rate per channel at the transition. Rotations are rotation vectors."""
-    var pos: Vec3f
-    var pos_rate: Vec3f
-    var rot: Vec3f
-    var rot_rate: Vec3f
-    var scale: Vec3f
-    var scale_rate: Vec3f
+@always_inline
+def _exp_and_scale(r: Vec3Tile) -> Tuple[QuatTile, TileF32]:
+    """`quat_exp` per lane, and its `sin(|r| / 2) / |r|`."""
+    var angle = sqrt(r.dot(r))
+    var sc = sincos_tile_fast(angle * TileF32(0.5))
+    var k = angle.lt(TileF32(1e-8)).select(TileF32(0.5), sc[0] / angle)
+    return (QuatTile(r.x * k, r.y * k, r.z * k, sc[1]), k)
 
-    @staticmethod
-    @always_inline
-    def zero() -> Self:
-        var z = Vec3f(0.0, 0.0, 0.0)
-        return Self(z, z, z, z, z, z)
+
+@always_inline
+def _spin(r: Vec3Tile, dr: Vec3Tile, w: TileF32, k: TileF32) -> Vec3Tile:
+    """Angular velocity of `exp(r)` while `r` changes at `dr`: the left Jacobian of SO(3) applied to `dr`. `w` and
+    `k` are the scalar part of `exp(r)` and `sin(|r| / 2) / |r|`."""
+    var angle_sq = r.dot(r)
+    var c = angle_sq.gt(TileF32(1e-4)).select((TileF32(1.0) - TileF32(2.0) * k * w) / angle_sq, TileF32(1.0 / 6.0))
+    var cross = r.cross(dr)
+    return dr + cross * (TileF32(2.0) * k * k) + r.cross(cross) * c
+
+
+# Channels of an offset. Rotations are rotation vectors.
+comptime _POS: Int = 0
+comptime _POS_RATE: Int = 1
+comptime _ROT: Int = 2
+comptime _ROT_RATE: Int = 3
+comptime _SCALE: Int = 4
+comptime _SCALE_RATE: Int = 5
+comptime _OFFSET_FLOATS: Int = 18
 
 
 struct PoseInertializer(Copyable, Movable):
     """Fixed-capacity decaying offset between the shown pose and the clip that is playing."""
-    var bones: Array[_BoneOffset, MAX_ANIM_BONES]
+    var offsets: Array[Float32, MAX_ANIM_BONES * _OFFSET_FLOATS]
+    """Tiles of 8 bones: per tile, x, y and z of each channel, 8 lanes each."""
     var bone_count: Int
     var elapsed_s: Float32
     var duration_s: Float32
 
     def __init__(out self):
-        self.bones = Array[_BoneOffset, MAX_ANIM_BONES](fill=_BoneOffset.zero())
+        self.offsets = Array[Float32, MAX_ANIM_BONES * _OFFSET_FLOATS](fill=0.0)
         self.bone_count = 0
         self.elapsed_s = 0.0
         self.duration_s = 0.0
@@ -73,19 +127,35 @@ struct PoseInertializer(Copyable, Movable):
         if self.elapsed_s >= self.duration_s:
             self.reset()
 
+    @always_inline
+    def _load[channel: Int](self, base: Int) -> Vec3Tile:
+        var p = self.offsets.unsafe_ptr().unsafe_offset(base * _OFFSET_FLOATS + channel * 3 * TILE_WIDTH)
+        return Vec3Tile(
+            p.unsafe_load[width=TILE_WIDTH](0),
+            p.unsafe_load[width=TILE_WIDTH](TILE_WIDTH),
+            p.unsafe_load[width=TILE_WIDTH](2 * TILE_WIDTH),
+        )
+
+    @always_inline
+    def _store[channel: Int](mut self, base: Int, v: Vec3Tile):
+        var p = self.offsets.unsafe_ptr().unsafe_offset(base * _OFFSET_FLOATS + channel * 3 * TILE_WIDTH)
+        p.unsafe_store(0, v.x)
+        p.unsafe_store(TILE_WIDTH, v.y)
+        p.unsafe_store(2 * TILE_WIDTH, v.z)
+
     def apply(self, mut pose: PoseBuffer):
         """Add the remaining offset to a pose sampled from the playing clip."""
         var n = min(self.bone_count, pose.bone_count)
         if n <= 0:
             return
         var k = self._weights()
-        for i in range(n):
-            var o = self.bones.unsafe_ptr()[unsafe_offset=i]
-            var b = pose.bones.unsafe_ptr()[unsafe_offset=i]
-            b.pos = b.pos + o.pos * k[0] + o.pos_rate * k[1]
-            b.rot = quat_exp(o.rot * k[0] + o.rot_rate * k[1]).mul(b.rot).normalized()
-            b.scale = b.scale + o.scale * k[0] + o.scale_rate * k[1]
-            pose.bones.unsafe_ptr()[unsafe_offset=i] = b
+        for i in range(0, n, TILE_WIDTH):
+            var b = BoneTile.load(pose, i, n)
+            b.pos = b.pos + self._load[_POS](i) * k[0] + self._load[_POS_RATE](i) * k[1]
+            var q = _exp_and_scale(self._load[_ROT](i) * k[0] + self._load[_ROT_RATE](i) * k[1])[0]
+            b.rot = quat_normalize_tile(quat_mul_tile(q, b.rot))
+            b.scale = b.scale + self._load[_SCALE](i) * k[0] + self._load[_SCALE_RATE](i) * k[1]
+            b.store(pose, i, n)
 
     @always_inline
     def _weights(self) -> SIMD[DType.float32, 4]:
@@ -116,43 +186,47 @@ struct PoseInertializer(Copyable, Movable):
         var n = min(source.bone_count, target.bone_count)
         var active = min(self.bone_count, n)
         var k = self._weights() if active > 0 else SIMD[DType.float32, 4](0.0)
-        var e = ANIM_VELOCITY_STEP_S
-        var inv_src = Float32(1.0) / source_dt_s
-        var inv_dst = Float32(1.0) / target_dt_s
-        for i in range(n):
-            var a = source.bones.unsafe_ptr()[unsafe_offset=i]
-            var a1 = source_other.bones.unsafe_ptr()[unsafe_offset=i]
-            var t = target.bones.unsafe_ptr()[unsafe_offset=i]
-            var t1 = target_other.bones.unsafe_ptr()[unsafe_offset=i]
-            var pos = a.pos
-            var rot = a.rot
-            var scale = a.scale
+        var inv_src = TileF32(1.0 / source_dt_s)
+        var inv_dst = TileF32(1.0 / target_dt_s)
+        for i in range(0, n, TILE_WIDTH):
+            var a = BoneTile.load(source, i, n)
+            var a1 = BoneTile.load(source_other, i, n)
+            var t = BoneTile.load(target, i, n)
+            var t1 = BoneTile.load(target_other, i, n)
             var vel = (a1.pos - a.pos) * inv_src
-            var omega = quat_log(a1.rot.mul(a.rot.conjugate())) * inv_src
+            var omega = _log_and_curvature(_turn(a1.rot, a.rot))[0] * inv_src
             var svel = (a1.scale - a.scale) * inv_src
             if i < active:
-                var o = self.bones.unsafe_ptr()[unsafe_offset=i]
-                var r = o.rot * k[0] + o.rot_rate * k[1]
-                var dr = o.rot * k[2] + o.rot_rate * k[3]
-                var q = quat_exp(r)
-                var spin = quat_log(quat_exp(r + dr * e).mul(quat_exp(r - dr * e).conjugate())) * (Float32(0.5) / e)
-                pos = pos + o.pos * k[0] + o.pos_rate * k[1]
-                rot = q.mul(rot).normalized()
-                scale = scale + o.scale * k[0] + o.scale_rate * k[1]
-                vel = vel + o.pos * k[2] + o.pos_rate * k[3]
-                omega = spin + q.rotate_vec3(omega)
-                svel = svel + o.scale * k[2] + o.scale_rate * k[3]
-            var err = rot.mul(t.rot.conjugate()).normalized()
-            var r0 = quat_log(err)
-            var target_omega = quat_log(t1.rot.mul(t.rot.conjugate())) * inv_dst
-            self.bones.unsafe_ptr()[unsafe_offset=i] = _BoneOffset(
-                pos - t.pos,
-                vel - (t1.pos - t.pos) * inv_dst,
-                r0,
-                _rotvec_rate(r0, omega - err.rotate_vec3(target_omega)),
-                scale - t.scale,
-                svel - (t1.scale - t.scale) * inv_dst,
-            )
+                # Bones the running decay does not cover have no offset.
+                var on = TileF32(0.0)
+                comptime for l in range(TILE_WIDTH):
+                    on[l] = 1.0 if i + l < active else 0.0
+                var pos = self._load[_POS](i) * on
+                var pos_rate = self._load[_POS_RATE](i) * on
+                var rot = self._load[_ROT](i) * on
+                var rot_rate = self._load[_ROT_RATE](i) * on
+                var scale = self._load[_SCALE](i) * on
+                var scale_rate = self._load[_SCALE_RATE](i) * on
+                var r = rot * k[0] + rot_rate * k[1]
+                var dr = rot * k[2] + rot_rate * k[3]
+                var exp = _exp_and_scale(r)
+                a.pos = a.pos + pos * k[0] + pos_rate * k[1]
+                a.rot = quat_normalize_tile(quat_mul_tile(exp[0], a.rot))
+                a.scale = a.scale + scale * k[0] + scale_rate * k[1]
+                vel = vel + pos * k[2] + pos_rate * k[3]
+                omega = _spin(r, dr, exp[0].w, exp[1]) + _rotate(exp[0], omega)
+                svel = svel + scale * k[2] + scale_rate * k[3]
+            var err = quat_normalize_tile(_turn(a.rot, t.rot))
+            var log = _log_and_curvature(err)
+            var target_omega = _log_and_curvature(_turn(t1.rot, t.rot))[0] * inv_dst
+            omega = omega - _rotate(err, target_omega)
+            var cross = log[0].cross(omega)
+            self._store[_POS](i, a.pos - t.pos)
+            self._store[_POS_RATE](i, vel - (t1.pos - t.pos) * inv_dst)
+            self._store[_ROT](i, log[0])
+            self._store[_ROT_RATE](i, omega - cross * TileF32(0.5) + log[0].cross(cross) * log[1])
+            self._store[_SCALE](i, a.scale - t.scale)
+            self._store[_SCALE_RATE](i, svel - (t1.scale - t.scale) * inv_dst)
         self.bone_count = n
         self.elapsed_s = 0.0
         self.duration_s = duration_s

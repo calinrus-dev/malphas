@@ -122,47 +122,49 @@ def eval_scalar_curve(
 
 
 @always_inline
-def _key_channels(k: TransformKeyframe) -> SIMD[DType.float32, 8]:
-    return SIMD[DType.float32, 8](k.px, k.py, k.pz, k.sx, k.sy, k.sz, k.yaw, 0.0)
+def _key_lanes(keys: Pointer[TransformKeyframe, ImmAnyOrigin], i: Int) -> SIMD[DType.float32, 8]:
+    """Fields of key `i` in declaration order: the time is lane 0."""
+    return keys.unsafe_offset(i).unsafe_bitcast[Float32]().unsafe_load[width=8](0)
 
 
+@always_inline
+def _key_from_lanes(time_s: Float32, v: SIMD[DType.float32, 8]) -> TransformKeyframe:
+    return TransformKeyframe(time_s, v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+
+
+@always_inline
 def _catmull_rom_tangent(
     keys: Pointer[TransformKeyframe, ImmAnyOrigin], key_count: Int, i: Int, wrap_mode: CurveWrap
 ) -> SIMD[DType.float32, 8]:
     """`(h1 d0 + h0 d1) / (h0 + h1)` from the key spacings `h` and segment slopes `d` around key `i`."""
     var last = key_count - 1
-    var k = keys[unsafe_offset=i]
-    var at = _key_channels(k)
+    var at = _key_lanes(keys, i)
     var h0: Float32 = 0.0
     var h1: Float32 = 0.0
     var before = at
     var after = at
     if i > 0:
-        var p = keys[unsafe_offset=i - 1]
-        h0 = k.time_s - p.time_s
-        before = _key_channels(p)
+        before = _key_lanes(keys, i - 1)
+        h0 = at[0] - before[0]
     elif wrap_mode == WRAP_LOOP:
-        var p = keys[unsafe_offset=last - 1]
-        var end = keys[unsafe_offset=last]
-        h0 = end.time_s - p.time_s
-        before = _key_channels(p) - (_key_channels(end) - at)
+        var p = _key_lanes(keys, last - 1)
+        var end = _key_lanes(keys, last)
+        h0 = end[0] - p[0]
+        before = p - (end - at)
     elif wrap_mode == WRAP_PING_PONG:
-        var p = keys[unsafe_offset=1]
-        h0 = p.time_s - k.time_s
-        before = _key_channels(p)
+        before = _key_lanes(keys, 1)
+        h0 = before[0] - at[0]
     if i < last:
-        var n = keys[unsafe_offset=i + 1]
-        h1 = n.time_s - k.time_s
-        after = _key_channels(n)
+        after = _key_lanes(keys, i + 1)
+        h1 = after[0] - at[0]
     elif wrap_mode == WRAP_LOOP:
-        var n = keys[unsafe_offset=1]
-        var first = keys[unsafe_offset=0]
-        h1 = n.time_s - first.time_s
-        after = _key_channels(n) + (at - _key_channels(first))
+        var n = _key_lanes(keys, 1)
+        var first = _key_lanes(keys, 0)
+        h1 = n[0] - first[0]
+        after = n + (at - first)
     elif wrap_mode == WRAP_PING_PONG:
-        var n = keys[unsafe_offset=last - 1]
-        h1 = k.time_s - n.time_s
-        after = _key_channels(n)
+        after = _key_lanes(keys, last - 1)
+        h1 = at[0] - after[0]
     # A missing or coincident neighbour leaves the slope of the other side.
     if h0 <= Float32(1e-6):
         return (after - at) * (Float32(1.0) / max(h1, Float32(1e-6)))
@@ -205,37 +207,24 @@ def eval_transform_curve(
             lo = mid
         else:
             hi = mid
-    var k0 = keys[unsafe_offset=lo]
-    var k1 = keys[unsafe_offset=lo + 1]
     if interp_mode == CURVE_STEP:
-        return k0
-    var span = max(k1.time_s - k0.time_s, Float32(1e-6))
-    var u = min(max((t - k0.time_s) / span, Float32(0.0)), Float32(1.0))
+        return keys[unsafe_offset=lo]
+    var k0 = _key_lanes(keys, lo)
+    var k1 = _key_lanes(keys, lo + 1)
+    var span = max(k1[0] - k0[0], Float32(1e-6))
+    var u = min(max((t - k0[0]) / span, Float32(0.0)), Float32(1.0))
     if interp_mode == CURVE_CUBIC_HERMITE:
-        var p0 = _key_channels(k0)
-        var p1 = _key_channels(k1)
         var m0 = _catmull_rom_tangent(keys, key_count, lo, wrap_mode)
         var m1 = _catmull_rom_tangent(keys, key_count, lo + 1, wrap_mode)
         var u2 = u * u
         var u3 = u2 * u
         var h01 = Float32(3.0) * u2 - Float32(2.0) * u3
-        var v = (
-            p0 * (Float32(1.0) - h01) + p1 * h01
+        return _key_from_lanes(t, (
+            k0 * (Float32(1.0) - h01) + k1 * h01
             + m0 * (span * (u3 - Float32(2.0) * u2 + u)) + m1 * (span * (u3 - u2))
-        )
-        return TransformKeyframe(t, v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+        ))
     var a = _smoothstep_t(u) if interp_mode == CURVE_EASE_IN_OUT else u
-    var om = Float32(1.0) - a
-    return TransformKeyframe(
-        t,
-        k0.px * om + k1.px * a,
-        k0.py * om + k1.py * a,
-        k0.pz * om + k1.pz * a,
-        k0.sx * om + k1.sx * a,
-        k0.sy * om + k1.sy * a,
-        k0.sz * om + k1.sz * a,
-        k0.yaw * om + k1.yaw * a,
-    )
+    return _key_from_lanes(t, k0 * (Float32(1.0) - a) + k1 * a)
 
 
 def verify_curve_layouts():
