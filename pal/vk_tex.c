@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+  #define _GNU_SOURCE
+#endif
 #if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
   #define _POSIX_C_SOURCE 200809L
 #endif

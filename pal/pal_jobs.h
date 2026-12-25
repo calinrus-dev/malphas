@@ -4,11 +4,14 @@
 /*
  * Thin forwarding adapter over deps/stolas/pal/stolas_jobs.h.
  * Clamps Malphas pool size to [1, 16] threads and honors MALPHAS_MAX_THREADS
- * (falling back to STOLAS_MAX_THREADS or online CPU count).
+ * (falling back to STOLAS_MAX_THREADS or affinity-aware CPU count).
  */
 #include "malphas_abi.h"
 #include "stolas_jobs.h"
 #if !defined(_WIN32)
+  #if defined(__linux__)
+    #include <sched.h>
+  #endif
   #include <stdlib.h>
   #include <unistd.h>
 #endif
@@ -47,6 +50,22 @@ static inline uint32_t malphas_parse_max_threads_env(const char* env) {
     return (uint32_t)acc;
 }
 
+static inline int64_t malphas_detect_cpu_count(void) {
+#if defined(__linux__) && defined(CPU_COUNT)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+        int count = CPU_COUNT(&set);
+        if (count > 0) return (int64_t)count;
+    }
+#endif
+#ifdef _SC_NPROCESSORS_ONLN
+    return (int64_t)sysconf(_SC_NPROCESSORS_ONLN);
+#else
+    return 2;
+#endif
+}
+
 static inline void malphas_job_pool_init(void) {
     uint32_t desired = 0u;
 #if !defined(_WIN32)
@@ -56,10 +75,7 @@ static inline void malphas_job_pool_init(void) {
     }
     desired = malphas_parse_max_threads_env(env);
     if (desired == 0u) {
-        int64_t ncpu = 2;
-#ifdef _SC_NPROCESSORS_ONLN
-        ncpu = (int64_t)sysconf(_SC_NPROCESSORS_ONLN);
-#endif
+        int64_t ncpu = malphas_detect_cpu_count();
         if (ncpu >= (int64_t)MALPHAS_JOB_POOL_MAX_THREADS) {
             desired = MALPHAS_JOB_POOL_MAX_THREADS;
         } else if (ncpu > 1) {

@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+  #define _GNU_SOURCE
+#endif
 #if !defined(_WIN32)
   #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
     #define _DARWIN_C_SOURCE
@@ -351,15 +354,11 @@ static uint32_t popcount_u32(uint32_t x) {
 }
 
 static uint32_t expected_auto_workers(void) {
-#ifdef _SC_NPROCESSORS_ONLN
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-#else
-    long ncpu = 2L;
-#endif
-    if (ncpu >= (long)MALPHAS_JOB_POOL_MAX_THREADS) {
+    int64_t ncpu = malphas_detect_cpu_count();
+    if (ncpu >= (int64_t)MALPHAS_JOB_POOL_MAX_THREADS) {
         return MALPHAS_JOB_POOL_MAX_WORKERS;
     }
-    return (ncpu > 1L) ? (uint32_t)(ncpu - 1L) : 1u;
+    return (ncpu > 1) ? (uint32_t)(ncpu - 1) : 1u;
 }
 
 static void sleep_ms(uint32_t ms) {
@@ -497,6 +496,35 @@ static int test_job_pool_stress(
         free(scratch);
         return 1;
     }
+#if defined(__linux__) && defined(CPU_COUNT)
+    {
+        cpu_set_t orig_set, sub_set;
+        CPU_ZERO(&orig_set);
+        CPU_ZERO(&sub_set);
+        if (sched_getaffinity(0, sizeof(orig_set), &orig_set) == 0 && CPU_COUNT(&orig_set) >= 4) {
+            int picked = 0;
+            for (int c = 0; c < CPU_SETSIZE && picked < 3; ++c) {
+                if (CPU_ISSET(c, &orig_set)) {
+                    CPU_SET(c, &sub_set);
+                    ++picked;
+                }
+            }
+            if (picked == 3 && sched_setaffinity(0, sizeof(sub_set), &sub_set) == 0) {
+                unsetenv("MALPHAS_MAX_THREADS");
+                malphas_job_pool_init();
+                const uint32_t aw = malphas_job_pool_worker_count();
+                malphas_job_pool_shutdown();
+                const int restored = sched_setaffinity(0, sizeof(orig_set), &orig_set);
+                if (restored != 0 || aw != 2u) {
+                    fprintf(stderr, "FAIL: affinity mask 3 CPUs got %u workers (expected 2, restore=%d)\n", aw, restored);
+                    restore_max_threads_env(had_env, saved_env);
+                    free(scratch);
+                    return 1;
+                }
+            }
+        }
+    }
+#endif
 
     /* Exercise full 16-thread pool (auto-detected on >=16-core hosts, pinned on smaller CI runners) */
     if (expected_auto_workers() == MALPHAS_JOB_POOL_MAX_WORKERS) {

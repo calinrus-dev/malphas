@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+  #define _GNU_SOURCE
+#endif
 #if !defined(_DEFAULT_SOURCE) && !defined(_WIN32)
   #define _DEFAULT_SOURCE /* pread, posix_memalign and madvise */
 #endif
