@@ -17,7 +17,9 @@ from sim_runtime import (
 )
 
 from .arena import SliceArena
+from .drone import tick_drone
 from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst
+from .readout import Readout, draw_readout
 
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
 comptime KEY_JUMP: UInt32 = 74  # J. The Player and Workbench pause on Space.
@@ -26,6 +28,9 @@ comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower fram
 comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
 comptime LANDING_TRAUMA: Float32 = 0.1  # Per m/s of the impact.
 comptime BUMP_TRAUMA: Float32 = 0.35
+comptime SPRINT_TIME: Float32 = 2.5  # Seconds from full stamina to none.
+comptime RECOVERY_TIME: Float32 = 4.0
+comptime SECOND_WIND: Float32 = 0.3  # Stamina that a winded player needs to run again.
 comptime HIDDEN_Y: Float32 = -10.0  # Where the avatar waits while the camera is inside it, as in a corner.
 comptime REPORT_ARM: Float32 = 0.15  # Print a line whenever the camera arm changes by this much.
 
@@ -39,6 +44,10 @@ struct SlicePlayer(Copyable, Movable):
     var jump_held: Bool
     var blocked: Bool
     var reported_arm: Float32
+    var stamina: Float32
+    var winded: Bool
+    var respawned: Bool
+    var seconds: Float32
 
     def __init__(out self, world: EcsWorld, position: Vec3f):
         self.controller = ThirdPersonController.spawn(position, grounded=False)
@@ -47,6 +56,10 @@ struct SlicePlayer(Copyable, Movable):
         self.jump_held = False
         self.blocked = False
         self.reported_arm = self.camera.arm_length
+        self.stamina = 1.0
+        self.winded = False
+        self.respawned = False
+        self.seconds = 0.0
 
     def step(mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64):
         """Advances one step, with its bursts and camera shake. Prints a line when something happens to the player."""
@@ -63,6 +76,7 @@ struct SlicePlayer(Copyable, Movable):
             self.camera.yaw = pose.yaw
             self.camera.snap_to(pose.position)
             emit_burst(swarm, CHECKPOINT, pose.position, 0.0)
+            self.respawned = True
 
         ref body = self.controller.body
         ref shape = self.controller.cfg.char_cfg
@@ -133,6 +147,13 @@ def tick_character(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     var swarm = table.value()[] if table else UInt64(0)
     var elapsed = min(dt, MAX_FRAME_TIME)
     var steps = Int(ceil(elapsed / STEP))
+    inp.sprint = inp.sprint and not player.winded
+    var running = inp.sprint and (inp.move_x != 0.0 or inp.move_y != 0.0)
+    var change = -elapsed / SPRINT_TIME if running else elapsed / RECOVERY_TIME
+    player.stamina = min(max(player.stamina + change, 0.0), 1.0)
+    player.winded = player.stamina == 0.0 or (player.winded and player.stamina < SECOND_WIND)
+    player.seconds += elapsed
+    player.respawned = False
     for _ in range(steps):
         player.step(physics.value()[], inp, elapsed / Float32(steps), swarm)
         inp.jump_pressed = False
@@ -144,7 +165,12 @@ def tick_character(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     # The avatar is an ellipsoid 0.7 m wide and 1.8 m high. The margin covers the near plane.
     var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
     ecs_set_local_pos(world, avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
-    player.arena.show(world, elapsed)
+    var flashes = player.arena.show(world, player.respawned, elapsed)
+    tick_drone(world, physics.value()[], at, elapsed)
+    draw_readout(world, Readout(
+        player.arena.beacons.collected_count(), player.arena.beacons.total_count(), player.stamina,
+        Bool(player.arena.checkpoints.active), flashes[0], flashes[1], player.seconds,
+    ))
     var focus, distance = player.camera.orbit_view()
     scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
     scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^

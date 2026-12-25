@@ -80,11 +80,14 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     assert_equal(player.camera.trauma, 0.0)
 
     assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, 0))
-    player.arena.show(world, DT)
+    _ = player.arena.show(world, False, DT)
+    assert_true(ecs_is_alive(world, placed[0]))  # It shrinks before it goes.
+    for _ in range(30):
+        _ = player.arena.show(world, False, DT)
     assert_false(ecs_is_alive(world, placed[0]))
     var reused = _entity(world, 20.0)
     assert_equal(entity_index(reused), entity_index(placed[0]))
-    player.arena.show(world, DT)
+    _ = player.arena.show(world, False, DT)
     var at = Vec3f(0.0, 1.0, 0.0)
     assert_true(ecs_get_pos_checked(world, reused, at.x, at.y, at.z))
     assert_equal(at.distance(Vec3f(20.0, 0.0, 0.0)), 0.0)

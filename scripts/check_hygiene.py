@@ -46,9 +46,9 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
     "gameplay": frozenset({"math", "physics", "gameplay"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
-    "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
+    "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "hud", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
     # runtime/player & runtime/workbench
-    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "player"}),
+    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "hud", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "player"}),
     "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "workbench"}),
 }
 

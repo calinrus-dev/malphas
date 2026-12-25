@@ -15,7 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
 - **Navigation:** `packages/nav` bakes a walkable grid from boxes, finds paths and steers crowds around each other. It depends only on `math` and works in memory that the caller owns.
-- **HUD:** `packages/hud` builds bars, a minimap, world markers and bitmap text as a list of quads that any renderer can draw. It depends only on `math`. Nothing in the player draws it yet.
+- **HUD:** `packages/hud` builds bars, a minimap, world markers and bitmap text as a list of quads that any renderer can draw. It depends only on `math`. A project draws one through `sim_hud(world)`, and the Player shows it over the frame.
 - **Spatial audio:** `packages/audio_spatial` is a standalone library that synthesizes footsteps, jumps, landings, wall thuds and pickup chimes and places up to 64 of them around a listener.
 - **Behavior:** `packages/behavior` is a standalone library for game AI: behavior trees that many agents share, typed blackboards, and utility scores with response curves and hysteresis.
 - **Networking:** `packages/net` packs entity snapshots as deltas, selects the entities near a viewer and rolls back mispredicted inputs. It depends only on `math`, and the caller sends the packets.

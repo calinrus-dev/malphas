@@ -1,18 +1,23 @@
 """Beacons to collect and the checkpoint pad. The scene places them, and a role names each one."""
 
 from std.bit import count_trailing_zeros
-from std.math import sin
-from ecs.world import EcsWorld, ecs_despawn, ecs_get_pos_checked, ecs_set_local_pos
+from std.sys import size_of
+from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.slab import COL_SCALE_X, slab_col_f32
+from ecs.world import EcsWorld, ecs_despawn, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
 from math.vec import Vec3f
+from scene.gpu_slots import scene_resource
 from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
 
 from .effects import CHECKPOINT, PICKUP, emit_burst
+from .motion import BEACONS, MOTION_RESOURCE_HASH, BeaconPose, SliceMotion
 
 comptime ROLES: Array[StaticString, 4] = ["beacon_0", "beacon_1", "beacon_2", "checkpoint"]
 comptime PAD: Int = 3  # Trigger ID of the checkpoint. The beacons come before it.
 comptime BEACON_RADIUS: Float32 = 0.35
 comptime PAD_SINK: Float32 = 0.06
+comptime BEACON_SIZE: Float32 = 0.4  # As in build_scene.py.
 
 
 struct SliceArena(Copyable, Movable):
@@ -23,7 +28,6 @@ struct SliceArena(Copyable, Movable):
     var beacons: CollectibleSet
     var checkpoints: CheckpointTracker
     var centers: Array[Vec3f, 4]
-    var phase: Float32
 
     def __init__(out self, world: EcsWorld, spawn: Vec3f):
         self.triggers = TriggerSystem()
@@ -31,7 +35,6 @@ struct SliceArena(Copyable, Movable):
         self.beacons = CollectibleSet()
         self.checkpoints = CheckpointTracker(RespawnPose(spawn, 0.0))
         self.centers = Array[Vec3f, 4](fill=Vec3f(0.0, 0.0, 0.0))
-        self.phase = 0.0
         for i in range(PAD + 1):
             var at = Vec3f(0.0, 0.0, 0.0)
             _ = ecs_get_pos_checked(world, _entity(world, i), at.x, at.y, at.z)
@@ -56,20 +59,46 @@ struct SliceArena(Copyable, Movable):
             emit_burst(swarm, CHECKPOINT, self.centers[PAD], 0.0)
         return changed
 
-    def show(mut self, mut world: EcsWorld, dt: Float32):
-        """Bobs the beacons that are left, removes the collected ones and sinks the pad once it is active."""
-        self.phase += dt
-        for i in range(PAD + 1):
+    def show(self, mut world: EcsWorld, respawned: Bool, dt: Float32) -> Tuple[Float32, Float32]:
+        """Moves the beacons with their tweens, removes the collected ones and sinks the pad once it is active.
+
+        Returns how strongly the HUD flashes for the score and for a respawn."""
+        if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
+            _ = ecs_register_resource(world, MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
+            scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()
+        ref motion = scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[]
+        var poses = Array[BeaconPose, BEACONS](fill=BeaconPose(0.0, 0.0))
+        for i in range(BEACONS):
+            if self.beacons.is_collected(i):
+                motion.collect(i)
+        if respawned:
+            motion.respawn()
+        motion.pool.tick(dt)
+        for i in range(BEACONS):
+            poses[i] = motion.beacon(i)
+        var flashes = (motion.flash(motion.score_flash), motion.flash(motion.respawn_flash))
+
+        for i in range(BEACONS):
             var entity = _entity(world, i)
-            var at = self.centers[i]
-            if i == PAD:
-                at.y -= PAD_SINK if self.checkpoints.active else Float32(0.0)
-            elif self.beacons.is_collected(i):
-                _ = ecs_despawn(world, entity)
+            if entity == INVALID_ENTITY:  # Collected before, or deleted in Workbench during Play.
                 continue
+            if poses[i].size > 0.0:
+                _set_size(world, entity, BEACON_SIZE * poses[i].size)
+                ecs_set_local_pos(world, entity, self.centers[i].x, self.centers[i].y + poses[i].lift, self.centers[i].z)
             else:
-                at.y += Float32(0.08) * sin(Float32(2.5) * self.phase + Float32(i))
-            ecs_set_local_pos(world, entity, at.x, at.y, at.z)
+                _ = ecs_despawn(world, entity)
+        var pad = self.centers[PAD]
+        var pad_entity = _entity(world, PAD)
+        if pad_entity != INVALID_ENTITY:
+            ecs_set_local_pos(world, pad_entity, pad.x, pad.y - (PAD_SINK if self.checkpoints.active else 0.0), pad.z)
+        return flashes
+
+
+def _set_size(mut world: EcsWorld, entity: UInt64, size: Float32):
+    """Writes the three scale columns. The `ecs_set_local_pos` that follows marks the row for the renderer."""
+    var record = world.entities()[unsafe_offset=Int(entity_index(entity))]
+    for axis in range(3):
+        slab_col_f32(record.slab_ptr, COL_SCALE_X + axis)[unsafe_offset=Int(record.row_in_slab)] = size
 
 
 def _entity(world: EcsWorld, trigger: Int) -> UInt64:

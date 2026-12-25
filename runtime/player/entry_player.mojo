@@ -28,6 +28,7 @@ from audio import (
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
 from renderer.planner import rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
+from player.hud_overlay import player_draw_hud
 from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
@@ -37,7 +38,7 @@ from scene.scene_components import (
 from sim_runtime import (
     ProjectIo, ProjectManifest, make_gameplay_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
-    sim_bind_host_swarm_resource, sim_bind_physics_resource,
+    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sirius.light_guide import verify_sirius_layouts
@@ -275,6 +276,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
                 sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)
                 sim_bind_physics_resource(wp[].ecs, wp[].physics)
+                sim_bind_hud_resource(wp[].ecs, fp[].fb_width, fp[].fb_height)
                 var svc = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
                 _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, svc.tick)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)
@@ -346,7 +348,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
 
-    fp[].ui_primitive_count = 0
+    player_draw_hud(wp[].ecs, fp[])
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (

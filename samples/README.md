@@ -1,6 +1,12 @@
 # Playable slice
 
-[`playable_slice/`](playable_slice/) is a small game made as an ordinary Malphas project: a walled room, obstacles, a character that walks, runs and jumps, three beacons to collect and a checkpoint pad. The camera follows on a spring arm that shortens in front of a wall and shakes on landings and bumps. Footsteps, takeoffs, landings, pickups and the checkpoint each emit a burst of GPU particles. It runs in the same Player and Workbench as any other project.
+[`playable_slice/`](playable_slice/) is a small game made as an ordinary Malphas project: a walled room, obstacles, a character that walks, runs and jumps, three beacons to collect, a checkpoint pad and a patrol drone. The camera follows on a spring arm that shortens in front of a wall and shakes on landings and bumps. Footsteps, takeoffs, landings, pickups and the checkpoint each emit a burst of GPU particles. The beacons bob and pulse until they are collected.
+
+The drone flies between three posts and plans its way around the obstacles on a navigation grid baked from the physics bodies. It follows a player it sees within 2.5 m, but not one who touches a pillar, because the grid is blocked there. It flees to a post when the player comes closer than 1.2 m.
+
+The HUD shows the beacons collected, the stamina and whether the next respawn is at the start or on the pad. The Player draws it. Workbench runs the same systems without the HUD.
+
+The slice runs in the same Player and Workbench as any other project.
 
 ## Play it
 
@@ -13,7 +19,7 @@ pixi run play-slice
 | Input | Action |
 | --- | --- |
 | W A S D | Move relative to the camera |
-| Shift | Run |
+| Shift | Run. Stamina lasts 2.5 s and refills in 4 s. Once empty, it has to reach 30% before the next run |
 | J | Jump |
 | Mouse | Orbit the camera |
 | Space | Pause and resume the simulation |
@@ -33,7 +39,7 @@ LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.j
 VK_ICD_FILENAMES="$LVP_ICD" MALPHAS_DISABLE_RT=1 pixi run test-slice
 ```
 
-[`tests/test_playable_slice.py`](../tests/test_playable_slice.py) opens the packaged Player in an X11 window under Xvfb. It presses keys through the XTEST extension, so the X server delivers them and the XCB host reads them as it does on a desktop. One test falls to the floor, walks right with D over the checkpoint and into a beacon, stops at the wall without entering it, jumps with J and lands. The pickup burst and the landing dust have to appear in the window captures. Another test turns the camera with the mouse, backs into the wall and checks that the arm shortens in small steps with the eye inside the room. Then it jumps over the low wall and has to return to the checkpoint. A third one fails on purpose with a key down and checks that no process or display is left. The tests read positions, camera and score from the `PLAYER` and `BURST` lines that the project prints. The captures are saved as `build/visual-ci/slice_*.png`, and [Visual CI](../docs/VISUAL_TESTING.md) runs it on Lavapipe.
+[`tests/test_playable_slice.py`](../tests/test_playable_slice.py) opens the packaged Player in an X11 window under Xvfb. It presses keys through the XTEST extension, so the X server delivers them and the XCB host reads them as it does on a desktop. One test falls to the floor, walks right with D over the checkpoint and into a beacon, stops at the wall without entering it, jumps with J and lands. The pickup burst and the landing dust have to appear in the window captures. Another test turns the camera with the mouse, backs into the wall and checks that the arm shortens in small steps with the eye inside the room. Then it jumps over the low wall and has to return to the checkpoint. The third test measures the bob and the pulse of a beacon over a few seconds of captures and follows the drone past both pillars. It then walks up to the drone until it gives chase, walks into it until it flees, and runs until the stamina bar shortens. A fourth one fails on purpose with a key down and checks that no process or display is left. The tests read positions, camera, score and drone state from the `PLAYER`, `BURST` and `DRONE` lines that the project prints. The captures are saved as `build/visual-ci/slice_*.png`, and [Visual CI](../docs/VISUAL_TESTING.md) runs it on Lavapipe.
 
 NVIDIA driver 580.82.07 did not present to Xvfb. On such a driver, render the fall, the landing burst and its shake without a window:
 
@@ -45,12 +51,15 @@ build/playable_slice/bin/malphas-project-player --headless-render --max-frames 9
 
 [`systems/__init__.mojo`](playable_slice/systems/__init__.mojo) runs the systems of the slice in order. A new one is a file beside [`character.mojo`](playable_slice/systems/character.mojo) and one more call in `tick`. State that outlives a frame goes in an ECS resource, as `SlicePlayer` does, so that R clears it.
 
-[`arena.mojo`](playable_slice/systems/arena.mojo) finds the beacons and the pad by the role that the scene gives them, and [`effects.mojo`](playable_slice/systems/effects.mojo) holds the look of each burst. For a new effect, add a `Burst` there and pass it to `emit_burst` where the event happens.
+[`arena.mojo`](playable_slice/systems/arena.mojo) finds the beacons and the pad by the role that the scene gives them, and [`effects.mojo`](playable_slice/systems/effects.mojo) holds the look of each burst. For a new effect, add a `Burst` there and pass it to `emit_burst` where the event happens. [`motion.mojo`](playable_slice/systems/motion.mojo) holds the tweens.
+
+[`readout.mojo`](playable_slice/systems/readout.mojo) draws the HUD with `malphas_hud` into `sim_hud(world)`, which holds up to 96 quads. It is `None` in a host without a project HUD, such as Workbench. Each filled pixel run of a letter costs the Player one rectangle, since it uploads no font atlas.
+
+[`drone.mojo`](playable_slice/systems/drone.mojo) is an example of an agent: it bakes a `NavGrid` from `sim_physics(world)`, the physics world that the host has already stepped this frame, and plans again four times a second.
 
 | Next system | Where it connects |
 | --- | --- |
-| Navigation | Sweep and overlap against `sim_physics(world)`, the physics world that the host has already stepped this frame. |
 | Behavior | Run before `tick_character` and move each agent with its own `ThirdPersonInput` and `ThirdPersonController`. |
 | Animation | Read `SlicePlayer.controller.locomotion` and `facing_yaw` after `tick_character` to select and orient a clip. |
 
-[`build_scene.py`](playable_slice/build_scene.py) regenerates `main.mscene` through a headless Workbench. Edit its `BOXES` table to change the room and `REACTIVE` to move the beacons and the pad. The tests depend on the teal wall, the low wall, the pad and `beacon_0`.
+[`build_scene.py`](playable_slice/build_scene.py) regenerates `main.mscene` through a headless Workbench. Edit its `BOXES` table to change the room and `REACTIVE` to move the beacons and the pad. The posts of the drone are in `drone.mojo`. The tests depend on the teal wall, the low wall, both pillars, the posts, the pad and `beacon_0`.
