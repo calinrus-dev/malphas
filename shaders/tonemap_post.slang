@@ -85,6 +85,11 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         hdr = g_bindless_textures[input.slots.x].SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
     }
 
+    // Issued together, so that the fetches wait once.
+    float4 vol = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float3 bloom = float3(0.0f, 0.0f, 0.0f);
+    if (input.slots.y < 4096u) vol = g_bindless_textures[input.slots.y].SampleLevel(g_bindless_samplers[0], frag_coord.xy * input.to_uv.xy + input.to_uv.zw, 0.0f);
+    if (input.slots.z < 4096u) bloom = g_bindless_textures[input.slots.z].SampleLevel(g_bindless_samplers[0], fb_uv, 0.0f).rgb;
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
     uint entity_id = vis.x;
     uint material_id = (vis.y >> 22u) & 0x3FFu;
@@ -152,19 +157,8 @@ float4 fs_tonemap(TonemapVSOut input, float4 frag_coord : SV_Position) : SV_Targ
         col = saturate(hdr);
     } else {
         float3 lit = max(hdr, float3(0.0f, 0.0f, 0.0f));
-        if (input.slots.y < 4096u) {
-            float2 vp_uv = saturate(frag_coord.xy * input.to_uv.xy + input.to_uv.zw);
-            float4 vol = g_bindless_textures[input.slots.y].SampleLevel(g_bindless_samplers[0], vp_uv, 0.0f);
-            if (all(abs(vol) <= 3.402823466e38f)) {
-                lit = lit * saturate(vol.a) + max(vol.rgb, float3(0.0f, 0.0f, 0.0f));
-            }
-        }
-        if (input.slots.z < 4096u) {
-            float3 bloom = g_bindless_textures[input.slots.z].SampleLevel(g_bindless_samplers[0], saturate(fb_uv), 0.0f).rgb;
-            if (all(abs(bloom) <= 3.402823466e38f)) {
-                lit += max(bloom, float3(0.0f, 0.0f, 0.0f)) * 0.048f;
-            }
-        }
+        if (all(abs(vol) <= 3.402823466e38f)) lit = lit * saturate(vol.a) + max(vol.rgb, float3(0.0f, 0.0f, 0.0f));
+        lit += bloom * 0.048f;
         col = apply_tonemap_srgb(lit * exp_mul, input.slots.w);
         // R2 quasi-random dither eliminates 8-bit banding in skies & soft shafts
         float2 r2p = float2(px) + float2(float(pc.frame_index & 63u) * 1.6180339f, float((pc.frame_index * 3u) & 63u) * 1.3247179f);

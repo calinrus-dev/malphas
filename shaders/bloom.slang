@@ -69,18 +69,15 @@ float karis_weight(float3 c) {
     return 1.0f / (1.0f + l);
 }
 
-float3 sample_src(float2 uv, float2 uv_min, float2 uv_max) {
-    float2 suv = clamp(uv, uv_min, uv_max);
-    float3 c = g_bindless_textures[NonUniformResourceIndex(tpc.src_tex_slot)]
-        .SampleLevel(g_bindless_samplers[0], suv, 0.0f).rgb;
-    float s = c.r + c.g + c.b;
-    if (isnan(s) || isinf(s)) return float3(0.0f, 0.0f, 0.0f);
-    return max(c, float3(0.0f, 0.0f, 0.0f));
+float3 texel(float2 uv) {
+    return g_bindless_textures[tpc.src_tex_slot].SampleLevel(g_bindless_samplers[0], uv, 0.0f).rgb;
 }
 
-float3 tap(float2 uv, float2 uv_min, float2 uv_max) {
-    float3 c = sample_src(uv, uv_min, uv_max);
-    return (tpc.pass_idx == 0u) ? prefilter_bloom(c, max(tpc.param0, 0.1f), max(tpc.param1, 0.05f)) : c;
+float3 sample_src(float2 uv, float2 uv_min, float2 uv_max) {
+    float3 c = texel(clamp(uv, uv_min, uv_max));
+    float s = c.r + c.g + c.b;
+    if (!(abs(s) <= 3.402823466e38f)) return float3(0.0f, 0.0f, 0.0f);
+    return max(c, float3(0.0f, 0.0f, 0.0f));
 }
 
 [shader("fragment")]
@@ -91,29 +88,41 @@ float4 fs_bloom_down(BloomVSOut input) : SV_Target0 {
     float src_h = max(float((tpc.src_wh_packed >> 16u) & 0xFFFFu), 1.0f);
     float2 tx = float2(1.0f / src_w, 1.0f / src_h);
 
-    float2 uv_min = tx * 0.5f;
-    float2 uv_max = float2(1.0f, 1.0f) - tx * 0.5f;
-    bool   outside = false;
-    if (tpc.pass_idx == 0u) {
-        float vp_x = float(tpc.vp_xy_packed & 0xFFFFu);
-        float vp_y = float((tpc.vp_xy_packed >> 16u) & 0xFFFFu);
-        float vp_w = max(float(tpc.vp_wh_packed & 0xFFFFu), 1.0f);
-        float vp_h = max(float((tpc.vp_wh_packed >> 16u) & 0xFFFFu), 1.0f);
-        float2 px_src = input.uv * float2(src_w, src_h);
-        outside = px_src.x < vp_x || px_src.x >= vp_x + vp_w || px_src.y < vp_y || px_src.y >= vp_y + vp_h;
-        uv_min = float2((vp_x + 0.5f) / src_w, (vp_y + 0.5f) / src_h);
-        uv_max = float2((vp_x + vp_w - 0.5f) / src_w, (vp_y + vp_h - 0.5f) / src_h);
-    }
-
     // Pixels are about two source texels apart, so a 2x2 quad shares the outer taps.
     int2   odd    = int2(input.sv_pos.xy) & 1;
     float2 across = float2(1 - odd * 2);
-    float2 away   = -across * tx;
+    float2 away   = -2.0f * across * tx;
     float2 uv = input.uv;
-    float3 e = tap(uv, uv_min, uv_max);
-    float3 d = tap(uv + float2(2.0f * away.x, 0.0f), uv_min, uv_max);
-    float3 b = tap(uv + float2(0.0f, 2.0f * away.y), uv_min, uv_max);
-    float3 a = tap(uv + 2.0f * away, uv_min, uv_max);
+
+    if (tpc.pass_idx != 0u) {
+        // The first pass leaves finite, nonnegative color, and the sampler clamps at the edge.
+        float3 e = texel(uv);
+        float3 d = texel(uv + float2(away.x, 0.0f));
+        float3 b = texel(uv + float2(0.0f, away.y));
+        float3 a = texel(uv + away);
+        float3 inner = texel(uv + float2(-tx.x, tx.y)) + texel(uv + tx) + texel(uv - tx) + texel(uv + float2(tx.x, -tx.y));
+        float3 f = e + ddx_fine(e) * across.x;
+        float3 c = b + ddx_fine(b) * across.x;
+        float3 h = e + ddy_fine(e) * across.y;
+        float3 g = d + ddy_fine(d) * across.y;
+        float3 i = f + ddy_fine(f) * across.y;
+        return float4(max((e + inner) * 0.125f + (a + c + g + i) * 0.03125f + (b + d + f + h) * 0.0625f, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+    }
+
+    float vp_x = float(tpc.vp_xy_packed & 0xFFFFu);
+    float vp_y = float((tpc.vp_xy_packed >> 16u) & 0xFFFFu);
+    float vp_w = max(float(tpc.vp_wh_packed & 0xFFFFu), 1.0f);
+    float vp_h = max(float((tpc.vp_wh_packed >> 16u) & 0xFFFFu), 1.0f);
+    float2 px_src = uv * float2(src_w, src_h);
+    bool   outside = px_src.x < vp_x || px_src.x >= vp_x + vp_w || px_src.y < vp_y || px_src.y >= vp_y + vp_h;
+    float2 uv_min = float2((vp_x + 0.5f) / src_w, (vp_y + 0.5f) / src_h);
+    float2 uv_max = float2((vp_x + vp_w - 0.5f) / src_w, (vp_y + vp_h - 0.5f) / src_h);
+    float  threshold = max(tpc.param0, 0.1f), knee = max(tpc.param1, 0.05f);
+
+    float3 e = prefilter_bloom(sample_src(uv, uv_min, uv_max), threshold, knee);
+    float3 d = prefilter_bloom(sample_src(uv + float2(away.x, 0.0f), uv_min, uv_max), threshold, knee);
+    float3 b = prefilter_bloom(sample_src(uv + float2(0.0f, away.y), uv_min, uv_max), threshold, knee);
+    float3 a = prefilter_bloom(sample_src(uv + away, uv_min, uv_max), threshold, knee);
     float3 f = e + ddx_fine(e) * across.x;
     float3 c = b + ddx_fine(b) * across.x;
     float3 h = e + ddy_fine(e) * across.y;
@@ -121,32 +130,22 @@ float4 fs_bloom_down(BloomVSOut input) : SV_Target0 {
     float3 i = f + ddy_fine(f) * across.y;
     if (outside) return float4(0.0f, 0.0f, 0.0f, 1.0f);
 
-    float3 j = tap(uv + float2(-tx.x,  tx.y), uv_min, uv_max);
-    float3 k = tap(uv + float2( tx.x,  tx.y), uv_min, uv_max);
-    float3 l = tap(uv + float2(-tx.x, -tx.y), uv_min, uv_max);
-    float3 m = tap(uv + float2( tx.x, -tx.y), uv_min, uv_max);
-
-    float3 out_c;
-    if (tpc.pass_idx == 0u) {
-        // Karis average over 5 overlapping 2x2 sub-quads eliminates specular fireflies
-        float3 g0 = (a + b + d + e) * 0.25f;
-        float3 g1 = (b + c + e + f) * 0.25f;
-        float3 g2 = (d + e + g + h) * 0.25f;
-        float3 g3 = (e + f + h + i) * 0.25f;
-        float3 g4 = (j + k + l + m) * 0.25f;
-
-        float w0 = karis_weight(g0) * 0.125f;
-        float w1 = karis_weight(g1) * 0.125f;
-        float w2 = karis_weight(g2) * 0.125f;
-        float w3 = karis_weight(g3) * 0.125f;
-        float w4 = karis_weight(g4) * 0.500f;
-        out_c = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-5f);
-    } else {
-        out_c  = e * 0.125f;
-        out_c += (a + c + g + i) * 0.03125f;
-        out_c += (b + d + f + h) * 0.0625f;
-        out_c += (j + k + l + m) * 0.125f;
-    }
+    float3 inner = prefilter_bloom(sample_src(uv + float2(-tx.x,  tx.y), uv_min, uv_max), threshold, knee)
+                 + prefilter_bloom(sample_src(uv + float2( tx.x,  tx.y), uv_min, uv_max), threshold, knee)
+                 + prefilter_bloom(sample_src(uv + float2(-tx.x, -tx.y), uv_min, uv_max), threshold, knee)
+                 + prefilter_bloom(sample_src(uv + float2( tx.x, -tx.y), uv_min, uv_max), threshold, knee);
+    // Karis average over 5 overlapping 2x2 sub-quads eliminates specular fireflies
+    float3 g0 = (a + b + d + e) * 0.25f;
+    float3 g1 = (b + c + e + f) * 0.25f;
+    float3 g2 = (d + e + g + h) * 0.25f;
+    float3 g3 = (e + f + h + i) * 0.25f;
+    float3 g4 = inner * 0.25f;
+    float w0 = karis_weight(g0) * 0.125f;
+    float w1 = karis_weight(g1) * 0.125f;
+    float w2 = karis_weight(g2) * 0.125f;
+    float w3 = karis_weight(g3) * 0.125f;
+    float w4 = karis_weight(g4) * 0.500f;
+    float3 out_c = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-5f);
     return float4(max(out_c, float3(0.0f, 0.0f, 0.0f)), 1.0f);
 }
 
@@ -164,8 +163,7 @@ float4 fs_bloom_up(BloomVSOut input) : SV_Target0 {
     float2 w0  = 1.0f - w1;
     float2 p0  = (floor(pos) - 0.5f + (2.0f - f) / (3.0f - 2.0f * f)) * tx;
     float2 p1  = (floor(pos) + 1.5f + f / (1.0f + 2.0f * f)) * tx;
-    float2 lo  = float2(0.0f, 0.0f), hi = float2(1.0f, 1.0f);
-    float3 tent = (sample_src(p0, lo, hi) * w0.x + sample_src(float2(p1.x, p0.y), lo, hi) * w1.x) * w0.y
-                + (sample_src(float2(p0.x, p1.y), lo, hi) * w0.x + sample_src(p1, lo, hi) * w1.x) * w1.y;
+    float3 tent = (texel(p0) * w0.x + texel(float2(p1.x, p0.y)) * w1.x) * w0.y
+                + (texel(float2(p0.x, p1.y)) * w0.x + texel(p1) * w1.x) * w1.y;
     return float4(tent, 1.0f);
 }

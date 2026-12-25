@@ -49,12 +49,11 @@ typedef struct WatchCommon {
     PendingWatchItem pending[WATCH_PENDING_CAP];
 } WatchCommon;
 
-static int ends_with_ci(const char* s, size_t len, const char* ext) {
-    size_t elen = strlen(ext);
-    if (len < elen) return 0;
-    const char* tail = s + (len - elen);
-    for (size_t i = 0u; i < elen; ++i) {
-        if (tolower((unsigned char)tail[i]) != tolower((unsigned char)ext[i])) return 0;
+/* dot is the last '.' of a name and len the bytes from there; ext is lowercase. */
+static inline int ext_is(const char* dot, size_t len, const char* ext) {
+    if (len != strlen(ext)) return 0;
+    for (size_t i = 1u; i < len; ++i) {
+        if (tolower((unsigned char)dot[i]) != ext[i]) return 0;
     }
     return 1;
 }
@@ -76,31 +75,35 @@ uint32_t malphas_watcher_should_ignore_name(const char* name) {
     size_t len = strlen(name);
     if (name[len - 1u] == '~') return 1u;
     if (strcmp(name, "4913") == 0) return 1u;
+    const char* dot = strrchr(name, '.');
+    if (!dot) return 0u;
     if (strstr(name, ".tmp.") != NULL) return 1u;
-    if (ends_with_ci(name, len, ".swp") || ends_with_ci(name, len, ".swo") ||
-        ends_with_ci(name, len, ".swx") || ends_with_ci(name, len, ".tmp") ||
-        ends_with_ci(name, len, ".temp") || ends_with_ci(name, len, ".part") ||
-        ends_with_ci(name, len, ".crdownload") || ends_with_ci(name, len, ".bak") ||
-        ends_with_ci(name, len, ".orig") || ends_with_ci(name, len, ".lock") ||
-        ends_with_ci(name, len, ".new")) {
+    len -= (size_t)(dot - name);
+    if (ext_is(dot, len, ".swp") || ext_is(dot, len, ".swo") ||
+        ext_is(dot, len, ".swx") || ext_is(dot, len, ".tmp") ||
+        ext_is(dot, len, ".temp") || ext_is(dot, len, ".part") ||
+        ext_is(dot, len, ".crdownload") || ext_is(dot, len, ".bak") ||
+        ext_is(dot, len, ".orig") || ext_is(dot, len, ".lock") ||
+        ext_is(dot, len, ".new")) {
         return 1u;
     }
     return 0u;
 }
 
 uint32_t malphas_watcher_classify_path(const char* name) {
-    if (!name || !name[0]) return MALPHAS_WATCH_KIND_OTHER;
-    size_t len = strlen(name);
-    if (ends_with_ci(name, len, ".mojo")) return MALPHAS_WATCH_KIND_SYSTEM;
-    if (ends_with_ci(name, len, ".slang") || ends_with_ci(name, len, ".spv")) {
+    const char* dot = name ? strrchr(name, '.') : NULL;
+    if (!dot) return MALPHAS_WATCH_KIND_OTHER;
+    size_t len = strlen(dot);
+    if (ext_is(dot, len, ".mojo")) return MALPHAS_WATCH_KIND_SYSTEM;
+    if (ext_is(dot, len, ".slang") || ext_is(dot, len, ".spv")) {
         return MALPHAS_WATCH_KIND_SHADER;
     }
-    if (ends_with_ci(name, len, ".mscene") || ends_with_ci(name, len, ".mpak") ||
-        ends_with_ci(name, len, ".glb") || ends_with_ci(name, len, ".gltf") ||
-        ends_with_ci(name, len, ".png") || ends_with_ci(name, len, ".ktx2") ||
-        ends_with_ci(name, len, ".hdr") || ends_with_ci(name, len, ".exr") ||
-        ends_with_ci(name, len, ".wav") || ends_with_ci(name, len, ".ogg") ||
-        ends_with_ci(name, len, ".mui")) {
+    if (ext_is(dot, len, ".mscene") || ext_is(dot, len, ".mpak") ||
+        ext_is(dot, len, ".glb") || ext_is(dot, len, ".gltf") ||
+        ext_is(dot, len, ".png") || ext_is(dot, len, ".ktx2") ||
+        ext_is(dot, len, ".hdr") || ext_is(dot, len, ".exr") ||
+        ext_is(dot, len, ".wav") || ext_is(dot, len, ".ogg") ||
+        ext_is(dot, len, ".mui")) {
         return MALPHAS_WATCH_KIND_ASSET;
     }
     return MALPHAS_WATCH_KIND_OTHER;
@@ -148,7 +151,8 @@ static uint32_t push_pending_event(
     size_t nlen = strlen(name);
     if (nlen >= MALPHAS_WATCH_NAME_MAX) nlen = MALPHAS_WATCH_NAME_MAX - 1u;
 
-    for (uint32_t i = 0u; i < c->pending_count; ++i) {
+    /* Newest first: one save reports several events back to back. */
+    for (uint32_t i = c->pending_count; i-- > 0u;) {
         MalphasWatchEvent* pe = &c->pending[i].ev;
         if (pe->watch_id == watch_id && pe->name_len == (uint32_t)nlen &&
             memcmp(pe->name, name, nlen) == 0) {

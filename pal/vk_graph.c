@@ -16,88 +16,46 @@ typedef struct RgUsageState {
     uint32_t  is_write;
 } RgUsageState;
 
+/* Images. Buffers differ only in shader reads, see usage_to_vk. */
+static const RgUsageState RG_USAGE[] = {
+    [MALPHAS_RG_USAGE_TRANSFER_SRC] = {
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0u },
+    [MALPHAS_RG_USAGE_TRANSFER_DST] = {
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u },
+    [MALPHAS_RG_USAGE_COMPUTE_READ] = {
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0u },
+    [MALPHAS_RG_USAGE_COMPUTE_WRITE] = {
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, 1u },
+    [MALPHAS_RG_USAGE_COMPUTE_RW] = {
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL, 1u },
+    [MALPHAS_RG_USAGE_INDIRECT_READ] = {
+        VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, 0u },
+    [MALPHAS_RG_USAGE_VERTEX_READ] = {
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT,
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, 0u },
+    [MALPHAS_RG_USAGE_FRAGMENT_SAMPLED] = {
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0u },
+    [MALPHAS_RG_USAGE_COLOR_WRITE] = { /* read access for LOAD_OP_LOAD */
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 1u },
+    [MALPHAS_RG_USAGE_DEPTH_WRITE] = {
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1u },
+    [MALPHAS_RG_USAGE_DEPTH_READ] = {
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, 0u },
+    [MALPHAS_RG_USAGE_PRESENT] = {
+        VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 1u },
+};
+
 static RgUsageState usage_to_vk(uint32_t usage, uint32_t res_kind) {
-    RgUsageState s;
-    memset(&s, 0, sizeof(s));
-    switch (usage) {
-    case MALPHAS_RG_USAGE_TRANSFER_SRC:
-        s.stage    = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        s.access   = VK_ACCESS_2_TRANSFER_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_TRANSFER_DST:
-        s.stage    = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        s.access   = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        s.is_write = 1u;
-        break;
-    case MALPHAS_RG_USAGE_COMPUTE_READ:
-        s.stage    = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        s.access   = (res_kind == MALPHAS_RG_RES_BUFFER)
-                         ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-                         : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_COMPUTE_WRITE:
-        s.stage    = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        s.access   = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_GENERAL;
-        s.is_write = 1u;
-        break;
-    case MALPHAS_RG_USAGE_COMPUTE_RW:
-        s.stage    = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        s.access   = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_GENERAL;
-        s.is_write = 1u;
-        break;
-    case MALPHAS_RG_USAGE_INDIRECT_READ:
-        s.stage    = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-        s.access   = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_UNDEFINED;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_VERTEX_READ:
-        s.stage    = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
-        s.access   = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_UNDEFINED;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_FRAGMENT_SAMPLED:
-        s.stage    = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        s.access   = (res_kind == MALPHAS_RG_RES_BUFFER)
-                         ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT
-                         : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_COLOR_WRITE:
-        s.stage    = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        s.access   = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT; /* LOAD_OP_LOAD */
-        s.layout   = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        s.is_write = 1u;
-        break;
-    case MALPHAS_RG_USAGE_DEPTH_WRITE:
-        s.stage    = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        s.access   = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        s.is_write = 1u;
-        break;
-    case MALPHAS_RG_USAGE_DEPTH_READ:
-        s.stage    = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-        s.access   = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-        s.layout   = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
-        s.is_write = 0u;
-        break;
-    case MALPHAS_RG_USAGE_PRESENT:
-        s.stage    = VK_PIPELINE_STAGE_2_NONE;
-        s.access   = VK_ACCESS_2_NONE;
-        s.layout   = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        s.is_write = 1u;
-        break;
-    default:
-        break;
+    RgUsageState s = RG_USAGE[usage <= MALPHAS_RG_USAGE_PRESENT ? usage : MALPHAS_RG_USAGE_NONE];
+    if (res_kind == MALPHAS_RG_RES_BUFFER && s.access == VK_ACCESS_2_SHADER_SAMPLED_READ_BIT) {
+        s.access = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     }
     return s;
 }
@@ -109,7 +67,15 @@ static uint64_t rg_align_up(uint64_t v, uint64_t a) {
 
 void malphas_rg_reset(MalphasRgPlan* plan) {
     if (!plan) return;
-    memset(plan, 0, sizeof(*plan));
+    /* add_resource, add_pass and compile initialize every table entry below the counts. */
+    plan->resource_count            = 0u;
+    plan->access_count              = 0u;
+    plan->pass_count                = 0u;
+    plan->live_pass_count           = 0u;
+    plan->barrier_count             = 0u;
+    plan->compiled                  = 0u;
+    plan->transient_peak_bytes      = 0ULL;
+    plan->transient_unaliased_bytes = 0ULL;
 }
 
 uint32_t malphas_rg_add_resource(
@@ -170,120 +136,49 @@ int32_t malphas_rg_pass_use(MalphasRgPlan* plan, uint32_t pass_id, uint32_t reso
     return 0;
 }
 
-static void rg_build_dependency_dag(
-    const MalphasRgPlan* plan,
-    uint32_t             adj[MALPHAS_RG_MAX_PASSES],
-    uint32_t             rev[MALPHAS_RG_MAX_PASSES],
-    uint32_t             indeg[MALPHAS_RG_MAX_PASSES]
-) {
+/* A pass depends only on passes declared before it, so declaration order is already topological. */
+static void rg_cull_passes(MalphasRgPlan* plan) {
     const uint32_t np = plan->pass_count;
-    const uint32_t nr = plan->resource_count;
-    uint32_t last_writer[MALPHAS_RG_MAX_RESOURCES];
-    uint32_t last_readers[MALPHAS_RG_MAX_RESOURCES];
-    memset(adj, 0, sizeof(uint32_t) * MALPHAS_RG_MAX_PASSES);
-    memset(rev, 0, sizeof(uint32_t) * MALPHAS_RG_MAX_PASSES);
-    memset(indeg, 0, sizeof(uint32_t) * MALPHAS_RG_MAX_PASSES);
-    memset(last_readers, 0, sizeof(last_readers));
-    for (uint32_t r = 0u; r < nr; ++r) last_writer[r] = UINT32_MAX;
+    uint32_t deps[MALPHAS_RG_MAX_PASSES];
+    uint32_t writer[MALPHAS_RG_MAX_RESOURCES];
+    uint32_t readers[MALPHAS_RG_MAX_RESOURCES];
+    memset(writer, 0, sizeof(writer[0]) * plan->resource_count);
+    memset(readers, 0, sizeof(readers[0]) * plan->resource_count);
 
+    uint32_t live_mask = 0u;
     for (uint32_t p = 0u; p < np; ++p) {
         const MalphasRgPass* pass = &plan->passes[p];
+        const uint32_t bit = 1u << p;
+        uint32_t dep_mask  = 0u;
+        uint32_t root      = pass->side_effect;
         for (uint32_t a = 0u; a < pass->access_count; ++a) {
-            MalphasRgAccess ac = plan->accesses[pass->access_start + a];
-            RgUsageState us    = usage_to_vk(ac.usage, plan->resources[ac.resource_id].kind);
-            uint32_t lw        = last_writer[ac.resource_id];
-            if (lw != UINT32_MAX && lw != p) {
-                if ((adj[lw] & (1u << p)) == 0u) {
-                    adj[lw] |= (1u << p);
-                    rev[p]  |= (1u << lw);
-                    indeg[p] += 1u;
-                }
-            }
-            if (us.is_write) {
-                uint32_t rmask = last_readers[ac.resource_id];
-                for (uint32_t q = 0u; q < np; ++q) {
-                    if ((rmask & (1u << q)) != 0u && q != p && (adj[q] & (1u << p)) == 0u) {
-                        adj[q]  |= (1u << p);
-                        rev[p]  |= (1u << q);
-                        indeg[p] += 1u;
-                    }
-                }
-                last_writer[ac.resource_id]  = p;
-                last_readers[ac.resource_id] = 0u;
+            const MalphasRgAccess ac = plan->accesses[pass->access_start + a];
+            const uint32_t rid       = ac.resource_id;
+            dep_mask |= writer[rid];
+            if (usage_to_vk(ac.usage, plan->resources[rid].kind).is_write) {
+                dep_mask    |= readers[rid];
+                root        |= plan->resources[rid].imported;
+                writer[rid]  = bit;
+                readers[rid] = 0u;
             } else {
-                last_readers[ac.resource_id] |= (1u << p);
+                readers[rid] |= bit;
             }
         }
+        deps[p] = dep_mask & ~bit;
+        if (root) live_mask |= bit;
     }
-}
-
-static int32_t rg_cull_and_sort_passes(
-    MalphasRgPlan* plan,
-    const uint32_t adj[MALPHAS_RG_MAX_PASSES],
-    const uint32_t rev[MALPHAS_RG_MAX_PASSES],
-    const uint32_t indeg[MALPHAS_RG_MAX_PASSES]
-) {
-    const uint32_t np = plan->pass_count;
-    uint32_t live_mask = 0u;
-    uint32_t queue[MALPHAS_RG_MAX_PASSES];
-    uint32_t qh = 0u, qt = 0u;
-    for (uint32_t p = 0u; p < np; ++p) {
-        uint32_t root = plan->passes[p].side_effect;
-        if (!root) {
-            for (uint32_t a = 0u; a < plan->passes[p].access_count; ++a) {
-                MalphasRgAccess ac = plan->accesses[plan->passes[p].access_start + a];
-                RgUsageState us    = usage_to_vk(ac.usage, plan->resources[ac.resource_id].kind);
-                if (us.is_write && plan->resources[ac.resource_id].imported) {
-                    root = 1u;
-                    break;
-                }
-            }
-        }
-        if (root) {
-            live_mask |= (1u << p);
-            queue[qt++] = p;
-        }
-    }
-    while (qh < qt) {
-        uint32_t cur = queue[qh++];
-        uint32_t deps = rev[cur];
-        for (uint32_t d = 0u; d < np; ++d) {
-            if ((deps & (1u << d)) != 0u && (live_mask & (1u << d)) == 0u) {
-                live_mask |= (1u << d);
-                queue[qt++] = d;
-            }
-        }
+    for (uint32_t p = np; p-- > 0u;) {
+        if ((live_mask >> p) & 1u) live_mask |= deps[p];
     }
 
-    uint32_t rem_deg[MALPHAS_RG_MAX_PASSES];
-    memcpy(rem_deg, indeg, sizeof(rem_deg));
-    uint32_t placed = 0u;
-    uint32_t done_mask = 0u;
     plan->live_pass_count = 0u;
-    while (placed < np) {
-        uint32_t pick = UINT32_MAX;
-        for (uint32_t p = 0u; p < np; ++p) {
-            if ((done_mask & (1u << p)) == 0u && rem_deg[p] == 0u) {
-                pick = p;
-                break;
-            }
-        }
-        if (pick == UINT32_MAX) return -3; /* cycle detected */
-        done_mask |= (1u << pick);
-        placed += 1u;
-        if ((live_mask & (1u << pick)) != 0u) {
-            uint32_t eo = plan->live_pass_count++;
-            plan->exec_order[eo] = pick;
-            plan->passes[pick].exec_order = eo;
-            plan->passes[pick].is_live    = 1u;
-        } else {
-            plan->passes[pick].is_live = 0u;
-        }
-        for (uint32_t nxt = 0u; nxt < np; ++nxt) {
-            if ((adj[pick] & (1u << nxt)) != 0u) rem_deg[nxt] -= 1u;
+    for (uint32_t p = 0u; p < np; ++p) {
+        plan->passes[p].is_live = (live_mask >> p) & 1u;
+        if (plan->passes[p].is_live) {
+            plan->passes[p].exec_order = plan->live_pass_count;
+            plan->exec_order[plan->live_pass_count++] = p;
         }
     }
-    return 0;
 }
 
 static int32_t rg_synthesize_barriers(MalphasRgPlan* plan) {
@@ -300,7 +195,7 @@ static int32_t rg_synthesize_barriers(MalphasRgPlan* plan) {
 
     const uint32_t nr = plan->resource_count;
     ResTrack track[MALPHAS_RG_MAX_RESOURCES];
-    memset(track, 0, sizeof(track));
+    memset(track, 0, sizeof(track[0]) * nr);
     for (uint32_t r = 0u; r < nr; ++r) {
         track[r].layout            = plan->resources[r].initial_layout;
         plan->resources[r].is_live = 0u;
@@ -429,15 +324,8 @@ int32_t malphas_rg_compile(MalphasRgPlan* plan) {
         return 0;
     }
 
-    uint32_t adj[MALPHAS_RG_MAX_PASSES];
-    uint32_t rev[MALPHAS_RG_MAX_PASSES];
-    uint32_t indeg[MALPHAS_RG_MAX_PASSES];
-    rg_build_dependency_dag(plan, adj, rev, indeg);
-
-    int32_t rc = rg_cull_and_sort_passes(plan, adj, rev, indeg);
-    if (rc != 0) return rc;
-
-    rc = rg_synthesize_barriers(plan);
+    rg_cull_passes(plan);
+    const int32_t rc = rg_synthesize_barriers(plan);
     if (rc != 0) return rc;
 
     rg_alias_transient_memory(plan);
@@ -547,29 +435,8 @@ void malphas_vk_rg_write_timestamp(
     r->cmd_write_timestamp(cb, stage, r->timestamp_pool[fi], query_idx);
 }
 
-static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, int32_t ts_state, uint32_t fi) {
-    if (!r) return;
+static void telemetry_store_timings(MalphasVkRenderer* r, uint32_t fi, uint32_t valid) {
     MalphasGpuTelemetry* t = &r->gpu_telemetry;
-    MalphasVramStats vst;
-    malphas_vram_get_stats(&r->vram, &vst);
-    t->vram_used_bytes     = vst.used_bytes;
-    t->vram_reserved_bytes = vst.reserved_bytes;
-    t->vram_active_blocks  = vst.active_blocks;
-    t->vram_active_allocs  = vst.active_allocations;
-    t->vram_frag_ratio     = vst.fragmentation_ratio;
-    t->rt_enabled          = r->rt_enabled;
-    t->rt_blas_count       = r->rt_blas_count;
-    t->mesh_count          = r->mesh_count;
-    t->material_count      = r->material_count;
-    t->pbr_tex_count       = r->pbr_tex_count;
-    t->swarm_count         = r->swarm_count;
-    t->swarm_table_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_swarm_table_ptr(r);
-    t->draw_p1_count       = r->rg_timings.draw_p1_count;
-    t->draw_p2_count       = r->rg_timings.draw_p2_count;
-    t->frustum_culled      = r->rg_timings.frustum_culled;
-    t->hiz_occluded        = r->rg_timings.hiz_occluded;
-    if (ts_state == 0) return;
-
     t->total_gpu_us     = 0.0f;
     t->rg_pass_count    = 0u;
     t->scene_scatter_us = 0.0f;
@@ -580,10 +447,8 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, int32_t ts_stat
     t->hiz_build_us     = 0.0f;
     t->sirius_us        = 0.0f;
     t->resolve_ui_us    = 0.0f;
-    if (ts_state < 0) {
-        t->telemetry_valid = 0u;
-        return;
-    }
+    t->telemetry_valid  = valid;
+    if (!valid) return;
 
     t->total_gpu_us  = r->rg_timings.total_gpu_us;
     t->rg_pass_count = r->rg_timings.pass_count;
@@ -608,7 +473,6 @@ static void vk_sync_gpu_telemetry_snapshot(MalphasVkRenderer* r, int32_t ts_stat
                  strcmp(nm, "ResolveOpaque") == 0 || strcmp(nm, "TonemapAndUI") == 0 ||
                  strcmp(nm, "ResolveAndUI") == 0) t->resolve_ui_us += us;
     }
-    t->telemetry_valid = 1u;
 }
 
 void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t pass_count) {
@@ -618,7 +482,7 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
         r->rg_timings.pass_count   = 0u;
         r->rg_timings.total_gpu_us = 0.0f;
         r->rg_timings.span_gpu_us  = 0.0f;
-        vk_sync_gpu_telemetry_snapshot(r, -1, fi);
+        telemetry_store_timings(r, fi, 0u);
         return;
     }
     uint32_t np = pass_count > MALPHAS_RG_MAX_PASSES ? MALPHAS_RG_MAX_PASSES : pass_count;
@@ -631,7 +495,7 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
         r->rg_timings.pass_count   = 0u;
         r->rg_timings.total_gpu_us = 0.0f;
         r->rg_timings.span_gpu_us  = 0.0f;
-        vk_sync_gpu_telemetry_snapshot(r, -1, fi);
+        telemetry_store_timings(r, fi, 0u);
         return;
     }
     float    total    = 0.0f;
@@ -655,14 +519,32 @@ void malphas_vk_rg_read_timestamps(MalphasVkRenderer* r, uint32_t fi, uint32_t p
     r->rg_timings.span_gpu_us  = (any_span && max_t1 >= min_t0)
         ? ((float)(double)(max_t1 - min_t0) * r->timestamp_period_ns * 0.001f)
         : 0.0f;
-    vk_sync_gpu_telemetry_snapshot(r, 1, fi);
+    telemetry_store_timings(r, fi, 1u);
 }
 
 const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return NULL;
-    vk_sync_gpu_telemetry_snapshot(r, 0, 0u);
-    return &r->gpu_telemetry;
+    MalphasGpuTelemetry* t = &r->gpu_telemetry;
+    MalphasVramStats vst;
+    malphas_vram_get_stats(&r->vram, &vst);
+    t->vram_used_bytes     = vst.used_bytes;
+    t->vram_reserved_bytes = vst.reserved_bytes;
+    t->vram_active_blocks  = vst.active_blocks;
+    t->vram_active_allocs  = vst.active_allocations;
+    t->vram_frag_ratio     = vst.fragmentation_ratio;
+    t->rt_enabled          = r->rt_enabled;
+    t->rt_blas_count       = r->rt_blas_count;
+    t->mesh_count          = r->mesh_count;
+    t->material_count      = r->material_count;
+    t->pbr_tex_count       = r->pbr_tex_count;
+    t->swarm_count         = r->swarm_count;
+    t->swarm_table_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_swarm_table_ptr(r);
+    t->draw_p1_count       = r->rg_timings.draw_p1_count;
+    t->draw_p2_count       = r->rg_timings.draw_p2_count;
+    t->frustum_culled      = r->rg_timings.frustum_culled;
+    t->hiz_occluded        = r->rg_timings.hiz_occluded;
+    return t;
 }
 
 #endif /* !MALPHAS_RG_STANDALONE */
