@@ -6,6 +6,7 @@ comptime TileBool = SIMD[DType.bool, TILE_WIDTH]
 comptime TileI32 = SIMD[DType.int32, TILE_WIDTH]
 comptime TileU32 = SIMD[DType.uint32, TILE_WIDTH]
 comptime TileF64 = SIMD[DType.float64, TILE_WIDTH]
+comptime F32x4 = SIMD[DType.float32, 4]
 
 
 @always_inline
@@ -28,7 +29,7 @@ def _sincos_poly_quadrant(r: TileF32, q: TileI32) -> Tuple[TileF32, TileF32]:
         ),
         TileF32(1.0),
     )
-    var swap = (q & 1).ne(0)
+    var swap = (q << 31).lt(0)
     var s_raw = swap.select(c_poly, s_poly)
     var c_raw = swap.select(s_poly, c_poly)
     var s_out = (q & 2).ne(0).select(-s_raw, s_raw)
@@ -48,17 +49,17 @@ def sincos_tile_fast(x: TileF32) -> Tuple[TileF32, TileF32]:
     - Beyond |x| > 2e9 rad (where Float32 ULP exceeds 256 rad), lanes are safely
       clamped to a bounded finite phase in [-1, 1] without integer overflow.
     """
-    var large = abs(x).gt(TileF32(8192.0))
-    var x_fast = large.select(TileF32(0.0), x)
-    var k = round(x_fast * TileF32(0.63661977236758134308))
+    var large = ~abs(x).le(TileF32(8192.0))
+    var k = round(x * TileF32(0.63661977236758134308))
     var r = k.fma(
         TileF32(-7.549789948768648e-8),
         k.fma(
             TileF32(-4.837512969970703125e-4),
-            k.fma(TileF32(-1.5703125), x_fast),
+            k.fma(TileF32(-1.5703125), x),
         ),
     )
-    var fast = _sincos_poly_quadrant(r, k.cast[DType.int32]())
+    var k_fast = large.select(TileF32(0.0), k)
+    var fast = _sincos_poly_quadrant(r, k_fast.cast[DType.int32]())
     if not large.reduce_or():
         return fast
 
@@ -183,16 +184,15 @@ struct Quat(TrivialRegisterPassable):
         )
 
     @always_inline
+    def _weighted(self, b: Self, wa: Float32, wb: Float32) -> Self:
+        var r = F32x4(self.x, self.y, self.z, self.w) * wa + F32x4(b.x, b.y, b.z, b.w) * wb
+        return Self(r[0], r[1], r[2], r[3])
+
+    @always_inline
     def nlerp(self, b: Self, t: Float32) -> Self:
         var d = self.dot(b)
         var s: Float32 = -1.0 if d < 0.0 else 1.0
-        var om = Float32(1.0) - t
-        return Self(
-            self.x * om + (b.x * s) * t,
-            self.y * om + (b.y * s) * t,
-            self.z * om + (b.z * s) * t,
-            self.w * om + (b.w * s) * t,
-        ).normalized()
+        return self._weighted(b, Float32(1.0) - t, s * t).normalized()
 
     @always_inline
     def slerp(self, b: Self, t: Float32) -> Self:
@@ -203,15 +203,8 @@ struct Quat(TrivialRegisterPassable):
         if ad > Float32(0.99995):
             return self.nlerp(b, t)
         var theta = acos(min(ad, Float32(1.0)))
-        var inv_sin = Float32(1.0) / sin(theta)
-        var w0 = sin((Float32(1.0) - t) * theta) * inv_sin
-        var w1 = sin(t * theta) * inv_sin * s
-        return Self(
-            self.x * w0 + b.x * w1,
-            self.y * w0 + b.y * w1,
-            self.z * w0 + b.z * w1,
-            self.w * w0 + b.w * w1,
-        ).normalized()
+        # `normalized` divides out the common factor 1 / sin(theta) of both weights.
+        return self._weighted(b, sin((Float32(1.0) - t) * theta), sin(t * theta) * s).normalized()
 
     @always_inline
     def rotate_vec3(self, v: Vec3f) -> Vec3f:
@@ -221,21 +214,18 @@ struct Quat(TrivialRegisterPassable):
 
     @always_inline
     def to_mat3x4(self, pos: Vec3f = Vec3f(0.0, 0.0, 0.0), scale: Vec3f = Vec3f(1.0, 1.0, 1.0)) -> Mat3x4:
-        var xx = self.x * self.x; var yy = self.y * self.y; var zz = self.z * self.z
-        var xy = self.x * self.y; var xz = self.x * self.z; var yz = self.y * self.z
-        var wx = self.w * self.x; var wy = self.w * self.y; var wz = self.w * self.z
-        return Mat3x4(
-            (Float32(1.0) - Float32(2.0) * (yy + zz)) * scale.x,
-            (Float32(2.0) * (xy + wz)) * scale.x,
-            (Float32(2.0) * (xz - wy)) * scale.x,
-            (Float32(2.0) * (xy - wz)) * scale.y,
-            (Float32(1.0) - Float32(2.0) * (xx + zz)) * scale.y,
-            (Float32(2.0) * (yz + wx)) * scale.y,
-            (Float32(2.0) * (xz + wy)) * scale.z,
-            (Float32(2.0) * (yz - wx)) * scale.z,
-            (Float32(1.0) - Float32(2.0) * (xx + yy)) * scale.z,
-            pos.x, pos.y, pos.z,
-        )
+        var q = F32x4(self.x, self.y, self.z, self.w)
+        var q2 = q + q
+        var sq = q * q2
+        var diag = Float32(1.0) - (sq.shuffle[1, 0, 0, 3]() + sq.shuffle[2, 2, 1, 3]())
+        var cross = q * q2.shuffle[1, 2, 0, 3]()  # xy, yz, zx
+        var turn = q2.shuffle[2, 0, 1, 3]() * self.w  # wz, wx, wy
+        var p = cross + turn
+        var m = cross - turn
+        var c0 = F32x4(diag[0], p[0], m[2], 0.0) * scale.x
+        var c1 = F32x4(m[0], diag[1], p[1], 0.0) * scale.y
+        var c2 = F32x4(p[2], m[1], diag[2], 0.0) * scale.z
+        return Mat3x4(c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2], pos.x, pos.y, pos.z)
 
 
 @fieldwise_init
@@ -322,20 +312,14 @@ struct Mat3x4(TrivialRegisterPassable):
 
     @always_inline
     def mul(self, b: Self) -> Self:
-        return Self(
-            self.c0x * b.c0x + self.c1x * b.c0y + self.c2x * b.c0z,
-            self.c0y * b.c0x + self.c1y * b.c0y + self.c2y * b.c0z,
-            self.c0z * b.c0x + self.c1z * b.c0y + self.c2z * b.c0z,
-            self.c0x * b.c1x + self.c1x * b.c1y + self.c2x * b.c1z,
-            self.c0y * b.c1x + self.c1y * b.c1y + self.c2y * b.c1z,
-            self.c0z * b.c1x + self.c1z * b.c1y + self.c2z * b.c1z,
-            self.c0x * b.c2x + self.c1x * b.c2y + self.c2x * b.c2z,
-            self.c0y * b.c2x + self.c1y * b.c2y + self.c2y * b.c2z,
-            self.c0z * b.c2x + self.c1z * b.c2y + self.c2z * b.c2z,
-            self.c0x * b.c3x + self.c1x * b.c3y + self.c2x * b.c3z + self.c3x,
-            self.c0y * b.c3x + self.c1y * b.c3y + self.c2y * b.c3z + self.c3y,
-            self.c0z * b.c3x + self.c1z * b.c3y + self.c2z * b.c3z + self.c3z,
-        )
+        var a0 = F32x4(self.c0x, self.c0y, self.c0z, 0.0)
+        var a1 = F32x4(self.c1x, self.c1y, self.c1z, 0.0)
+        var a2 = F32x4(self.c2x, self.c2y, self.c2z, 0.0)
+        var x = a0.fma(b.c0x, a1.fma(b.c0y, a2 * b.c0z))
+        var y = a0.fma(b.c1x, a1.fma(b.c1y, a2 * b.c1z))
+        var z = a0.fma(b.c2x, a1.fma(b.c2y, a2 * b.c2z))
+        var w = a0.fma(b.c3x, a1.fma(b.c3y, a2.fma(b.c3z, F32x4(self.c3x, self.c3y, self.c3z, 0.0))))
+        return Self(x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], w[0], w[1], w[2])
 
     @always_inline
     def transform_point(self, p: Vec3f) -> Vec3f:
@@ -502,19 +486,15 @@ def quat_normalize_tile(q: QuatTile) -> QuatTile:
 def quat_nlerp_tile(a: QuatTile, b: QuatTile, t: TileF32) -> QuatTile:
     """
     8-wide shortest-path normalized linear quaternion interpolation.
-    Flips sign of b lanes where dot(a, b) < 0 before blending and normalizing.
+    Negates the weight of b in lanes where dot(a, b) < 0 before blending and normalizing.
     """
     var dot = a.x.fma(b.x, a.y.fma(b.y, a.z.fma(b.z, a.w * b.w)))
-    var flip = dot.lt(TileF32(0.0))
-    var bx = flip.select(-b.x, b.x)
-    var by = flip.select(-b.y, b.y)
-    var bz = flip.select(-b.z, b.z)
-    var bw = flip.select(-b.w, b.w)
-    var one_m_t = TileF32(1.0) - t
-    var rx = bx.fma(t, a.x * one_m_t)
-    var ry = by.fma(t, a.y * one_m_t)
-    var rz = bz.fma(t, a.z * one_m_t)
-    var rw = bw.fma(t, a.w * one_m_t)
+    var tb = dot.lt(TileF32(0.0)).select(-t, t)
+    var ta = TileF32(1.0) - t
+    var rx = b.x.fma(tb, a.x * ta)
+    var ry = b.y.fma(tb, a.y * ta)
+    var rz = b.z.fma(tb, a.z * ta)
+    var rw = b.w.fma(tb, a.w * ta)
     return quat_normalize_tile(QuatTile(rx, ry, rz, rw))
 
 
@@ -572,21 +552,16 @@ def quat_to_mat3x4_tile(
     var y2 = q.y + q.y
     var z2 = q.z + q.z
 
-    var xx = q.x * x2
-    var yy = q.y * y2
-    var zz = q.z * z2
-    var xy = q.x * y2
-    var xz = q.x * z2
-    var yz = q.y * z2
     var wx = q.w * x2
     var wy = q.w * y2
     var wz = q.w * z2
+    var dx = q.x.fma(-x2, TileF32(1.0))
+    var dz = q.z.fma(-z2, TileF32(1.0))
 
-    var one = TileF32(1.0)
     return Mat3x4Tile(
-        (one - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx,
-        (xy - wz) * sy, (one - (xx + zz)) * sy, (yz + wx) * sy,
-        (xz + wy) * sz, (yz - wx) * sz, (one - (xx + yy)) * sz,
+        q.y.fma(-y2, dz) * sx, q.x.fma(y2, wz) * sx, q.x.fma(z2, -wy) * sx,
+        q.x.fma(y2, -wz) * sy, q.x.fma(-x2, dz) * sy, q.y.fma(z2, wx) * sy,
+        q.x.fma(z2, wy) * sz, q.y.fma(z2, -wx) * sz, q.y.fma(-y2, dx) * sz,
         px, py, pz,
     )
 

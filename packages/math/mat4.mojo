@@ -3,7 +3,7 @@
 from std.math import sqrt, tan
 from std.sys import size_of
 from .vec import Vec3f, Vec4f
-from .xform import Mat3x4, Quat
+from .xform import F32x4, Mat3x4, Quat
 
 
 @always_inline
@@ -56,12 +56,14 @@ struct Mat4f(TrivialRegisterPassable):
 
     @always_inline
     def transform_point(self, p: Vec3f) -> Vec3f:
-        var r = self.transform_vec4(Vec4f(p.x, p.y, p.z, 1.0))
+        var r = F32x4(self.c3.x, self.c3.y, self.c3.z, self.c3.w)
+        r = F32x4(self.c2.x, self.c2.y, self.c2.z, self.c2.w).fma(p.z, r)
+        r = F32x4(self.c1.x, self.c1.y, self.c1.z, self.c1.w).fma(p.y, r)
+        r = F32x4(self.c0.x, self.c0.y, self.c0.z, self.c0.w).fma(p.x, r)
         # w == 1 is an affine point and w == 0 a point at infinity.
-        if r.w != Float32(0.0) and r.w != Float32(1.0):
-            var inv_w = Float32(1.0) / r.w
-            return Vec3f(r.x * inv_w, r.y * inv_w, r.z * inv_w)
-        return r.xyz()
+        if r[3] != Float32(0.0) and r[3] != Float32(1.0):
+            r *= Float32(1.0) / r[3]
+        return Vec3f(r[0], r[1], r[2])
 
     @always_inline
     def transform_dir(self, d: Vec3f) -> Vec3f:
