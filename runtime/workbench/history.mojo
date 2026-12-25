@@ -11,7 +11,7 @@ from workbench.commands import (
     CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
     CMD_SET_ANIM,
 )
-from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
+from workbench.state import EditorWorldState, UndoEntry, fmt_str, fmt_u64, ui_label_bytes
 
 
 def describe_edit(action: UInt16) -> StaticString:
@@ -69,8 +69,11 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
     _ = ui_scroll_begin(state.ui_ctx, ui_id("history_scroll"), rect, state.history_scroll, 0, th.pad_sm)
     for j in range(Int(state.undo.count)):
         var i = Int(state.undo.count) - j - 1
-        var item = state.undo.entries[i]
         var row = ui_next_rect(state.ui_ctx, 0, th.scaled(23))
+        if not state.ui_ctx.clip.rect_visible(row):
+            continue
+        # A runtime index into a StaticTuple copies the whole tuple.
+        ref item = Pointer(to=state.undo.entries).unsafe_bitcast[UndoEntry]()[unsafe_offset=i]
         var buf = Array[UInt8, 96](fill=0)
         var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
         var n = 0

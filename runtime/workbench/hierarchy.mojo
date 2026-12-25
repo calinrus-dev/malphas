@@ -15,7 +15,7 @@ from ui.ui import (
     UI_KEY_DOWN, UI_KEY_END, UI_KEY_ENTER, UI_KEY_HOME, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP,
 )
 from workbench.commands import CMD_FOCUS_SELECTED, CMD_GROUP, CMD_UNGROUP, CMD_SET_SELECTION, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
-from workbench.hierarchy_move import tree_parent
+from workbench.hierarchy_move import parent_of_live, tree_parent
 from workbench.hierarchy_groups import can_group
 from workbench.tree_selection import selection_count
 from workbench.state import (
@@ -23,6 +23,8 @@ from workbench.state import (
     TREE_FILTER_LIGHT, TREE_FILTER_MESH, EditorWorldState, ascii_contains_ci,
     editor_set_expanded, editor_set_status, ui_label_bytes, fmt_str, fmt_u64, prefab_display_name,
 )
+
+comptime LAST_SIBLING: UInt32 = 1 << 31
 
 
 @fieldwise_init
@@ -42,17 +44,13 @@ struct TreeRow(TrivialRegisterPassable):
 def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
     if chip == TREE_FILTER_ALL:
         return True
-    if not ecs_is_alive(world, eid):
-        return False
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-    var m256 = arch.mask256()
+    ref arch = world.archetypes()[unsafe_offset=Int(world.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx)]
     if chip == TREE_FILTER_MESH:
         return (arch.comp_mask & COMP_RENDER) != 0
     if chip == TREE_FILTER_LIGHT:
-        return cids.light_cid >= 0 and m256.has(cids.light_cid)
+        return cids.light_cid >= 0 and arch.mask256().has(cids.light_cid)
     if chip == TREE_FILTER_CAM:
-        return cids.camera_cid >= 0 and m256.has(cids.camera_cid)
+        return cids.camera_cid >= 0 and arch.mask256().has(cids.camera_cid)
     if chip == TREE_FILTER_DYN:
         return (arch.comp_mask & COMP_VELOCITY) != 0
     return True
@@ -63,46 +61,62 @@ def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64
     return (symbol_glyph(kind), prefab_display_name(prefab_id) if prefab_id != 0 else symbol_name(kind))
 
 
+struct _NameFilter:
+    """Matches a query against `#id prefab symbol`, composing each distinct name once per walk."""
+    comptime SLOTS = 16
+    comptime LEAD = 12  # "#4294967295 "
+    comptime CAP = 72
 
-def _is_expanded_bits(collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS], entity_id: UInt64) -> Bool:
-    var idx = Int(entity_index(entity_id))
-    var word = idx >> 6
-    if word < 0 or word >= EXPANDED_WORDS:
-        return True
-    return ((collapsed_bits[word] >> UInt64(idx & 63)) & 1) == 0
+    var keys: Array[UInt64, Self.SLOTS]
+    var ends: Array[Int, Self.SLOTS]
+    var named: Array[Bool, Self.SLOTS]
+    var text: Array[UInt8, Self.SLOTS * Self.CAP]
 
+    def __init__(out self):
+        self.keys = Array[UInt64, Self.SLOTS](fill=0)
+        self.ends = Array[Int, Self.SLOTS](fill=0)
+        self.named = Array[Bool, Self.SLOTS](fill=False)
+        self.text = Array[UInt8, Self.SLOTS * Self.CAP](uninitialized=True)
 
-def _entity_matches_filter(
-    world: EcsWorld,
-    cids: SceneCompIds,
-    eid: UInt64,
-    needle_ptr: Pointer[UInt8, ImmAnyOrigin],
-    needle_len: Int,
-    meshes: MeshSources,
-) -> Bool:
-    if needle_len <= 0:
-        return True
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-    var pair = arch.prefab_pair
-    var buf = Array[UInt8, 72](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 0
-    fmt_str(p, n, 72, "#")
-    fmt_u64(p, n, 72, UInt64(entity_index(eid)))
-    fmt_str(p, n, 72, " ")
-    var prefab = pair_target_id(pair)
-    var kind = scene_symbol(world, cids, eid, meshes)
-    if prefab != 0:
-        fmt_str(p, n, 72, prefab_display_name(prefab))
-        fmt_str(p, n, 72, " ")
-    fmt_str(p, n, 72, symbol_name(kind))
-    if (arch.comp_mask & COMP_RENDER) != 0:
-        fmt_str(p, n, 72, " Primitive Mesh")
-    var im_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p))
-    var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
-    _ = buf.unsafe_ptr()
-    return matched
+    def matches(
+        mut self, world: EcsWorld, cids: SceneCompIds, eid: UInt64,
+        needle: Pointer[UInt8, ImmAnyOrigin], needle_len: Int, meshes: MeshSources,
+    ) -> Bool:
+        if needle_len <= 0:
+            return True
+        var arch_idx = world.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx
+        var kind = scene_symbol(world, cids, eid, meshes)
+        var key = (UInt64(arch_idx) << 32 | UInt64(kind)) + 1
+        var slot = Int((UInt32(arch_idx) * 7 + kind) % UInt32(Self.SLOTS))
+        var line = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.text.unsafe_ptr()) + slot * Self.CAP)
+        var chars = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(line))
+        if self.keys[slot] != key:
+            ref arch = world.archetypes()[unsafe_offset=Int(arch_idx)]
+            var prefab = pair_target_id(arch.prefab_pair)
+            var n = Self.LEAD
+            if prefab != 0:
+                fmt_str(line, n, Self.CAP, prefab_display_name(prefab))
+                fmt_str(line, n, Self.CAP, " ")
+            fmt_str(line, n, Self.CAP, symbol_name(kind))
+            if (arch.comp_mask & COMP_RENDER) != 0:
+                fmt_str(line, n, Self.CAP, " Primitive Mesh")
+            self.keys[slot] = key
+            self.ends[slot] = n
+            self.named[slot] = ascii_contains_ci(chars.unsafe_offset(Self.LEAD), n - Self.LEAD, needle, needle_len)
+        if self.named[slot]:
+            return True
+        # The id ends where the name starts, so only matches that begin inside it are left.
+        var at = Self.LEAD - 1
+        line[unsafe_offset=at] = 32
+        var id = entity_index(eid)
+        while id > 0:
+            at -= 1
+            line[unsafe_offset=at] = UInt8(48 + id % 10)
+            id //= 10
+        at -= 1
+        line[unsafe_offset=at] = 35
+        var end = min(Self.LEAD + needle_len - 1, self.ends[slot])
+        return ascii_contains_ci(chars.unsafe_offset(at), end - at, needle, needle_len)
 
 
 def reveal_tree_ancestors(mut state: EditorWorldState):
@@ -132,6 +146,7 @@ def build_scene_tree_dfs(
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
     var cids = rhi_lookup_scene_comp_ids(world)
     var filtering = search_len > 0 or chip != TREE_FILTER_ALL
+    var names = _NameFilter()
     var out_n = 0
 
     # Without a relation store all live non-prefabs are roots.
@@ -141,7 +156,7 @@ def build_scene_tree_dfs(
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
             var eid = make_entity_id(UInt32(i), world.generation_of(i))
-            if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
+            if _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
                 if out_n == max_rows:
@@ -153,40 +168,44 @@ def build_scene_tree_dfs(
     var scratch = Int(world.relations.worklist_ptr)
     var first = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch)
     var sibling = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch + lim * 4)
-    for i in range(lim):
-        first[unsafe_offset=i] = 0
+    # Whole tiles may run into sibling slots, all written before they are read.
+    for i in range(0, lim, 8):
+        first.unsafe_store(i, SIMD[DType.uint32, 8](0))
     # Prepending in reverse index order yields sorted siblings in linear time.
-    # Slot zero is the virtual parent of all scene roots.
+    # Slot zero is the virtual parent of all scene roots. The last sibling links back to its parent.
     for i in range(lim - 1, 0, -1):
-        var rec = ents[unsafe_offset=i]
+        ref rec = ents[unsafe_offset=i]
         if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
             continue
-        var parent = tree_parent(world, make_entity_id(UInt32(i), world.generation_of(i)))
-        var p = Int(entity_index(parent))
-        sibling[unsafe_offset=i] = first[unsafe_offset=p]
+        var p = Int(entity_index(parent_of_live(world, i)))
+        var next = first[unsafe_offset=p]
+        sibling[unsafe_offset=i] = next if next != 0 else UInt32(p) | LAST_SIBLING
         first[unsafe_offset=p] = UInt32(i)
 
+    var collapsed = Pointer(to=collapsed_bits).unsafe_bitcast[UInt64]()
     var idx = Int(first[])
     var depth = 0
     while idx != 0 and out_n < max_rows:
         var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
         var child = Int(first[unsafe_offset=idx])
-        var expanded = _is_expanded_bits(collapsed_bits, eid)
-        if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
-            out_rows[unsafe_offset=out_n] = TreeRow(
-                eid, UInt16(0 if filtering else depth), UInt8(child != 0 and not filtering), UInt8(expanded),
-            )
+        var word = idx >> 6
+        var expanded = word >= EXPANDED_WORDS or ((collapsed[unsafe_offset=word] >> UInt64(idx & 63)) & 1) == 0
+        if not filtering:
+            out_rows[unsafe_offset=out_n] = TreeRow(eid, UInt16(depth), UInt8(child != 0), UInt8(expanded))
+            out_n += 1
+        elif _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes):
+            out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, UInt8(expanded))
             out_n += 1
         if child != 0 and (expanded or filtering):
             idx = child
             depth += 1
             continue
         # Climb only after visiting the last sibling at a level.
-        while sibling[unsafe_offset=idx] == 0 and depth > 0:
-            idx = Int(entity_index(tree_parent(world, eid)))
-            eid = make_entity_id(UInt32(idx), world.generation_of(idx))
+        var next = sibling[unsafe_offset=idx]
+        while next > LAST_SIBLING:
+            next = sibling[unsafe_offset=Int(next ^ LAST_SIBLING)]
             depth -= 1
-        idx = Int(sibling[unsafe_offset=idx])
+        idx = Int(next & ~LAST_SIBLING)
     return out_n
 
 

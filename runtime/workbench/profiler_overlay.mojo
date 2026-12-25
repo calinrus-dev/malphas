@@ -38,7 +38,9 @@ from workbench.profiler_history import PROFILER_SAMPLES, GpuSwarmStats, Subsyste
 from workbench.state import (
     CHECKPOINT_MAX_SLOTS,
     UNDO_MAX_SLOTS,
+    CheckpointEntry,
     EditorWorldState,
+    UndoEntry,
     fmt_f32,
     fmt_str,
     fmt_u64,
@@ -114,7 +116,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
         var archs = state.ecs.archetypes()
         var n_arch = min(Int(state.ecs.archetype_count), MAX_ARCHETYPES)
         for a in range(n_arch):
-            var arch = archs[unsafe_offset=a]
+            ref arch = archs[unsafe_offset=a]
             active_slabs += arch.slab_count
             if arch.slab_ptrs_ptr != 0 and arch.slab_ptrs_cap > 0:
                 slab_ptrs_bytes += (UInt64(Int(arch.slab_ptrs_cap) * 8) + 4095) & ~UInt64(4095)
@@ -122,7 +124,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
             var walked = 0
             var walk_limit = max(Int(arch.slab_count), 1) + 64
             while cur != 0 and walked < walk_limit:
-                var hdr = slab_header(cur)[]
+                ref hdr = slab_header(cur)[]
                 var hot_b = UInt64(hdr.capacity_bytes)
                 var cold_b = UInt64(hdr.cold_capacity_bytes) if hdr.cold_slab_ptr != 0 else UInt64(0)
                 slab_bytes += hot_b + cold_b
@@ -145,8 +147,10 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     var undo_slots: UInt32 = 0
     var undo_used: UInt64 = 0
     var undo_res: UInt64 = 0
+    # A runtime index into a StaticTuple copies the whole tuple.
+    var entries = Pointer(to=state.undo.entries).unsafe_bitcast[UndoEntry]()
     for i in range(UNDO_MAX_SLOTS):
-        var entry = state.undo.entries[i]
+        ref entry = entries[unsafe_offset=i]
         if entry.buf_ptr != 0 or entry.buf_cap > 0 or entry.byte_len > 0:
             undo_slots += 1
             undo_used += entry.byte_len
@@ -156,8 +160,9 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     s.undo_reserved_bytes = undo_res
 
     var cp_bytes: UInt64 = 0
+    var slots = Pointer(to=state.checkpoints.slots).unsafe_bitcast[CheckpointEntry]()
     for i in range(CHECKPOINT_MAX_SLOTS):
-        var slot = state.checkpoints.slots[i]
+        ref slot = slots[unsafe_offset=i]
         if slot.occupied != 0 or slot.buf_ptr != 0 or slot.buf_cap > 0:
             cp_bytes += max(slot.buf_cap, slot.byte_len)
     s.checkpoint_bytes = cp_bytes

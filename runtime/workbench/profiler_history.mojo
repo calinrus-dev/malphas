@@ -1,7 +1,5 @@
 """Bounded samples and subsystem memory snapshots from editor redraws."""
 
-from std.utils import StaticTuple
-
 comptime PROFILER_SAMPLES: Int = 90
 comptime _BYTES_PER_KIB: Float32 = Float32(1024.0)
 comptime _BYTES_PER_MIB: Float32 = Float32(1048576.0)
@@ -108,8 +106,8 @@ struct GpuSwarmStats(TrivialRegisterPassable):
 
 
 struct ProfilerHistory(Copyable, Movable):
-    var gpu_ms: StaticTuple[Float32, PROFILER_SAMPLES]
-    var ui_counts: StaticTuple[UInt32, PROFILER_SAMPLES]
+    var gpu_ms: Array[Float32, PROFILER_SAMPLES]
+    var ui_counts: Array[UInt32, PROFILER_SAMPLES]
     var cursor: Int
     var count: Int
     var last_frame: UInt64
@@ -123,8 +121,8 @@ struct ProfilerHistory(Copyable, Movable):
     var last_swarm: GpuSwarmStats
 
     def __init__(out self):
-        self.gpu_ms = StaticTuple[Float32, PROFILER_SAMPLES](fill=-1)
-        self.ui_counts = StaticTuple[UInt32, PROFILER_SAMPLES](fill=0)
+        self.gpu_ms = Array[Float32, PROFILER_SAMPLES](fill=-1)
+        self.ui_counts = Array[UInt32, PROFILER_SAMPLES](fill=0)
         self.cursor = 0
         self.count = 0
         self.last_frame = 0
