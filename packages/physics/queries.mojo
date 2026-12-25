@@ -1,9 +1,12 @@
 """Raycasts, sphere casts, overlaps and static triangle-mesh tests."""
 
+from std.bit import count_trailing_zeros
 from std.math import sqrt
+from std.memory import pack_bits
 from std.sys import size_of
-from math.vec import Vec3f
-from math.xform import Quat
+from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
+from math.xform import Quat, TileBool, TileU32
+from .bounds import _core_and_round, load_col3
 from .distance import ConvexCore, _wide, core_distance
 from .geometry import (
     ray_vs_oriented_box, ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere, sphere_overlaps_oriented_shape,
@@ -23,6 +26,47 @@ comptime TINY: Float32 = 1.1754944e-38  # Smallest divisor that keeps a degenera
 @always_inline
 def _point() -> ConvexCore:
     return ConvexCore.of(SHAPE_SPHERE, Vec3f(0.0, 0.0, 0.0), Quat.identity())
+
+
+@always_inline
+def _seen(world: PhysicsWorld, i: Int, mask: UInt32) -> TileBool:
+    """The living ones of eight bodies in a layer of `mask`."""
+    var flags = world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i)
+    var layers = world.u32_col(world.off_layers).unsafe_load[width=TILE_WIDTH](i)
+    return (flags & BODY_FLAG_ALIVE).ne(0) & (layers & mask).ne(0)
+
+
+@always_inline
+def _balls_around(world: PhysicsWorld, i: Int, p: Vec3f) -> Tuple[Vec3Tile, TileF32]:
+    """Centers of eight bodies from `p`, and radii of balls that hold them. The balls have room for the rounding
+    of the exact tests, which grows with the coordinates."""
+    var at = load_col3(world, world.off_px, world.off_py, world.off_pz, i)
+    var c = Vec3Tile(at.x - p.x, at.y - p.y, at.z - p.z)
+    var core, margin = _core_and_round(world, i)
+    var far = abs(at.x) + abs(at.y) + abs(at.z) + (abs(p.x) + abs(p.y) + abs(p.z))
+    return c, (sqrt(core.dot(core)) + margin) * Float32(1.0001) + far * Float32(1e-5)
+
+
+@always_inline
+def _on_way(world: PhysicsWorld, i: Int, origin: Vec3f, dir: Vec3f, radius: Float32, until: Float32) -> TileBool:
+    """Those of eight bodies that a ball can meet on its way along the unit vector `dir` before `until`. Planes and
+    meshes always pass, and so do hulls: their exact tests can hit a little outside the box around the vertices."""
+    var c, r = _balls_around(world, i, origin)
+    var reach = r + radius
+    var along = c.x * dir.x + c.y * dir.y + c.z * dir.z
+    var side = Vec3Tile(c.x - along * dir.x, c.y - along * dir.y, c.z - along * dir.z)
+    var kind = world.u32_col(world.off_shape).unsafe_load[width=TILE_WIDTH](i)
+    return (
+        side.dot(side).le(reach * reach) & along.ge(-reach) & (along - reach).le(TileF32(until))
+    ) | kind.eq(TileU32(SHAPE_PLANE)) | kind.eq(TileU32(SHAPE_HULL)) | kind.eq(TileU32(SHAPE_MESH))
+
+
+@no_inline
+def _cast_on_ball(
+    origin: Vec3f, dir: Vec3f, until: Float32, center: Vec3f, radius: Float32, mut t: Float32, mut normal: Vec3f
+) -> Bool:
+    """Not inlined: which products the compiler fuses, and so the last bits of `t`, would depend on the loop around it."""
+    return ray_vs_sphere(origin, dir, until, center, radius, False, t, normal)
 
 
 @fieldwise_init
@@ -51,8 +95,6 @@ def physics_raycast(
         return best
     var d = dir.normalized()
     var best_t = max_dist
-    var flags = world.u32_col(world.off_flags)
-    var layers = world.u32_col(world.off_layers)
     var shape = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var ent = world.u64_col(world.off_entity)
@@ -63,9 +105,16 @@ def physics_raycast(
     var hy = world.f32_col(world.off_hy)
     var hz = world.f32_col(world.off_hz)
 
-    for idx in range(world.high_water):
-        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=idx] & mask) == 0:
-            continue
+    var first = 0
+    var left = UInt32(0)
+    while True:
+        while left == 0 and first < world.high_water:
+            left = UInt32(pack_bits(_seen(world, first, mask) & _on_way(world, first, origin, d, 0.0, best_t)))
+            first += TILE_WIDTH
+        if left == 0:
+            break
+        var idx = first - TILE_WIDTH + Int(count_trailing_zeros(left))
+        left &= left - 1
         var sk = shape[unsafe_offset=idx]
         var c = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
         var hit_t: Float32 = -1.0
@@ -83,7 +132,7 @@ def physics_raycast(
         elif sk == SHAPE_SPHERE:
             var t_tmp = Float32(0.0)
             var n_tmp = Vec3f(0.0, 1.0, 0.0)
-            if ray_vs_sphere(origin, d, best_t, c, hx[unsafe_offset=idx], False, t_tmp, n_tmp):
+            if _cast_on_ball(origin, d, best_t, c, hx[unsafe_offset=idx], t_tmp, n_tmp):
                 hit_t = t_tmp
                 hit_n = n_tmp
         elif sk == SHAPE_CAPSULE:
@@ -150,8 +199,6 @@ def physics_overlap_sphere(
     if world.storage_ptr == 0 or not (_vec3_finite(center) and _f32_finite(radius)) or radius < 0.0 or max_out <= 0:
         return 0
     var count = 0
-    var flags = world.u32_col(world.off_flags)
-    var layers = world.u32_col(world.off_layers)
     var shape = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var px = world.f32_col(world.off_px)
@@ -161,11 +208,20 @@ def physics_overlap_sphere(
     var hy = world.f32_col(world.off_hy)
     var hz = world.f32_col(world.off_hz)
 
-    for idx in range(world.high_water):
-        if count >= max_out:
+    var first = 0
+    var left = UInt32(0)
+    while count < max_out:
+        while left == 0 and first < world.high_water:
+            var c, r = _balls_around(world, first, center)
+            var reach = r + radius
+            var kind = shape.unsafe_load[width=TILE_WIDTH](first)
+            var near = c.dot(c).le(reach * reach) | kind.eq(TileU32(SHAPE_MESH))
+            left = UInt32(pack_bits(_seen(world, first, mask) & near))
+            first += TILE_WIDTH
+        if left == 0:
             break
-        if (flags[unsafe_offset=idx] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=idx] & mask) == 0:
-            continue
+        var idx = first - TILE_WIDTH + Int(count_trailing_zeros(left))
+        left &= left - 1
         var sk = shape[unsafe_offset=idx]
         var bp = Vec3f(px[unsafe_offset=idx], py[unsafe_offset=idx], pz[unsafe_offset=idx])
         if sk == SHAPE_HULL:
@@ -212,17 +268,22 @@ def physics_spherecast(
     var d = direction.normalized()
     var r = max(radius, Float32(0.0))
     var best_t = max_dist
-    var fl = world.u32_col(world.off_flags)
-    var layers = world.u32_col(world.off_layers)
     var shp = world.u32_col(world.off_shape)
     var gen = world.u32_col(world.off_gen)
     var ent = world.u64_col(world.off_entity)
     var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
     var hx = world.f32_col(world.off_hx); var hy = world.f32_col(world.off_hy); var hz = world.f32_col(world.off_hz)
 
-    for i in range(world.high_water):
-        if (fl[unsafe_offset=i] & BODY_FLAG_ALIVE) == 0 or (layers[unsafe_offset=i] & mask) == 0:
-            continue
+    var first = 0
+    var left = UInt32(0)
+    while True:
+        while left == 0 and first < world.high_water:
+            left = UInt32(pack_bits(_seen(world, first, mask) & _on_way(world, first, origin, d, r, best_t)))
+            first += TILE_WIDTH
+        if left == 0:
+            break
+        var i = first - TILE_WIDTH + Int(count_trailing_zeros(left))
+        left &= left - 1
         var sk = shp[unsafe_offset=i]
         var bp = Vec3f(px[unsafe_offset=i], py[unsafe_offset=i], pz[unsafe_offset=i])
         var t_hit = Float32(0.0)
@@ -238,7 +299,7 @@ def physics_spherecast(
                     if t < best_t:
                         t_hit = t; n_hit = pn; ok = True
         elif sk == SHAPE_SPHERE:
-            ok = ray_vs_sphere(origin, d, best_t, bp, hx[unsafe_offset=i] + r, False, t_hit, n_hit)
+            ok = _cast_on_ball(origin, d, best_t, bp, hx[unsafe_offset=i] + r, t_hit, n_hit)
         elif sk == SHAPE_CAPSULE:
             ok = ray_vs_oriented_capsule(
                 origin, d, best_t, bp, body_quat(world, i), hx[unsafe_offset=i] + r, hy[unsafe_offset=i], False, t_hit, n_hit

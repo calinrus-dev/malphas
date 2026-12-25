@@ -9,15 +9,15 @@ it moved is swept as the ball inside it, which no rotation changes.
 
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
 from math.xform import Quat, TileU32
-from .bounds import MARGIN_SHARE, body_extents, load_col3, load_start, scratch_column, store_bounds
+from .bounds import MARGIN_SHARE, body_extents, load_col, load_col3, load_start, scratch_column, store_bounds
 from .broadphase import find_fast_pairs
-from .distance import NEVER, ConvexCore, TouchTime, Vec3d, _wide, core_touch_time
+from .distance import NEVER, ConvexCore, TouchTime, Vec3d, _dot, _wide, core_touch_time
 from .dynamics import load_displacement
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
 from .storage import COL_START
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
-    SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE,
+    SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE,
 )
 from .hull_bodies import body_core
 from .mesh_bodies import mesh_touch_time
@@ -89,6 +89,23 @@ def _slop(world: PhysicsWorld, i: Int) -> Float32:
     return min(SWEEP_SLOP, SWEEP_SLOP_SHARE * world.f32_col(world.off_inner)[unsafe_offset=i])
 
 
+@always_inline
+def _ball(world: PhysicsWorld, i: Int) -> Float32:
+    """Radius of a ball around body `i` that holds it."""
+    var half = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, i)
+    var kind = world.u32_col(world.off_shape)[unsafe_offset=i]
+    return half.x if kind == SHAPE_SPHERE else (half.x + half.y if kind == SHAPE_CAPSULE else half.length())
+
+
+@always_inline
+def _passes(apart: Vec3d, way: Vec3d, reach: Float64) -> Bool:
+    """Whether a point that moves along `way` stays further than `reach` from the one at `apart`."""
+    var share = min(max(_dot(apart, way) / max(_dot(way, way), 1e-300), 0.0), 1.0)
+    var nearest = apart - way * share
+    var room = reach * 1.0001 + (abs(apart).reduce_max() + abs(way).reduce_max()) * 1e-8
+    return _dot(nearest, nearest) > room * room
+
+
 def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime:
     """First time in the step at which body `a` overlaps body `b` by the slop, both moving straight.
 
@@ -102,18 +119,21 @@ def sweep_body(world: PhysicsWorld, a: Int, b: Int, t_max: Float64) -> TouchTime
         round_edge = slop * Float32(2.0)
     elif world.u32_col(world.off_shape)[unsafe_offset=a] == SHAPE_BOX:
         round_edge = slop * Float32(2.0)
-    var core = body_core(world, a, round_edge)
     var from_a = _start(world, a)
     var from_b = _start(world, b)
     var along = (_position(world, a) - from_a) - (_position(world, b) - from_b)
     if world.u32_col(world.off_shape)[unsafe_offset=b] == SHAPE_MESH:
+        var core = body_core(world, a, round_edge)
         return mesh_touch_time(
             world, b, from_b, core, from_a, along, core.radius + Float64(round_edge - slop), t_max,
             Float64(world.f32_col(world.off_inner)[unsafe_offset=a] - slop),
         )
-    var other = body_core(world, b)
     var way = _wide(along)
     var apart = _wide(from_b) - _wide(from_a)
+    if _passes(apart, way, Float64(_ball(world, a) + _ball(world, b) + round_edge)):
+        return TouchTime(NEVER, Vec3d(0.0), Vec3d(0.0))
+    var core = body_core(world, a, round_edge)
+    var other = body_core(world, b)
     var room = other.radius - Float64(slop)
     var touch = core_touch_time(core, other, apart, way, core.radius + Float64(round_edge) + room, t_max)
     if touch.t <= 0.0:
@@ -156,12 +176,16 @@ def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
     var lo = load_vec3(world, world.off_min_x, world.off_min_y, world.off_min_z, a)
     var hi = load_vec3(world, world.off_max_x, world.off_max_y, world.off_max_z, a)
     for i in range(0, world.high_water, TILE_WIDTH):
+        # Few tiles have a body near in x and z, so the rest waits for those
+        var near = (
+            load_col(world, world.off_min_x, i).le(TileF32(hi.x)) & load_col(world, world.off_max_x, i).ge(TileF32(lo.x))
+            & load_col(world, world.off_min_z, i).le(TileF32(hi.z)) & load_col(world, world.off_max_z, i).ge(TileF32(lo.z))
+        )
+        if not near.reduce_or():
+            continue
         var f = world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i)
-        var near = (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_TRIGGER)).eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)
-        var min_b = load_col3(world, world.off_min_x, world.off_min_y, world.off_min_z, i)
-        var max_b = load_col3(world, world.off_max_x, world.off_max_y, world.off_max_z, i)
-        near = near & min_b.x.le(TileF32(hi.x)) & min_b.y.le(TileF32(hi.y)) & min_b.z.le(TileF32(hi.z))
-        near = near & max_b.x.ge(TileF32(lo.x)) & max_b.y.ge(TileF32(lo.y)) & max_b.z.ge(TileF32(lo.z))
+        near = near & (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_TRIGGER)).eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)
+        near = near & load_col(world, world.off_min_y, i).le(TileF32(hi.y)) & load_col(world, world.off_max_y, i).ge(TileF32(lo.y))
         if near.reduce_or():
             for k in range(TILE_WIDTH):
                 if near[k] and i + k != a and layers_meet(world, a, i + k) and not _joined(world, bank, a, i + k):
