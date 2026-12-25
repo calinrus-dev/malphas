@@ -26,6 +26,8 @@ from .curves import (
     WRAP_CLAMP,
     WRAP_LOOP,
     WRAP_PING_PONG,
+    CurveInterp,
+    CurveWrap,
     ScalarKeyframe,
     TransformKeyframe,
     curve_wrap_time,

@@ -15,228 +15,26 @@ from math.xform import (
     quat_nlerp_tile,
     quat_to_mat3x4_tile,
 )
+from .skeleton import (
+    AnimClipAsset,
+    SkeletonAsset,
+    _align64,
+    _round_4k,
+    _zero_u64_bytes,
+    anim_clip_destroy,
+    anim_clip_init,
+    anim_clip_set_keyframe,
+    skeleton_destroy,
+    skeleton_init,
+    skeleton_set_bone,
+)
 from .types import AnimAllocFn, AnimFreeFn
-
-
-@always_inline
-def _align64(n: UInt64) -> UInt64:
-    return (n + 63) & ~UInt64(63)
-
-
-@always_inline
-def _round_4k(n: UInt64) -> UInt64:
-    return (n + 4095) & ~UInt64(4095)
-
-
-@always_inline
-def _zero_u64_bytes(addr: UInt64, n_bytes: UInt64):
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(addr))
-    var words = Int(n_bytes >> 3)
-    for i in range(words):
-        p[unsafe_offset=i] = 0
 
 
 @always_inline
 def _floor_tile(x: TileF32) -> TileF32:
     var i = x.cast[DType.int32]().cast[DType.float32]()
     return i.gt(x).select(i - TileF32(1.0), i)
-
-
-@fieldwise_init
-struct SkeletonAsset(TrivialRegisterPassable):
-    """
-    PAL-backed topological skeleton hierarchy (parent_idx < bone_idx, -1 for root)
-    with 64B-aligned bind-pose TRS SoA arrays. Never represented as ECS entities.
-    """
-    var base_ptr: UInt64
-    var base_bytes: UInt64
-    var parent_idx_ptr: UInt64  # Int16[bone_count]
-    var bind_base_ptr: UInt64   # 10 cols: 0..2 pos, 3..6 rot(xyzw), 7..9 scale
-    var bind_col_stride: UInt64
-    var bone_count: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0)
-
-    @always_inline
-    def bind_col(self, col: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.bind_base_ptr + UInt64(col) * self.bind_col_stride)
-        )
-
-
-def skeleton_init(
-    mut skel: SkeletonAsset,
-    alloc_fn: AnimAllocFn,
-    bone_count: Int,
-) -> Bool:
-    """Allocates a PAL-backed SkeletonAsset initialized to root identity bind poses."""
-    skel = SkeletonAsset.empty()
-    if bone_count <= 0 or bone_count > 32767:
-        return False
-
-    var p_bytes = _align64(UInt64(bone_count * 2))
-    var col_stride = _align64(UInt64(bone_count * 4))
-    var total_bytes = _round_4k(p_bytes + col_stride * 10)
-    var mem_opt = alloc_fn(total_bytes, 64)
-    if not mem_opt:
-        return False
-
-    var base = UInt64(Int(mem_opt.value()))
-    _zero_u64_bytes(base, total_bytes)
-
-    var parents = Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(base))
-    for b in range(bone_count):
-        parents[unsafe_offset=b] = Int16(-1)
-
-    skel = SkeletonAsset(base, total_bytes, base, base + p_bytes, col_stride, UInt32(bone_count))
-    var qw = skel.bind_col(6)
-    var sx = skel.bind_col(7); var sy = skel.bind_col(8); var sz = skel.bind_col(9)
-    for b in range(bone_count):
-        qw[unsafe_offset=b] = 1.0
-        sx[unsafe_offset=b] = 1.0
-        sy[unsafe_offset=b] = 1.0
-        sz[unsafe_offset=b] = 1.0
-    return True
-
-
-def skeleton_destroy(mut skel: SkeletonAsset, free_fn: AnimFreeFn):
-    if skel.base_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(skel.base_ptr)), skel.base_bytes)
-    skel = SkeletonAsset.empty()
-
-
-def skeleton_set_bone(
-    mut skel: SkeletonAsset,
-    bone_idx: Int,
-    parent_idx: Int16,
-    px: Float32, py: Float32, pz: Float32,
-    qx: Float32, qy: Float32, qz: Float32, qw: Float32,
-    sx: Float32 = 1.0, sy: Float32 = 1.0, sz: Float32 = 1.0,
-) -> Bool:
-    """Sets bone topological parent (-1 <= parent < bone) and bind TRS."""
-    if skel.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(skel.bone_count):
-        return False
-    if Int(parent_idx) < -1 or Int(parent_idx) >= bone_idx:
-        return False
-
-    Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(skel.parent_idx_ptr))[unsafe_offset=bone_idx] = parent_idx
-    skel.bind_col(0)[unsafe_offset=bone_idx] = px
-    skel.bind_col(1)[unsafe_offset=bone_idx] = py
-    skel.bind_col(2)[unsafe_offset=bone_idx] = pz
-    skel.bind_col(3)[unsafe_offset=bone_idx] = qx
-    skel.bind_col(4)[unsafe_offset=bone_idx] = qy
-    skel.bind_col(5)[unsafe_offset=bone_idx] = qz
-    skel.bind_col(6)[unsafe_offset=bone_idx] = qw
-    skel.bind_col(7)[unsafe_offset=bone_idx] = sx
-    skel.bind_col(8)[unsafe_offset=bone_idx] = sy
-    skel.bind_col(9)[unsafe_offset=bone_idx] = sz
-    return True
-
-
-@fieldwise_init
-struct AnimClipAsset(TrivialRegisterPassable):
-    """
-    PAL-backed multi-keyframe (default 2-keyframe) SoA animation clip.
-    Channels 0..2 = pos(xyz), 3..6 = rot(xyzw), 7..9 = scale(xyz), indexed [kf * kf_stride + bone].
-    """
-    var base_ptr: UInt64
-    var base_bytes: UInt64
-    var ch_stride_bytes: UInt64
-    var bone_count: UInt32
-    var keyframe_count: UInt32
-    var kf_stride_floats: UInt32
-    var looping: UInt32
-    var duration: Float32
-    var inv_duration: Float32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 1, 1.0, 1.0)
-
-    @always_inline
-    def ch_ptr(self, ch: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](
-            unsafe_from_address=Int(self.base_ptr + UInt64(ch) * self.ch_stride_bytes)
-        )
-
-
-def anim_clip_init(
-    mut clip: AnimClipAsset,
-    alloc_fn: AnimAllocFn,
-    bone_count: Int,
-    keyframe_count: Int = 2,
-    duration: Float32 = 1.0,
-    looping: Bool = True,
-) -> Bool:
-    """Allocates a PAL-backed SoA AnimClipAsset initialized to identity keyframes."""
-    clip = AnimClipAsset.empty()
-    if bone_count <= 0 or keyframe_count < 2 or duration <= 0.0:
-        return False
-
-    var kf_stride = (bone_count + 15) & ~15
-    var ch_bytes = _align64(UInt64(keyframe_count) * UInt64(kf_stride) * 4)
-    var total_bytes = _round_4k(ch_bytes * 10)
-    var mem_opt = alloc_fn(total_bytes, 64)
-    if not mem_opt:
-        return False
-
-    var base = UInt64(Int(mem_opt.value()))
-    _zero_u64_bytes(base, total_bytes)
-
-    clip = AnimClipAsset(
-        base, total_bytes, ch_bytes,
-        UInt32(bone_count), UInt32(keyframe_count), UInt32(kf_stride),
-        UInt32(1 if looping else 0), duration, Float32(1.0) / duration,
-    )
-    var qw = clip.ch_ptr(6)
-    var sx = clip.ch_ptr(7); var sy = clip.ch_ptr(8); var sz = clip.ch_ptr(9)
-    for k in range(keyframe_count):
-        var kb = k * kf_stride
-        for b in range(bone_count):
-            var o = kb + b
-            qw[unsafe_offset=o] = 1.0
-            sx[unsafe_offset=o] = 1.0
-            sy[unsafe_offset=o] = 1.0
-            sz[unsafe_offset=o] = 1.0
-    return True
-
-
-def anim_clip_destroy(mut clip: AnimClipAsset, free_fn: AnimFreeFn):
-    if clip.base_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(clip.base_ptr)), clip.base_bytes)
-    clip = AnimClipAsset.empty()
-
-
-def anim_clip_set_keyframe(
-    mut clip: AnimClipAsset,
-    kf_idx: Int,
-    bone_idx: Int,
-    px: Float32, py: Float32, pz: Float32,
-    qx: Float32, qy: Float32, qz: Float32, qw: Float32,
-    sx: Float32 = 1.0, sy: Float32 = 1.0, sz: Float32 = 1.0,
-) -> Bool:
-    if (
-        clip.base_ptr == 0
-        or kf_idx < 0 or kf_idx >= Int(clip.keyframe_count)
-        or bone_idx < 0 or bone_idx >= Int(clip.bone_count)
-    ):
-        return False
-    var o = kf_idx * Int(clip.kf_stride_floats) + bone_idx
-    clip.ch_ptr(0)[unsafe_offset=o] = px
-    clip.ch_ptr(1)[unsafe_offset=o] = py
-    clip.ch_ptr(2)[unsafe_offset=o] = pz
-    clip.ch_ptr(3)[unsafe_offset=o] = qx
-    clip.ch_ptr(4)[unsafe_offset=o] = qy
-    clip.ch_ptr(5)[unsafe_offset=o] = qz
-    clip.ch_ptr(6)[unsafe_offset=o] = qw
-    clip.ch_ptr(7)[unsafe_offset=o] = sx
-    clip.ch_ptr(8)[unsafe_offset=o] = sy
-    clip.ch_ptr(9)[unsafe_offset=o] = sz
-    return True
 
 
 @fieldwise_init
@@ -269,10 +67,37 @@ struct AnimRigPool(TrivialRegisterPassable):
         return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     @always_inline
-    def aabb_col(self, col: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](
+    def aabb_col(ref self, col: Int) -> Span[Float32, origin_of(self)]:
+        """Bounds column of an initialized pool: min xyz, then max xyz."""
+        var p = Pointer[Float32, origin_of(self)](
             unsafe_from_address=Int(self.rig_aabb_base_ptr + UInt64(col) * self.rig_col_stride)
         )
+        return Span(unsafe_ptr=p, length=Int(self.rig_capacity))
+
+    @always_inline
+    def times(ref self) -> Span[Float32, origin_of(self)]:
+        var p = Pointer[Float32, origin_of(self)](unsafe_from_address=Int(self.rig_time_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.rig_capacity))
+
+    @always_inline
+    def clip_ids(ref self) -> Span[UInt32, origin_of(self)]:
+        var p = Pointer[UInt32, origin_of(self)](unsafe_from_address=Int(self.rig_clip_id_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.rig_capacity))
+
+    @always_inline
+    def visible_bits(ref self) -> Span[UInt64, origin_of(self)]:
+        var p = Pointer[UInt64, origin_of(self)](unsafe_from_address=Int(self.rig_visible_bits_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.visible_words))
+
+    @always_inline
+    def visible_indices(ref self) -> Span[UInt32, origin_of(self)]:
+        var p = Pointer[UInt32, origin_of(self)](unsafe_from_address=Int(self.visible_indices_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.rig_capacity))
+
+    @always_inline
+    def palette_slots(ref self) -> Span[Int32, origin_of(self)]:
+        var p = Pointer[Int32, origin_of(self)](unsafe_from_address=Int(self.rig_palette_slot_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.rig_capacity))
 
 
 def anim_pool_init(
@@ -308,10 +133,6 @@ def anim_pool_init(
     var base = UInt64(Int(mem_opt.value()))
     _zero_u64_bytes(base, total_bytes)
 
-    var pal_slots = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(base + pal_slot_off))
-    for i in range(cap):
-        pal_slots[unsafe_offset=i] = -1
-
     pool = AnimRigPool(
         base, total_bytes,
         base + time_off, base + aabb_off, col_stride,
@@ -319,6 +140,7 @@ def anim_pool_init(
         base + pal_slot_off, base + scratch_off, base + palette_off,
         UInt32(cap), 0, UInt32(max_bones), 0, UInt32(vis_words),
     )
+    pool.palette_slots().fill(-1)
     return True
 
 
@@ -338,14 +160,14 @@ def anim_pool_set_rig(
 ) -> Bool:
     if pool.base_ptr == 0 or rig_idx < 0 or rig_idx >= Int(pool.rig_capacity):
         return False
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_time_ptr))[unsafe_offset=rig_idx] = time
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_clip_id_ptr))[unsafe_offset=rig_idx] = clip_id
-    pool.aabb_col(0)[unsafe_offset=rig_idx] = min_x
-    pool.aabb_col(1)[unsafe_offset=rig_idx] = min_y
-    pool.aabb_col(2)[unsafe_offset=rig_idx] = min_z
-    pool.aabb_col(3)[unsafe_offset=rig_idx] = max_x
-    pool.aabb_col(4)[unsafe_offset=rig_idx] = max_y
-    pool.aabb_col(5)[unsafe_offset=rig_idx] = max_z
+    pool.times()[rig_idx] = time
+    pool.clip_ids()[rig_idx] = clip_id
+    pool.aabb_col(0)[rig_idx] = min_x
+    pool.aabb_col(1)[rig_idx] = min_y
+    pool.aabb_col(2)[rig_idx] = min_z
+    pool.aabb_col(3)[rig_idx] = max_x
+    pool.aabb_col(4)[rig_idx] = max_y
+    pool.aabb_col(5)[rig_idx] = max_z
     if UInt32(rig_idx + 1) > pool.rig_count:
         pool.rig_count = UInt32(rig_idx + 1)
     return True
@@ -367,15 +189,14 @@ def anim_pool_palettes(pool: AnimRigPool) -> Pointer[Mat3x4, MutUntrackedOrigin]
 def anim_rig_is_visible(pool: AnimRigPool, rig_idx: Int) -> Bool:
     if pool.base_ptr == 0 or rig_idx < 0 or rig_idx >= Int(pool.rig_count):
         return False
-    var bits = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_visible_bits_ptr))
-    return ((bits[unsafe_offset=rig_idx >> 6] >> UInt64(rig_idx & 63)) & 1) != 0
+    return ((pool.visible_bits()[rig_idx >> 6] >> UInt64(rig_idx & 63)) & 1) != 0
 
 
 @always_inline
 def anim_rig_palette_slot(pool: AnimRigPool, rig_idx: Int) -> Int32:
     if pool.base_ptr == 0 or rig_idx < 0 or rig_idx >= Int(pool.rig_count):
         return -1
-    return Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_palette_slot_ptr))[unsafe_offset=rig_idx]
+    return pool.palette_slots()[rig_idx]
 
 
 def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32, loop_period_s: Float32 = 0.0):
@@ -383,7 +204,7 @@ def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32, loop_period_s: F
     `loop_period_s` to keep the clocks in one cycle: an unbounded Float32 clock stops advancing."""
     if pool.base_ptr == 0 or pool.rig_count == 0:
         return
-    var times = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_time_ptr))
+    var times = pool.times().unsafe_ptr()
     var n_tiles = (Int(pool.rig_count) + TILE_WIDTH - 1) >> 3
     var vdt = TileF32(dt)
     for t in range(n_tiles):
@@ -404,14 +225,13 @@ def anim_cull_rigs_frustum_simd(mut pool: AnimRigPool, frustum: FrustumSIMD) -> 
         return 0
 
     var n_rigs = Int(pool.rig_count)
-    var vis_bits = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_visible_bits_ptr))
-    var vis_idx = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(pool.visible_indices_ptr))
-    var pal_slot = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_palette_slot_ptr))
-    for w in range(Int(pool.visible_words)):
-        vis_bits[unsafe_offset=w] = 0
+    var vis_bits = pool.visible_bits()
+    var vis_idx = pool.visible_indices().unsafe_ptr()
+    var pal_slot = pool.palette_slots().unsafe_ptr()
+    vis_bits.fill(0)
 
-    var c0 = pool.aabb_col(0); var c1 = pool.aabb_col(1); var c2 = pool.aabb_col(2)
-    var c3 = pool.aabb_col(3); var c4 = pool.aabb_col(4); var c5 = pool.aabb_col(5)
+    var c0 = pool.aabb_col(0).unsafe_ptr(); var c1 = pool.aabb_col(1).unsafe_ptr(); var c2 = pool.aabb_col(2).unsafe_ptr()
+    var c3 = pool.aabb_col(3).unsafe_ptr(); var c4 = pool.aabb_col(4).unsafe_ptr(); var c5 = pool.aabb_col(5).unsafe_ptr()
     var vis_cnt = 0
     var base = 0
     while base < n_rigs:
@@ -432,7 +252,7 @@ def anim_cull_rigs_frustum_simd(mut pool: AnimRigPool, frustum: FrustumSIMD) -> 
                 vis_cnt += 1
             else:
                 pal_slot[unsafe_offset=r] = -1
-        vis_bits[unsafe_offset=base >> 6] |= word_bits
+        vis_bits[base >> 6] |= word_bits
         base += TILE_WIDTH
 
     pool.visible_count = UInt32(vis_cnt)
@@ -440,8 +260,8 @@ def anim_cull_rigs_frustum_simd(mut pool: AnimRigPool, frustum: FrustumSIMD) -> 
 
 
 @always_inline
-def _gather_kf_8(
-    ch: Pointer[Float32, MutUntrackedOrigin],
+def _gather_kf_8[o: ImmOrigin](
+    ch: Pointer[Float32, o],
     kf_idx: TileI32,
     kf_stride: Int,
     bone: Int,
@@ -481,14 +301,14 @@ def anim_evaluate_visible_rigs_simd(
     ):
         return 0
 
-    var vis_idx = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(pool.visible_indices_ptr))
-    var rig_times = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pool.rig_time_ptr))
-    var parents = Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=Int(skel.parent_idx_ptr))
+    var vis_idx = pool.visible_indices().unsafe_ptr()
+    var rig_times = pool.times().unsafe_ptr()
+    var parents = skel.parents().unsafe_ptr()
     var scratch = Pointer[Mat3x4Tile, MutUntrackedOrigin](unsafe_from_address=Int(pool.scratch_world_ptr))
 
-    var c_px = clip.ch_ptr(0); var c_py = clip.ch_ptr(1); var c_pz = clip.ch_ptr(2)
-    var c_qx = clip.ch_ptr(3); var c_qy = clip.ch_ptr(4); var c_qz = clip.ch_ptr(5); var c_qw = clip.ch_ptr(6)
-    var c_sx = clip.ch_ptr(7); var c_sy = clip.ch_ptr(8); var c_sz = clip.ch_ptr(9)
+    var c_px = clip.channel(0).unsafe_ptr(); var c_py = clip.channel(1).unsafe_ptr(); var c_pz = clip.channel(2).unsafe_ptr()
+    var c_qx = clip.channel(3).unsafe_ptr(); var c_qy = clip.channel(4).unsafe_ptr(); var c_qz = clip.channel(5).unsafe_ptr(); var c_qw = clip.channel(6).unsafe_ptr()
+    var c_sx = clip.channel(7).unsafe_ptr(); var c_sy = clip.channel(8).unsafe_ptr(); var c_sz = clip.channel(9).unsafe_ptr()
     var kf_stride = Int(clip.kf_stride_floats)
     var two_kf = clip.keyframe_count == 2
     var inv_dur = TileF32(clip.inv_duration)

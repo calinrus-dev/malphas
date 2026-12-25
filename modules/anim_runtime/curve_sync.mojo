@@ -3,6 +3,8 @@
 from animation.curves import (
     CURVE_EASE_IN_OUT,
     WRAP_LOOP,
+    CurveInterp,
+    CurveWrap,
     TransformKeyframe,
     eval_transform_curve,
 )
@@ -30,8 +32,8 @@ def ecs_apply_transform_curve(
     keys: Pointer[TransformKeyframe, ImmAnyOrigin],
     key_count: Int,
     time_s: Float32,
-    interp_mode: UInt32 = CURVE_EASE_IN_OUT,
-    wrap_mode: UInt32 = WRAP_LOOP,
+    interp_mode: CurveInterp = CURVE_EASE_IN_OUT,
+    wrap_mode: CurveWrap = WRAP_LOOP,
 ) -> Bool:
     """Evaluates a TransformKeyframe track and writes local pos/scale/yaw into a live ECS entity."""
     if not ecs_is_alive(world, entity_id) or key_count <= 0:

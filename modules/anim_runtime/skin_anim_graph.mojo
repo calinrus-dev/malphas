@@ -26,10 +26,25 @@ comptime SKIN_PATH_TRANSLATION: UInt32 = 0
 comptime SKIN_PATH_ROTATION: UInt32 = 1
 comptime SKIN_PATH_SCALE: UInt32 = 2
 
-comptime SKIN_IK_NONE: UInt32 = 0
 comptime SKIN_IK_LOOK_AT: UInt32 = 1
 comptime SKIN_IK_TWO_BONE: UInt32 = 2
 comptime SKIN_BONE_AUTO: UInt32 = 0xFFFFFFFF
+
+
+enum SkinIkMode(TrivialRegisterPassable, Equatable):
+    """Typed form of the `SKIN_IK_*` tags stored in `SceneAnimator.ik_mode`."""
+
+    case none
+    case look_at
+    case two_bone
+
+    @staticmethod
+    @always_inline
+    def from_u32(raw: UInt32) -> Self:
+        match raw:
+            case 1: return SkinIkMode.look_at
+            case 2: return SkinIkMode.two_bone
+            case _: return SkinIkMode.none
 
 
 @fieldwise_init
@@ -61,7 +76,7 @@ struct SkinLayerConfig(Copyable, Movable, TrivialRegisterPassable):
 @fieldwise_init
 struct SkinIkConfig(Copyable, Movable, TrivialRegisterPassable):
     """64-byte per-slot LookAt or Two-Bone IK effector configuration."""
-    var mode: UInt32
+    var mode: SkinIkMode
     var root_bone: UInt32
     var mid_bone: UInt32
     var end_bone: UInt32
@@ -81,7 +96,7 @@ struct SkinIkConfig(Copyable, Movable, TrivialRegisterPassable):
     @staticmethod
     def empty() -> Self:
         return Self(
-            SKIN_IK_NONE, SKIN_BONE_AUTO, SKIN_BONE_AUTO, 0,
+            SkinIkMode.none, SKIN_BONE_AUTO, SKIN_BONE_AUTO, 0,
             0.0, 1.2, 0, 0,
             0.0, 0.0, 0.0, 0.0,
             0.0, 0.0, 1.0, 0.0,
@@ -109,13 +124,14 @@ struct SkinGraphSlot(Copyable, Movable):
 
 
 @always_inline
-def _f32_immut(addr: UInt64) -> Pointer[Float32, ImmAnyOrigin]:
-    return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))
+def skin_desc_span[D: AnyType, o: ImmOrigin, //, T: AnyType](ref [o] desc: D, addr: UInt64, count: Int) -> Span[T, o]:
+    """View of a non-null array that the host keeps alive as long as `desc`."""
+    return Span(unsafe_ptr=Pointer[T, o](unsafe_from_address=Int(addr)), length=count)
 
 
 def skin_get_clip_desc(d: SkinDesc, clip_idx: UInt32) -> AnimClipDesc:
     if d.clips_ptr != 0 and clip_idx < d.clip_count:
-        return Pointer[AnimClipDesc, ImmAnyOrigin](unsafe_from_address=Int(d.clips_ptr))[unsafe_offset=Int(clip_idx)]
+        return skin_desc_span[AnimClipDesc](d, d.clips_ptr, Int(d.clip_count))[Int(clip_idx)]
     if clip_idx == 0 and d.clip_channel_count > 0 and d.clip_channels_ptr != 0:
         return AnimClipDesc(
             d.clip_channels_ptr, d.clip_times_ptr, d.clip_values_ptr,
@@ -142,8 +158,8 @@ def _sample_channel(c: AnimClipDesc, ch: SkinChannel, t: Float32, mut out_v: SIM
     var n = Int(ch.key_count)
     if n <= 0 or c.times_ptr == 0 or c.values_ptr == 0:
         return
-    var times = _f32_immut(c.times_ptr)
-    var vals = _f32_immut(c.values_ptr)
+    var times = skin_desc_span[Float32](c, c.times_ptr, Int(c.keyframe_count)).unsafe_ptr()
+    var vals = skin_desc_span[Float32](c, c.values_ptr, Int(c.keyframe_count) * 4).unsafe_ptr()
     var base = Int(ch.key_offset)
     var i0 = base
     var i1 = base
@@ -192,9 +208,7 @@ def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32,
         pose.set_bone(b, skel.bind_transform(b))
     if c.channel_count == 0 or c.channels_ptr == 0:
         return
-    var chans = Pointer[SkinChannel, ImmAnyOrigin](unsafe_from_address=Int(c.channels_ptr))
-    for i in range(Int(c.channel_count)):
-        var ch = chans[unsafe_offset=i]
+    for ch in skin_desc_span[SkinChannel](c, c.channels_ptr, Int(c.channel_count)):
         var j = Int(ch.joint_index)
         if j >= jc:
             continue
@@ -311,14 +325,17 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
             anim_pose_blend_masked(pose, layer_pose, mask, g.layer.weight, out_pose)
         pose = out_pose^
 
-    if g.ik.mode != SKIN_IK_NONE and g.ik.weight > Float32(1e-4):
-        var tgt = Vec3f(g.ik.target_x, g.ik.target_y, g.ik.target_z)
-        if g.ik.mode == SKIN_IK_LOOK_AT:
+    guard g.ik.weight > Float32(1e-4) else:
+        return
+    var tgt = Vec3f(g.ik.target_x, g.ik.target_y, g.ik.target_z)
+    match g.ik.mode:
+        case SkinIkMode.none: pass
+        case SkinIkMode.look_at:
             _ = anim_solve_look_at_ik(
                 skel, pose, Int(g.ik.end_bone), tgt,
                 Vec3f(0.0, 0.0, 1.0), g.ik.max_angle_rad, g.ik.weight,
             )
-        elif g.ik.mode == SKIN_IK_TWO_BONE:
+        case SkinIkMode.two_bone:
             var eb = Int(g.ik.end_bone)
             var mb = Int(g.ik.mid_bone) if g.ik.mid_bone != SKIN_BONE_AUTO else skel.parent_of(eb)
             var rb = Int(g.ik.root_bone) if g.ik.root_bone != SKIN_BONE_AUTO else (skel.parent_of(mb) if mb >= 0 else -1)

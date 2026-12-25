@@ -2,14 +2,32 @@
 
 from std.sys import size_of
 
-comptime CURVE_STEP: UInt32 = 0
-comptime CURVE_LINEAR: UInt32 = 1
-comptime CURVE_EASE_IN_OUT: UInt32 = 2
-comptime CURVE_CUBIC_HERMITE: UInt32 = 3
 
-comptime WRAP_CLAMP: UInt32 = 0
-comptime WRAP_LOOP: UInt32 = 1
-comptime WRAP_PING_PONG: UInt32 = 2
+enum CurveInterp(TrivialRegisterPassable, Equatable):
+    """Interpolation between two keys of a curve."""
+
+    case step
+    case linear
+    case ease_in_out
+    case cubic_hermite
+
+
+enum CurveWrap(TrivialRegisterPassable, Equatable):
+    """How a curve continues outside its keys."""
+
+    case clamp
+    case loop
+    case ping_pong
+
+
+comptime CURVE_STEP = CurveInterp.step
+comptime CURVE_LINEAR = CurveInterp.linear
+comptime CURVE_EASE_IN_OUT = CurveInterp.ease_in_out
+comptime CURVE_CUBIC_HERMITE = CurveInterp.cubic_hermite
+
+comptime WRAP_CLAMP = CurveWrap.clamp
+comptime WRAP_LOOP = CurveWrap.loop
+comptime WRAP_PING_PONG = CurveWrap.ping_pong
 
 
 @fieldwise_init
@@ -35,7 +53,7 @@ struct TransformKeyframe(Copyable, Movable, TrivialRegisterPassable):
 
 
 @always_inline
-def curve_wrap_time(time_s: Float32, duration_s: Float32, wrap_mode: UInt32) -> Float32:
+def curve_wrap_time(time_s: Float32, duration_s: Float32, wrap_mode: CurveWrap) -> Float32:
     if duration_s <= Float32(1e-6):
         return Float32(0.0)
     if wrap_mode == WRAP_CLAMP:
@@ -59,8 +77,8 @@ def eval_scalar_curve(
     keys: Pointer[ScalarKeyframe, ImmAnyOrigin],
     key_count: Int,
     time_s: Float32,
-    interp_mode: UInt32 = CURVE_LINEAR,
-    wrap_mode: UInt32 = WRAP_CLAMP,
+    interp_mode: CurveInterp = CURVE_LINEAR,
+    wrap_mode: CurveWrap = WRAP_CLAMP,
 ) -> Float32:
     """Evaluates a sorted scalar keyframe track in O(log K)."""
     if key_count <= 0:
@@ -109,7 +127,7 @@ def _key_channels(k: TransformKeyframe) -> SIMD[DType.float32, 8]:
 
 
 def _catmull_rom_tangent(
-    keys: Pointer[TransformKeyframe, ImmAnyOrigin], key_count: Int, i: Int, wrap_mode: UInt32
+    keys: Pointer[TransformKeyframe, ImmAnyOrigin], key_count: Int, i: Int, wrap_mode: CurveWrap
 ) -> SIMD[DType.float32, 8]:
     """`(h1 d0 + h0 d1) / (h0 + h1)` from the key spacings `h` and segment slopes `d` around key `i`."""
     var last = key_count - 1
@@ -157,8 +175,8 @@ def eval_transform_curve(
     keys: Pointer[TransformKeyframe, ImmAnyOrigin],
     key_count: Int,
     time_s: Float32,
-    interp_mode: UInt32 = CURVE_EASE_IN_OUT,
-    wrap_mode: UInt32 = WRAP_LOOP,
+    interp_mode: CurveInterp = CURVE_EASE_IN_OUT,
+    wrap_mode: CurveWrap = WRAP_LOOP,
 ) -> TransformKeyframe:
     """
     Evaluates a 3D transform keyframe track in O(log K).
