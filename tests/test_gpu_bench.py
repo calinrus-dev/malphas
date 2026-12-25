@@ -41,8 +41,7 @@ def telemetry(cmd, *, env, post=True, rt=True, **kwargs):
     names += [p + i for i in ("P1", "P2") for p in ("HiZCull", "VisRaster", "HiZBuild")]
     names += ["MotionVecs", "HalfGBuf"] if post else []
     names += ["SiriusInvalidate", "SiriusUpdate"]
-    names += (["ShadowAndRTAO", "SpecularRT", "ResolveOpaque", "Volumetrics", "TemporalAA", "Bloom",
-               "AutoExposure", "TonemapAndUI"] if post else ["ResolveAndUI"])
+    names += (["ResolveOpaque", "TemporalAA", "Bloom", "AutoExposure", "TonemapAndUI"] if post else ["ResolveAndUI"])
     if "--fixed-ev100" in cmd:
         ev = float(arg("--fixed-ev100"))
         info += f"BENCH_EXPOSURE | mode=fixed ev100={ev} multiplier={2.0 ** -ev}\n"
@@ -85,7 +84,7 @@ class BenchTest(unittest.TestCase):
                 self.assertIn("**Revision:** `abc123` (clean working tree)", text)
                 self.assertIn("| 5.100 | 6.500 | 8.000 | 9.000 |", text)
                 self.assertEqual(text.count(f"| 20.0 | {total}.0 |"), 5 + rt)
-                self.assertIn("| 0 | 1 | 20 |" if rt else "| 0 | 0 | 10 |", text)
+                self.assertIn("| 0 | 1 | 17 |" if rt else "| 0 | 0 | 10 |", text)
                 self.assertEqual(run.call_count, 6 + rt)
 
     def test_reference_pick(self):

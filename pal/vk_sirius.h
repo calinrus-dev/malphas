@@ -115,6 +115,7 @@ typedef struct SiriusDenoisePush64GPU {
 MALPHAS_STATIC_ASSERT(sizeof(SiriusDenoisePush64GPU) == 64, "SiriusDenoisePush64GPU must be 64 bytes");
 
 struct MalphasVkRenderer;
+struct MalphasVkFramePasses;
 
 int32_t  malphas_vk_sirius_create_pipelines(struct MalphasVkRenderer* r, const MalphasVkCaps* caps, const char* shader_dir);
 void     malphas_vk_sirius_destroy_pipelines(struct MalphasVkRenderer* r);
@@ -135,8 +136,7 @@ void     malphas_vk_sirius_record_passes(
     const MalphasFrameState*  frame,
     uint32_t                  dirty_count,
     uint32_t                  scene_instances,
-    uint32_t                  p_sir_inv,
-    uint32_t                  p_sir_upd
+    const struct MalphasVkFramePasses* fp
 );
 
 #ifdef __cplusplus

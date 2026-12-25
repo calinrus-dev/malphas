@@ -443,14 +443,7 @@ void malphas_vk_taa_record_volumetrics(
     r->cmd_push_constants(cb, tp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &tpc);
     r->cmd_dispatch(cb, (tp->vol_w + 7u) / 8u, (tp->vol_h + 7u) / 8u, 1u);
 
-    taa_image_barrier(
-        r, cb, tp->vol_img[curr],
-        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    );
-    tp->vol_layout[curr] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    tp->vol_layout[curr] = VK_IMAGE_LAYOUT_GENERAL;
     tp->vol_init = 1u;
 }
 
@@ -473,6 +466,16 @@ void malphas_vk_taa_record_taa(
     const uint32_t prev = curr ^ 1u;
     const uint32_t old_lay = tp->taa_layout[curr];
 
+    if (tp->vol_layout[curr] == VK_IMAGE_LAYOUT_GENERAL) {
+        taa_image_barrier(
+            r, cb, tp->vol_img[curr],
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        );
+        tp->vol_layout[curr] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
     taa_image_barrier(
         r, cb, tp->taa_img[curr],
         (old_lay == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)

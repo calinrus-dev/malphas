@@ -167,7 +167,8 @@ six-frame pass checks picking sphere 500,275 at the center pixel.
 The first table reports medians of frame statistics in milliseconds. The
 second reports medians of the last completed telemetry sample from each
 trial in microseconds. Its Sirius column sums `SiriusInvalidate` and
-`SiriusUpdate`. The step rate describes `GpuSwarmStep` alone.
+`SiriusUpdate`, which also times the shadow, specular and fog dispatches
+that run beside it. The step rate describes `GpuSwarmStep` alone.
 
 ### Ten-camera scene suite
 

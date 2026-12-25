@@ -276,7 +276,7 @@ static void fill_spec_push(
     out->fb_height          = r->height;
 }
 
-void malphas_vk_spec_record_shadow_ao(
+void malphas_vk_spec_record_shadow_trace(
     MalphasVkRenderer*       r,
     void*                    cb_ptr,
     const void*              pc_128,
@@ -310,19 +310,30 @@ void malphas_vk_spec_record_shadow_ao(
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
     r->cmd_dispatch(cb, wg_x, wg_y, 1u);
-
-    spec_compute_barrier(r, cb);
-
-    push.bda_aux0 = sp->buf_shadow_ao[curr].bda;
-    push.bda_aux1 = sp->buf_shadow_ao_out.bda;
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->shadow_filter_pipe);
-    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
-    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
-
     sp->shadow_init = 1u;
 }
 
-void malphas_vk_spec_record_specular(
+void malphas_vk_spec_record_shadow_filter(
+    MalphasVkRenderer*       r,
+    void*                    cb_ptr,
+    const void*              pc_128,
+    const MalphasFrameState* frame
+) {
+    if (!r || !r->specular || !r->specular->shadow_filter_pipe || !cb_ptr || !pc_128 || !frame) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
+
+    SpecularPush128GPU push;
+    fill_spec_push(r, sp, (const FramePushConstants128GPU*)pc_128, frame, &push);
+    push.bda_aux0 = sp->buf_shadow_ao[(uint32_t)(frame->frame_index & 1ULL)].bda;
+    push.bda_aux1 = sp->buf_shadow_ao_out.bda;
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->shadow_filter_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
+    r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
+    r->cmd_dispatch(cb, (sp->half_w + 7u) / 8u, (sp->half_h + 7u) / 8u, 1u);
+}
+
+void malphas_vk_spec_record_specular_trace(
     MalphasVkRenderer*       r,
     void*                    cb_ptr,
     const void*              pc_128,
@@ -370,7 +381,18 @@ void malphas_vk_spec_record_specular(
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
     r->cmd_dispatch(cb, wg_x, wg_y, 1u);
-    spec_compute_barrier(r, cb);
+}
+
+void malphas_vk_spec_record_specular_denoise(
+    MalphasVkRenderer*       r,
+    void*                    cb_ptr,
+    const void*              pc_128,
+    const MalphasFrameState* frame
+) {
+    if (!r || !r->specular || !r->specular->spec_denoise_pipe || !r->specular->spec_img[0] ||
+        !r->specular->spec_img[1] || !cb_ptr || !pc_128 || !frame) return;
+    struct MalphasVkSpecular* sp = r->specular;
+    VkCommandBuffer cb = (VkCommandBuffer)cb_ptr;
 
     /* 2-pass roughness-adaptive À-Trous filter:
      * Pass 0 (step=1): spec_img[1] -> spec_img[0]
@@ -378,12 +400,16 @@ void malphas_vk_spec_record_specular(
      * Do Pass 0 (step=2): spec_img[1] -> spec_img[0], OR single strong pass + 2nd pass into [0]:
      * Trace -> spec_img[1] -> Denoise(step=1: [1]->[0])? Let's trace -> [1], wait if 1 pass -> [0], or 2 passes if trace writes [0] (no temporal conflict if trace reads [0] into [1], then pass0 [1]->[0] step=1, pass1? wait if pass1 writes [1] then sampled_slot would alternate).
      * Even cleaner: Trace writes [1] (reading temporal history from [0]), Denoise step=1 reads [1] -> writes [0] (1-pass 5x5 B-spline bilateral!). Wait: 1-pass 5x5 at 540p is 25 taps in shared/L1 cache, zero extra barrier, AND keeps spec_img[0] as the exact denoised temporal history + sampled texture! */
+    SpecularPush128GPU push;
+    fill_spec_push(r, sp, (const FramePushConstants128GPU*)pc_128, frame, &push);
+    push.bda_aux0     = malphas_vk_sirius_light_tiles_bda(r);
     push.src_img_slot = sp->spec_storage_slot[1];
     push.dst_img_slot = sp->spec_storage_slot[0];
-    push.flags       |= (1u << 8u);
+    push.flags        = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->spec_init ? 4u : 0u) | (1u << 8u);
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->spec_denoise_pipe);
+    r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, sp->comp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, &push);
-    r->cmd_dispatch(cb, wg_x, wg_y, 1u);
+    r->cmd_dispatch(cb, (sp->half_w + 7u) / 8u, (sp->half_h + 7u) / 8u, 1u);
 
     /* Transition spec_img[0] -> SHADER_READ_ONLY_OPTIMAL for ResolveOpaque */
     VkImageMemoryBarrier2 ib_ro;

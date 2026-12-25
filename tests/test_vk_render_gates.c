@@ -145,8 +145,22 @@ typedef struct BarrierCapture {
 
 static BarrierCapture g_bcap;
 
+/* Recording order: '|' barrier, 'd' dispatch, letters for the passes that Sirius interleaves. */
+static char g_order[64];
+static void note(char c) { size_t n = strlen(g_order); if (n + 1u < sizeof(g_order)) g_order[n] = c; }
+
+#define PASS_ARGS MalphasVkRenderer* r, void* cb, const void* pc, const MalphasFrameState* f
+void malphas_vk_spec_record_shadow_trace(PASS_ARGS)     { (void)r; (void)cb; (void)pc; (void)f; note('S'); }
+void malphas_vk_spec_record_shadow_filter(PASS_ARGS)    { (void)r; (void)cb; (void)pc; (void)f; note('F'); }
+void malphas_vk_spec_record_specular_trace(PASS_ARGS)   { (void)r; (void)cb; (void)pc; (void)f; note('T'); }
+void malphas_vk_spec_record_specular_denoise(PASS_ARGS) { (void)r; (void)cb; (void)pc; (void)f; note('D'); }
+void malphas_vk_taa_record_volumetrics(PASS_ARGS, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    (void)r; (void)cb; (void)pc; (void)f; (void)x; (void)y; (void)w; (void)h; note('V');
+}
+
 static void mock_cmd_barrier2(VkCommandBuffer cb, const VkDependencyInfo* dep) {
     (void)cb;
+    note('|');
     g_bcap.call_count += 1u;
     for (uint32_t i = 0u; i < dep->imageMemoryBarrierCount && g_bcap.img_count < 128u; ++i) {
         g_bcap.imgs[g_bcap.img_count++] = dep->pImageMemoryBarriers[i];
@@ -191,6 +205,7 @@ static void mock_cmd_fill_buffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize of
 }
 static void mock_cmd_dispatch(VkCommandBuffer cb, uint32_t gx, uint32_t gy, uint32_t gz) {
     (void)cb; (void)gz;
+    note('d');
     g_ccap.dispatch_count += 1u;
     g_ccap.last_dispatch_x = gx;
     if (gx == 120u && gy == 68u) g_ccap.half_dispatches += 1u;
@@ -358,6 +373,9 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     uint32_t p_inv = malphas_rg_add_pass(&r->rg_plan, "SiriusInvalidate", MALPHAS_RG_PASS_COMPUTE, 1u);
     uint32_t p_upd = malphas_rg_add_pass(&r->rg_plan, "SiriusUpdate", MALPHAS_RG_PASS_COMPUTE, 1u);
     CHECK(malphas_rg_compile(&r->rg_plan) == 0, "compile sirius plan");
+    MalphasVkFramePasses fp;
+    memset(&fp, 0, sizeof(fp));
+    fp.p_sir_inv = p_inv; fp.p_sir_upd = p_upd;
 
     FramePushConstants128GPU pc;
     memset(&pc, 0, sizeof(pc));
@@ -368,7 +386,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     /* Frame 0: GI ON */
     fr.frame_index = 0u; fr.sirius_guiding_enabled = 1u;
     memset(&g_ccap, 0, sizeof(g_ccap));
-    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u, "ON f0 zero null binds");
     CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f0: 1 guide + 7 half-res 120x68");
     CHECK(g_ccap.fill_count == 4u, "ON f0 clears initial history buffers");
@@ -376,17 +394,28 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     /* Frame 1: GI OFF */
     fr.frame_index = 1u; fr.sirius_guiding_enabled = 0u;
     memset(&g_ccap, 0, sizeof(g_ccap));
-    malphas_vk_sirius_record_passes(r, (void*)1, 1u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    malphas_vk_sirius_record_passes(r, (void*)1, 1u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u, "OFF f1 zero null binds");
     CHECK(g_ccap.dispatch_count == 0u, "OFF f1 zero GI dispatches");
 
     /* Frame 2: GI ON again -> history cleared on reactivation */
     fr.frame_index = 2u; fr.sirius_guiding_enabled = 1u;
     memset(&g_ccap, 0, sizeof(g_ccap));
-    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u, "ON f2 zero null binds");
     CHECK(g_ccap.guide_dispatches == 1u && g_ccap.half_dispatches == 7u, "ON f2: 1 guide + 7 half-res 120x68");
     CHECK(g_ccap.fill_count == 4u, "ON f2 clears history on reactivation");
+
+    /* Fog, shadow and specular share barrier intervals with GI but not with the guide update; filters wait for traces */
+    static const char* const order[2] = { "VS||FT|D", "VS|d|FTd|dD|d|d|d|d|d|" };
+    fp.spec_ready = fp.taa_ready = 1u;
+    for (uint32_t on = 2u; on-- > 0u;) {
+        fr.frame_index += 1u; fr.sirius_guiding_enabled = on;
+        memset(g_order, 0, sizeof(g_order));
+        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
+        CHECK(strcmp(g_order, order[on]) == 0, g_order);
+    }
+    fp.spec_ready = fp.taa_ready = 0u;
 
     /* 2a. Force disabled ReSTIR variant creation to fail -> enabled still succeeds, 0 null binds */
     malphas_vk_sirius_destroy_pipelines(r);
@@ -395,7 +424,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "disabled variant failure is non-fatal");
     fr.sirius_guiding_enabled = 0u;
     memset(&g_ccap, 0, sizeof(g_ccap));
-    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u && g_ccap.dispatch_count == 0u, "disabled missing -> 0 null binds");
 
     /* 2b. Force enabled ReSTIR variant creation to fail -> explicit error + 0 null binds */
@@ -406,7 +435,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     CHECK(malphas_vk_sirius_denoised_slot(r) == MALPHAS_BINDLESS_INVALID_SLOT, "denoised slot invalidated");
     fr.sirius_guiding_enabled = 1u;
     memset(&g_ccap, 0, sizeof(g_ccap));
-    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u && g_ccap.half_dispatches == 0u, "enabled missing -> 0 null binds");
 
     /* 3. Tier 0: the clipmap follows the camera on a 2 m grid and fills the slab of voxels that a move exposes */
@@ -428,7 +457,7 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     };
     for (size_t i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
         memcpy(cam.cam_local_m, path[i].cam, sizeof(path[i].cam));
-        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, p_inv, p_upd);
+        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
         CHECK(memcmp(g_ccap.sdf.origin, path[i].origin, 12u) == 0 && memcmp(&globals.origin_x, path[i].origin, 12u) == 0,
               "cascades centered on the camera");
         CHECK(g_ccap.sdf.slice_axis == path[i].axis && g_ccap.sdf.slice_start == path[i].start

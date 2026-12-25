@@ -52,14 +52,29 @@ uint64_t malphas_vk_spec_shadow_hist_bda(const struct MalphasVkRenderer* r, uint
 uint64_t malphas_vk_spec_shadow_out_bda(const struct MalphasVkRenderer* r);
 uint32_t malphas_vk_spec_tex_slot(const struct MalphasVkRenderer* r);
 
-void malphas_vk_spec_record_shadow_ao(
+/* Each pass needs a compute barrier after the one it reads: trace, then filter; trace, then denoise. */
+void malphas_vk_spec_record_shadow_trace(
     struct MalphasVkRenderer* r,
     void*                     cb_ptr,
     const void*               pc_128,
     const MalphasFrameState*  frame
 );
 
-void malphas_vk_spec_record_specular(
+void malphas_vk_spec_record_shadow_filter(
+    struct MalphasVkRenderer* r,
+    void*                     cb_ptr,
+    const void*               pc_128,
+    const MalphasFrameState*  frame
+);
+
+void malphas_vk_spec_record_specular_trace(
+    struct MalphasVkRenderer* r,
+    void*                     cb_ptr,
+    const void*               pc_128,
+    const MalphasFrameState*  frame
+);
+
+void malphas_vk_spec_record_specular_denoise(
     struct MalphasVkRenderer* r,
     void*                     cb_ptr,
     const void*               pc_128,
