@@ -1,6 +1,7 @@
 """Iterators of `Query` over slabs, SIMD tiles and rows."""
 
 from std.atomic import Atomic, Ordering
+from std.sys.intrinsics import assume
 from ecs.access import AccessMarker
 from ecs.query_cursor import _QueryCursor, _mark_mut_from_slots, _mark_mut_tile_from_slots
 from ecs.views import MutRow, MutSlab, MutTile, ReadRow, ReadSlab, ReadTile
@@ -68,6 +69,8 @@ struct MutTileIter[origin: MutOrigin, *Ts: AccessMarker](Iterator, Movable):
             self._last_slab = self._cur.cur_slab
         var t = self._cur.tile_idx
         _mark_mut_tile_from_slots[*Self.Ts](self._cur.cur_slab, self._cur.cur_slots, t, self._cur.cur_epoch)
+        # The cursor pops tiles from a mask that `tile_bitmask_all(entity_count)` bounds.
+        assume(UInt(t) < UInt(self._slab.tile_count()))
         return MutTile[Self.origin, *Self.Ts](self._slab, t, self._cur.row_end - self._cur.row_idx)
 
 
@@ -86,6 +89,7 @@ struct ReadTileIter[origin: ImmOrigin, *Ts: AccessMarker](Iterator, Movable):
             var bases = Array[UInt64, len(Self.Ts)](fill=0); self._cur.resolve(False, bases)
             self._slab = ReadSlab[Self.origin, *Self.Ts](self._cur.cur_slab, bases^, UInt32(self._cur.cur_count), UInt32(self._cur.cur_cap))
             self._last_slab = self._cur.cur_slab
+        assume(UInt(self._cur.tile_idx) < UInt(self._slab.tile_count()))
         return ReadTile[Self.origin, *Self.Ts](self._slab, self._cur.tile_idx, self._cur.row_end - self._cur.row_idx)
 
 

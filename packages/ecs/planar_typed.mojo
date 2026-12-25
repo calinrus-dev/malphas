@@ -218,11 +218,7 @@ def ecs_get_planar_fast[T: Copyable & Deinitable](
     var arch_p = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
     comptime all_4b = planar_is_all_4b[T]()
     comptime if all_4b:
-        if (
-            arch_p[].uniform_4b_leaf_count > 0
-            and arch_p[].blob_col_count > 0
-            and arch_p[].blob_comp_ids[0] == UInt8(comp_id)
-        ):
+        if arch_p[].uniform_4b_leaf_count > 0 and arch_p[].blob_comp_ids[0] == UInt8(comp_id):
             var stride_4b = Int(slab_header(rec.slab_ptr)[].col_stride_64) << 6
             var base = Int(rec.slab_ptr) + (Int(rec.col0_block) << 6)
             return planar_gather_uniform_4b[T](base, stride_4b, Int(rec.row_in_slab))
