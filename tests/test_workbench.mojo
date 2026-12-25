@@ -19,6 +19,7 @@ from test_workbench_inspect import main as check_scene_pages
 from test_workbench_inspector import main as check_inspector
 from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
+from test_workbench_glb_import import main as check_glb_import
 from test_workbench_position import main as check_position
 from test_workbench_rotation import main as check_rotation
 from test_workbench_skin_pause import main as check_skin_pause
@@ -47,6 +48,7 @@ def main() raises:
     check_inspector()
     check_asset_catalog()
     check_asset_search()
+    check_glb_import()
     check_position()
     check_rotation()
     check_skin_pause()

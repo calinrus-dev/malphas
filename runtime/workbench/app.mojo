@@ -66,7 +66,7 @@ from ui.ui import (
 )
 from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
-from workbench.asset_browser import asset_drag_interact_and_draw
+from workbench.asset_browser import asset_drag_interact_and_draw, asset_import_tick
 from workbench.font_atlas import _try_upgrade_baked_ui_atlas
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, draw_close_dialog, handle_close
 from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
@@ -491,6 +491,7 @@ def step_workbench_world(
     sync_updates(state, frame)
     _update_held_keys_and_resize(state, frame)
     state.now_s = frame.time_seconds
+    asset_import_tick(state, frame, alloc_fn, free_fn)
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)
     var console_before = _console_h(state)
 
