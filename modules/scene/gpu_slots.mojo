@@ -24,6 +24,7 @@ from ecs.world import (
     ecs_register_resource,
     ecs_register_world_hook,
 )
+from ecs.world_storage import ecs_find_resource_by_hash
 
 comptime GPU_SLOTS_RESOURCE_HASH: UInt64 = 0x475055534C4F5431  # "GPUSLOT1"
 comptime COMP_RENDER_ID: Int = 3
@@ -44,6 +45,14 @@ struct GpuSlotTable(Copyable, Movable, TrivialRegisterPassable):
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0)
 
+    @always_inline
+    def owners(ref self) -> Span[UInt64, origin_of(self)]:
+        """Entity of every slot, `capacity` long. Empty until the first renderable entity."""
+        if self.owners_ptr == 0:
+            return Span[UInt64, origin_of(self)]()
+        var p = Pointer[UInt64, origin_of(self)](unsafe_from_address=Int(self.owners_ptr))
+        return Span(unsafe_ptr=p, length=Int(self.capacity))
+
 
 @always_inline
 def _round_4k(n: UInt64) -> UInt64:
@@ -51,46 +60,40 @@ def _round_4k(n: UInt64) -> UInt64:
 
 
 @always_inline
-def _zero_u64(addr: UInt64, n_bytes: UInt64):
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(addr))
-    for i in range(Int(n_bytes >> 3)):
-        p[unsafe_offset=i] = 0
+def world_from_hook(world_addr: UInt64) -> ref [MutUntrackedOrigin] EcsWorld:
+    """The world an ECS hook was called for."""
+    return Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))[]
 
 
-def _find_gpu_slots_rid(world: EcsWorld) -> Int:
-    if world.archetypes_ptr == 0:
-        return -1
-    var slots = world.resources()
-    for i in range(Int(world.resource_count)):
-        var s = slots[unsafe_offset=i]
-        if s.active != 0 and s.type_hash == GPU_SLOTS_RESOURCE_HASH:
-            return i
-    return -1
+@always_inline
+def scene_resource[T: AnyType](ref world: EcsWorld, type_hash: UInt64) -> Optional[Pointer[T, origin_of(world)]]:
+    """The resource registered under `type_hash`, borrowed from the arena of `world`."""
+    var addr = ecs_get_resource(world, ecs_find_resource_by_hash(world, type_hash))
+    if addr == 0:
+        return None
+    return Pointer[T, origin_of(world)](unsafe_from_address=Int(addr))
 
 
-def _gpu_slots_ptr_raw(world: EcsWorld) -> UInt64:
-    var rid = _find_gpu_slots_rid(world)
-    if rid < 0:
-        return 0
-    return ecs_get_resource(world, rid)
+@always_inline
+def _gpu_slots(ref world: EcsWorld) -> Optional[Pointer[GpuSlotTable, origin_of(world)]]:
+    return scene_resource[GpuSlotTable](world, GPU_SLOTS_RESOURCE_HASH)
 
 
-def _ensure_owners_backing(mut world: EcsWorld, tbl_p: Pointer[GpuSlotTable, MutUntrackedOrigin]) -> Bool:
-    if tbl_p[].owners_ptr != 0:
+def _ensure_owners_backing(mut table: GpuSlotTable, alloc_fn_addr: UInt64, max_entities: UInt32) -> Bool:
+    if table.owners_ptr != 0:
         return True
-    if world.alloc_fn_addr == 0 or world.max_entities == 0:
+    if alloc_fn_addr == 0 or max_entities == 0:
         return False
-    var fn_addr = world.alloc_fn_addr
+    var fn_addr = alloc_fn_addr
     var alloc_fn = Pointer(to=fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-    var bytes = _round_4k(UInt64(Int(world.max_entities) * 8))
+    var bytes = _round_4k(UInt64(Int(max_entities) * 8))
     var mem = alloc_fn(bytes, 64)
     if not mem:
         return False
-    var ptr = UInt64(Int(mem.value()))
-    _zero_u64(ptr, bytes)
-    tbl_p[].owners_ptr = ptr
-    tbl_p[].owners_bytes = bytes
-    tbl_p[].capacity = world.max_entities
+    table.owners_ptr = UInt64(Int(mem.value()))
+    table.owners_bytes = bytes
+    table.capacity = max_entities
+    table.owners().fill(0)
     return True
 
 
@@ -99,24 +102,24 @@ def _gpu_slot_on_add(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64, co
     _ = comp_id
     if world_addr == 0 or entity_id == INVALID_ENTITY:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    var tbl_addr = _gpu_slots_ptr_raw(wp[])
-    if tbl_addr == 0:
+    ref world = world_from_hook(world_addr)
+    var found = _gpu_slots(world)
+    if not found:
         return
-    var tbl_p = Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))
-    if not ecs_is_alive(wp[], entity_id):
+    ref table = found.value()[]
+    if not ecs_is_alive(world, entity_id):
         return
-    var rec = wp[].entities()[unsafe_offset=Int(entity_index(entity_id))]
+    var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
     if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_GPU_SLOT):
         return
     var row = Int(rec.row_in_slab)
     var slot: UInt32 = INVALID_GPU_SLOT
-    if _ensure_owners_backing(wp[], tbl_p):
-        if tbl_p[].active_count < tbl_p[].capacity and tbl_p[].active_count < INVALID_GPU_SLOT:
-            slot = tbl_p[].active_count
-            var owners = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tbl_p[].owners_ptr))
-            owners[unsafe_offset=Int(slot)] = entity_id
-            tbl_p[].active_count += 1
+    # Without the first test, the call makes a spawn about 8% slower.
+    if table.owners_ptr != 0 or _ensure_owners_backing(table, world.alloc_fn_addr, world.max_entities):
+        if table.active_count < table.capacity and table.active_count < INVALID_GPU_SLOT:
+            slot = table.active_count
+            table.owners()[Int(slot)] = entity_id
+            table.active_count += 1
     slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=row] = slot
 
 
@@ -125,39 +128,39 @@ def _gpu_slot_on_remove(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64,
     _ = comp_id
     if world_addr == 0 or entity_id == INVALID_ENTITY:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    var tbl_addr = _gpu_slots_ptr_raw(wp[])
-    if tbl_addr == 0:
+    ref world = world_from_hook(world_addr)
+    var found = _gpu_slots(world)
+    if not found:
         return
-    var tbl_p = Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))
-    if tbl_p[].active_count == 0 or tbl_p[].owners_ptr == 0:
+    ref table = found.value()[]
+    if table.active_count == 0 or table.owners_ptr == 0:
         return
-    if not ecs_is_alive(wp[], entity_id):
+    if not ecs_is_alive(world, entity_id):
         return
-    var rec = wp[].entities()[unsafe_offset=Int(entity_index(entity_id))]
+    var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
     if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_GPU_SLOT):
         return
     var row = Int(rec.row_in_slab)
     var slots_col = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)
     var freed_slot = slots_col[unsafe_offset=row]
-    if freed_slot == INVALID_GPU_SLOT or freed_slot >= tbl_p[].active_count:
+    if freed_slot == INVALID_GPU_SLOT or freed_slot >= table.active_count:
         return
-    var last_slot = Int(tbl_p[].active_count) - 1
-    var owners = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tbl_p[].owners_ptr))
+    var last_slot = Int(table.active_count) - 1
+    var owners = table.owners()
     if Int(freed_slot) != last_slot:
-        var swapped_eid = owners[unsafe_offset=last_slot]
-        owners[unsafe_offset=Int(freed_slot)] = swapped_eid
-        if ecs_is_alive(wp[], swapped_eid):
-            var srec = wp[].entities()[unsafe_offset=Int(entity_index(swapped_eid))]
+        var swapped_eid = owners[last_slot]
+        owners[Int(freed_slot)] = swapped_eid
+        if ecs_is_alive(world, swapped_eid):
+            var srec = world.entities()[unsafe_offset=Int(entity_index(swapped_eid))]
             if srec.slab_ptr != 0 and slab_has_col(slab_header(srec.slab_ptr)[], COL_GPU_SLOT):
                 var s_row = Int(srec.row_in_slab)
                 slab_col_u32(srec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=s_row] = freed_slot
                 slab_mark_row_epoch(
-                    srec.slab_ptr, s_row, wp[].change_epoch,
+                    srec.slab_ptr, s_row, world.change_epoch,
                     DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR,
                 )
-    owners[unsafe_offset=last_slot] = INVALID_ENTITY
-    tbl_p[].active_count = UInt32(last_slot)
+    owners[last_slot] = INVALID_ENTITY
+    table.active_count = UInt32(last_slot)
     slots_col[unsafe_offset=row] = INVALID_GPU_SLOT
 
 
@@ -166,44 +169,42 @@ def scene_gpu_slots_on_reset(world_addr: UInt64, free_fn_addr: UInt64) abi("C"):
     _ = free_fn_addr
     if world_addr == 0:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    var tbl_addr = _gpu_slots_ptr_raw(wp[])
-    if tbl_addr == 0:
+    ref world = world_from_hook(world_addr)
+    var found = _gpu_slots(world)
+    if not found:
         return
-    var tbl_p = Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))
-    if tbl_p[].owners_ptr != 0 and tbl_p[].owners_bytes > 0:
-        _zero_u64(tbl_p[].owners_ptr, tbl_p[].owners_bytes)
-    tbl_p[].active_count = 0
+    ref table = found.value()[]
+    table.owners().fill(0)
+    table.active_count = 0
 
 
 def scene_gpu_slots_on_destroy(world_addr: UInt64, free_fn_addr: UInt64) abi("C"):
     """Frees the PAL-backed GPU slot owner table during ecs_world_destroy (zero leaks)."""
     if world_addr == 0 or free_fn_addr == 0:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    var tbl_addr = _gpu_slots_ptr_raw(wp[])
-    if tbl_addr == 0:
+    ref world = world_from_hook(world_addr)
+    var found = _gpu_slots(world)
+    if not found:
         return
-    var tbl_p = Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))
-    if tbl_p[].owners_ptr != 0 and tbl_p[].owners_bytes > 0:
+    ref table = found.value()[]
+    if table.owners_ptr != 0 and table.owners_bytes > 0:
         var ff_addr = free_fn_addr
         var free_fn = Pointer(to=ff_addr).unsafe_bitcast[FreePagesFn]()[]
         free_fn(
-            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(tbl_p[].owners_ptr)),
-            tbl_p[].owners_bytes,
+            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(table.owners_ptr)),
+            table.owners_bytes,
         )
-    tbl_p[] = GpuSlotTable.empty()
+    table = GpuSlotTable.empty()
 
 
 def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
     """Rebuilds the dense owner table from live COMP_RENDER COL_GPU_SLOT values after snapshot load."""
-    var tbl_addr = _gpu_slots_ptr_raw(world)
-    if tbl_addr == 0:
+    var found = _gpu_slots(world)
+    if not found:
         return False
-    var tbl_p = Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))
-    if tbl_p[].owners_ptr != 0 and tbl_p[].owners_bytes > 0:
-        _zero_u64(tbl_p[].owners_ptr, tbl_p[].owners_bytes)
-    tbl_p[].active_count = 0
+    ref table = found.value()[]
+    table.owners().fill(0)
+    table.active_count = 0
 
     var ents = world.entities()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
@@ -216,17 +217,17 @@ def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
         var hdr = slab_header(rec.slab_ptr)[]
         if (hdr.comp_mask & COMP_RENDER) == 0 or not slab_has_col(hdr, COL_GPU_SLOT):
             continue
-        if not _ensure_owners_backing(world, tbl_p):
+        if not _ensure_owners_backing(table, world.alloc_fn_addr, world.max_entities):
             return False
         var slot = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)]
-        if slot == INVALID_GPU_SLOT or slot >= tbl_p[].capacity:
+        if slot == INVALID_GPU_SLOT or slot >= table.capacity:
             continue
         var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tbl_p[].owners_ptr))[unsafe_offset=Int(slot)] = eid
+        table.owners()[Int(slot)] = eid
         count += 1
         if slot + 1 > max_slot_plus_one:
             max_slot_plus_one = slot + 1
-    tbl_p[].active_count = max_slot_plus_one if max_slot_plus_one >= count else count
+    table.active_count = max_slot_plus_one if max_slot_plus_one >= count else count
     return True
 
 
@@ -234,23 +235,18 @@ def scene_gpu_slots_on_snapshot(world_addr: UInt64, aux_addr: UInt64) abi("C"):
     _ = aux_addr
     if world_addr == 0:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    _ = scene_gpu_slots_rebuild(wp[])
+    _ = scene_gpu_slots_rebuild(world_from_hook(world_addr))
 
 
 def scene_attach_gpu_slots(mut world: EcsWorld) -> Bool:
     """Registers GpuSlotTable if absent and points the COMP_RENDER and world hooks at this core image (idempotent)."""
     if world.archetypes_ptr == 0:
         return False
-    var rid = _find_gpu_slots_rid(world)
-    if rid < 0:
-        rid = ecs_register_resource(world, GPU_SLOTS_RESOURCE_HASH, size_of[GpuSlotTable](), 8)
+    if not _gpu_slots(world):
+        var rid = ecs_register_resource(world, GPU_SLOTS_RESOURCE_HASH, size_of[GpuSlotTable](), 8)
         if rid < 0:
             return False
-        var tbl_addr = ecs_get_resource(world, rid)
-        if tbl_addr == 0:
-            return False
-        Pointer[GpuSlotTable, MutUntrackedOrigin](unsafe_from_address=Int(tbl_addr))[] = GpuSlotTable.empty()
+        _gpu_slots(world).value()[] = GpuSlotTable.empty()
         world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
 
     var add_fn: LifecycleFn = _gpu_slot_on_add
@@ -274,45 +270,38 @@ def scene_attach_gpu_slots(mut world: EcsWorld) -> Bool:
 
 
 def scene_gpu_slot_count(world: EcsWorld) -> UInt32:
-    var addr = _gpu_slots_ptr_raw(world)
-    if addr == 0:
-        return 0
-    return Pointer[GpuSlotTable, ImmAnyOrigin](unsafe_from_address=Int(addr))[].active_count
+    var table = _gpu_slots(world)
+    return table.value()[].active_count if table else UInt32(0)
 
 
 def scene_gpu_slots_allocated(world: EcsWorld) -> Bool:
-    var addr = _gpu_slots_ptr_raw(world)
-    if addr == 0:
-        return False
-    return Pointer[GpuSlotTable, ImmAnyOrigin](unsafe_from_address=Int(addr))[].owners_ptr != 0
+    var table = _gpu_slots(world)
+    return Bool(table) and table.value()[].owners_ptr != 0
 
 
 def scene_gpu_slot_owner(world: EcsWorld, slot: Int) -> UInt64:
-    var addr = _gpu_slots_ptr_raw(world)
-    if addr == 0 or slot < 0:
+    var table = _gpu_slots(world)
+    if not table or slot < 0 or slot >= Int(table.value()[].active_count):
         return INVALID_ENTITY
-    var tbl = Pointer[GpuSlotTable, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
-    if tbl.owners_ptr == 0 or slot >= Int(tbl.active_count):
-        return INVALID_ENTITY
-    return Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(tbl.owners_ptr))[unsafe_offset=slot]
+    return table.value()[].owners()[slot]
 
 
 def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
     """Restores exact per-slot mesh bindings from src world onto staged dst world."""
-    var src_addr = _gpu_slots_ptr_raw(src)
-    var dst_addr = _gpu_slots_ptr_raw(dst)
-    if src_addr == 0 or dst_addr == 0:
+    var src_table = _gpu_slots(src)
+    var dst_table = _gpu_slots(dst)
+    if not src_table or not dst_table:
         return scene_gpu_slot_count(src) == scene_gpu_slot_count(dst)
-    var st = Pointer[GpuSlotTable, ImmAnyOrigin](unsafe_from_address=Int(src_addr))[]
-    var dt = Pointer[GpuSlotTable, ImmAnyOrigin](unsafe_from_address=Int(dst_addr))[]
+    ref st = src_table.value()[]
+    ref dt = dst_table.value()[]
     var exact = st.active_count == dt.active_count
     if st.owners_ptr == 0 or dt.owners_ptr == 0:
         return exact
-    var src_owners = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(st.owners_ptr))
-    var dst_owners = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dt.owners_ptr))
+    var src_owners = st.owners()
+    var dst_owners = dt.owners()
     var n = Int(min(st.active_count, dt.active_count))
     for i in range(n):
-        var eid = src_owners[unsafe_offset=i]
+        var eid = src_owners[i]
         if not ecs_is_alive(dst, eid):
             exact = False
             continue
@@ -323,17 +312,17 @@ def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
         var slots = slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)
         var row = Int(rec.row_in_slab)
         var j = Int(slots[unsafe_offset=row])
-        if j >= Int(dt.active_count) or dst_owners[unsafe_offset=j] != eid:
+        if j >= Int(dt.active_count) or dst_owners[j] != eid:
             exact = False
             continue
         if j == i:
             continue
-        var other = dst_owners[unsafe_offset=i]
+        var other = dst_owners[i]
         var displaced = dst.entities()[unsafe_offset=Int(entity_index(other))]
         slab_col_u32(displaced.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(displaced.row_in_slab)] = UInt32(j)
         slots[unsafe_offset=row] = UInt32(i)
-        dst_owners[unsafe_offset=j] = other
-        dst_owners[unsafe_offset=i] = eid
+        dst_owners[j] = other
+        dst_owners[i] = eid
     return exact
 
 

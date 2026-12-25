@@ -4,10 +4,11 @@ from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, WorldHookFn
 from ecs.world import (
     EcsWorld,
-    ecs_get_resource,
     ecs_register_resource,
     ecs_register_world_hook,
 )
+from ecs.world_storage import ecs_find_resource_by_hash
+from scene.gpu_slots import scene_resource, world_from_hook
 
 comptime SCENE_STATE_RESOURCE_HASH: UInt64 = 0x5343454E45535431  # "SCENEST1"
 comptime CAM_DIST_MAX: Float32 = 250.0  # the far plane in renderer.planner lies beyond it
@@ -47,15 +48,9 @@ struct SceneState(Copyable, Movable, TrivialRegisterPassable):
         )
 
 
-def _find_scene_state_rid(world: EcsWorld) -> Int:
-    if world.archetypes_ptr == 0:
-        return -1
-    var slots = world.resources()
-    for i in range(Int(world.resource_count)):
-        var s = slots[unsafe_offset=i]
-        if s.active != 0 and s.type_hash == SCENE_STATE_RESOURCE_HASH:
-            return i
-    return -1
+@always_inline
+def _scene_state(ref world: EcsWorld) -> Optional[Pointer[SceneState, origin_of(world)]]:
+    return scene_resource[SceneState](world, SCENE_STATE_RESOURCE_HASH)
 
 
 def scene_state_on_reset(world_addr: UInt64, aux_addr: UInt64) abi("C"):
@@ -63,13 +58,9 @@ def scene_state_on_reset(world_addr: UInt64, aux_addr: UInt64) abi("C"):
     _ = aux_addr
     if world_addr == 0:
         return
-    var wp = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
-    var rid = _find_scene_state_rid(wp[])
-    if rid < 0:
-        return
-    var addr = ecs_get_resource(wp[], rid)
-    if addr != 0:
-        Pointer[SceneState, MutUntrackedOrigin](unsafe_from_address=Int(addr))[].root_entity_id = INVALID_ENTITY
+    var state = _scene_state(world_from_hook(world_addr))
+    if state:
+        state.value()[].root_entity_id = INVALID_ENTITY
 
 
 def scene_state_bind_hooks(mut world: EcsWorld):
@@ -80,45 +71,31 @@ def scene_state_bind_hooks(mut world: EcsWorld):
 
 
 def _ensure_scene_state_rid(mut world: EcsWorld, default_sim_running: UInt32 = 0) -> Int:
-    var rid = _find_scene_state_rid(world)
+    var rid = ecs_find_resource_by_hash(world, SCENE_STATE_RESOURCE_HASH)
     if rid >= 0:
         return rid
     if world.archetypes_ptr == 0:
         return -1
     rid = ecs_register_resource(world, SCENE_STATE_RESOURCE_HASH, size_of[SceneState](), 8)
     if rid >= 0:
-        var addr = ecs_get_resource(world, rid)
-        if addr != 0:
-            Pointer[SceneState, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = SceneState.default(
-                default_sim_running
-            )
-            world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
+        _scene_state(world).value()[] = SceneState.default(default_sim_running)
+        world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
         scene_state_bind_hooks(world)
     return rid
 
 
 def scene_state_init(mut world: EcsWorld, sim_running: UInt32 = 0) -> Bool:
     """Idempotently registers SceneState resource on world and sets its simulation running flag."""
-    var rid = _ensure_scene_state_rid(world, sim_running)
-    if rid < 0:
+    if _ensure_scene_state_rid(world, sim_running) < 0:
         return False
-    var addr = ecs_get_resource(world, rid)
-    if addr == 0:
-        return False
-    var ptr = Pointer[SceneState, MutUntrackedOrigin](unsafe_from_address=Int(addr))
-    ptr[].sim_running = sim_running
+    _scene_state(world).value()[].sim_running = sim_running
     return True
 
 
 def scene_state_get(world: EcsWorld) -> SceneState:
     """Returns the world's SceneState resource value, or SceneState.default() if unregistered."""
-    var rid = _find_scene_state_rid(world)
-    if rid < 0:
-        return SceneState.default()
-    var addr = ecs_get_resource(world, rid)
-    if addr == 0:
-        return SceneState.default()
-    return Pointer[SceneState, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+    var state = _scene_state(world)
+    return state.value()[] if state else SceneState.default()
 
 
 def scene_state_set(mut world: EcsWorld, state: SceneState):
@@ -126,10 +103,8 @@ def scene_state_set(mut world: EcsWorld, state: SceneState):
     var rid = _ensure_scene_state_rid(world, state.sim_running)
     if rid < 0:
         return
-    var addr = ecs_get_resource(world, rid)
-    if addr != 0:
-        Pointer[SceneState, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = state
-        world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
+    _scene_state(world).value()[] = state
+    world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
 
 
 def scene_copy_state(src: EcsWorld, mut dst: EcsWorld):

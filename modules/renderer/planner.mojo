@@ -6,7 +6,7 @@ from abi.host import (
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
-from scene.scene_components import PROJ_ORTHOGRAPHIC, SceneCamera, SURFACE_BYTES, rhi_sync_world_lights_and_env
+from scene.scene_components import Projection, SceneCamera, SURFACE_BYTES, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
 from ecs.slab import (
     COMP_WORLD,
@@ -34,11 +34,8 @@ from ecs.archetype import Archetype
 from ecs.query import sincos_tile
 from ecs.world import EcsWorld
 from ecs.world_basis import BasisCols, ecs_basis_component
-from scene.scene_runtime import scene_step_simulation
+from scene.scene_runtime import arch_slab_ptrs, scene_step_simulation
 from scene.scene_state import scene_state_get
-
-comptime RAY_TIER_SOFTWARE_SDF: UInt32 = 0
-comptime RAY_TIER_HARDWARE_RQ: UInt32 = 1
 
 
 @fieldwise_init
@@ -276,20 +273,6 @@ def build_orbit_camera_gpu(
     )
 
 
-def write_orbit_camera_gpu(
-    cam_ptr: Pointer[CameraDataGPU, MutUntrackedOrigin],
-    aspect: Float32,
-    yaw: Float32,
-    pitch: Float32,
-    distance: Float32,
-    target_x: Float32 = 0.0,
-    target_y: Float32 = 0.72,
-    target_z: Float32 = 0.0,
-):
-    """Writes column-major Vulkan [0,1] Y-flipped perspective * lookAt directly to GPU BDA."""
-    cam_ptr[] = build_orbit_camera_gpu(aspect, yaw, pitch, distance, target_x, target_y, target_z)
-
-
 def build_ortho_2d_camera_gpu(
     aspect: Float32,
     zoom: Float32,
@@ -355,10 +338,9 @@ def project_world_to_screen(
 
 
 @always_inline
-def _pack_slab_dirty_tiles[turned: Bool](
+def _pack_slab_dirty_tiles[turned: Bool, ring_origin: MutOrigin](
     s_addr: UInt64,
-    out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
-    ring_capacity: UInt32,
+    ring: Span[DirtyXformPacket, ring_origin],
     max_gpu_slots: UInt32,
     hidden: Bool,
     turn: BasisCols,
@@ -395,7 +377,7 @@ def _pack_slab_dirty_tiles[turned: Bool](
             cleared_bits |= bit
             continue
         var count_in_tile = min(TILE_WIDTH, n_ent - o)
-        if emitted + UInt32(count_in_tile) > ring_capacity:
+        if Int(emitted) + count_in_tile > len(ring):
             ring_full = True
             break
 
@@ -443,7 +425,7 @@ def _pack_slab_dirty_tiles[turned: Bool](
             if gpu_slot != INVALID_GPU_SLOT and gpu_slot < max_gpu_slots:
                 var meta = mt[unsafe_offset=r]
                 var eid_low = UInt32(eids[unsafe_offset=r] & 0xFFFFFFFF)
-                out_ring[unsafe_offset=Int(emitted)] = DirtyXformPacket(
+                ring[Int(emitted)] = DirtyXformPacket(
                     v_c0x[lane], v_c0y[lane], v_c0z[lane],
                     v_c1x[lane], v_c1y[lane], v_c1z[lane],
                     v_c2x[lane], v_c2y[lane], v_c2z[lane],
@@ -465,11 +447,10 @@ def _pack_slab_dirty_tiles[turned: Bool](
 
 
 @always_inline
-def _pack_dirty_xform_packets_impl(
+def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     archetypes: Pointer[Archetype, MutUntrackedOrigin],
     arch_count: Int,
-    out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
-    ring_capacity: UInt32,
+    ring: Span[DirtyXformPacket, ring_origin],
     max_gpu_slots: UInt32,
     basis_cid: Int,
     mut out_flushed_tiles: UInt32,
@@ -479,12 +460,12 @@ def _pack_dirty_xform_packets_impl(
     - Hardware CTZ over DIRTY_CH_XFORM | DIRTY_CH_RENDER per 8-entity tile.
     - Pure 8-wide SIMD Cody-Waite sincos_tile + vectorized bounding sphere radius.
     - Strictly sequential write-only 80B DirtyXformPacket stores (ZERO reads from mapped GPU WC memory).
-    - Preserves remaining dirty tile bits if ring_capacity is reached mid-frame.
+    - Preserves remaining dirty tile bits if the ring fills mid-frame.
     """
     var emitted: UInt32 = 0
     var flushed_tiles: UInt32 = 0
     var req_mask = COMP_WORLD | COMP_RENDER
-    if ring_capacity == 0:
+    if len(ring) == 0:
         out_flushed_tiles = 0
         return 0
 
@@ -500,7 +481,7 @@ def _pack_dirty_xform_packets_impl(
             # Non-rendering parents (root/Group/Light/Camera) already propagated in ecs_propagate_waves;
             # clear their sim dirty bits so children are not re-dirtied on every idle frame.
             while (s_i < n_s) if use_arr else (cur != 0):
-                var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+                var s_addr = arch_slab_ptrs(arch)[s_i] if use_arr else cur
                 var hdr = slab_header(s_addr)
                 hdr[].dirty_pos.changed_sim_mask = 0
                 hdr[].dirty_ch2_render = 0
@@ -510,13 +491,13 @@ def _pack_dirty_xform_packets_impl(
                     cur = hdr[].next_slab_ptr
             continue
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch_slab_ptrs(arch)[s_i] if use_arr else cur
             var turn = BasisCols.of(archetypes.unsafe_offset(a), s_addr, basis_cid, -1)
             var full: Bool
             if turn.basis != 0 and not hidden:
-                full = _pack_slab_dirty_tiles[True](s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+                full = _pack_slab_dirty_tiles[True](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
             else:
-                full = _pack_slab_dirty_tiles[False](s_addr, out_ring, ring_capacity, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
+                full = _pack_slab_dirty_tiles[False](s_addr, ring, max_gpu_slots, hidden, turn, emitted, flushed_tiles)
             if full:
                 out_flushed_tiles = flushed_tiles
                 return emitted
@@ -544,7 +525,7 @@ def rhi_pack_dirty_xform_packets(
     """
     var flushed_tiles: UInt32 = 0
     return _pack_dirty_xform_packets_impl(
-        archetypes, arch_count, out_ring, ring_capacity, max_gpu_slots, basis_cid, flushed_tiles
+        archetypes, arch_count, Span(unsafe_ptr=out_ring, length=Int(ring_capacity)), max_gpu_slots, basis_cid, flushed_tiles
     )
 
 
@@ -572,22 +553,19 @@ def system_flush_dirty_tiles_to_gpu_bda(
     var emitted_packets: UInt32 = 0
 
     if frame.upload_ring_ptr != 0:
-        var out_ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](
-            unsafe_from_address=Int(frame.upload_ring_ptr)
-        )
+        var ring_ptr = Pointer[DirtyXformPacket, origin_of(frame)](unsafe_from_address=Int(frame.upload_ring_ptr))
         var ring_cap = frame.upload_ring_capacity if frame.upload_ring_capacity != 0 else max_gpu_slots
+        var ring = Span(unsafe_ptr=ring_ptr, length=Int(ring_cap))
         emitted_packets = _pack_dirty_xform_packets_impl(
-            archetypes, arch_count, out_ring, ring_cap, max_gpu_slots, basis_cid, flushed_tiles
+            archetypes, arch_count, ring, max_gpu_slots, basis_cid, flushed_tiles
         )
     frame.dirty_packet_count = emitted_packets
 
     if frame.camera_gpu_ptr != 0:
-        var cam_ptr = Pointer[CameraDataGPU, MutUntrackedOrigin](
-            unsafe_from_address=Int(frame.camera_gpu_ptr)
-        )
+        var cam_ptr = Pointer[CameraDataGPU, origin_of(frame)](unsafe_from_address=Int(frame.camera_gpu_ptr))
         var aspect = vp_w / max(vp_h, Float32(1.0))
-        write_orbit_camera_gpu(
-            cam_ptr, aspect, cam_yaw, cam_pitch, cam_dist,
+        cam_ptr[] = build_orbit_camera_gpu(
+            aspect, cam_yaw, cam_pitch, cam_dist,
             cam_target_x, cam_target_y, cam_target_z,
         )
         frame.frame_flags |= FRAME_FLAG_CAMERA_WRITTEN
@@ -692,7 +670,7 @@ def build_camera_from_component(
     var zn = max(cam.near_z, Float32(0.01))
     var zf = max(cam.far_z, zn + Float32(1.0))
 
-    if cam.proj_kind == PROJ_ORTHOGRAPHIC:
+    if Projection.from_u32(cam.proj_kind) == Projection.orthographic:
         var half_h = max(cam.ortho_height * 0.5, Float32(0.25))
         var half_w = half_h * asp
         var p00 = 1.0 / half_w

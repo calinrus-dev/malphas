@@ -78,6 +78,7 @@ from animation.curves import (
 )
 from anim_runtime.curve_sync import ecs_apply_transform_curve
 from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
     COL_SCALE_Y, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
@@ -88,6 +89,7 @@ from ecs.world import (
     ecs_basis_component,
     ecs_despawn,
     ecs_frame,
+    ecs_get_component_field_range,
     ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
@@ -105,7 +107,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
-from scene.scene_refs import ecs_set_authored_mesh
+from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh
 from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
@@ -1067,6 +1069,16 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     assert_equal(cids2.env_cid, cids.env_cid)
     assert_equal(look.light_cid, cids.light_cid)
     assert_equal(look.env_cid, cids.env_cid)
+
+    # The Inspector must not offer raw mesh ids and entity handles for editing.
+    var mesh_cid = ecs_ensure_authored_mesh_cid(w, _tracked_alloc, _tracked_free)
+    var role_cid = ecs_ensure_role_bindings_cid(w, _tracked_alloc, _tracked_free)
+    for cid, read_only in [(mesh_cid, True), (role_cid, True), (cids.light_cid, False)]:
+        var first = 0
+        var count = 0
+        assert_true(ecs_get_component_field_range(w, cid, first, count) and count > 0)
+        for i in range(first, first + count):
+            assert_equal((w.field_descs()[unsafe_offset=i].flags & FIELD_FLAG_UI_READONLY) != 0, read_only)
 
     # Spawn all 11 data-oriented 1-click primitives (meshes, lights, camera, group)
     var e_cube = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 1.0, 0.0, _tracked_alloc, _tracked_free)

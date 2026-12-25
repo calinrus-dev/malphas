@@ -2,7 +2,7 @@
 
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
-from ecs.planar_meta import PlanarSchema
+from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
 from ecs.planar_typed import ecs_get_typed, ecs_register_typed, ecs_set_typed
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -16,6 +16,7 @@ comptime ROLE_MOVE: UInt64 = 0xD1B54A32D192ED03
 comptime MAX_SCENE_ROLE_SLOTS: Int = 8
 
 
+@__annotation(UiReadOnlyTag(1))
 @fieldwise_init
 struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
     """Semantic authored mesh kind (1=Cube..6=Plane) independent of catalog slot ordering."""
@@ -29,6 +30,7 @@ struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
         return Self(kind, 0)
 
 
+@__annotation(UiReadOnlyTag(1))
 @fieldwise_init
 struct SceneRoleBindings(Copyable, Movable, TrivialRegisterPassable):
     """8-slot generation-safe role->entity table attached to the scene root (128B Planar SoA)."""
