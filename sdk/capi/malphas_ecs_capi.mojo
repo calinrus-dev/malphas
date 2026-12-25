@@ -13,7 +13,7 @@ from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_world_
 from ecs.world_mutate import ecs_get_pos_checked, ecs_set_local_pos
 from ecs.world_prefab import ecs_instantiate_prefab
 from ecs.world_runtime import ecs_ensure_cmd_buffers
-from ecs.world_spawn import ecs_spawn_archetype
+from ecs.world_spawn import ecs_spawn_archetype, ecs_spawn_batch_dynamic_256
 from ecs.world_storage import ecs_has_relation
 from malphas_ecs_handle import (
     BytesIn,
@@ -168,6 +168,11 @@ def mecs_spawn_batch(world: WorldArg, comp_mask: UInt64, count: UInt32, out_ids:
         return 0
     var hp = open_world(world)
     var mask = _spawn_mask(comp_mask)
+    if count > 1 and (mask & COMP_HIERARCHY) == 0:
+        # Index 0 is reserved. A full world must not gain an empty archetype.
+        var room = Int(hp[].world.max_entities) - 1 - Int(hp[].world.alive_entity_count)
+        var addr = UInt64(Int(out_ids.value())) if out_ids else UInt64(0)
+        return UInt32(ecs_spawn_batch_dynamic_256(hp[].world, hp[].alloc_fn, hp[].free_fn, min(Int(count), room), CompMask256(mask, 0, 0, 0), addr))
     var spawned: UInt32 = 0
     for i in range(Int(count)):
         var eid = ecs_spawn_archetype(hp[].world, hp[].alloc_fn, hp[].free_fn, mask, 0, 0, 0.0, 0.0, 0.0)
@@ -354,18 +359,18 @@ def mecs_iter_slabs(
     var archs = hp[].world.archetypes()
     var found: UInt32 = 0
     for ai in range(Int(hp[].world.archetype_count)):
-        var arch = archs[unsafe_offset=ai]
-        if (arch.comp_mask & required_mask) != required_mask:
+        var arch_p = archs.unsafe_offset(ai)
+        if (arch_p[].comp_mask & required_mask) != required_mask:
             continue
-        var cur = arch.head_slab_ptr
+        var cur = arch_p[].head_slab_ptr
         var si: UInt32 = 0
         while cur != 0:
-            var hdr = slab_header(cur)[]
-            if hdr.entity_count > 0:
+            var hdr = slab_header(cur)
+            if hdr[].entity_count > 0:
                 if out_views and found < max_views:
                     out_views.value()[unsafe_offset=Int(found)] = fill_view(cur, ai, si)
                 found += 1
-            cur = hdr.next_slab_ptr
+            cur = hdr[].next_slab_ptr
             si += 1
     return found
 

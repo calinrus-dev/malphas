@@ -1,5 +1,7 @@
 """Slab queries, change tracking, relations, hierarchy, deferred commands and snapshots behind `MecsWorld*`."""
 
+from std.bit import pop_count
+
 from ecs.archetype import CMD_PAYLOAD_BYTES_PER_WORKER, MAX_WORKERS, entity_index, make_entity_id
 from ecs.registry import (
     CompMask256,
@@ -12,14 +14,13 @@ from ecs.slab import (
     COMP_HIERARCHY,
     COMP_TRANSFORM,
     COMP_WORLD,
-    DIRTY_CH_XFORM,
     align_up_64,
     slab_blob_col_addr,
     slab_col_entity_ids,
     slab_col_f32,
     slab_has_col,
     slab_header,
-    slab_mark_tile_channels,
+    tile_bitmask_all,
 )
 from ecs.slab_ops import slab_slot_changed_mask, slab_slot_mark_all
 from ecs.sparse_rel import RelationEdge, RelationTypeDesc
@@ -59,6 +60,7 @@ from malphas_ecs_handle import (
     entity_mask,
     name_hash_of,
     parent_of,
+    pop_component,
     registered,
     remove_component,
     reparent,
@@ -139,15 +141,22 @@ def _column_f32(slab: UInt64, col: Int) -> UInt64:
     return UInt64(Int(slab_col_f32(slab, col)))
 
 
+@always_inline
 def fill_view(slab: UInt64, arch_index: Int, slab_index: UInt32) -> MecsSlabViewC:
+    # The three lanes of a built-in are adjacent columns and exist together.
+    var stride = UInt64(slab_header(slab)[].col_stride_64) << 6
+    var pos = _column_f32(slab, COL_LOCAL_X)
+    var vel = _column_f32(slab, COL_VEL_X)
+    var pos_stride = stride if pos != 0 else UInt64(0)
+    var vel_stride = stride if vel != 0 else UInt64(0)
     return MecsSlabViewC(
         UInt64(Int(slab_col_entity_ids(slab))),
-        _column_f32(slab, COL_LOCAL_X),
-        _column_f32(slab, COL_LOCAL_X + 1),
-        _column_f32(slab, COL_LOCAL_X + 2),
-        _column_f32(slab, COL_VEL_X),
-        _column_f32(slab, COL_VEL_X + 1),
-        _column_f32(slab, COL_VEL_X + 2),
+        pos,
+        pos + pos_stride,
+        pos + 2 * pos_stride,
+        vel,
+        vel + vel_stride,
+        vel + 2 * vel_stride,
         UInt32(slab_header(slab)[].entity_count),
         UInt32(arch_index),
         slab_index,
@@ -159,14 +168,14 @@ def resolve_view(w: EcsWorld, view: MecsSlabViewC) -> UInt64:
     """Slab behind a view, or 0 when the view no longer describes this world."""
     if view.arch_index >= w.archetype_count:
         return 0
-    var cur = w.archetypes()[unsafe_offset=Int(view.arch_index)].head_slab_ptr
-    var i: UInt32 = 0
-    while cur != 0 and i < view.slab_index:
-        cur = slab_header(cur)[].next_slab_ptr
-        i += 1
-    if cur == 0 or UInt64(Int(slab_col_entity_ids(cur))) != view.entity_ids:
+    var arch_p = w.archetypes().unsafe_offset(Int(view.arch_index))
+    if view.slab_index >= arch_p[].slab_count:
         return 0
-    return cur
+    # Slabs are only appended and released at the tail, so the array keeps the order of the chain.
+    var slab = arch_p[].head_slab_ptr
+    if view.slab_index != 0:
+        slab = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=Int(view.slab_index)]
+    return slab if UInt64(Int(slab_col_entity_ids(slab))) == view.entity_ids else UInt64(0)
 
 
 def _epoch_slot(w: EcsWorld, arch_index: Int, cid: Int) -> Int:
@@ -233,9 +242,11 @@ def query_slabs(w: EcsWorld, q: MecsQueryC, out_addr: UInt64, max_views: UInt32)
     var one_of = CompMask256(q.any0, q.any1, q.any2, q.any3)
     var without = CompMask256(q.none0, q.none1, q.none2, q.none3)
     var named = need.union(one_of).union(without)
-    for cid in range(MAX_COMPONENTS):
-        if named.has(cid) and registered(w, cid) and w.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
+    var cid = pop_component(named)
+    while cid >= 0:
+        if registered(w, cid) and w.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
             return MECS_ERR_INVALID_ARGUMENT
+        cid = pop_component(named)
     var changed = Int(q.changed_component)
     if q.changed_since != 0 and not registered(w, changed):
         return MECS_ERR_NOT_REGISTERED
@@ -255,12 +266,12 @@ def query_slabs(w: EcsWorld, q: MecsQueryC, out_addr: UInt64, max_views: UInt32)
         var cur = arch_p[].head_slab_ptr
         var si: UInt32 = 0
         while cur != 0:
-            var hdr = slab_header(cur)[]
-            if hdr.entity_count > 0 and (slot < 0 or slab_slot_changed_mask(cur, hdr, slot, q.changed_since) != 0):
+            var hdr = slab_header(cur)
+            if hdr[].entity_count > 0 and (slot < 0 or slab_slot_changed_mask(cur, hdr[], slot, q.changed_since) != 0):
                 if out_addr != 0 and found < max_views:
                     out[unsafe_offset=Int(found)] = fill_view(cur, ai, si)
                 found += 1
-            cur = hdr.next_slab_ptr
+            cur = hdr[].next_slab_ptr
             si += 1
     return Int32(found)
 
@@ -272,9 +283,12 @@ def spawn_archetype(h: Handle, mask: CompMask256, count: UInt32, out_addr: UInt6
     var m = mask.with_bit(0)
     if m.has(ID_HIERARCHY):
         m = m.with_bit(2)
-    for cid in range(8, MAX_COMPONENTS):
-        if m.has(cid) and (not registered(h[].world, cid) or h[].world.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET):
+    var custom = CompMask256(m.w0 & ~UInt64(0xFF), m.w1, m.w2, m.w3)
+    var cid = pop_component(custom)
+    while cid >= 0:
+        if not registered(h[].world, cid) or h[].world.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
             return 0
+        cid = pop_component(custom)
     var want = min(Int(count), Int(h[].world.max_entities))
     if not m.has(ID_HIERARCHY):
         return UInt32(max(ecs_spawn_batch_dynamic_256(h[].world, h[].alloc_fn, h[].free_fn, want, m, out_addr), 0))
@@ -382,9 +396,9 @@ def update_world_positions(mut w: EcsWorld):
             continue
         var cur = arch_p[].head_slab_ptr
         while cur != 0:
-            for tile in range((Int(slab_header(cur)[].entity_count) + 7) >> 3):
-                slab_mark_tile_channels(cur, tile, DIRTY_CH_XFORM)
-            cur = slab_header(cur)[].next_slab_ptr
+            var hdr = slab_header(cur)
+            hdr[].dirty_pos.changed_sim_mask |= tile_bitmask_all(Int(hdr[].entity_count))
+            cur = hdr[].next_slab_ptr
     _ = ecs_propagate_waves(w, True)
 
 
@@ -438,6 +452,8 @@ def flush_commands(h: Handle) -> Int32:
     var applied: Int32 = 0
     for wid in range(MAX_WORKERS):
         var n = Int(h[].world.worker_cmd_count_ptr(wid)[])
+        if n == 0:
+            continue
         for i in range(n):
             var c = h[].world.worker_cmds(wid)[unsafe_offset=i]
             var cid = Int(c.comp_id)
@@ -474,7 +490,14 @@ def snapshot_save(w: EcsWorld, out_addr: UInt64, buf_bytes: UInt64) -> UInt64:
 
 def snapshot_bytes(h: Handle) -> UInt64:
     """Bytes `snapshot_save` writes, found by saving into scratch blocks of growing size."""
+    # Entity ids and planar columns alone need this much, so smaller blocks cannot fit.
+    var least: UInt64 = 0
+    for ai in range(Int(h[].world.archetype_count)):
+        var arch_p = h[].world.archetypes().unsafe_offset(ai)
+        least += 48 + UInt64(arch_p[].entity_count) * UInt64(8 + 4 * Int(pop_count(arch_p[].active_col_mask)))
     var cap: UInt64 = 4096
+    while cap < least:
+        cap *= 2
     while cap <= (UInt64(1) << 40):
         var mem = h[].alloc_fn(cap, 64)
         if not mem:
