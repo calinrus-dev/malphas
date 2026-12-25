@@ -6,7 +6,9 @@ A hull looks through its vertices. GJK runs on the Minkowski difference of two c
 Float64: positions enter in Float32, and the simplex products no longer cancel at any distance.
 """
 
+from std.bit import count_leading_zeros
 from std.math import sqrt
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH, Vec3f
 from math.xform import Quat
 from .types import HULL_VERTICES, SHAPE_BOX, SHAPE_CAPSULE
@@ -83,17 +85,19 @@ struct ConvexCore(TrivialRegisterPassable):
         var w = _dot(self.c, n)
         var best = 0
         var most = Float64(-1e300)
+        var high = SIMD[DType.float64, TILE_WIDTH](0.0)
         for i in range(0, self.count, TILE_WIDTH):
             var h = (
                 x.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * u
                 + y.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * v
                 + z.unsafe_load[width=TILE_WIDTH](i).cast[DType.float64]() * w
             )
-            if h.reduce_max() > most:
-                most = h.reduce_max()
-                for k in range(TILE_WIDTH):
-                    if h[k] == most:
-                        best = i + k
+            var top = h.reduce_max()
+            if top > most:
+                most = top
+                high = h
+                best = i
+        best += TILE_WIDTH - 1 - Int(count_leading_zeros(pack_bits(high.eq(most))))
         return (
             self.a * Float64(x[unsafe_offset=best]) + self.b * Float64(y[unsafe_offset=best])
             + self.c * Float64(z[unsafe_offset=best])
@@ -263,11 +267,12 @@ def _signed(v: Vec3d, along: Float64) -> Vec3d:
     return v if along >= 0.0 else -v
 
 
-def core_distance(a: ConvexCore, b: ConvexCore, d: Vec3d) -> CoreDistance:
+def core_distance(a: ConvexCore, b: ConvexCore, d: Vec3d, far: Float64 = 1e150) -> CoreDistance:
     """Closest points of two cores, `d` being the center of B minus the center of A (GJK).
 
     Each new support point either brings the result closer or proves that it cannot improve by
     more than one part in 10^12, so the loop ends on touching, parallel and flat inputs too.
+    Cores more than `far` apart give a distance beyond it that may fall short of theirs, and no points.
     """
     var none = Vec3d(0.0)
     var size2 = (
@@ -277,12 +282,16 @@ def core_distance(a: ConvexCore, b: ConvexCore, d: Vec3d) -> CoreDistance:
     var s = _Simplex.empty()
     var v = -d if _dot(d, d) > 0.0 else Vec3d(1.0, 0.0, 0.0, 0.0)
     var vv = Float64(1e300)
+    var limit = far * far * (1.0 + 1e-6)
     for _ in range(GJK_ITERATIONS):
         # Support of A - B against v.
         var pa = a.support(-v)
         var pb = b.support(v)
         var w = pa - d - pb
-        if s.count > 0 and (vv - _dot(v, w) <= vv * GJK_TOLERANCE or s.holds(w)):
+        var vw = _dot(v, w)
+        if vw > 0.0 and vw * vw > limit * _dot(v, v):  # The plane across v lies between them
+            return CoreDistance(vw / sqrt(_dot(v, v)), none, none, none)
+        if s.count > 0 and (vv - vw <= vv * GJK_TOLERANCE or s.holds(w)):
             break
         var before = s
         s.push(w, pa)
