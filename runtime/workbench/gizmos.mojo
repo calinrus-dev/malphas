@@ -273,28 +273,41 @@ def _project(cam: CameraDataGPU, vp: UiRect, f: EntityFrame, x: Float32, y: Floa
     return project_world_to_screen(cam, at.x, at.y, at.z, vp.x, vp.y, vp.w, vp.h)
 
 
+struct _Circle[segs: Int]:
+    """Sine and cosine at the ends of `segs` equal arcs, computed one tile at a time."""
+    var sines: Array[Float32, Self.segs + 8]
+    var cosines: Array[Float32, Self.segs + 8]
+
+    def __init__(out self):
+        comptime STEP: Float32 = 6.283185307179586 / Float32(Self.segs)
+        self.sines = Array[Float32, Self.segs + 8](uninitialized=True)
+        self.cosines = Array[Float32, Self.segs + 8](uninitialized=True)
+        for base in range(0, Self.segs + 1, 8):
+            var sc = sincos_tile((TileF32(0, 1, 2, 3, 4, 5, 6, 7) + Float32(base)) * STEP)
+            self.sines.unsafe_ptr().unsafe_store(base, sc[0])
+            self.cosines.unsafe_ptr().unsafe_store(base, sc[1])
+
+
 @always_inline
 def _ring_point(
-    cam: CameraDataGPU, vp: UiRect, f: EntityFrame, axis: UInt32, rad: Float32, angle: Float32
+    cam: CameraDataGPU, vp: UiRect, f: EntityFrame, axis: UInt32, rad: Float32, sa: Float32, ca: Float32
 ) -> ScreenProj:
     """A point of the ring that turns about one axis of `f`."""
-    var sa: Float32 = 0.0
-    var ca: Float32 = 1.0
-    _sincos_f32(angle, sa, ca)
     if axis == GIZMO_AXIS_X: return _project(cam, vp, f, 0, rad * ca, rad * sa)
     if axis == GIZMO_AXIS_Y: return _project(cam, vp, f, rad * ca, 0, rad * sa)
     return _project(cam, vp, f, rad * ca, rad * sa, 0)
 
 
+@no_inline
 def _dist_to_rotate_ring(
     cam: CameraDataGPU, vp: UiRect, f: EntityFrame, axis: UInt32, rad: Float32, mx: Float32, my: Float32
 ) -> Float32:
     comptime SEGS: Int = 28
-    comptime STEP: Float32 = 6.283185307179586 / Float32(SEGS)
+    var circle = _Circle[SEGS]()
     var best: Float32 = 1e9
-    var prev = _ring_point(cam, vp, f, axis, rad, 0)
+    var prev = _ring_point(cam, vp, f, axis, rad, 0, 1)
     for i in range(1, SEGS + 1):
-        var cur = _ring_point(cam, vp, f, axis, rad, Float32(i) * STEP)
+        var cur = _ring_point(cam, vp, f, axis, rad, circle.sines[i], circle.cosines[i])
         if prev.visible and cur.visible:
             best = min(best, _dist_point_to_seg(mx, my, prev.sx, prev.sy, cur.sx, cur.sy))
         prev = cur
@@ -348,7 +361,8 @@ def _draw_rotate_gizmo(
     mut state: EditorWorldState, vp: UiRect, f: EntityFrame, p_o: ScreenProj, axis_len: Float32, active_ax: UInt32,
 ):
     comptime SEGS: Int = 64
-    comptime STEP: Float32 = 6.283185307179586 / Float32(SEGS)
+    var circle = _Circle[SEGS]()
+    var ticks = _Circle[8]()
     var rad = axis_len * Float32(0.92)
     var s = state.ui_ctx.theme.dpi_scale
     var th_front = UInt8(min(max(Int(Float32(2.6) * s + 0.5), 2), 10))
@@ -362,11 +376,8 @@ def _draw_rotate_gizmo(
     var rim_col = rgba8_with_alpha(state.ui_ctx.theme.border, 110)
     var rim_px = p_o.sx + screen_r; var rim_py = p_o.sy
     for i in range(1, SEGS + 1):
-        var ang = Float32(i) * STEP
-        var sa: Float32 = 0.0; var ca: Float32 = 1.0
-        _sincos_f32(ang, sa, ca)
-        var rx = p_o.sx + ca * screen_r
-        var ry = p_o.sy + sa * screen_r
+        var rx = p_o.sx + circle.cosines[i] * screen_r
+        var ry = p_o.sy + circle.sines[i] * screen_r
         ui_line_2d(state.ui_ctx, rim_px, rim_py, rx, ry, UInt8(1), rim_col)
         rim_px = rx; rim_py = ry
 
@@ -377,9 +388,9 @@ def _draw_rotate_gizmo(
         var base_col = th.axis_x if ax == GIZMO_AXIS_X else (th.axis_y if ax == GIZMO_AXIS_Y else th.axis_z)
         var front_col = gold if is_hot else rgba8_with_alpha(base_col, 242)
         var back_col = rgba8_with_alpha(gold if is_hot else base_col, 88)
-        var prev = _ring_point(state.last_cam, vp, f, ax, rad, 0)
+        var prev = _ring_point(state.last_cam, vp, f, ax, rad, 0, 1)
         for i in range(1, SEGS + 1):
-            var cur = _ring_point(state.last_cam, vp, f, ax, rad, Float32(i) * STEP)
+            var cur = _ring_point(state.last_cam, vp, f, ax, rad, circle.sines[i], circle.cosines[i])
             if prev.visible and cur.visible:
                 var mid_z = (prev.ndc_z + cur.ndc_z) * Float32(0.5)
                 var is_front = mid_z <= p_o.ndc_z + Float32(0.0015)
@@ -388,12 +399,14 @@ def _draw_rotate_gizmo(
             prev = cur
         # Tick marks every 45 degrees.
         for tk in range(8):
-            var tang = Float32(tk) * Float32(0.78539816)
-            var pi = _ring_point(state.last_cam, vp, f, ax, rad * Float32(0.90), tang)
-            var po = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), tang)
+            var pi = _ring_point(state.last_cam, vp, f, ax, rad * Float32(0.90), ticks.sines[tk], ticks.cosines[tk])
+            var po = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), ticks.sines[tk], ticks.cosines[tk])
             if pi.visible and po.visible and pi.ndc_z <= p_o.ndc_z + Float32(0.002):
                 ui_line_2d(state.ui_ctx, pi.sx, pi.sy, po.sx, po.sy, UInt8(2), front_col)
-        var pb_lbl = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), 0.55)
+        var sa: Float32 = 0.0
+        var ca: Float32 = 1.0
+        _sincos_f32(0.55, sa, ca)
+        var pb_lbl = _ring_point(state.last_cam, vp, f, ax, rad * Float32(1.06), sa, ca)
         if pb_lbl.visible:
             var lbl = String("X") if ax == GIZMO_AXIS_X else (String("Y") if ax == GIZMO_AXIS_Y else String("Z"))
             var ls = state.ui_ctx.theme.scaled(16.0)

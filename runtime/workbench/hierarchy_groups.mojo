@@ -28,7 +28,10 @@ def can_ungroup(world: EcsWorld, eid: UInt64) -> Bool:
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var mask = arch.mask256()
     # A turned group has these, and its children keep their place without it.
-    for hash in [schema_hash_of[WorldBasis](), schema_hash_of[LocalRotation](), schema_hash_of[KeepScale]()]:
+    comptime BASIS = schema_hash_of[WorldBasis]()
+    comptime ROTATION = schema_hash_of[LocalRotation]()
+    comptime KEEP_SCALE = schema_hash_of[KeepScale]()
+    for hash in [BASIS, ROTATION, KEEP_SCALE]:
         var cid = ecs_find_component_by_hash(world, hash)
         if cid >= 0: mask = mask.without_bit(cid)
     if mask.w0 != GROUP_MASK or (mask.w1 | mask.w2 | mask.w3 | arch.prefab_pair) != 0:
@@ -50,9 +53,10 @@ def can_group(state: EditorWorldState) -> Bool:
     if count < 2:
         return False
     var parent = tree_parent(state.ecs, state.selected_entity_id)
+    var root = scene_root(state.ecs)
     for i in range(count):
         var eid = selection_at(state.tree_selection, state.ecs, state.selected_entity_id, i)
-        if eid == INVALID_ENTITY or eid == scene_root(state.ecs) or tree_parent(state.ecs, eid) != parent:
+        if eid == INVALID_ENTITY or eid == root or tree_parent(state.ecs, eid) != parent:
             return False
     return True
 

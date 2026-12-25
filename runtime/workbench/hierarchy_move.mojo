@@ -3,9 +3,10 @@
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
+from ecs.sparse_rel import RelationEdge
 from ecs.world import (
     EcsWorld, ecs_basis_component, ecs_frame, ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_parent_frame,
-    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent,
+    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_reparent,
     ecs_set_local_pos,
 )
 from math.vec import Vec3f
@@ -15,14 +16,27 @@ from workbench.undo import undo_push
 
 
 def tree_parent(world: EcsWorld, eid: UInt64) -> UInt64:
-    # ChildOf is exclusive. A stale target or a prefab cannot act as a visible parent.
-    var parent = INVALID_ENTITY
-    var ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=parent)))
-    if world.childof_rel_id != 0 and ecs_query_relation_targets(world, eid, world.childof_rel_id, ptr, 1) != 0:
-        if ecs_is_alive(world, parent):
-            var rec = world.entities()[unsafe_offset=Int(entity_index(parent))]
-            if (world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) == 0:
-                return parent
+    if world.relations.edges_ptr == 0 or not ecs_is_alive(world, eid):
+        return INVALID_ENTITY
+    return parent_of_live(world, Int(entity_index(eid)))
+
+
+@always_inline
+def parent_of_live(world: EcsWorld, index: Int) -> UInt64:
+    """The visible parent of a live entity, once the relation store exists."""
+    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
+    var at = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))[unsafe_offset=index]
+    while at >= 0:
+        ref edge = edges[unsafe_offset=Int(at)]
+        if edge.rel_id == world.childof_rel_id:
+            # ChildOf is exclusive. A stale target or a prefab cannot act as a visible parent.
+            var parent = edge.target_entity
+            if not ecs_is_alive(world, parent):
+                return INVALID_ENTITY
+            var arch = world.entities()[unsafe_offset=Int(entity_index(parent))].archetype_idx
+            var prefab = (world.archetypes()[unsafe_offset=Int(arch)].comp_mask & COMP_PREFAB) != 0
+            return INVALID_ENTITY if prefab else parent
+        at = edge.next_src_edge
     return INVALID_ENTITY
 
 

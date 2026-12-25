@@ -115,6 +115,13 @@ def main() raises:
     for i in range(515):
         assert_equal(entity_index(rows[unsafe_offset=i].entity_id), UInt32(i + 1))
     assert_equal(rows[unsafe_offset=514].depth, UInt16(2))
+    # Queries that start in the id, cross into the name, or miss by one digit.
+    var queries: List[StaticString] = ["#515 jade", "15 J", "#514 jade", "jade toroid"]
+    var matched: List[Int] = [1, 1, 0, 2]
+    for i in range(len(queries)):
+        var text = queries[i].as_bytes()
+        var needle = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr()))
+        assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, needle, len(text), rows, 1024), matched[i])
     editor_set_expanded(state, last, False)
     assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), 514)
     assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 4, rows, 1), 1)
