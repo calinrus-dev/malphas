@@ -34,6 +34,7 @@ from hud import verify_hud_layouts
 from tween import TweenDesc, TweenPool
 from audio_spatial import SpatialMixer
 from behavior import Blackboard
+from net import RollbackSession
 
 
 def main() raises:
@@ -59,7 +60,7 @@ def main() raises:
     rg_reset(rg)
     var fsm = AnimStateMachine()
     var pose = PoseBuffer(4)
-    _ = fsm.state_count + pose.bone_count
+    _ = fsm.state_count + pose.bone_count + RollbackSession[UInt32, 2, 16]().current_frame
     var tweens = TweenPool[8]()
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     _ = SpatialMixer(48000).active_voices()
@@ -94,5 +95,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 15 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 16 .mojoc packages & verified bundled showcase.mpak")
 """

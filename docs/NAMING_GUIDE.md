@@ -23,6 +23,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
 | `malphas_audio_spatial` | `packages/audio_spatial/` | **Spatial Audio & Foley** | *(type-led: `SpatialMixer`, `Foley*`, `Listener3D`)* | Procedural foley, distance rolloff, panning, Doppler, wall occlusion. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees & Utility AI** | *(type-led: `Bt*`, `Blackboard`, `UtilitySelector`)* | Shared behavior trees, per-agent state, typed blackboards, utility scoring. |
+| `malphas_net` | `packages/net/` | **Rollback Networking** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |

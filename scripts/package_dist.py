@@ -56,6 +56,7 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("tween", "packages", ("math",)),
     ("audio_spatial", "packages", ("math",)),
     ("behavior", "packages", ("math",)),
+    ("net", "packages", ("math",)),
 )
 
 
