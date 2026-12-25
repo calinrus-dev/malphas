@@ -21,9 +21,10 @@ from workbench.app import editor_world_destroy, editor_world_init, step_workbenc
 from workbench.asset_browser import _project_cursor_to_ground
 from workbench.inspector import inspector_write_field_f32
 from workbench.spatial import grid_line_alpha, gizmo_step, read_render_transform, snap_value
+from workbench.spatial_drag import GizmoAxis, GizmoMode
 from workbench.state import (
-    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, GIZMO_AXIS_X, GIZMO_AXIS_Y, GIZMO_AXIS_UNIFORM, GIZMO_MODE_ROTATE,
-    GIZMO_MODE_SCALE, VIEW_MODE_2D, EditorWorldState,
+    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, GIZMO_AXIS_X, GIZMO_AXIS_XY, GIZMO_AXIS_Y, GIZMO_AXIS_YZ, GIZMO_AXIS_UNIFORM,
+    GIZMO_MODE_MOVE, GIZMO_MODE_ROTATE, GIZMO_MODE_SCALE, VIEW_MODE_2D, EditorWorldState,
 )
 
 
@@ -50,6 +51,12 @@ def main() raises:
     def click(mut s: EditorWorldState, mut f: FrameState, x: Float32, y: Float32):
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
         send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+
+    for raw in range(GIZMO_AXIS_UNIFORM + 1):
+        assert_equal(GizmoAxis.from_u32(raw).to_u32(), raw)
+    assert_true(GizmoMode.from_u32(GIZMO_MODE_MOVE) == GizmoMode.move)
+    assert_true(GizmoMode.from_u32(GIZMO_MODE_ROTATE) == GizmoMode.rotate)
+    assert_true(GizmoMode.from_u32(GIZMO_MODE_SCALE) == GizmoMode.scale)
 
     var eid = state.selected_entity_id
     send(state, frame, EVENT_POINTER_MOV, 0, 0, 0)
@@ -88,6 +95,29 @@ def main() raises:
     assert_equal(moved.local_x, tel.local_x)
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, tel.local_y)
+    # A plane handle moves the object on its two axes and leaves the third alone. All three show from a corner.
+    var front = scene_state_get(state.ecs)
+    var corner = front
+    corner.cam_yaw = 0.785
+    corner.cam_pitch = 0.6
+    scene_state_set(state.ecs, corner)
+    send(state, frame, EVENT_POINTER_MOV, 0)
+    for raw in range(GIZMO_AXIS_XY, GIZMO_AXIS_YZ + 1):
+        var plane = GizmoAxis.from_u32(raw)
+        var at = plane.along(length * Float32(0.35), length * Float32(0.35))
+        var p = project_world_to_screen(
+            state.last_cam, tel.world_x + at.x, tel.world_y + at.y, tel.world_z + at.z, vx, vy, vw, vh)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, p.sx, p.sy)
+        assert_equal(state.gizmo_drag_axis, raw)
+        send(state, frame, EVENT_POINTER_MOV, 0, p.sx + 90, p.sy - 140)
+        var now = ecs_get_telemetry(state.ecs, eid)
+        var on = plane.along(1, 1)
+        assert_equal(now.local_x != tel.local_x, on.x != 0)
+        assert_equal(now.local_y != tel.local_y, on.y != 0)
+        assert_equal(now.local_z != tel.local_z, on.z != 0)
+        send(state, frame, EVENT_KEY, KEY_ESC)
+        send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, p.sx, p.sy)
+    scene_state_set(state.ecs, front)
     # Local X of a 90 degree yaw points down world Z.
     click(state, frame, x + 70, y)
     assert_true(state.gizmo_local)
