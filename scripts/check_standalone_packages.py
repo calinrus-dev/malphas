@@ -257,7 +257,7 @@ PACKAGES: tuple[StandalonePackage, ...] = (
         more_tests=tuple(
             f"tests/test_physics_{name}.mojo"
             for name in (
-                "solver", "joints", "drives", "queries", "hull", "mesh", "snapshot", "threads", "character"
+                "solver", "joints", "drives", "queries", "hull", "mesh", "snapshot", "threads", "character", "batch"
             )
         ),
     ),

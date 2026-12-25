@@ -123,6 +123,7 @@ from .hull_bodies import physics_spawn_hull
 from .mesh import PhysicsMesh, physics_mesh_build, physics_mesh_destroy, physics_mesh_raycast
 from .mesh_bodies import physics_spawn_mesh
 from .snapshot import physics_snapshot_bytes, physics_snapshot_load, physics_snapshot_save
+from .batch import ACT_PER_BODY, ActionKind, OBS_PER_BODY, VectorizedWorld, physics_batch_destroy, physics_batch_init
 from .queries import (
     TriMeshTriangle,
     physics_raycast,
