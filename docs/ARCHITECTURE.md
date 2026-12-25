@@ -45,7 +45,7 @@ Run tasks from the repository root with recursive submodules. [pixi.toml](../pix
 The SDK builds independently of the editor and Player cores.
 
 - **`packages/`**: Fifteen standalone Mojo libraries (`math`, `vfs`, `input`, `render_graph`, `sirius`, `ecs`, `physics`, `animation`, `nav`, `hud`, `tween`, `audio_spatial`, `behavior`, `net`, `procgen`) plus external **`stolas_ui`** (`deps/stolas/src/ui/`) and **`phoenix_audio`** (`deps/phoenix/src/phx_audio/`), all precompiled to `.mojoc` via `pixi run build-packages` with strictly `0` engine, ABI, or workbench imports.
-- **`sdk/`** — Two C interfaces for Planar ECS and physics. The public headers cover borrowed storage views, snapshots, raycasts, sphere sweeps and character movement.
+- **`sdk/`** - Three C interfaces for Planar ECS, physics and navigation. The public headers cover borrowed storage views, snapshots, raycasts, sphere sweeps, character movement, path search and crowds.
 - **`modules/`** — Opt-in engine integration modules (`scene/`, `renderer/`, `anim_runtime/`, `audio/`) wiring standalone packages to ECS and the host ABI (`modules/scene/` depends only on `packages/{math,ecs}`, enabling headless servers without renderer/audio).
 - **`runtime/`** — Final composition (`abi/` host C-ABI mirror, `runtime/player/entry_player.mojo` standalone Player, `workbench/` Malphas Workbench SDF editor & bilingual command bus). Offline asset baking (`scripts/malphas_baker.py`) and release bundling (`scripts/package_dist.py`) are never linked into runtime binaries.
 
@@ -69,6 +69,7 @@ scripts/build_shaders.py  ----------> SPIR-V    ----+--> pal/ + Stolas + Phoenix
 Independent SDK builds
 sdk/include/malphas_ecs.h      <--> sdk/capi/malphas_ecs_capi.mojo      --> packages/ecs/
 sdk/include/malphas_physics.h  <--> sdk/capi/malphas_physics_capi.mojo  --> packages/physics/
+sdk/include/malphas_nav.h      <--> sdk/capi/malphas_nav.mojo           --> packages/nav/
 ```
 
 ### Package and module matrix

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds standalone C11 ABI SDK shared libraries (libmalphas_ecs, libmalphas_physics) and verifies C11/Python/Rust consumers."""
+"""Builds standalone C11 ABI SDK shared libraries (ecs, physics, nav) and verifies C11/Python/Rust consumers."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ ENGINE_VERSION = "0.1.0"
 SDK_LIBS: tuple[tuple[str, str, str], ...] = (
     ("malphas_ecs", "sdk/capi/malphas_ecs_capi.mojo", "malphas_ecs.h"),
     ("malphas_physics", "sdk/capi/malphas_physics_capi.mojo", "malphas_physics.h"),
+    ("malphas_nav", "sdk/capi/malphas_nav.mojo", "malphas_nav.h"),
 )
 
 
@@ -50,7 +51,7 @@ def check_export_list(mojo_entry: Path, header: Path) -> list[str]:
 
 _RUST_TYPES = {
     "void": "c_void", "char": "u8", "float": "f32", "int32_t": "i32", "uint32_t": "u32", "uint64_t": "u64",
-    "MecsWorld": "c_void", "MphysWorld": "c_void",
+    "MecsWorld": "c_void", "MphysWorld": "c_void", "MnavGrid": "c_void", "MnavCrowd": "c_void",
 }
 
 
@@ -85,7 +86,7 @@ def run_sdk_tests(sdk_dir: Path, cc: str, env: dict[str, str]) -> None:
     tests = ROOT / "sdk" / "tests"
     rpath_flag = f"-Wl,-rpath,{sdk_dir}"
     declared: list[str] = []
-    for stem, c_test in (("ecs", "test_sdk_ecs.c"), ("physics", "test_sdk_physics.c")):
+    for stem, c_test in (("ecs", "test_sdk_ecs.c"), ("physics", "test_sdk_physics.c"), ("nav", "test_sdk_nav.c")):
         symbols = declared_symbols(ROOT / "sdk" / "include" / f"malphas_{stem}.h")
         source = (tests / c_test).read_text(encoding="utf-8")
         missing = [name for name in symbols if not re.search(rf"\b{name}\s*\(", source)]
@@ -114,7 +115,7 @@ def run_sdk_tests(sdk_dir: Path, cc: str, env: dict[str, str]) -> None:
     rs_bin = sdk_dir / "test_sdk_exports_rust"
     _run([
         rustc, "-O", "--edition", "2021", "-D", "warnings", str(tests / "test_sdk.rs"),
-        "-L", f"native={sdk_dir}", "-l", "dylib=malphas_ecs", "-l", "dylib=malphas_physics",
+        "-L", f"native={sdk_dir}", "-l", "dylib=malphas_ecs", "-l", "dylib=malphas_physics", "-l", "dylib=malphas_nav",
         "-C", f"link-arg={rpath_flag}", "-o", str(rs_bin),
     ], env=dict(env, SDK_FFI_RS=str(ffi)))
     _run([str(rs_bin)], env=env, cwd=sdk_dir)
@@ -135,8 +136,8 @@ def run_sdk_soak(sdk_dir: Path, cycles: int) -> None:
         rpath_flag = f"-Wl,-rpath,{lib}"
         _run([
             cc, *host_link_flags(cc), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-            "-I", "include", "tests/test_sdk_soak.c", "-L", "lib", "-lmalphas_ecs", "-lmalphas_physics", "-lm",
-            rpath_flag, "-o", "soak_c11",
+            "-I", "include", "tests/test_sdk_soak.c", "-L", "lib", "-lmalphas_ecs", "-lmalphas_physics", "-lmalphas_nav",
+            "-lm", rpath_flag, "-o", "soak_c11",
         ], cwd=stage)
         _run([str(stage / "soak_c11"), str(cycles)], cwd=stage)
         _run([sys.executable, "tests/test_sdk_soak.py", str(lib), str(cycles)], cwd=stage)
@@ -246,6 +247,7 @@ def build_sdk(out_dir: Path, *, target_flags: tuple[str, ...] = ()) -> list[Path
 
     _write_pc(out_dir / "pkgconfig", "malphas_ecs", "Malphas Planar SoA ECS C11 SDK", ROOT / "sdk" / "include", out_dir)
     _write_pc(out_dir / "pkgconfig", "malphas_physics", "Malphas SoA Rigid-Body Physics C11 SDK", ROOT / "sdk" / "include", out_dir)
+    _write_pc(out_dir / "pkgconfig", "malphas_nav", "Malphas Grid Navigation and Crowd C11 SDK", ROOT / "sdk" / "include", out_dir)
     return built
 
 

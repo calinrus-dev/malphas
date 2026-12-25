@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repeats world lifetimes of both SDK libraries through ctypes and watches resident memory."""
+"""Repeats world lifetimes of the SDK libraries through ctypes and watches resident memory."""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ C_NAMES = {"Sweep": "MphysCapsuleSweep", "Move": "MphysCharMoveDesc", "MoveResul
 def check_struct_sizes() -> int:
     """Every struct size the headers assert must match its ctypes mirror."""
     headers = "".join(path.read_text(encoding="utf-8") for path in sdk.INCLUDE.glob("*.h"))
-    declared = {name: int(size) for name, size in re.findall(r"sizeof\((M(?:ecs|phys)\w+)\) == (\d+)", headers)}
+    declared = {name: int(size) for name, size in re.findall(r"sizeof\((M(?:ecs|phys|nav)\w+)\) == (\d+)", headers)}
     mirrors = {}
     for name, cls in vars(sdk).items():
         if isinstance(cls, type) and issubclass(cls, C.Structure):
-            c_name = C_NAMES.get(name) or next(p + name for p in ("Mecs", "Mphys") if p + name in declared)
+            c_name = C_NAMES.get(name) or next(p + name for p in ("Mecs", "Mphys", "Mnav") if p + name in declared)
             mirrors[c_name] = C.sizeof(cls)
     assert mirrors == declared, f"ctypes {mirrors} differ from headers {declared}"
     return len(declared)
@@ -37,7 +37,7 @@ def rss_kib() -> int:
     return int(re.search(r"VmRSS:\s*(\d+)", status.read_text())[1]) if status.exists() else 0
 
 
-def lifetime(ecs: dict, phys: dict) -> tuple[float, ...]:
+def lifetime(ecs: dict, phys: dict, nav: dict) -> tuple[float, ...]:
     w, p = ecs["mecs_world_create"](256, None, None), phys["mphys_world_create"](64, None, 0)
     assert w and p
     ids, out = (U64 * 128)(), floats(0, 0, 0)
@@ -68,20 +68,20 @@ def lifetime(ecs: dict, phys: dict) -> tuple[float, ...]:
     assert ecs["mecs_is_alive"](w, ids[0]) == 1 and ecs["mecs_is_alive"](w, reused) == 0
     ecs["mecs_world_destroy"](w)
     phys["mphys_world_destroy"](p)
-    return tuple(out)
+    return (*out, *sdk.test_nav(nav, 60))
 
 
 def main() -> int:
     lib_dir, cycles = Path(sys.argv[1]), int(sys.argv[2])
     ext = ".dylib" if platform.system() == "Darwin" else ".so"
     structs = check_struct_sizes()
-    ecs, phys = (sdk.bind(lib_dir / f"libmalphas_{stem}{ext}", f"malphas_{stem}.h", set())[0] for stem in ("ecs", "physics"))
-    first = lifetime(ecs, phys)
+    libs = [sdk.bind(lib_dir / f"libmalphas_{stem}{ext}", f"malphas_{stem}.h", set())[0] for stem in ("ecs", "physics", "nav")]
+    first = lifetime(*libs)
     warm_up = cycles // 5
     for cycle in range(1, cycles):
         if cycle == warm_up:
             warm_rss = rss_kib()
-        assert lifetime(ecs, phys) == first, f"cycle {cycle} diverged"
+        assert lifetime(*libs) == first, f"cycle {cycle} diverged"
     growth = rss_kib() - warm_rss
     assert growth <= RSS_LIMIT_KIB, f"resident memory grew by {growth} KiB"
     memory = f"RSS {warm_rss} KiB {growth:+d} KiB after warm-up" if warm_rss else "RSS not measured"

@@ -64,6 +64,7 @@ test-baker = "python3 scripts/malphas_baker.py --self-test && python3 scripts/ma
 test-packages = { cmd = "python3 scripts/package_dist.py --packages", depends-on = ["test-baker"] }
 test-ecs-api = "mojo run -O3 -I packages tests/test_ecs_api.mojo && mojo run -O3 -I packages tests/test_ecs_plugins_states.mojo && python3 -m unittest discover -s tests -p 'test_ecs_rejects.py'"
 test-physics-batch = "mojo run -O0 --Werror -I packages tests/test_physics_batch.mojo && mojo run -O3 --Werror -I packages tests/test_physics_batch.mojo && python3 -m unittest discover -s tests -p 'test_physics_batch_parity.py'"
+test-sim-batch = "mojo run -O0 --Werror -I packages examples/sim_batch/main.mojo && mojo run -O3 --Werror -I packages examples/sim_batch/main.mojo && mkdir -p build/sim_batch && mojo build -O3 --Werror --emit shared-lib -I packages examples/sim_batch/sim_batch.mojo -o build/sim_batch/libsim_batch.so && python3 examples/sim_batch/sim_batch.py build/sim_batch/libsim_batch.so"
 test-mojo = "mojo run -O0 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
 test-workbench = "python3 scripts/run_workbench_tests.py"
 test-workbench-monolith = "mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
@@ -93,7 +94,7 @@ build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", dep
 test-sdk = "python3 scripts/build_sdk.py --test"
 # CI runs the two halves of `test` on separate machines.
 test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
-test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
+test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 
 [dependencies]

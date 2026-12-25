@@ -130,7 +130,7 @@ def verify_external_packages(pkg_dir: Path, pak_path: Path) -> None:
 
 
 def _stage_sdk(stage: Path, sdk_dir: Path, lib_ext: str, *, required: bool = False, version: str = ENGINE_VERSION) -> None:
-    for sdk_lib in ("malphas_ecs", "malphas_physics"):
+    for sdk_lib in ("malphas_ecs", "malphas_physics", "malphas_nav"):
         hdr_p = ROOT / "sdk" / "include" / f"{sdk_lib}.h"
         if required or hdr_p.is_file():
             shutil.copy2(hdr_p, stage / "include" / "malphas" / f"{sdk_lib}.h")
@@ -176,7 +176,7 @@ def _archive_with_checksums(stage: Path) -> tuple[Path, int]:
 
 
 def build_linux_sdk_bundle() -> Path:
-    """Package the two SDK libraries and exercise the installed examples before promotion."""
+    """Package the SDK libraries and exercise the installed examples before promotion."""
     from build_sdk import SDK_LIBS, build_sdk, run_sdk_consumers
 
     if platform.system() != "Linux" or platform.machine() != "x86_64":

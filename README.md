@@ -145,7 +145,7 @@ Every number below comes from reproducible harnesses with checksum verification 
 
 ## Standalone Mojo Libraries & SDK
 
-All 17 Mojo packages compile independently with zero dependency on the editor or engine ABI (`pixi run test-standalone`). Use them directly in Mojo, or consume `libmalphas_ecs.so` and `libmalphas_physics.so` from **C11, Python (NumPy/ctypes), or Rust** via [`sdk/`](sdk/README.md).
+All 17 Mojo packages compile independently with zero dependency on the editor or engine ABI (`pixi run test-standalone`). Use them directly in Mojo, or consume `libmalphas_ecs.so`, `libmalphas_physics.so` and `libmalphas_nav.so` from **C11, Python (NumPy/ctypes), or Rust** via [`sdk/`](sdk/README.md).
 
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |

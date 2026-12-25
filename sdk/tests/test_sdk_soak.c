@@ -1,9 +1,10 @@
-/* Repeats whole world lifetimes against both libraries, next to one long-lived ECS world. */
+/* Repeats whole world lifetimes against the SDK libraries, next to one long-lived ECS world. */
 #include "malphas_ecs.h"
+#include "malphas_nav.h"
 #include "malphas_physics.h"
 #include "test_sdk_common.h"
 
-enum { ENTITIES = 512, BODIES = 64, STEPS = 8, CHURN = 32, RSS_LIMIT_KIB = 512 };
+enum { ENTITIES = 512, BODIES = 64, STEPS = 8, CHURN = 32, RSS_LIMIT_KIB = 512, AGENTS = 32 };
 
 static const MecsFieldDesc UV_FIELDS[] = { { 0, 4 }, { 4, 4 } };
 static const MphysBodyDesc FLOOR = { .shape_kind = MPHYS_SHAPE_PLANE, .half_extents = { 0, 1, 0 }, .friction = 0.5f };
@@ -148,6 +149,27 @@ static void churn_long_lived(MecsWorld* w, uint32_t uv)
     check_dead_entity(w, ids[1]);
 }
 
+/* A crowd crosses a walled field. The buffers start dirty at an odd address. */
+static void run_navigation(float positions[AGENTS][2])
+{
+    const MnavAgentShape shape = { 0.3f, 1.8f, 0.3f };
+    const float corner[3] = { 0, 0, 0 }, lo[3] = { 11, 0, 4 }, hi[3] = { 13, 2, 20 };
+    uint64_t grid_bytes = mnav_grid_required_bytes(48, 48), crowd_bytes = mnav_crowd_required_bytes(AGENTS, 8);
+    char* buf = memset(malloc(grid_bytes + crowd_bytes + 1), 0xA5, grid_bytes + crowd_bytes + 1);
+    MnavGrid* grid = mnav_grid_create(48, 48, corner, 0.5f, buf + 1, grid_bytes);
+    MnavCrowd* crowd = mnav_crowd_create(AGENTS, 8, 2.5f, 2, buf + 1 + grid_bytes, crowd_bytes);
+    CHECK(mnav_grid_block_aabb(grid, lo, hi, &shape) == MNAV_OK && mnav_grid_build(grid) == MNAV_OK);
+    for (int i = 0; i < AGENTS; i++) {
+        const float at[3] = { i & 1 ? 21.0f : 3.0f, 0, 4.0f + 0.5f * (float)i }, goal[3] = { 24 - at[0], 0, at[2] };
+        CHECK(mnav_crowd_add(crowd, at, 0.3f, 2) == i && mnav_crowd_set_goal(crowd, grid, (uint32_t)i, goal) == MNAV_PATH_FOUND);
+    }
+    for (int step = 0; step < 60; step++) CHECK(mnav_crowd_step(crowd, grid, 1.0f / 60.0f) == MNAV_OK);
+    MnavCrowdView view;
+    CHECK(mnav_crowd_view(crowd, &view) == MNAV_OK && view.count == AGENTS);
+    memcpy(positions, view.pos_xz, sizeof(float[AGENTS][2]));
+    free(buf);
+}
+
 int main(int argc, char** argv)
 {
     int cycles = argc > 1 ? atoi(argv[1]) : 0;
@@ -155,7 +177,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: test_sdk_soak CYCLES (at least 10)\n");
         return 2;
     }
-    static float first[BODIES][3], positions[BODIES][3];
+    static float first[BODIES][3], positions[BODIES][3], first_crowd[AGENTS][2], crowd[AGENTS][2];
     MecsWorld* shared = mecs_world_create(ENTITIES + 64, test_alloc, test_free);
     CHECK(shared != NULL);
     uint32_t uv = register_uv(shared);
@@ -170,6 +192,8 @@ int main(int argc, char** argv)
         CHECK(cycle == 0 || !memcmp(first, positions, sizeof first));
         run_lifetime(0, positions);
         CHECK(!memcmp(first, positions, sizeof first));
+        run_navigation(cycle ? crowd : first_crowd);
+        CHECK(cycle == 0 || !memcmp(first_crowd, crowd, sizeof crowd));
         churn_long_lived(shared, uv);
     }
     long growth = rss_kib() - warm_rss;
