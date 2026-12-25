@@ -96,6 +96,7 @@ struct MalphasAiRuntime {
     uint32_t        cap_out_h;
     uint32_t        cap_seq;
     char            cap_path[192];
+    char            cap_polled_path[192]; /* handed to the renderer and not completed yet */
     char            cap_err[64];
 };
 
@@ -196,6 +197,17 @@ static int ai_capture_dir(char* out, size_t cap) {
     return lstat(out, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0077) == 0;
 }
 
+/* Creates the capture file, which keeps its name from other editors and from files a crashed one left behind.
+   The name is all digits because clients accept only malphas-vp-<digits>.ppm; the fixed width separates PID and sequence. */
+static int ai_capture_reserve_locked(MalphasAiRuntime* rt, const char* dir) {
+    for (;;) {
+        snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u%010u.ppm", dir, (unsigned)getpid(), ++rt->cap_seq);
+        int fd = open(rt->cap_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) { close(fd); return 1; }
+        if (errno != EEXIST) return 0;
+    }
+}
+
 /* Agents never read or write .env files, nor write CI workflows or agent settings. Checked on the resolved path. */
 static int ai_path_is_protected(const char* workspace_root, const char* req_json, int writing) {
     char rel[256], abs_p[1024], root[PATH_MAX];
@@ -231,13 +243,17 @@ static int32_t dispatch_capture_viewport(
         (void)pthread_cond_timedwait(&rt->tool_cv, &rt->mu, &ts);
     }
     if (rt->shutdown) { pthread_mutex_unlock(&rt->mu); snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"shutdown\"}"); return -1; }
-    char dir[160];
+    char dir[152];
     if (!ai_capture_dir(dir, sizeof(dir))) {
         pthread_mutex_unlock(&rt->mu);
         snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"no_private_capture_dir\"}");
         return -1;
     }
-    snprintf(rt->cap_path, sizeof(rt->cap_path), "%s/malphas-vp-%u.ppm", dir, ++rt->cap_seq);
+    if (!ai_capture_reserve_locked(rt, dir)) {
+        pthread_mutex_unlock(&rt->mu);
+        snprintf(out_res_json, out_cap, "{\"ok\":false,\"error\":\"capture_file_create_failed\"}");
+        return -1;
+    }
     rt->cap_scope_window = scope_win; rt->cap_max_w = max_w;
     rt->cap_ok = 0; rt->cap_out_w = 0u; rt->cap_out_h = 0u; rt->cap_err[0] = '\0';
     rt->cap_ready = 0; rt->cap_pending = 1;
@@ -257,6 +273,7 @@ static int32_t dispatch_capture_viewport(
         rc = 0;
     } else {
         snprintf(out_res_json, out_cap, "{\"ok\":false,\"tool\":\"capture_viewport\",\"error\":\"%s\"}", (rt->cap_ready && rt->cap_err[0]) ? rt->cap_err : "capture_timeout");
+        (void)unlink(rt->cap_path);
     }
     rt->cap_pending = 0; rt->cap_ready = 0;
     pthread_cond_broadcast(&rt->tool_cv);
@@ -503,7 +520,7 @@ static size_t ai_ipc_read_request(MalphasAiRuntime* rt, int cfd, char* req, size
 }
 
 static void ai_ipc_handle_client(MalphasAiRuntime* rt, int cfd) {
-    char req[AI_TOOL_JSON_MAX], reply[AI_TOOL_JSON_MAX], action[32];
+    char req[AI_TOOL_JSON_MAX], reply[AI_TOOL_JSON_MAX], action[32], capture[192] = "";
     if (ai_ipc_read_request(rt, cfd, req, sizeof(req)) == 0u) return;
 
     /* A request that names a tool is a tool call; `action` is then one of its arguments. */
@@ -533,11 +550,15 @@ static void ai_ipc_handle_client(MalphasAiRuntime* rt, int cfd) {
         }
     } else {
         char res[AI_TOOL_JSON_MAX - 2u];
-        (void)dispatch_editor_tool(rt, req, res, sizeof(res), 3000u);
+        const int32_t rc = dispatch_editor_tool(rt, req, res, sizeof(res), 3000u);
+        if (rc == 0 && pal_ai_json_find_str(req, "tool", action, (uint32_t)sizeof(action)) &&
+            strcmp(action, "capture_viewport") == 0) {
+            (void)pal_ai_json_find_str(res, "path", capture, (uint32_t)sizeof(capture));
+        }
         snprintf(reply, sizeof(reply), "%s\n", res);
     }
-    ssize_t wr = send(cfd, reply, strlen(reply), MSG_NOSIGNAL);
-    (void)wr;
+    /* The client deletes a capture it receives. If it hung up, nobody else will. */
+    if (send(cfd, reply, strlen(reply), MSG_NOSIGNAL) < 0 && capture[0]) (void)unlink(capture);
 }
 
 static void* ai_ipc_main(void* arg) {
@@ -567,6 +588,7 @@ int32_t pal_ai_poll_capture_req(
     if (!rt) return 0;
     pthread_mutex_lock(&rt->mu);
     if (!rt->cap_pending || rt->cap_ready) { pthread_mutex_unlock(&rt->mu); return 0; }
+    memcpy(rt->cap_polled_path, rt->cap_path, sizeof(rt->cap_path));
     if (out_path && path_cap > 0u) snprintf(out_path, (size_t)path_cap, "%s", rt->cap_path);
     if (out_scope_window) *out_scope_window = rt->cap_scope_window;
     if (out_max_w) *out_max_w = rt->cap_max_w;
@@ -579,14 +601,17 @@ void pal_ai_complete_capture(
 ) {
     if (!rt) return;
     pthread_mutex_lock(&rt->mu);
-    if (rt->cap_pending) {
+    if (rt->cap_pending && strcmp(rt->cap_polled_path, rt->cap_path) == 0) {
         rt->cap_ok = ok;
         rt->cap_out_w = out_w;
         rt->cap_out_h = out_h;
         snprintf(rt->cap_err, sizeof(rt->cap_err), "%s", err_msg ? err_msg : "");
         rt->cap_ready = 1;
         pthread_cond_broadcast(&rt->tool_cv);
+    } else if (rt->cap_polled_path[0]) {
+        (void)unlink(rt->cap_polled_path); /* its request timed out while the frame was drawn */
     }
+    rt->cap_polled_path[0] = '\0';
     pthread_mutex_unlock(&rt->mu);
 }
 
