@@ -43,6 +43,76 @@ FILES = {
     "pal/malphas_abi.h": HEADER,
 }
 
+INIT, SHAPES, VIEWS = (f"packages/geo/{name}.mojo" for name in ("__init__", "shapes", "views"))
+SDK = "sdk/include/geo.h"
+NOTE = "docs/migration.d/geo-sweep.md"
+API = {
+    INIT: '''"""Geometry."""
+
+from .shapes import LIMIT, SweepFn, Box, Grid, sweep, _raw_sweep
+from .views import area as box_area
+from math import Vec3f
+''',
+    SHAPES: '''comptime LIMIT: Int = 8; comptime _SLOTS: Int = 2
+comptime SweepFn = def(UInt64, UInt32) thin abi("C") -> None
+
+
+@fieldwise_init
+struct Box(Copyable, Movable):
+    """Half extents."""
+    var x: Float32
+    var y: Float32
+
+    def scale[T: AnyType](mut self, by: Float32) -> Float32: return by
+
+    def _grow(mut self): pass
+
+
+@fieldwise_init
+struct Grid[T: AnyType](Movable):
+    var cells: Int
+
+    def at(self, row: Int) -> Self.T: pass
+
+    @staticmethod
+    def empty() -> Self: return Self(0)
+
+
+def sweep(mut box: Box, distance: Float32, steps: Int = 4) raises -> Bool:
+    """Moves a box."""
+    return True
+
+
+def _raw_sweep(at: UInt64) -> Bool:
+    return True
+''',
+    VIEWS: "def area[o: Origin](box: Pointer[Box, o], scale: Float32) -> Span[Float32, origin_of(box)]:\n    pass\n",
+    SDK: '''#ifndef GEO_H
+#define GEO_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define GEO_ABI_VERSION 1u
+#define GEO_AXES 3
+#define GEO_ERR_FULL (-3) /* no room */
+typedef struct GeoWorld GeoWorld;
+typedef void* (*GeoAllocFn)(uint64_t bytes, uint32_t align);
+typedef struct GeoHit {
+    float    pos[GEO_AXES], distance; /* meters */
+    uint32_t body;
+    uint32_t pad0;
+} GeoHit;
+/* Returns 1 on a hit. */
+GEO_API int32_t geo_sweep(const GeoWorld* world, const float* start3, GeoHit* out_hit);
+GEO_API void geo_destroy(GeoWorld* world);
+GEO_STATIC_ASSERT(sizeof(GeoHit) == 24);
+#ifdef __cplusplus
+}
+#endif
+#endif
+''',
+}
+
 ESCAPE = "Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=size)))"
 ADDRESS = "Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=at)"
 
@@ -108,6 +178,113 @@ class InvariantTest(unittest.TestCase):
         for base, code in (("HEAD^", 1), ("HEAD", 0), ("missing", 2)):
             result = subprocess.run([*command, base], capture_output=True, text=True)
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_api_breaks_require_a_migration_note(self):
+        write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})
+        git(self.root, "init", "-q")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "base")
+
+        def edit(path: str, *pairs: tuple[str, str]) -> dict[str, str]:
+            text = API[path]
+            for old, new in pairs:
+                self.assertIn(old, text)
+                text = text.replace(old, new)
+            return {path: text}
+
+        signature = "def sweep(mut box: Box, distance: Float32, steps: Int = 4) raises -> Bool:"
+        compatible = [
+            ("unchanged", {}),
+            ("new export and function", edit(INIT, ("Box,", "Box, Ball,")) | {SHAPES: API[SHAPES] + "struct Ball: pass\n"}),
+            ("new package", {"packages/nav/__init__.mojo": "def walk(): pass\n"}),
+            ("new overload", {SHAPES: API[SHAPES] + "def sweep(mut box: Box): pass\n"}),
+            ("new parameter with a default", edit(SHAPES, ("steps: Int = 4", "steps: Int = 4, slop: Float32 = 0.0"))),
+            ("new method, trait and decorator", edit(SHAPES, (
+                "@fieldwise_init\nstruct Box(Copyable, Movable):", "@align(16)\n@fieldwise_init\nstruct Box(Copyable, Movable, Writable):",
+            ), ("    def _grow", "    def flip(self): pass\n\n    def _grow"))),
+            ("comments and docstrings", edit(INIT, ("Geometry.", "Shapes.")) | edit(SHAPES, (
+                "Half extents.", "def gone(): pass",
+            ), ("Moves a box.", "Sweeps a box."), ("    return True", "    return True  # hit"))),
+            ("import layout", edit(INIT, ("LIMIT, SweepFn, Box, Grid, sweep, _raw_sweep", "(\n    sweep,  # moves a box\n    Box, Grid, LIMIT, SweepFn, _raw_sweep,\n)"))),
+            ("star import", edit(INIT, ("LIMIT, SweepFn, Box, Grid, sweep, _raw_sweep", "*"))),
+            ("signature layout", edit(SHAPES, (signature, "def sweep(\n    mut box: Box,\n    distance:Float32,  # meters\n    steps: Int=4,\n) raises -> Bool:"))),
+            ("parameter names", edit(SHAPES, ("distance", "length"), ("scale[T:", "scale[U:")) | edit(VIEWS, ("box", "of"), ("[o:", "[p:"), ("Box, o]", "Box, p]"))),
+            ("struct parameter name", edit(SHAPES, ("Grid[T:", "Grid[Cell:"), ("Self.T", "Self.Cell"))),
+            ("definition moved in from another package", edit(INIT, ("from math import", "from .views import")) | {VIEWS: API[VIEWS] + "struct Vec3f: pass\n"}),
+            ("values and bodies", edit(SHAPES, ("LIMIT: Int = 8", "LIMIT: Int = 16"), ("steps: Int = 4", "steps: Int = 8"), ("return by", "return by * 2"))),
+            ("read-only argument", edit(SHAPES, ("mut box", "box"))),
+            ("private function, constant and method", edit(INIT, (", _raw_sweep", "")) | edit(SHAPES, ("_raw_sweep(at: UInt64)", "_cast()"), ("_SLOTS", "_ROWS"), ("_grow(mut self)", "_shrink()"))),
+            ("symbol outside the exports", {"packages/geo/extra.mojo": ""}),
+            ("storage field", edit(SHAPES, ("var cells: Int", "var rows: Int\n    var columns: Int"), ("Self(0)", "Self(0, 0)"))),
+            ("definition in another module", edit(INIT, (", sweep", ""), ("area as box_area", "area as box_area, sweep"))
+                | edit(SHAPES, (signature, "def _unused():")) | {VIEWS: API[VIEWS] + f"{signature}\n    pass\n"}),
+            ("C function, struct and constant added", edit(SDK, ("GEO_API void", "typedef struct GeoRay { float at[3]; } GeoRay;\nGEO_API int32_t geo_ray(const GeoRay* ray);\n#define GEO_ERR_RAY (-4)\nGEO_API void"))),
+            ("C comments and layout", edit(SDK, ("/* meters */", "// m"), ("GeoWorld* world, const float* start3,", "GeoWorld *world,\n    const float *start3,"), ("    uint32_t body;", "  uint32_t   body ;"))),
+            ("C fields on separate lines", edit(SDK, ("pos[GEO_AXES], distance;", "pos[3];\n    float distance;"))),
+            ("C parameter names", edit(SDK, ("start3", "from"), ("out_hit", "hit"))),
+            ("C constant spelling and version", edit(SDK, ("(-3)", "-3"), ("VERSION 1u", "VERSION 2u"))),
+            ("C padding with a name", edit(SDK, ("pad0", "flags"))),
+            ("C opaque type defined", edit(SDK, ("typedef struct GeoWorld GeoWorld;", "typedef struct GeoWorld { uint32_t count; } GeoWorld;"))),
+            ("C inline function added", edit(SDK, ("/* Returns", "static inline int geo_two(void) { return 2; }\n/* Returns"))),
+        ]
+        breaking = [
+            ("export removed", edit(INIT, ("sweep, _raw", "_raw")), ["sweep removed"]),
+            ("export renamed", edit(INIT, ("as box_area", "as face_area")), ["box_area removed"]),
+            ("package removed", {INIT: None}, ["Box removed", "Grid removed", "LIMIT removed", "SweepFn removed", "Vec3f removed", "box_area removed", "sweep removed"]),
+            ("parameter added", edit(SHAPES, ("steps: Int = 4", "steps: Int = 4, slop: Float32")), ["sweep changed"]),
+            ("parameter removed", edit(SHAPES, (", steps: Int = 4", "")), ["sweep changed"]),
+            ("parameter type", edit(SHAPES, ("distance: Float32", "distance: Float64")), ["sweep changed"]),
+            ("argument becomes mutable", edit(SHAPES, ("by: Float32", "mut by: Float32")), ["Box.scale changed"]),
+            ("struct parameter type", edit(SHAPES, ("Grid[T: AnyType]", "Grid[T: Copyable]")), ["Grid changed"]),
+            ("default removed", edit(SHAPES, ("steps: Int = 4", "steps: Int")), ["sweep changed"]),
+            ("return type", edit(SHAPES, ("raises -> Bool", "raises -> Int")), ["sweep changed"]),
+            ("return type of an alias", edit(VIEWS, ("Span[Float32", "Span[Float64")), ["box_area changed"]),
+            ("method signature", edit(SHAPES, ("by: Float32) ->", "by: Float32, axis: Int) ->")), ["Box.scale changed"]),
+            ("method removed", edit(SHAPES, ("def scale[", "def _scale[")), ["Box.scale removed"]),
+            ("constructor field", edit(SHAPES, ("    var y: Float32\n", "    var y: Float32\n    var z: Float32\n")), ["Box fields changed"]),
+            ("callback type", edit(SHAPES, ("def(UInt64, UInt32)", "def(UInt64, UInt64)")), ["SweepFn changed"]),
+            ("constant type", edit(SHAPES, ("LIMIT: Int", "LIMIT: UInt32")), ["LIMIT changed"]),
+            ("C function removed", edit(SDK, ("GEO_API void geo_destroy(GeoWorld* world);\n", "")), ["geo_destroy removed"]),
+            ("C parameter type", edit(SDK, ("const float* start3", "const double* start3")), ["geo_sweep changed"]),
+            ("C parameter added", edit(SDK, ("GeoHit* out_hit)", "GeoHit* out_hit, uint32_t mask)")), ["geo_sweep changed"]),
+            ("C return type", edit(SDK, ("GEO_API void geo", "GEO_API int32_t geo")), ["geo_destroy changed"]),
+            ("C field type", edit(SDK, ("uint32_t body", "uint64_t body")), ["GeoHit changed"]),
+            ("C field added", edit(SDK, ("pad0;", "pad0;\n    uint64_t user;")), ["GeoHit changed"]),
+            ("C fields reordered", edit(SDK, ("    uint32_t body;\n    uint32_t pad0;", "    uint32_t pad0;\n    uint32_t body;")), ["GeoHit changed"]),
+            ("C array length", edit(SDK, ("GEO_AXES 3", "GEO_AXES 4")), ["GEO_AXES changed", "GeoHit changed"]),
+            ("C size", edit(SDK, ("== 24", "== 32")), ["GeoHit changed"]),
+            ("C callback", edit(SDK, ("uint32_t align", "uint64_t align")), ["GeoAllocFn changed"]),
+            ("C error code", edit(SDK, ("(-3)", "(-5)")), ["GEO_ERR_FULL changed"]),
+            ("header removed", {SDK: None}, ["GEO_AXES removed", "GEO_ERR_FULL removed", "GeoAllocFn removed", "GeoHit removed", "GeoWorld removed", "geo_destroy removed", "geo_sweep removed"]),
+        ]
+        notes = [
+            ("new note", {NOTE: "# Sweeps\n"}, 0),
+            ("updated note", {"docs/migration.d/older.md": "# Older\n\nMore.\n"}, 0),
+            ("empty note", {NOTE: "\n"}, 1),
+            ("template", {"docs/migration.d/_TEMPLATE.md": "# Other\n"}, 1),
+            ("deleted note", {"docs/migration.d/older.md": None}, 1),
+            ("note elsewhere", {"docs/geo-sweep.md": "# Sweeps\n"}, 1),
+        ]
+
+        def errors_after(edits: dict[str, str | None]) -> list[str]:
+            git(self.root, "checkout", "-q", "-f", "HEAD")
+            git(self.root, "clean", "-qfd")
+            write(self.root, {path: text for path, text in edits.items() if text is not None})
+            for path in (path for path, text in edits.items() if text is None):
+                (self.root / path).unlink()
+            return gate.check_public_api(self.root, "HEAD")
+
+        for name, edits in compatible:
+            with self.subTest(name):
+                self.assertEqual(errors_after(edits), [])
+        for name, edits, changes in breaking:
+            with self.subTest(name):
+                errors = errors_after(edits)
+                self.assertEqual([e.split(": ", 1)[1].split(". Describe")[0].split("; ") for e in errors], [changes])
+                self.assertEqual(errors_after(edits | {NOTE: "# Sweeps\n"}), [])
+        for name, edits, count in notes:
+            with self.subTest(name):
+                self.assertEqual(len(errors_after(edit(INIT, ("sweep, _raw", "_raw")) | edits)), count)
 
     def test_untracked_out_params_need_keep_before_the_read(self):
         source = "runtime/sample.mojo"
@@ -195,8 +372,9 @@ class InvariantTest(unittest.TestCase):
         self.assertTrue(all("samples/" in e for e in errors), errors)
 
     def test_repository_is_clean(self):
-        errors = [*gate.check_out_params(ROOT)[0], *gate.check_cpu_counts(ROOT)[0], *gate.check_packages(ROOT)]
-        self.assertEqual(errors, [])
+        out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
+        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT)], [])
+        self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
 
 
 if __name__ == "__main__":

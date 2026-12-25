@@ -48,6 +48,7 @@ bench-zeroday = { cmd = "python3 scripts/fetch_zeroday.py --synthetic-emissive &
 
 # Authoritative verification suites (executed in full by GitHub Actions CI)
 test-hygiene = "python3 scripts/check_hygiene.py"
+test-invariants = "python3 scripts/check_invariants.py && python3 -m unittest discover -s tests -p test_check_invariants.py"
 test-contributions = "python3 -m unittest discover -s tests -p 'test_contribution*.py'"
 test-mcp = "python3 -m unittest discover -s tests -p 'test_malphas_mcp.py'"
 test-project-systems = "python3 scripts/test_project_systems.py"
@@ -90,7 +91,7 @@ build/verify/test_core_reload player build/host-player/libmalphas_core.* && \
 build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", depends-on = ["build-player", "build-editor"] }
 test-sdk = "python3 scripts/build_sdk.py --test"
 # CI runs the two halves of `test` on separate machines.
-test-tools = { depends-on = ["test-hygiene", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
+test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
 test-engine = { depends-on = ["test-ecs-api", "test-audio-spatial", "test-behavior", "test-mojo", "test-workbench", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 

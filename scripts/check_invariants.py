@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject layout edits without a schema bump, untracked out-params, unbounded CPU counts and unapproved packages."""
+"""Reject layout edits without a schema bump, API breaks without a migration note, and unsafe or unapproved code."""
 
 from __future__ import annotations
 
@@ -7,14 +7,15 @@ import argparse
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
+from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
 from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
 
 ROOT = Path(__file__).resolve().parent.parent
 MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
 ABI_HEADER = "pal/malphas_abi.h"
+MIGRATION_NOTES = "docs/migration.d"
 
 # Structs whose bytes survive a hot reload, with the constant that rejects an old layout. These are the entries of
 # build_editor_schemas(). Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
@@ -33,13 +34,11 @@ CORE_PACKAGES = frozenset({
 CPU_COUNT_ALLOWED: set[tuple[str, str]] = set()
 
 # `function:local` sites that predate MOJO-001. Most pass an any-origin argument in the same call or only write
-# through the pointer. `_cmd_duplicate_entity`, `_sim_parent` and `parent_of` read a stale value under
-# `mojo run -O3` and are listed only until they are fixed. Remove entries as sites are fixed; do not add new ones.
+# through the pointer. Remove entries as sites are fixed; do not add new ones.
 OUT_PARAM_ALLOWED = {
     "modules/audio/modal_synth.mojo": "audio_mount_default_acoustics:out_sz",
     "modules/sim_runtime/gameplay.mojo": "_detect_triggers:hits",
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
-    "modules/sim_runtime/project_runtime.mojo": "_sim_parent:par_arr",
     "packages/ecs/snapshot_ids.mojo": "_snapshot_match_schemas:ids",
     "packages/ecs/world_snapshot_val.mojo": (
         "_snapshot_validate_pass1:p1_kind_arr _snapshot_validate_pass1:p1_size_arr "
@@ -59,7 +58,6 @@ OUT_PARAM_ALLOWED = {
         "_try_scan_pak_path:pbuf _try_scan_pak_path:dummy _try_scan_pak_path:fsz draw_asset_browser_body:vis_idx "
         "draw_asset_browser_body:count_buf draw_asset_browser_body:ibuf asset_drag_interact_and_draw:lbuf"
     ),
-    "runtime/workbench/color_dialog.mojo": "_hex:buf _number:buf",
     "runtime/workbench/commands_scene.mojo": "dispatch_scene_command:text",
     "runtime/workbench/console_ux.mojo": "draw_console_panel:cbuf draw_console_panel:tbuf",
     "runtime/workbench/docking.mojo": "draw_status_bar:sbuf",
@@ -74,7 +72,6 @@ OUT_PARAM_ALLOWED = {
     "runtime/workbench/history.mojo": "draw_history:buf",
     "runtime/workbench/inspector_sections.mojo": "parent_link:sbuf",
     "runtime/workbench/material_menu.mojo": "draw_property_menu:buf",
-    "runtime/workbench/mesh_edits.mojo": "_cmd_duplicate_entity:par_arr",
     "runtime/workbench/play_session.mojo": "scene_path:path read_file_hash:size",
     "runtime/workbench/position.mojo": "draw_numeric_field:buf",
     "runtime/workbench/profiler_overlay.mojo": (
@@ -86,20 +83,15 @@ OUT_PARAM_ALLOWED = {
     "runtime/workbench/project.mojo": "path:out_buf read_project:bytes read_project:length",
     "runtime/workbench/project_recents.mojo": "sync:path sync:buf sync:size",
     "runtime/workbench/property_names.mojo": "draw_tree_name:buf",
-    "runtime/workbench/rotation.mojo": "turns_alone:child",
     "runtime/workbench/scene_tree.mojo": (
         "draw_scene_tree_panel:hbuf draw_scene_tree_panel:rows_arr draw_scene_tree_panel:bbuf"
     ),
     "runtime/workbench/selection_bar.mojo": "draw_selection_bar:buf",
-    "sdk/capi/malphas_ecs_handle.mojo": "has_children:one parent_of:one",
 }
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 STRUCT_RE = re.compile(r"struct\s+(\w+)")
 COMPTIME_RE = re.compile(r"comptime\s+(\w+)[^=]*=\s*(.+)")
-C_AGGREGATE_RE = re.compile(r"\btypedef\s+(?:struct|union)\b[^{};]*\{")
-C_NAME_RE = re.compile(r"\s*(\w+)\s*;")
-C_DEFINE_RE = re.compile(r"^#\s*define\s+(\w+)[ \t]+(\S.*)$", re.MULTILINE)
 DEF_RE = re.compile(r"(?:def|fn)\s+(\w+)")
 LOCAL_ADDRESS_RE = re.compile(r"\(\s*to=(\w+)\s*\)|\b(\w+)\.unsafe_ptr\(\)")
 LOCAL_RE = re.compile(r"\bvar\s+(\w+)")
@@ -109,33 +101,6 @@ BRANCH_RE = re.compile(r"\b(?:if|elif|else|for|while|try|except|finally|guard|an
 COVERAGE_RE = re.compile(r"#\s*MOJO-001:\s*(tests/\w+\.mojo)")
 CPU_COUNT_RE = re.compile(r"\bsysconf\s*\(\s*_SC_NPROCESSORS_(?:ONLN|CONF)\s*\)|\bget_nprocs(?:_conf)?\s*\(")
 C_FUNCTION_RE = re.compile(r"^\w[^;={}#]*?\b(\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
-
-
-def statements(text: str) -> Iterator[tuple[int, int, int, str]]:
-    """Yields (first line, next line, indent, text) with bracketed continuations joined. Lines count from 0."""
-    lines = strip_mojo_comments_and_strings(text).splitlines()
-    i = 0
-    while i < len(lines):
-        start, depth = i, 0
-        while i < len(lines):
-            depth += sum(lines[i].count(c) for c in "([{") - sum(lines[i].count(c) for c in ")]}")
-            i += 1
-            if depth <= 0:
-                break
-        if lines[start].strip():
-            indent = len(lines[start]) - len(lines[start].lstrip())
-            yield start, i, indent, " ".join(" ".join(lines[start:i]).split())
-
-
-def c_aggregates(text: str) -> Iterator[tuple[str, str]]:
-    """Yields the name and text of each typedef struct or union, with nested ones as part of the text."""
-    for match in C_AGGREGATE_RE.finditer(text):
-        depth, end = 1, match.end()
-        while depth and end < len(text):
-            depth += (text[end] == "{") - (text[end] == "}")
-            end += 1
-        if name := C_NAME_RE.match(text, end):
-            yield name[1], " ".join(text[match.start():end].split())
 
 
 def layout_definitions(files: dict[str, str]) -> dict[str, set[str]]:
@@ -182,19 +147,28 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
 
+def changed_since(root: Path, base: str, *scope: str) -> list[str]:
+    """Lists the paths in `scope` that differ between the commit `base` and the working tree, new files included."""
+    tracked = git(root, "diff", "--name-only", "--no-renames", "-z", base, "--", *scope)
+    return (tracked + git(root, "ls-files", "-o", "--exclude-standard", "-z", "--", *scope)).split("\0")[:-1]
+
+
+def sources_since(root: Path, base: str, *scope: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Returns the Mojo sources and C headers in `scope` at the merge base of `base` and HEAD, and as they are now."""
+    base = git(root, "merge-base", base, "HEAD").strip()
+    before = [p for p in git(root, "ls-tree", "-r", "--name-only", "-z", base, "--", *scope).split("\0")
+              if p.endswith((".mojo", ".h"))]
+    changed = {p for p in changed_since(root, base, *scope) if p.endswith((".mojo", ".h"))}
+    paths = {*before, *changed}
+    new = {p: (root / p).read_text(encoding="utf-8") for p in sorted(paths) if (root / p).is_file()}
+    return {p: git(root, "show", f"{base}:{p}") if p in changed else new[p] for p in before}, new
+
+
 def check_schema_bumps(root: Path, base: str) -> list[str]:
     """Compares guarded layouts in the working tree with the merge base of `base` and HEAD."""
-    scope = ("--", "packages", "modules", "runtime", ABI_HEADER)
-    base = git(root, "merge-base", base, "HEAD").strip()
-    changed = [p for p in git(root, "diff", "--name-only", "--no-renames", "-z", base, *scope).split("\0")
-               if p.endswith((".mojo", ".h"))]
-    if not changed:
+    old_files, new_files = sources_since(root, base, "packages", "modules", "runtime", ABI_HEADER)
+    if old_files == new_files:
         return []
-    before = set(git(root, "ls-tree", "-r", "--name-only", "-z", base, *scope).split("\0"))
-    paths = [p for p in git(root, "ls-files", "-co", "--exclude-standard", "-z", *scope).split("\0") if p.endswith((".mojo", ".h"))]
-    new_files = {p: (root / p).read_text(encoding="utf-8") for p in paths if (root / p).is_file()}
-    old_files = {p: t for p, t in new_files.items() if p not in changed}
-    old_files |= {p: git(root, "show", f"{base}:{p}") for p in changed if p in before}
     old, new = layout_definitions(old_files), layout_definitions(new_files)
 
     abi_structs = {name for name, _ in c_aggregates(strip_c_comments_and_strings(old_files.get(ABI_HEADER, "")))}
@@ -207,6 +181,20 @@ def check_schema_bumps(root: Path, base: str) -> list[str]:
             edited = sorted(name for name in was.keys() | now.keys() if was.get(name) != now.get(name))
             errors.append(f"ABI-001 {struct}: layout changed ({', '.join(edited)}). Bump {constant} in the same change.")
     return errors
+
+
+def check_public_api(root: Path, base: str) -> list[str]:
+    """Requires a migration fragment when an export or a C SDK declaration is removed or changed."""
+    breaks = breaking_changes(*sources_since(root, base, "packages", "sdk/include", "sdk/capi"))
+    since = git(root, "merge-base", base, "HEAD").strip()
+    notes = [root / p for p in changed_since(root, since, MIGRATION_NOTES) if re.search(r"/(?!_)[^/]+\.md$", p)]
+    if any(note.is_file() and note.read_text(encoding="utf-8").strip() for note in notes):
+        return []
+    return [
+        f"API-001 {path}: {'; '.join(changes)}. Describe the migration in {MIGRATION_NOTES}/<slug>.md; "
+        "see docs/API_POLICY.md."
+        for path, changes in breaks.items()
+    ]
 
 
 def _has_o3_coverage(root: Path, source: str, function: str) -> bool:
@@ -347,9 +335,9 @@ def main() -> int:
     except subprocess.CalledProcessError:
         if args.base:
             parser.error(f"unknown base {base!r}")
-        print(f"SKIP ABI-001: {base} is not available; pass --base <ref>")
+        print(f"SKIP ABI-001 and API-001: {base} is not available; pass --base <ref>")
     else:
-        errors += check_schema_bumps(root, base)
+        errors += [*check_schema_bumps(root, base), *check_public_api(root, base)]
 
     for entry in (*stale_params, *stale_counts):
         print(f"WARN: allowlist entry no longer needed: {entry}")

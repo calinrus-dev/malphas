@@ -260,6 +260,15 @@ class HygieneMetrics(unittest.TestCase):
         _, failures = check_hygiene.check_import_layering(self.root, [clean, unknown])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn("unregistered Mojo layer 'extra'", failures[0])
+        rooted = self.write("packages/ecs/rooted.mojo", "".join(
+            f"{line}\n" for line in (
+                "from modules.scene import A", "import runtime.abi", "from pal import B", "from ...modules.scene import C",
+                "from ..scene import D", "from scene.state import E", "from .slab import F", "from math import G",
+            )
+        ))
+        self.write("modules/scene/state.mojo", "\n")
+        _, failures = check_hygiene.check_import_layering(self.root, [rooted])
+        self.assertEqual([f.split(":")[1] for f in failures], ["1", "2", "3", "4", "5", "6"], failures)
         _, failures = check_hygiene.check_clean_nomenclature(self.root)
         self.assertEqual(len(failures), 3, failures)
 

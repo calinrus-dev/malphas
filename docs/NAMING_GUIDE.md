@@ -37,7 +37,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 | Kind | Style | Example |
 | :--- | :--- | :--- |
-| Functions, variables, fields, modules | `snake_case` | `ecs_spawn_batch_pos_vel`, `frame_index`, `scene_fmt.mojo` |
+| Functions, variables, fields, modules | `snake_case` | `ecs_spawn_batch_from_buffers`, `frame_index`, `scene_fmt.mojo` |
 | Structs and traits | `PascalCase` | `PlanarView`, `LightGuideCell`, `AccessMarker` |
 | Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime TILE_WIDTH: Int = 8` |
 | C ABI types (`pal/*.h`) | `Malphas` + `PascalCase` | `MalphasHostTable`, `MalphasFrameState` |

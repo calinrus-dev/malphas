@@ -524,53 +524,6 @@ def ecs_spawn_batch_from_buffers(
     return spawned
 
 
-def ecs_spawn_batch_pos_vel(
-    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    count: Int, comp_mask: UInt64, vx: Float32, vy: Float32, vz: Float32, mut out_first_id: UInt64,
-) -> Int:
-    """Convenience bulk spawner for internal tests & scene generation."""
-    var spawned = ecs_spawn_batch_from_buffers(world, alloc_fn, free_fn, count, comp_mask, 0, 0, 0)
-    if spawned <= 0:
-        return 0
-    var arch_idx = _find_or_create_archetype(world, comp_mask, 0)
-    var cur = world.archetypes()[unsafe_offset=arch_idx].head_slab_ptr
-    var g = 0
-    var has_vel = (comp_mask & COMP_VELOCITY) != 0
-    var has_world = (comp_mask & COMP_WORLD) != 0
-    while cur != 0:
-        var hdr = slab_header(cur)
-        var n_ent = Int(hdr[].entity_count)
-        if g == 0 and n_ent > 0:
-            out_first_id = slab_col_entity_ids(cur)[unsafe_offset=0]
-        var lx = slab_col_f32(cur, COL_LOCAL_X)
-        var ly = slab_col_f32(cur, COL_LOCAL_Y)
-        var lz = slab_col_f32(cur, COL_LOCAL_Z)
-        for r in range(n_ent):
-            var fi = Float32(g + r)
-            lx[unsafe_offset=r] = fi * 0.01
-            ly[unsafe_offset=r] = fi * 0.02
-            lz[unsafe_offset=r] = fi * 0.03
-        if has_vel:
-            var vxp = slab_col_f32(cur, COL_VEL_X)
-            var vyp = slab_col_f32(cur, COL_VEL_Y)
-            var vzp = slab_col_f32(cur, COL_VEL_Z)
-            for r in range(n_ent):
-                vxp[unsafe_offset=r] = vx
-                vyp[unsafe_offset=r] = vy
-                vzp[unsafe_offset=r] = vz
-        if has_world:
-            var wx = slab_col_f32(cur, COL_WORLD_X)
-            var wy = slab_col_f32(cur, COL_WORLD_Y)
-            var wz = slab_col_f32(cur, COL_WORLD_Z)
-            for r in range(n_ent):
-                wx[unsafe_offset=r] = lx[unsafe_offset=r]
-                wy[unsafe_offset=r] = ly[unsafe_offset=r]
-                wz[unsafe_offset=r] = lz[unsafe_offset=r]
-        g += n_ent
-        cur = hdr[].next_slab_ptr
-    return spawned
-
-
 # =========================================================================
 # First-Class Planar SoA Typed Single Spawners (Cached Arch + Direct Write)
 # =========================================================================

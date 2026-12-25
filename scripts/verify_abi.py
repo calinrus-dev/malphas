@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_core  # noqa: E402
+from api_surface import verify_header_rules  # noqa: E402
 
 
 def verify_editor_isolation() -> None:
@@ -33,32 +34,6 @@ def verify_editor_isolation() -> None:
         text = path.read_text(encoding="utf-8")
         if re.search(r"\bfrom\s+(?:editor|workbench)\b|\bimport\s+(?:editor|workbench)\b", text):
             raise AssertionError(f"Workbench isolation violated in {path.relative_to(ROOT)}")
-
-
-def verify_c_abi_header_rules() -> None:
-    for header in [*(ROOT / "pal").glob("*.h"), *(ROOT / "sdk" / "include").glob("*.h")]:
-        raw = header.read_text(encoding="utf-8")
-        stripped = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
-        stripped = re.sub(r"//.*", "", stripped)
-        if re.search(r"\b(unsigned\s+long|long|bool|_Bool|wchar_t)\b", stripped):
-            raise AssertionError(f"Forbidden non-portable type in {header.name}")
-
-    # Verify entry exports satisfy <= 4 scalar/pointer args rule and abi("C")
-    for entry in (
-        ROOT / "runtime" / "workbench" / "entry_editor.mojo",
-        ROOT / "runtime" / "player" / "entry_player.mojo",
-    ):
-        text = entry.read_text(encoding="utf-8")
-        exports = list(re.finditer(r'@export\([^\)]+\)\s*(?:fn|def)\s+(\w+)\(([^\)]*)\)([^\n:]*)', text))
-        if not exports:
-            raise AssertionError(f"{entry}: no @export functions found")
-        for match in exports:
-            fn_name, params_raw, tail = match.group(1), match.group(2).strip(), match.group(3)
-            params = [p.strip() for p in params_raw.split(",") if p.strip()]
-            if len(params) > 4:
-                raise AssertionError(f"{entry}:{fn_name} exceeds 4-register ABI invariant ({len(params)} args)")
-            if 'abi("C")' not in tail and 'ABI="C"' not in match.group(0):
-                raise AssertionError(f"{entry}:{fn_name} missing C ABI specifier")
 
 
 def verify_ir_scrubber() -> None:
@@ -775,9 +750,9 @@ def main() -> int:
     args = parser.parse_args()
 
     verify_editor_isolation()
-    verify_c_abi_header_rules()
+    verify_header_rules(ROOT)
     verify_ir_scrubber()
-    print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, Win64 IR scrubber")
+    print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, SDK struct sizes, Win64 IR scrubber")
 
     if os.name != "nt" and not check_win32_syntax():
         if args.require_win32_headers:

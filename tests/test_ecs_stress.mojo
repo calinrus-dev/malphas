@@ -200,7 +200,6 @@ from ecs.world import (
     ecs_spawn_archetype,
     ecs_spawn_batch_dynamic_256,
     ecs_spawn_batch_from_buffers,
-    ecs_spawn_batch_pos_vel,
     ecs_spawn_dynamic_archetype,
     ecs_spawn_dynamic_archetype_256,
     ecs_transition_comp_id,

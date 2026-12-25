@@ -297,7 +297,8 @@ def source_layer(root: Path, path: Path) -> str:
 
 
 def discover_engine_packages(root: Path) -> set[str]:
-    pkgs = set(LAYER_ALLOWED_DEPS.keys())
+    # A root in the import path, as in `from modules.scene import X`, names no layer and is never allowed.
+    pkgs = {*LAYER_ALLOWED_DEPS, *MOJO_SOURCE_ROOTS, "pal"}
     for mroot in MOJO_SOURCE_ROOTS:
         src_dir = root / mroot
         if src_dir.is_dir():
