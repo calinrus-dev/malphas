@@ -178,23 +178,16 @@ uint evaluate_instance_visibility(GpuInstanceXform xf, GpuInstanceMeta meta) {
     float v0 = saturate((float(pc.vp_y) + saturate(min_ndc_y * 0.5f + 0.5f) * float(pc.vp_h)) / float(pc.fb_height));
     float v1 = saturate((float(pc.vp_y) + saturate(max_ndc_y * 0.5f + 0.5f) * float(pc.vp_h)) / float(pc.fb_height));
 
-    float span_x = max((u1 - u0) * float(pc.hiz_width),  1.0f);
-    float span_y = max((v1 - v0) * float(pc.hiz_height), 1.0f);
-    uint  mip    = min(uint(ceil(log2(max(span_x, span_y)))), pc.hiz_mip_count - 1u);
-
-    uint mip_w = max(pc.hiz_width  >> mip, 1u);
-    uint mip_h = max(pc.hiz_height >> mip, 1u);
-    int  tx0   = clamp(int(floor(u0 * float(mip_w))), 0, int(mip_w - 1u));
-    int  tx1   = clamp(int(floor(u1 * float(mip_w))), 0, int(mip_w - 1u));
-    int  ty0   = clamp(int(floor(v0 * float(mip_h))), 0, int(mip_h - 1u));
-    int  ty1   = clamp(int(floor(v1 * float(mip_h))), 0, int(mip_h - 1u));
-
+    // Finest mip where the footprint fits in 5x5 texels, whatever its alignment.
+    float span = max(max((u1 - u0) * float(pc.hiz_width), (v1 - v0) * float(pc.hiz_height)), 1.0f);
+    uint  mip  = min(uint(ceil(log2(max(span / 4.0f, 1.0f)))), pc.hiz_mip_count - 1u);
+    int2  size = int2(max(uint2(pc.hiz_width, pc.hiz_height) >> mip, 1u));
+    int2  t0   = clamp(int2(float2(u0, v0) * float2(size)), int2(0), size - 1);
+    int2  t1   = clamp(int2(float2(u1, v1) * float2(size)), int2(0), size - 1);
     Texture2D<float> hiz = g_bindless_textures[NonUniformResourceIndex(pc.hiz_tex_slot)];
-    float z00 = hiz.Load(int3(tx0, ty0, int(mip)));
-    float z10 = hiz.Load(int3(tx1, ty0, int(mip)));
-    float z01 = hiz.Load(int3(tx0, ty1, int(mip)));
-    float z11 = hiz.Load(int3(tx1, ty1, int(mip)));
-    float hiz_max_z = max(max(z00, z10), max(z01, z11));
+    float hiz_max_z = 0.0f;
+    [unroll]
+    for (int i = 0; i < 25; ++i) hiz_max_z = max(hiz_max_z, hiz.Load(int3(min(t0 + int2(i % 5, i / 5), t1), int(mip))));
 
     if (min_ndc_z > hiz_max_z + 1e-4f) {
         return 2u;

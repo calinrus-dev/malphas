@@ -316,7 +316,10 @@ uint64_t malphas_vk_post_update_frame_ext(
 ) {
     if (!r || !r->post || !camera_96b || !r->post->buf_frame_ext[fi].mapped) return 0ULL;
     struct MalphasVkPost* p = r->post;
-    CameraDataGPU* cam = (CameraDataGPU*)camera_96b;
+    /* The mapped camera can be uncached memory, so read it once and work on the copy. */
+    CameraDataGPU cam_copy;
+    memcpy(&cam_copy, camera_96b, sizeof(cam_copy));
+    CameraDataGPU* cam = &cam_copy;
     FrameExt320GPU* ext = (FrameExt320GPU*)p->buf_frame_ext[fi].mapped;
     memset(ext, 0, sizeof(*ext));
 
@@ -363,6 +366,7 @@ uint64_t malphas_vk_post_update_frame_ext(
             cam->view_proj[col * 4 + 0] += jx * cam->view_proj[col * 4 + 3];
             cam->view_proj[col * 4 + 1] += jy * cam->view_proj[col * 4 + 3];
         }
+        memcpy(camera_96b, cam->view_proj, sizeof(cam->view_proj));
     }
     ext->jitter_ndc[0]      = jx;
     ext->jitter_ndc[1]      = jy;

@@ -84,37 +84,36 @@ float3 sample_ggx_vndf(float3 V_w, float3 N_w, float alpha, float u1, float u2) 
     return normalize(T * Ne.x + B * Ne.y + N_w * Ne.z);
 }
 
-bool reconstruct_spec_primary(
-    GpuInstanceXform xf, GpuInstanceMeta meta, uint prim, float2 ndc_p,
-    out float3 out_p, out float3 out_n, out float3 out_t, out float out_bsign, out float2 out_uv
-) {
-    out_p = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-    out_n = float3(0.0f, 1.0f, 0.0f); out_t = float3(1.0f, 0.0f, 0.0f); out_bsign = 1.0f; out_uv = float2(0.0f, 0.0f);
+// The visible triangle of a pixel. The normals wait until the pixel is known to reflect.
+struct SpecTriangle {
+    GpuVertexAttr32* attrs; // null for a mesh without normals
+    uint3  idx;
+    float3 bary;
+    float3 p, face; // face: cross product of the edges
+};
+
+bool load_spec_triangle(GpuInstanceXform xf, uint mesh_id, uint prim, float2 ndc_p, out SpecTriangle tri, out float2 uv) {
+    tri = (SpecTriangle)0;
+    uv = float2(0.0f, 0.0f);
     if (spc.bda_mesh_assets == 0ULL || spc.bda_camera == 0ULL) return false;
-    uint mid = (meta.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? meta.mesh_asset_id : 0u;
-    GpuMeshAsset mesh = ((GpuMeshAsset*)spc.bda_mesh_assets)[mid];
+    GpuMeshAsset mesh = ((GpuMeshAsset*)spc.bda_mesh_assets)[(mesh_id < MAX_MESH_ASSETS_GPU) ? mesh_id : 0u];
     uint tb = prim * 3u;
     if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tb + 2u >= mesh.index_count) return false;
 
     uint* idxs = (uint*)mesh.index_bda;
     float3* verts = (float3*)mesh.vertex_pos_bda;
-    uint i0 = idxs[tb + 0u], i1 = idxs[tb + 1u], i2 = idxs[tb + 2u];
-    float3 wp0 = mul(xf.world_rel_cam, float4(verts[i0], 1.0f));
-    float3 wp1 = mul(xf.world_rel_cam, float4(verts[i1], 1.0f));
-    float3 wp2 = mul(xf.world_rel_cam, float4(verts[i2], 1.0f));
+    tri.idx = uint3(idxs[tb], idxs[tb + 1u], idxs[tb + 2u]);
+    float3 wp0 = mul(xf.world_rel_cam, float4(verts[tri.idx.x], 1.0f));
+    float3 wp1 = mul(xf.world_rel_cam, float4(verts[tri.idx.y], 1.0f));
+    float3 wp2 = mul(xf.world_rel_cam, float4(verts[tri.idx.z], 1.0f));
 
     uint64_t ext_b = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    float3 b = compute_vis_bary_safe(wp0, wp1, wp2, ((CameraData*)spc.bda_camera)[0].view_proj, ext_b, ndc_p);
-    out_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
+    tri.bary = compute_vis_bary_safe(wp0, wp1, wp2, ((CameraData*)spc.bda_camera)[0].view_proj, ext_b, ndc_p);
+    tri.p = wp0 * tri.bary.x + wp1 * tri.bary.y + wp2 * tri.bary.z;
+    tri.face = cross(wp1 - wp0, wp2 - wp0);
     if (mesh.vertex_attr_bda != 0ULL) {
-        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-        GpuVertexAttr32 a0 = attrs[i0], a1 = attrs[i1], a2 = attrs[i2];
-        interpolate_frame(xf.world_rel_cam, a0, a1, a2, b, out_n, out_t, out_bsign);
-        out_uv = a0.uv * b.x + a1.uv * b.y + a2.uv * b.z;
-    } else {
-        float3 fn = cross(wp1 - wp0, wp2 - wp0);
-        float l2 = dot(fn, fn);
-        out_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
+        tri.attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
+        uv = tri.attrs[tri.idx.x].uv * tri.bary.x + tri.attrs[tri.idx.y].uv * tri.bary.y + tri.attrs[tri.idx.z].uv * tri.bary.z;
     }
     return true;
 }
@@ -312,9 +311,11 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     }
 
     float2 vp_uv = (float2(float(tid.x * 2u) + 0.5f, float(tid.y * 2u) + 0.5f)) / float2(float(vp_w), float(vp_h));
-    float3 P, N, T; float bsign; float2 suv;
-    if (!reconstruct_spec_primary(spc.bda_instances[inst_idx], spc.bda_inst_meta[inst_idx],
-                                  vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, P, N, T, bsign, suv)) {
+    SpecTriangle tri;
+    float2 suv;
+    GpuInstanceXform xf = spc.bda_instances[inst_idx];
+    if (!load_spec_triangle(xf, spc.bda_inst_meta[inst_idx].mesh_asset_id,
+                            vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, tri, suv)) {
         g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
@@ -325,7 +326,8 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     uint material_id = (vis.y >> 22u) & 0x3FFu;
     if (material_id == 0u) material_id = vis.x & VIS_ENTITY_ID_MASK;
     float roughness = 0.5f;
-    float3 N_geom = N;
+    bool mapped = false;
+    float2 nxy = float2(0.0f, 0.0f);
     bool has_g = (spc.bda_sirius_globals != nullptr);
     if (has_g && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(spc.bda_sirius_globals[0].pad.x, 1u);
@@ -337,10 +339,8 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
             float4 na = g_bindless_textures[NonUniformResourceIndex(ti.nrm_arm_slot)]
                 .SampleLevel(g_bindless_samplers[1], suv * ti.uv_scale, 0.5f);
-            float2 nxy = na.rg * 2.0f - 1.0f;
-            float  nz  = sqrt(max(1.0f - dot(nxy, nxy), 0.01f));
-            float3 B   = cross(N_geom, T) * bsign;
-            N = normalize(T * nxy.x + B * nxy.y + N_geom * nz);
+            nxy = na.rg * 2.0f - 1.0f;
+            mapped = true;
             roughness = clamp(na.b, 0.04f, 0.98f);
         }
     }
@@ -349,6 +349,21 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     if (roughness > 0.65f) {
         g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
+    }
+
+    float3 P = tri.p, N_geom, T;
+    float bsign;
+    if (tri.attrs != nullptr) {
+        interpolate_frame(xf.world_rel_cam, tri.attrs[tri.idx.x], tri.attrs[tri.idx.y], tri.attrs[tri.idx.z], tri.bary, N_geom, T, bsign);
+    } else {
+        float l2 = dot(tri.face, tri.face);
+        N_geom = (l2 > 1e-30f) ? tri.face * rsqrt(l2) : float3(0.0f, 1.0f, 0.0f);
+        T = float3(1.0f, 0.0f, 0.0f);
+        bsign = 1.0f;
+    }
+    float3 N = N_geom;
+    if (mapped) {
+        N = normalize(T * nxy.x + cross(N_geom, T) * bsign * nxy.y + N_geom * sqrt(max(1.0f - dot(nxy, nxy), 0.01f)));
     }
 
     float3 cam_pos = ((CameraData*)spc.bda_camera)[0].cam_local_m;
@@ -490,15 +505,14 @@ void cs_specular_denoise(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupT
             uint n = uint(int(at) + dy * 12 + dx);
             float4 tv = tile_spec[n];
             if (tv.a <= 0.01f) continue;
-            float gw = 1.0f, ez = 0.0f;
+            float e = 0.0f; // the weight is exp2(-e); 1.4427 is log2 of e
             if (cg.w > 0.0f) {
                 float4 tg = tile_gbuf[n];
                 if (tg.w <= 0.0f) continue;
-                gw = pow(max(dot(cg.xyz, tg.xyz), 0.0f), 48.0f);
-                ez = min(abs(cg.w - tg.w) * inv_z, 16.0f);
+                e = min(abs(cg.w - tg.w) * inv_z, 16.0f) * 1.44269504f - 48.0f * log2(max(dot(cg.xyz, tg.xyz), 1e-6f));
             }
             float t_lum = dot(tv.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-            float w = gw * exp(-(ez + min(abs(c_lum - t_lum) * inv_l, 16.0f) + abs(cv.a - tv.a) * 8.0f + float(dx * dx + dy * dy) * inv_k));
+            float w = exp2(-(e + 1.44269504f * (min(abs(c_lum - t_lum) * inv_l, 16.0f) + abs(cv.a - tv.a) * 8.0f + float(dx * dx + dy * dy) * inv_k)));
             sum_rgb += tv.rgb * w;
             sum_w   += w;
         }
