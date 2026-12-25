@@ -98,7 +98,7 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 <!-- AUTO:RADAR_CHARTS:START -->
 <p align="center">
   <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (87% overall)" width="49%" />
-  <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (87% overall)" width="49%" />
+  <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (89% overall)" width="49%" />
 </p>
 <!-- AUTO:RADAR_CHARTS:END -->
 
@@ -114,12 +114,12 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 |  | **Animation & Audio** | **80%** | `2/3` | Skeleton/IBM, SIMD skinning, state machine & 2-bone IK; Phoenix spatial audio bridge & null-backend host test | Timeline clip cue authoring and ragdoll/cloth pose blending |
 |  | **Cross-Platform PAL & SDK** | **75%** | `4/6` | Linux Wayland/XCB + zero-RPATH bundles; Win64 MSVC /W4 /WX PAL & relocatable ZIP; Android NDK ARM64 PAL; C11 / Python / Rust SDK verified outside checkout | Physical hardware soak runs on Windows 11, macOS, and Android APK presentation |
 |  | **Tooling, CLI & CI** | **90%** | `4/5` | Unified malphas CLI & cross-platform installers; Hygiene, naming, layers & status radar gates; 9-category disk/AI-token footprint auditor & CI gate; Bael rules/memory presets & 0-editor Player CI check | Native in-engine glTF/GLB importer and signed release binaries |
-| **Workbench** (87%) | **Scene & Hierarchy** | **100%** | `5/5` | Lossless .mscene save/reopen & documents; DFS tree, multi-select, group/align/distribute; Undo/redo & authored refs history; Origin-aware human/agent undo & checkpoint guard; Nested .mscene prefab overrides & stable EditorId | Metadata-reflected Inspector ranges and prefab diff authoring |
+| **Workbench** (89%) | **Scene & Hierarchy** | **100%** | `5/5` | Lossless .mscene save/reopen & documents; DFS tree, multi-select, group/align/distribute; Undo/redo & authored refs history; Origin-aware human/agent undo & checkpoint guard; Nested .mscene prefab overrides & stable EditorId | Metadata-reflected Inspector ranges and prefab diff authoring |
 |  | **Viewport & Gizmos** | **80%** | `3/4` | 3D translate/rotate/scale gizmos & spatial drag; Bit-31 GPU visibility picking & viewport icons; Live Sirius PBR material & light inspection | Spline/light-volume manipulators and split multi-viewport layouts |
 |  | **Assets & glTF/MPAK** | **80%** | `2/3` | glTF 2.0/GLB conformant MPAK baker; Searchable Asset Browser & catalog | Native drag-and-drop .glb importer & async typed AssetServer |
 |  | **PIE & Player Parity** | **90%** | `4/5` | Shared sim_runtime across Play & Player; PIE/Player parity & external systems tests; Generic ECS host MalphasSwarmTable binding; Player restart lifecycle & zero-editor check | Live mid-Play ECS inspector scrubbing and multi-client preview |
 |  | **Profiler & AI IPC** | **85%** | `3/4` | Per-subsystem memory HUD & profiler history; JSON trace comparator & tests; Bilingual command bus, AI panel & malphas-ctl IPC | Native MCP server with reduced-res viewport capture and session isolation |
-|  | **UX, Setup & Hot-Reload** | **85%** | `3/4` | Welcome banner, console UX, command palette & docking; Project generator, setup & update flows; Native C11 multi-dir AssetWatcher hot-reload | Windows zero-Python ProjectIo hot-reload wiring and dock layout persistence |
+|  | **UX, Setup & Hot-Reload** | **100%** | `4/4` | Welcome banner, console UX, command palette & docking; Project generator, setup & update flows; Native C11 multi-dir AssetWatcher hot-reload; Windows zero-Python ProjectIo & dock layout persistence | 100% verified (Win32 ProjectIo hot-reload, AssetWatcher, and dock layout persistence complete) |
 <!-- AUTO:MATURITY_TABLE:END -->
 
 </details>

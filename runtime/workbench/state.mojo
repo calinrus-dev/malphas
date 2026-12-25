@@ -34,6 +34,7 @@ from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
 from workbench.recovery import RecoverySession
 from workbench.project_recents import RecentProjects
+from workbench.anim_cues import AnimCueBank
 from workbench.editor_ids import EditorIdTable
 from workbench.state_types import (
     AI_CHAT_CAP,
@@ -87,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617320
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617321
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -382,6 +383,7 @@ struct EditorWorldState(Copyable, Movable):
     var ux: WorkbenchUxState
     var editor_ids: EditorIdTable
     var prefab_overrides: SceneOverrideBuffer
+    var anim_cues: AnimCueBank
     var acoustics_mounted: UInt8
     var workspace_loaded: UInt8
     var recovery: RecoverySession
@@ -516,6 +518,7 @@ struct EditorWorldState(Copyable, Movable):
         self.recent_projects = RecentProjects.empty()
         self.editor_ids = EditorIdTable()
         self.prefab_overrides = SceneOverrideBuffer()
+        self.anim_cues = AnimCueBank()
         self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()
         self.file_mode = 0

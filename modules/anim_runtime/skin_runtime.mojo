@@ -569,6 +569,37 @@ def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
     return synced
 
 
+def skin_runtime_can_tick(rt: SkinRuntime, frame: FrameState) -> Bool:
+    """Matches skin_runtime_tick's early-return guards so cue evaluation never fires on idle ticks."""
+    if rt.attached == 0 or rt.block_ptr == 0:
+        return False
+    if not _render_table(frame):
+        return False
+    return True
+
+
+def skin_runtime_slot_fsm_clock(
+    rt: SkinRuntime,
+    slot: Int,
+    mut out_time_s: Float32,
+    mut out_clip: UInt32,
+    mut out_speed: Float32,
+    mut out_looping: Bool,
+) -> Bool:
+    """Reads pre-step FSM clock, clip index, state speed, and looping when an FSM drives `slot`."""
+    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+        return False
+    var gp = _graph_at(rt, slot)
+    if gp[].fsm_enabled == 0 or gp[].fsm.state_count <= 0:
+        return False
+    var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
+    out_time_s = gp[].fsm.current_time_s
+    out_clip = UInt32(max(Int(st.clip_idx), 0))
+    out_speed = st.speed
+    out_looping = st.looping
+    return True
+
+
 def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> Int:
     """Advances playing slots, steps FSM/layers, applies IK, uploads palettes & dirty morphs."""
     var host = _render_table(frame)
