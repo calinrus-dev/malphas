@@ -27,6 +27,7 @@ class _MockIpcServer:
         self.sock_path = sock_path
         self.ppm_path = ppm_path
         self.received: list[dict] = []
+        self.canned: dict[str, dict] = {}
         self._stop = threading.Event()
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._srv.bind(str(sock_path))
@@ -53,7 +54,9 @@ class _MockIpcServer:
                 req = json.loads(data.decode("utf-8").strip())
                 self.received.append(req)
                 tool = req.get("tool")
-                if req.get("action") == "status":
+                if tool in self.canned:
+                    reply = self.canned[tool]
+                elif req.get("action") == "status":
                     reply = {"ok": True, "state": "idle", "writes_locked": True}
                 elif tool == "capture_viewport":
                     # Write a valid 4x2 P6 PPM for the MCP server to encode as PNG
@@ -268,6 +271,169 @@ class MalphasMcpHardeningTests(unittest.TestCase):
         # The notification gets no reply. The skipped frame gets one error and none of its bytes run.
         self.assertEqual([r["id"] for r in replies], [1, 3, None, 99])
         self.assertEqual(["error" in r for r in replies], [False, False, True, False])
+
+
+class MalphasMcpSessionTests(unittest.TestCase):
+    """Several MCP sessions on one editor socket."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import malphas_mcp
+
+        self.mcp = malphas_mcp
+        self.tmp = Path(tempfile.mkdtemp(prefix="malphas-mcp-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ppm = self.tmp / "malphas-vp-1.ppm"
+        self.srv = _MockIpcServer(self.tmp / "s.sock", self.ppm)
+        self.addCleanup(self.srv.close)
+        self.a, self.b = self._session("a"), self._session("b")
+
+    def _session(self, sid: str):
+        return self.mcp.MalphasMcpSession(str(self.tmp / "s.sock"), session_id=sid)
+
+    def _tool(self, session, name: str, **arguments: object) -> dict:
+        reply = session.handle_message(_call(1, name, arguments))
+        return json.loads(reply["result"]["content"][0]["text"]) if "result" in reply else reply
+
+    def _scene(self, session, tool: str, **args: object) -> str:
+        return self._tool(session, "malphas_scene_command", tool=tool, args=args).get("error", "ok")
+
+    def test_undo_and_redo_stay_with_their_session(self) -> None:
+        refused = "edit_of_another_session"
+        steps = [
+            (self.a, "undo", "ok"),  # No other session has edited yet
+            (self.a, "spawn_entity", "ok"),
+            (self.b, "undo", refused),
+            (self.b, "set_selection", "ok"),
+            (self.b, "undo", refused),
+            (self.b, "spawn_entity", "ok"),
+            (self.a, "undo", refused),
+            (self.b, "undo", "ok"),
+            (self.b, "undo", refused),
+            (self.a, "redo", refused),
+            (self.a, "undo", "ok"),
+            (self.b, "redo", refused),
+            (self.a, "redo", "ok"),
+            (self.b, "redo", "ok"),
+        ]
+        for i, (session, tool, expected) in enumerate(steps):
+            self.assertEqual(self._scene(session, tool), expected, (i, session.session_id, tool))
+        sent = [(r["session_id"], r["tool"]) for r in self.srv.received]
+        self.assertEqual(sent, [(s.session_id, t) for s, t, e in steps if e == "ok"])
+
+    def test_edit_with_unknown_outcome_blocks_undo(self) -> None:
+        self._scene(self.a, "spawn_entity")
+        self._scene(self.b, "spawn_entity")
+        self.srv.canned["set_color"] = {"ok": False, "error": "editor_tool_timeout"}
+        self._scene(self.a, "set_color")
+        for session in (self.a, self.b):
+            self.assertEqual(self._scene(session, "undo"), "edit_of_another_session")
+        self.srv.canned["set_color"] = {"ok": False, "tool": "set_color", "error": "writes_locked"}
+        self._scene(self.b, "spawn_entity")
+        self._scene(self.a, "set_color")
+        self.assertEqual(self._scene(self.b, "undo"), "ok")
+
+    def test_checkpoint_restore_keeps_later_edits_of_other_sessions(self) -> None:
+        self._scene(self.a, "spawn_entity")
+        self.srv.canned["checkpoint_save"] = {"ok": True, "checkpoint_id": 3}
+        self._tool(self.b, "malphas_checkpoint_save")
+        self._scene(self.b, "spawn_entity")
+        self.assertTrue(self._tool(self.b, "malphas_checkpoint_restore", id=3)["ok"])
+        for cid in (0, 3):  # `a` did not save 3, and 0 predates the edits of `b`
+            self.assertEqual(self._tool(self.a, "malphas_checkpoint_restore", id=cid)["error"], "edit_of_another_session")
+        self._scene(self.a, "spawn_entity")
+        self.assertEqual(self._scene(self.b, "checkpoint_restore", id=3), "edit_of_another_session")
+
+    def test_concurrent_sessions_record_the_order_the_editor_saw(self) -> None:
+        def edit(sid: str) -> None:
+            for _ in range(8):
+                self._scene(self._session(sid), "spawn_entity")
+
+        threads = [threading.Thread(target=edit, args=(f"c{i}",)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        log = json.loads((self.tmp / "s.sock.sessions").read_text(encoding="utf-8"))
+        self.assertEqual(len(log["owners"]), 32)
+        self.assertEqual(log["owners"], [r["session_id"] for r in self.srv.received])
+
+    def test_status_reports_a_replaced_write_proposal(self) -> None:
+        for session, pending_id in ((self.a, 7), (self.b, 8)):
+            self.srv.canned["write_file"] = {"ok": False, "error": "writes_locked", "pending_id": pending_id}
+            self._tool(session, "malphas_workspace_write", path="src/a.txt", content="x")
+        for session, expected in ((self.a, (7, True)), (self.b, (8, False))):
+            status = self._tool(session, "malphas_status")
+            self.assertEqual((status["mcp_pending_id"], status["mcp_pending_replaced"]), expected)
+
+    def test_failed_captures_return_an_error_and_leave_no_file(self) -> None:
+        def frame(w: int, h: int, pixels: int) -> bytes:
+            return b"P6\n%d %d\n255\n" % (w, h) + bytes(3 * pixels)
+
+        path = {"ok": True, "path": str(self.ppm)}
+        cases = [
+            ({"ok": False, "error": "swapchain_capture_failed"}, None, "swapchain_capture_failed"),
+            ({"ok": False, "error": "capture_timeout"}, None, "capture_timeout"),
+            ({"ok": True}, None, "capture_without_frame"),
+            ({**path, "w": 4, "h": 2}, None, "capture_decode_failed"),
+            ({**path, "w": 4, "h": 2}, frame(4, 2, 7), "capture_decode_failed"),
+            ({**path, "w": 0, "h": 0}, frame(0, 0, 0), "capture_decode_failed"),
+            ({**path, "w": 4, "h": 2}, frame(2, 4, 8), "capture_decode_failed"),
+            ({**path, "w": 65, "h": 1}, frame(65, 1, 65), "capture_decode_failed"),
+        ]
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(scratch)):
+            for reply, data, error in cases:
+                self.srv.canned["capture_viewport"] = reply
+                if data is not None:
+                    self.ppm.write_bytes(data)
+                self.assertEqual(self._tool(self.a, "malphas_capture_viewport", max_w=64).get("error"), error, reply)
+                self.assertFalse(self.ppm.exists(), reply)
+            del self.srv.canned["capture_viewport"]
+            self.assertEqual(self._tool(self.a, "malphas_capture_viewport", max_w=64)["w"], 4)
+            self.assertEqual(list(scratch.iterdir()), [])
+        sent = len(self.srv.received)
+        for max_w in (63, 1281):
+            self.assertEqual(self._tool(self.a, "malphas_capture_viewport", max_w=max_w)["error"]["code"], -32602)
+        self.assertEqual(self._scene(self.a, "capture_viewport"), "disallowed_scene_tool")
+        self.assertEqual(len(self.srv.received), sent)
+
+    def test_paths_outside_the_workspace_and_secrets_are_not_sent(self) -> None:
+        outside = ["", "/etc/passwd", "\\etc", "../x", "src/../../x", "src\\..\\x", "a\nb", "a" * 256]
+        secret = [".env", "src/.ENV.local", ".git/config", "certs/server.PEM", "deploy.key", ".ssh/config", "x/id_ed25519"]
+        for path in outside + secret:
+            self.assertEqual(self._tool(self.a, "malphas_workspace_read", path=path).get("error"), "path_not_allowed", path)
+            self.assertEqual(self._scene(self.a, "read_file", path=path), "path_not_allowed", path)
+        for path in outside + secret + [".github/workflows/ci.yml", ".claude/settings.json", ".mcp.json"]:
+            reply = self._tool(self.a, "malphas_workspace_write", path=path, content="x")
+            self.assertEqual(reply.get("error"), "path_not_allowed", path)
+        for tool in ("write_file", "write_file\0", "Write_file", ""):
+            self.assertEqual(self._scene(self.a, tool, path="a.txt"), "disallowed_scene_tool", tool)
+        self.assertEqual(self.srv.received, [])
+        for path in ("src/env.txt", "docs/a..b.md", ".github/workflows/ci.yml"):
+            self._tool(self.a, "malphas_workspace_read", path=path)
+        self.assertEqual(len(self.srv.received), 3)
+
+    def test_missing_editor_and_bad_session_ids(self) -> None:
+        lost = self.mcp.MalphasMcpSession(str(self.tmp / "none.sock"))
+        for name, arguments in (("malphas_capture_viewport", {}), ("malphas_scene_command", {"tool": "undo"})):
+            self.assertEqual(self._tool(lost, name, **arguments)["error"], "ipc_unavailable")
+        self.assertFalse((self.tmp / "none.sock.sessions").exists())
+        for sid in ("", "a b", "x" * 65, "a\n"):
+            proc = subprocess.run([sys.executable, str(MCP_SCRIPT), "--session-id", sid], input=b"", capture_output=True, timeout=10)
+            self.assertEqual(proc.returncode, 2, sid)
+
+    def test_history_tools_match_the_editor_parser(self) -> None:
+        names = set()
+        for name in ("ai_bridge.mojo", "scene_tools.mojo"):
+            text = (ROOT / "runtime" / "workbench" / name).read_text(encoding="utf-8")
+            names.update(re.findall(r'bytes_eq\((?:tim, tlen|tool, length), "(\w+)"', text))
+        pal_tools = {"read_file", "list_files", "file_history"}
+        self.assertEqual((self.mcp.HISTORY_TOOLS | self.mcp.VIEW_TOOLS) - names - pal_tools, set())
+        may_edit = {"set_visibility", "set_animation", "new_scene", "open_project", "load_scene"}
+        other = {"undo", "redo", "checkpoint_save"}
+        self.assertEqual(names - self.mcp.HISTORY_TOOLS - self.mcp.VIEW_TOOLS, may_edit | other)
 
 
 @unittest.skipUnless(

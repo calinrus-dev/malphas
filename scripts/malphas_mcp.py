@@ -11,13 +11,20 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import fnmatch
 import json
 import os
+import re
+import stat
 import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+if os.name == "posix":
+    import fcntl
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -36,7 +43,30 @@ SCENE_ARG_KEYS = frozenset(
     target_x target_y target_z value visible weight x y yaw z""".split()
 )
 # Writes and their approval stay with the editor's user.
-BLOCKED_SCENE_TOOLS = ("", "write_file", "approve_write", "reject_write", "file_rollback")
+BLOCKED_SCENE_TOOLS = ("write_file", "approve_write", "reject_write", "file_rollback", "capture_viewport")
+# On success each of these adds exactly one entry to the editor's undo history.
+HISTORY_TOOLS = frozenset(
+    """add_animation add_camera add_collider add_coverage add_environment add_light add_material align bind_role
+    checkpoint_restore delete_entity distribute duplicate_entity group reparent set_color set_coverage set_field
+    set_light set_rotation set_scene_choice set_transform spawn_child spawn_entity spawn_primitive toggle_data
+    toggle_velocity ungroup""".split()
+)
+# These never add one. Any other tool may or may not, so it ends the known history.
+VIEW_TOOLS = frozenset(
+    """checkpoint_list file_history focus_selected inspect_scene list_files play_step play_stop play_toggle read_file
+    save_scene set_camera set_inspector_section set_material_preview set_scene_icons set_selection set_sirius_gi
+    set_theme set_view_mode spatial_view""".split()
+)
+# The editor may still run a request that ended with one of these.
+UNCERTAIN_ERRORS = ("ipc_error", "editor_tool_timeout", "cancelled", "empty_ipc_reply", "invalid_json_reply")
+MAX_OWNERS = 64
+MAX_CAPTURE_HEIGHT = 16384
+# Matched against every path segment, ignoring case.
+SECRET_NAMES = (
+    ".git", ".env*", ".ssh", ".aws", ".gnupg", ".netrc", "id_rsa", "id_ecdsa", "id_ed25519", "*.pem", "*.key", "*.p12",
+    "*.pfx",
+)
+READ_ONLY_NAMES = (".github", ".claude", ".mcp.json")
 _JSON_TYPES = {"integer": int, "string": str, "object": dict}
 
 TOOLS: list[dict[str, Any]] = [
@@ -148,6 +178,8 @@ def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
             return f"argument {key} must be of type {kind}"
         if value not in properties[key].get("enum", (value,)):
             return f"argument {key} is not an allowed value"
+        if kind == "integer" and not properties[key].get("minimum", value) <= value <= properties[key].get("maximum", value):
+            return f"argument {key} is out of range"
     if name == "malphas_scene_command":
         for key, value in arguments.get("args", {}).items():
             if key not in SCENE_ARG_KEYS or isinstance(value, (dict, list)):
@@ -158,12 +190,56 @@ def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
     return None
 
 
+def _path_allowed(path: str, writing: bool = False) -> bool:
+    """Lexical check. The PAL also resolves the path inside the workspace and refuses links."""
+    if not path or path[0] in "/\\" or len(os.fsencode(path)) > 255 or any(ord(c) < 32 for c in path):
+        return False
+    denied = SECRET_NAMES + (READ_ONLY_NAMES if writing else ())
+    return not any(
+        seg == ".." or any(fnmatch.fnmatchcase(seg.lower(), name) for name in denied) for seg in re.split(r"[/\\]", path)
+    )
+
+
+def _session_id(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value):
+        raise argparse.ArgumentTypeError("use 1 to 64 letters, digits, dots, dashes or underscores")
+    return value
+
+
+@contextlib.contextmanager
+def _journal(ipc_path: str) -> Iterator[dict[str, Any]]:
+    """Edit order shared by the MCP servers of one editor, since the editor does not tell its agents apart.
+
+    The lock is held across the IPC call so that the journal and the editor see the same order.
+    """
+    sock = os.lstat(ipc_path)
+    editor = [sock.st_ino, sock.st_ctime_ns]
+    fd = os.open(f"{ipc_path}.sessions", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with open(fd, "r+", encoding="utf-8") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise PermissionError("session journal belongs to another user")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            state = json.load(file)
+        except ValueError:
+            state = {}
+        if state.get("editor") != editor:
+            state = {"editor": editor, "serial": 0, "last_edit": {}, "owners": [], "cursor": 0, "pending_id": 0}
+        yield state
+        file.seek(0)
+        json.dump(state, file)
+        file.truncate()
+
+
 class MalphasMcpSession:
     def __init__(self, ipc_path: str, session_id: str | None = None, timeout_s: float = 6.0) -> None:
         self.ipc_path = ipc_path
         self.session_id = session_id or f"mcp-{uuid.uuid4().hex[:12]}"
         self.timeout_s = timeout_s
         self.initialized = False
+        self.checkpoints: dict[tuple[Any, ...], int] = {}
+        self.pending: tuple[list[int], int] | None = None
 
     def _call_ipc(self, payload: dict[str, Any]) -> dict[str, Any]:
         tagged = dict(payload)
@@ -175,10 +251,102 @@ class MalphasMcpSession:
         except OSError as exc:
             return {"ok": False, "error": "ipc_error", "detail": str(exc)}
 
+    def _scene_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run a scene tool, refusing to revert what another MCP session did."""
+        tool = payload["tool"]
+        if tool in VIEW_TOOLS or not os.path.exists(self.ipc_path):
+            return self._call_ipc(payload)
+        with _journal(self.ipc_path) as log:
+            owners, cursor = log["owners"], log["cursor"]
+            others = [serial for sid, serial in log["last_edit"].items() if sid != self.session_id]
+            if others and tool in ("undo", "redo"):
+                step = cursor - 1 if tool == "undo" else cursor
+                if not 0 <= step < len(owners) or owners[step] != self.session_id:
+                    return {"ok": False, "tool": tool, "error": "edit_of_another_session"}
+            if tool == "checkpoint_restore":
+                saved = self.checkpoints.get((*log["editor"], payload.get("id")), 0)
+                if any(serial > saved for serial in others):
+                    return {"ok": False, "tool": tool, "error": "edit_of_another_session"}
+            res = self._call_ipc(payload)
+            uncertain = res.get("error") in UNCERTAIN_ERRORS
+            if tool == "checkpoint_save":
+                if res.get("ok"):
+                    self.checkpoints[(*log["editor"], res.get("checkpoint_id"))] = log["serial"]
+                return res
+            if not res.get("ok") and not uncertain:
+                return res
+            log["serial"] += 1
+            log["last_edit"][self.session_id] = log["serial"]
+            if uncertain or tool not in HISTORY_TOOLS | {"undo", "redo"}:
+                log["owners"], log["cursor"] = [], 0
+            elif tool in HISTORY_TOOLS:
+                log["owners"] = [*owners[:cursor], self.session_id][-MAX_OWNERS:]
+                log["cursor"] = len(log["owners"])
+            else:
+                log["cursor"] = max(0, cursor - 1) if tool == "undo" else min(len(owners), cursor + 1)
+            return res
+
+    def _workspace_write(self, path: str, content: str) -> dict[str, Any]:
+        payload = {"tool": "write_file", "path": path, "content": content}
+        if not os.path.exists(self.ipc_path):
+            return self._call_ipc(payload)
+        with _journal(self.ipc_path) as log:
+            res = self._call_ipc(payload)
+            if res.get("pending_id"):
+                log["pending_id"] = res["pending_id"]
+                self.pending = (log["editor"], res["pending_id"])
+            return res
+
+    def _pending_status(self) -> dict[str, Any]:
+        """The editor stages one write at a time, so a later proposal replaces this session's."""
+        if self.pending is None or not os.path.exists(self.ipc_path):
+            return {}
+        with _journal(self.ipc_path) as log:
+            current = self.pending == (log["editor"], log["pending_id"])
+        return {"mcp_pending_id": self.pending[1], "mcp_pending_replaced": not current}
+
+    def _capture(self, scope: str, max_w: int) -> dict[str, Any]:
+        res = self._call_ipc({"tool": "capture_viewport", "scope": scope, "max_w": max_w})
+        if not res.get("ok"):
+            return self._text_result(res, is_error=True)
+        if not res.get("path"):
+            return self._text_result({"ok": False, "error": "capture_without_frame"}, is_error=True)
+        ppm_path = None
+        try:
+            ppm_path = _capture_path(res["path"])
+            if ppm_path.stat().st_size > 3 * max_w * MAX_CAPTURE_HEIGHT + 32:
+                raise ValueError("capture file is too large")
+            w, h, rgb = _parse_ppm_p6(ppm_path)
+            if w > max_w or h > MAX_CAPTURE_HEIGHT or (w, h) != (res.get("w"), res.get("h")):
+                raise ValueError(f"unexpected capture size {w}x{h}")
+            with tempfile.NamedTemporaryFile(suffix=".png") as tf:
+                _write_png_rgb(Path(tf.name), w, h, rgb)
+                b64 = base64.b64encode(tf.read()).decode("ascii")
+        except (OSError, ValueError) as exc:
+            return self._text_result({"ok": False, "error": "capture_decode_failed", "detail": str(exc)}, is_error=True)
+        finally:
+            if ppm_path is not None:
+                ppm_path.unlink(missing_ok=True)
+        meta = {"ok": True, "w": w, "h": h, "scope": scope, "mcp_session_id": self.session_id}
+        return {
+            "content": [
+                {"type": "text", "text": json.dumps(meta, separators=(",", ":"))},
+                {"type": "image", "data": b64, "mimeType": "image/png"},
+            ],
+            "isError": False,
+        }
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._dispatch(name, arguments)
+        except OSError as exc:
+            return self._text_result({"ok": False, "error": "session_journal_unavailable", "detail": str(exc)})
+
+    def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "malphas_status":
             res = self._call_ipc({"action": "status"})
             res["mcp_session_id"] = self.session_id
+            res.update(self._pending_status())
             return self._text_result(res)
         if name == "malphas_inspect_scene":
             req: dict[str, Any] = {"tool": "inspect_scene"}
@@ -190,57 +358,33 @@ class MalphasMcpSession:
         if name == "malphas_spatial_view":
             return self._text_result(self._call_ipc({"tool": "spatial_view"}))
         if name == "malphas_capture_viewport":
-            scope = arguments.get("scope", "viewport")
-            max_w = max(64, min(1280, arguments.get("max_w", 640)))
-            res = self._call_ipc({"tool": "capture_viewport", "scope": scope, "max_w": max_w})
-            if not res.get("ok") or not res.get("path"):
-                return self._text_result(res, is_error=True)
-            ppm_path = None
-            try:
-                ppm_path = _capture_path(res["path"])
-                w, h, rgb = _parse_ppm_p6(ppm_path)
-                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                    png_path = Path(tf.name)
-                try:
-                    _write_png_rgb(png_path, w, h, rgb)
-                    b64 = base64.b64encode(png_path.read_bytes()).decode("ascii")
-                finally:
-                    png_path.unlink(missing_ok=True)
-            except (OSError, ValueError) as exc:
-                return self._text_result({"ok": False, "error": "capture_decode_failed", "detail": str(exc)}, is_error=True)
-            finally:
-                if ppm_path is not None:
-                    ppm_path.unlink(missing_ok=True)
-            meta = {"ok": True, "w": w, "h": h, "scope": scope, "mcp_session_id": self.session_id}
-            return {
-                "content": [
-                    {"type": "text", "text": json.dumps(meta, separators=(",", ":"))},
-                    {"type": "image", "data": b64, "mimeType": "image/png"},
-                ],
-                "isError": False,
-            }
+            return self._capture(arguments.get("scope", "viewport"), arguments.get("max_w", 640))
         if name == "malphas_scene_command":
             tool = str(arguments.get("tool", "")).strip()
-            if tool in BLOCKED_SCENE_TOOLS:
+            args = arguments.get("args", {})
+            # The PAL unescapes the name, so only plain names compare the same on both sides.
+            if tool in BLOCKED_SCENE_TOOLS or not re.fullmatch(r"[a-z0-9_]{1,47}", tool):
                 return self._text_result(
                     {"ok": False, "error": "disallowed_scene_tool", "tool": tool}, is_error=True
                 )
+            # The path of open_project names a project, not a workspace file.
+            if "path" in args and tool != "open_project" and not _path_allowed(str(args["path"])):
+                return self._text_result({"ok": False, "error": "path_not_allowed"})
             # `tool` goes first so that no argument can push it out of the PAL request buffer.
-            return self._text_result(self._call_ipc({"tool": tool, **arguments.get("args", {})}))
+            return self._text_result(self._scene_request({"tool": tool, **args}))
         if name == "malphas_checkpoint_save":
             label = str(arguments.get("label", "mcp"))
-            return self._text_result(self._call_ipc({"tool": "checkpoint_save", "label": label}))
+            return self._text_result(self._scene_request({"tool": "checkpoint_save", "label": label}))
         if name == "malphas_checkpoint_restore":
             cid = int(arguments["id"])
-            return self._text_result(self._call_ipc({"tool": "checkpoint_restore", "id": cid}))
-        if name == "malphas_workspace_read":
-            return self._text_result(self._call_ipc({"tool": "read_file", "path": str(arguments["path"])}))
-        if name == "malphas_workspace_write":
-            return self._text_result(
-                self._call_ipc(
-                    {"tool": "write_file", "path": str(arguments["path"]), "content": str(arguments["content"])}
-                )
-            )
+            return self._text_result(self._scene_request({"tool": "checkpoint_restore", "id": cid}))
+        if name in ("malphas_workspace_read", "malphas_workspace_write"):
+            path, writing = arguments["path"], name == "malphas_workspace_write"
+            if not _path_allowed(path, writing):
+                return self._text_result({"ok": False, "error": "path_not_allowed"})
+            if writing:
+                return self._text_result(self._workspace_write(path, arguments["content"]))
+            return self._text_result(self._call_ipc({"tool": "read_file", "path": path}))
         return self._text_result({"ok": False, "error": "unknown_tool", "name": name}, is_error=True)
 
     @staticmethod
@@ -357,7 +501,7 @@ def serve_stdio(session: MalphasMcpSession, in_stream: Any, out_stream: Any) -> 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Native stdio MCP server for Malphas Workbench IPC.")
     ap.add_argument("--ipc", default=None, help="Explicit path to Malphas AI Unix IPC socket")
-    ap.add_argument("--session-id", default=None, help="Optional explicit MCP client session ID")
+    ap.add_argument("--session-id", type=_session_id, default=None, help="Optional explicit MCP client session ID")
     ap.add_argument("--timeout", type=float, default=6.0, help="IPC timeout in seconds")
     args = ap.parse_args(argv)
     session = MalphasMcpSession(_discover_ipc(args.ipc), session_id=args.session_id, timeout_s=args.timeout)
