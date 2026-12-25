@@ -4,7 +4,7 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH, Vec3f
 from math.xform import Quat
-from .bounds import is_moving
+from .bounds import is_moving, scratch_column
 from .inertia import SymMat3f
 from .types import (
     BODY_COORD_LIMIT, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_SLEEPING, INVALID_BODY,
@@ -89,6 +89,7 @@ struct JointState(TrivialRegisterPassable):
     # Set once per step
     var active: Bool
     var direct: Bool      # Part of a tree, see `joint_tree.mojo`
+    var tiled: Bool       # Part of a tile, see `joint_tiles.mojo`
     var held: Bool        # The contacts of its tree met it with the drive as part of the joint
     var a: Int32
     var b: Int32
@@ -122,7 +123,7 @@ struct JointState(TrivialRegisterPassable):
     def fresh() -> Self:
         var z = Vec3f(0.0, 0.0, 0.0)
         return Self(
-            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, -1, -1,
+            Quat.identity(), z, z, False, False, DRIVE_FREE, 0.0, False, False, False, False, -1, -1,
             z, z, z, z, z, 0.0, 0.0, 0.0, 0.0, 0.0, DRIVE_FREE, z, z, z, z, z, z, z, z, z, JointBlock.empty(),
         )
 
@@ -206,6 +207,10 @@ struct PhysicsJointBank(Copyable, Movable):
     var refreshed: Bool    # The states of the joints are those of the current pose
     var tree_count: Int    # Trees of joints in this step, and after them the driven joints of loops
     var loose_trees: Int   # Those before the joints of loops share no moving body
+    var tile_count: Int    # Tiles of ball joints in loops
+    var tile_link: Int     # The link whose rows the first one takes
+    var tile_bodies: Int   # Tiles of the bodies they move
+    var single_joints: Int  # Joints of loops outside them
 
     @staticmethod
     def empty() -> Self:
@@ -234,6 +239,10 @@ struct PhysicsJointBank(Copyable, Movable):
         self.refreshed = False
         self.tree_count = 0
         self.loose_trees = 0
+        self.tile_count = 0
+        self.tile_link = 0
+        self.tile_bodies = 0
+        self.single_joints = 0
 
     @always_inline
     def joints(self) -> Pointer[PhysicsJoint, MutUntrackedOrigin]:
@@ -474,8 +483,18 @@ def _trim_joints(mut bank: PhysicsJointBank):
 def drop_joined_pairs(world: PhysicsWorld, bank: PhysicsJointBank, count: Int) -> Int:
     """Removes the pairs held by an enabled joint from the first `count` sorted entries of
     `arrays.pairs`: joined bodies overlap at their joint and do not collide. Returns the new count."""
+    if bank.joint_count == 0:
+        return count
     var keys = world.u64_col(world.arrays.pairs)
     comptime JOINED = UInt64(1) << 31  # Above every body index, so marked entries stay in order
+    # The entries of the first body of each pair. One that has none keeps an old place, which holds another body.
+    var first = world.u32_col(scratch_column(world, 0))
+    var end = world.u32_col(scratch_column(world, 1))
+    for i in range(count):
+        var a = Int(keys[unsafe_offset=i] >> 32)
+        if i == 0 or Int(keys[unsafe_offset=i - 1] >> 32) != a:
+            first[unsafe_offset=a] = UInt32(i)
+        end[unsafe_offset=a] = UInt32(i + 1)
     var joined = False
     for k in range(bank.joint_count):
         var a, b, moves = joint_bodies(world, bank, k)
@@ -483,8 +502,10 @@ def drop_joined_pairs(world: PhysicsWorld, bank: PhysicsJointBank, count: Int) -
             continue
         for order in range(2):
             var key = (UInt64(a) << 32) | UInt64(b) if order == 0 else (UInt64(b) << 32) | UInt64(a)
-            var lo = 0
-            var hi = count
+            var lo = Int(first[unsafe_offset=Int(key >> 32)])
+            if lo >= count or (keys[unsafe_offset=lo] >> 32) != (key >> 32):
+                continue
+            var hi = Int(end[unsafe_offset=Int(key >> 32)])
             while lo < hi:
                 var mid = (lo + hi) >> 1
                 if (keys[unsafe_offset=mid] & ~JOINED) < key:

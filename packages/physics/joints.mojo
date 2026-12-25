@@ -24,6 +24,9 @@ from .joint_bank import (
     JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, JOINT_SLIDER, MIN_LENGTH, _JOINT_FREE, JointBlock, JointState, PhysicsJoint,
     PhysicsJointBank, TreeSpan, joint_bodies,
 )
+from .joint_tiles import (
+    SPIN_KEPT2, aim_joint_tiles, fill_joint_tiles, pose_joint_tiles, relax_joint_tiles, warm_joint_tiles,
+)
 from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, is_line, settle_drives
 from .tree_order import order_trees
 from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
@@ -33,7 +36,6 @@ from .world import (
 )
 
 comptime JOINT_HERTZ: Float32 = 30.0
-comptime SPIN_KEPT2: Float32 = 1e-14  # A smaller turn (squared, rad) changes the spin by less than its rounding
 # `physics_solve_joints` leaves a sleeping body alone below these errors.
 comptime JOINT_REST_GAP: Float32 = 1e-3     # m, rad
 comptime JOINT_REST_SPEED: Float32 = 1e-2   # m/s, rad/s
@@ -256,7 +258,7 @@ def joints_prepare(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32):
         var j = js[unsafe_offset=k]
         if j.kind == _JOINT_FREE:
             continue
-        var s = ss[unsafe_offset=k]
+        ref s = ss[unsafe_offset=k]
         var a, b, moves = joint_bodies(world, bank, k)
         s.active = moves and ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) == 0
         if s.active:
@@ -281,8 +283,15 @@ def joints_prepare(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32):
             # A hinge turned since the last step: keep only the torque it can still carry.
             if j.kind == JOINT_HINGE:
                 s.torque = s.torque - s.axis_a0 * s.torque.dot(s.axis_a0)
-        ss[unsafe_offset=k] = s
     order_trees(world, bank)
+    fill_joint_tiles(world, bank)
+
+
+@always_inline
+def _is_single(bank: PhysicsJointBank, k: Int) -> Bool:
+    """Whether Gauss-Seidel solves joint `k` on its own."""
+    ref s = bank.states()[unsafe_offset=k]
+    return s.active and not s.direct and not s.tiled
 
 
 @always_inline
@@ -309,8 +318,10 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
         var tree = bank.trees()[unsafe_offset=t]
         if not tree.free:
             bend_tree(world, bank, tree, h, bank.refreshed)
-    for k in range(bank.joint_count):
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
+    pose_joint_tiles(world, bank, h)
+    var singles = bank.joint_count if bank.single_joints > 0 else 0
+    for k in range(singles):
+        if not _is_single(bank, k):
             continue
         var s = ss[unsafe_offset=k]
         _refresh(world, js[unsafe_offset=k], s)
@@ -333,8 +344,9 @@ def joints_warm_start(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
             s.torque = s.torque * (room / error)
         _bend(s, wa, _gyro_acceleration(world, Int(s.a), wa), wb, _gyro_acceleration(world, Int(s.b), wb), h)
         ss[unsafe_offset=k] = s
-    for k in range(bank.joint_count):
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
+    warm_joint_tiles(world, bank)
+    for k in range(singles):
+        if not _is_single(bank, k):
             continue
         var s = ss[unsafe_offset=k]
         var ma = load_motion(world, Int(s.a))
@@ -469,10 +481,12 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
     """
     var js = bank.joints()
     var ss = bank.states()
-    var n = bank.joint_count
+    if use_bias:
+        aim_joint_tiles(world, bank)
+    var n = bank.joint_count if bank.single_joints > 0 else 0
     for i in range(n):
         var k = i if use_bias else n - 1 - i
-        if js[unsafe_offset=k].kind == _JOINT_FREE or not ss[unsafe_offset=k].active or ss[unsafe_offset=k].direct:
+        if not _is_single(bank, k):
             continue
         var j = js[unsafe_offset=k]
         var s = ss[unsafe_offset=k]
@@ -521,6 +535,8 @@ def joints_solve(world: PhysicsWorld, mut bank: PhysicsJointBank, h: Float32, us
         store_motion(world, a, ma)
         store_motion(world, b, mb)
         ss[unsafe_offset=k] = s
+    if not use_bias:
+        relax_joint_tiles(world, bank, h)
     for t in range(bank.tree_count):
         if not bank.trees()[unsafe_offset=t].free:
             solve_joint_tree(world, bank, bank.trees()[unsafe_offset=t], h, use_bias)

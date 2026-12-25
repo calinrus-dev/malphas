@@ -8,7 +8,7 @@ from std.math import sqrt
 from math.vec import TileF32, Vec3f
 from math.xform import Quat
 from .box_contact import (
-    AXIS_BIAS, AXIS_NOISE, ID_VERTEX_A, ShapeAxes, _best_axis, _corner_bits, _dot3, _vec3, collide_boxes,
+    AXIS_BIAS, AXIS_NOISE, CLIP_SLACK, ID_VERTEX_A, ShapeAxes, _best_axis, _corner_bits, _dot3, _vec3, collide_boxes,
 )
 from .contact import ContactSet, PatchF32, tangent_basis
 from .hull_bodies import collide_hull_bodies
@@ -306,16 +306,18 @@ def collide_shapes(
     d: Vec3f,
     margin: Float32,
     mut out: ContactSet,
+    least: Float32 = CLIP_SLACK,
 ) -> Bool:
     """Contact of shape A at the origin with shape B at `d`, both in world axes.
 
-    Reports the points closer than `margin`; `out` is overwritten. Neither shape may be a plane.
+    Reports the points closer than `margin`; `out` is overwritten. Neither shape may be a plane. `least` is
+    that of `collide_boxes`.
     """
     out = ContactSet.empty()
     var origin = Vec3f(0.0, 0.0, 0.0)
     var up = Vec3f(0.0, 1.0, 0.0)
     if kind_a == SHAPE_BOX and kind_b == SHAPE_BOX:
-        collide_boxes(ha, qa, hb, qb, d, margin, out)
+        collide_boxes(ha, qa, hb, qb, d, margin, out, least)
     elif kind_a == SHAPE_SPHERE:
         if kind_b == SHAPE_SPHERE:
             _collide_points(origin, ha.x, d, hb.x, up, margin, out)
@@ -385,8 +387,11 @@ def collide_plane(
     return out.count > 0
 
 
-def collide_bodies(world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out: ContactSet) -> Bool:
-    """Contact points of two bodies. Only `b` may be a plane. A mesh gives its deepest patch."""
+def collide_bodies(
+    world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out: ContactSet, least: Float32 = CLIP_SLACK
+) -> Bool:
+    """Contact points of two bodies. Only `b` may be a plane. A mesh gives its deepest patch. `least` is that
+    of `collide_boxes`."""
     var shape = world.u32_col(world.off_shape)
     var ha = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, a)
     var hb = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
@@ -400,4 +405,4 @@ def collide_bodies(world: PhysicsWorld, a: Int, b: Int, margin: Float32, mut out
     var qa = body_quat(world, a)
     if shape[unsafe_offset=b] == SHAPE_PLANE:
         return collide_plane(shape[unsafe_offset=a], ha, qa, -d.dot(hb), hb, margin, out)
-    return collide_shapes(shape[unsafe_offset=a], ha, qa, shape[unsafe_offset=b], hb, body_quat(world, b), d, margin, out)
+    return collide_shapes(shape[unsafe_offset=a], ha, qa, shape[unsafe_offset=b], hb, body_quat(world, b), d, margin, out, least)

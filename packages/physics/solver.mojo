@@ -9,12 +9,13 @@ swept against the scene.
 
 from std.math import ceil
 from math.vec import TILE_WIDTH, Vec3f
+from .box_contact import CLIP_SLACK, GRAZE
 from .bounds import pair_margin, settle_bounds, stretch_bounds
 from .broadphase import find_pairs
 from .ccd import keep_start_positions, stop_fast_bodies
 from .coloring import GROUPS, MARK_CONSTRAINED, GroupStarts, color_patches
 from .contact import ContactPatch, ContactSet, PatchF32
-from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches
+from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches, was_pressed
 from .contact_solver import solve_contacts, warm_start_contacts
 from .contact_tiles import prepare_tiles, store_patches
 from .dynamics import (
@@ -27,6 +28,7 @@ from .jobs import (
     StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_loop, set_float_mode,
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
+from .joint_tiles import keep_tile_impulses
 from .joints import joints_prepare, joints_solve, joints_warm_start
 from .mesh_contact import MeshContacts, repeat_mesh_pairs
 from .narrowphase import collide_bodies
@@ -34,7 +36,7 @@ from .tree_contact import solve_tree_contacts
 from .tree_order import fill_tile, find_free_trees, is_in_free_tree, list_tree_runs
 from .tree_steps import step_free_trees
 from .types import BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_MESH, _f32_finite
-from .world import PhysicsWorld, _wake_index, load_vec3
+from .world import PhysicsWorld, _wake_index, body_inv_inertia, load_vec3
 
 comptime MIN_STEP: Float32 = 1e-4
 comptime MAX_STEP: Float32 = 0.05  # Longer steps are cut to this one
@@ -43,6 +45,10 @@ comptime MAX_STEP: Float32 = 0.05  # Longer steps are cut to this one
 # outside itself, and the second pass is almost always the last.
 comptime WAKE_PASSES: Int = 3
 
+# Grazing boxes (see GRAZE) at rest that nothing presses together get no contact: no weight along the normal
+# beyond this share of gravity, and no point that moves past the other body faster than this, in m/s.
+comptime IDLE_SLOPE: Float32 = 0.01
+comptime IDLE_SPEED: Float32 = 0.01
 comptime PAIR_ASLEEP: Int = 1 << 32  # Counted above the contacts: a pair that waits for its turn to wake
 
 
@@ -68,16 +74,37 @@ def _will_touch(world: PhysicsWorld, a: Int, b: Int, contact: ContactSet, dt: Fl
 
 
 @always_inline
-def _find_contact(world: PhysicsWorld, i: Int, a: Int, b: Int, mut mesh: MeshContacts, mut out: ContactSet) -> Bool:
-    """The contact of entry `i` of `arrays.pairs`."""
+def _find_contact(
+    world: PhysicsWorld, i: Int, a: Int, b: Int, mut mesh: MeshContacts, mut out: ContactSet, least: Float32 = CLIP_SLACK
+) -> Bool:
+    """The contact of entry `i` of `arrays.pairs`. `least` is that of `collide_boxes`."""
     var margin = pair_margin(world, a, b)
     if world.u32_col(world.off_shape)[unsafe_offset=b] == SHAPE_MESH:
         return mesh.find(world, i, margin, out)
-    return collide_bodies(world, a, b, margin, out)
+    return collide_bodies(world, a, b, margin, out, least)
+
+
+def _is_idle(world: PhysicsWorld, a: Int, b: Int, mask: Int, n: Vec3f) -> Bool:
+    """Whether two bodies rest next to each other and nothing presses them together along `n`: neither gravity nor
+    a load of the last step."""
+    var g = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z)
+    var weight = g.dot(n)
+    if weight * weight > IDLE_SLOPE * IDLE_SLOPE * g.dot(g):
+        return False
+    var v = load_vec3(world, world.off_vx, world.off_vy, world.off_vz, a) - load_vec3(
+        world, world.off_vx, world.off_vy, world.off_vz, b
+    )
+    var d = load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
+        world, world.off_px, world.off_py, world.off_pz, a
+    )
+    var spin = load_vec3(world, world.off_wx, world.off_wy, world.off_wz, a).length() + load_vec3(
+        world, world.off_wx, world.off_wy, world.off_wz, b
+    ).length()
+    return v.length() + spin * d.length() < IDLE_SPEED and not was_pressed(world, mask, a, b)
 
 
 @always_inline
-def _meet_pair(world: PhysicsWorld, i: Int, mut mesh: MeshContacts, mut contact: ContactSet) -> Int:
+def _meet_pair(world: PhysicsWorld, i: Int, mask: Int, mut mesh: MeshContacts, mut contact: ContactSet) -> Int:
     """Fills `contact` and returns 1 if entry `i` of `arrays.pairs` has one, PAIR_ASLEEP if a body sleeps, else 0."""
     var key = world.u64_col(world.arrays.pairs)[unsafe_offset=i]
     var a = Int(key >> 32)
@@ -85,7 +112,10 @@ def _meet_pair(world: PhysicsWorld, i: Int, mut mesh: MeshContacts, mut contact:
     var flags = world.u32_col(world.off_flags)
     if ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) != 0:
         return PAIR_ASLEEP
-    return Int(_find_contact(world, i, a, b, mesh, contact))
+    if _find_contact(world, i, a, b, mesh, contact, GRAZE):
+        return 1
+    var held = contact.grazes and not _is_idle(world, a, b, mask, contact.normal)
+    return Int(held and _find_contact(world, i, a, b, mesh, contact))
 
 
 @always_inline
@@ -116,7 +146,7 @@ def _collide_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) ->
     var mesh = MeshContacts()
     var found = 0
     for i in range(begin, end):
-        var one = _meet_pair(world, args.first + i, mesh, contact)
+        var one = _meet_pair(world, args.first + i, args.mask, mesh, contact)
         if one == 1:
             var key = keys[unsafe_offset=args.first + i]
             out[unsafe_offset=found & (PAIR_ASLEEP - 1)] = _start_patch(
@@ -180,7 +210,7 @@ def _build_patches(
     var contact = ContactSet.empty()
     var victim = 0
     for i in range(next, pairs):
-        var found = _meet_pair(world, i, mesh, contact)
+        var found = _meet_pair(world, i, mask, mesh, contact)
         if found == PAIR_ASLEEP:
             woke = (wake and _wake_touched(world, i, dt, mesh)) or woke
         elif found != 0:
@@ -197,15 +227,21 @@ def _build_patches(
 
 
 def _list_active(world: PhysicsWorld, bank: PhysicsJointBank) -> Int:
-    """Lists the constrained bodies but those of free trees, padded with the massless one to whole tiles."""
+    """Lists the constrained bodies but those of free trees, padded with the massless one to whole tiles.
+    Those with three equal moments come last: a tile of them turns without `turn_free`."""
     var mark = world.u32_col(world.arrays.mark)
     var active = world.u32_col(world.arrays.active)
     var trees = bank.loose_trees > 0
     var n = 0
-    for i in range(world.high_water):
-        if mark[unsafe_offset=i] != 0 and not (trees and is_in_free_tree(world, bank, i)):
-            active[unsafe_offset=n] = UInt32(i)
-            n += 1
+    for last in range(2):
+        for i in range(world.high_water):
+            if mark[unsafe_offset=i] == 0:
+                continue
+            var moments = body_inv_inertia(world, i)
+            var round_body = moments.x == moments.y and moments.y == moments.z
+            if round_body == (last == 1) and not (trees and is_in_free_tree(world, bank, i)):
+                active[unsafe_offset=n] = UInt32(i)
+                n += 1
     return fill_tile(world, n, UInt32(world.capacity))
 
 
@@ -258,6 +294,8 @@ def _solve(
             joints_solve(world, bank, h, False)
         solve_contacts[False](crew, world, starts, h)
         solve_tree_contacts[False](world, bank, starts, h)
+    if joined:
+        keep_tile_impulses(bank)
     _ = run_loop[step_free_trees](crew, world, runs, 1, LoopArgs.of(h, substeps, Int(crew[].bank_address)))
     store_patches(crew, world, patches)
     _ = run_loop[store_bodies](crew, world, all, BODY_GRAIN, args)

@@ -437,6 +437,19 @@ def integrate_velocities(world: PhysicsWorld, args: LoopArgs, begin: Int, end: I
     return 0
 
 
+@always_inline
+def turned_by(by: QuatTile, q: QuatTile) -> QuatTile:
+    """Product of unit quaternions. One Newton step takes the rounding out of its length."""
+    var p = quat_mul_tile(by, q)
+    var k = TileF32(1.5) - TileF32(0.5) * (p.x * p.x + p.y * p.y + p.z * p.z + p.w * p.w)
+    return QuatTile(p.x * k, p.y * k, p.z * k, p.w * k)
+
+
+@always_inline
+def _pick(first: TileBool, a: QuatTile, b: QuatTile) -> QuatTile:
+    return QuatTile(first.select(a.x, b.x), first.select(a.y, b.y), first.select(a.z, b.z), first.select(a.w, b.w))
+
+
 def integrate_positions(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Moves and turns the constrained bodies by one substep and refreshes their inertia."""
     var ht = TileF32(args.h)
@@ -449,16 +462,23 @@ def integrate_positions(world: PhysicsWorld, args: LoopArgs, begin: Int, end: In
         var q = QuatTile(o.a, o.b, o.c, o.d)
         var inv_i = Vec3Tile(o.e, o.f, o.g)
         var w = Vec3Tile(r.e, r.f, r.g)
-        turn_free(q, w, inv_i, ht)
-        var q0 = _gather_quat(world, idx)
-        var dq = quat_mul_tile(q, QuatTile(-q0.x, -q0.y, -q0.z, q0.w))
-        var m = world_inv_inertia_tile(q, inv_i)
-        scatter_row(world, idx, 0, RowBlock(r.a, r.b, r.c, r.d, w.x, w.y, w.z, r.h))
+        # A round body turns about its spin, which stays, and so does its inertia
+        var by = _exp_quat(w * ht)
+        var dq = turned_by(by, QuatTile(dp.e, dp.f, dp.g, dp.h))
+        var turned = turned_by(by, q)
+        var even = inv_i.x.eq(inv_i.y) & inv_i.y.eq(inv_i.z)
+        if not even.reduce_and():
+            turn_free(q, w, inv_i, ht)
+            var q0 = _gather_quat(world, idx)
+            dq = _pick(even, dq, quat_mul_tile(q, QuatTile(-q0.x, -q0.y, -q0.z, q0.w)))
+            turned = _pick(even, turned, q)
+            var m = world_inv_inertia_tile(turned, inv_i)
+            scatter_row(world, idx, 0, RowBlock(r.a, r.b, r.c, r.d, w.x, w.y, w.z, r.h))
+            scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, r.d, m.xy, m.xz, m.yz, zero))
         scatter_row(world, idx, 1, RowBlock(
             r.a.fma(ht, dp.a), r.b.fma(ht, dp.b), r.c.fma(ht, dp.c), zero, dq.x, dq.y, dq.z, dq.w,
         ))
-        scatter_row(world, idx, 2, RowBlock(m.xx, m.yy, m.zz, r.d, m.xy, m.xz, m.yz, zero))
-        scatter_row(world, idx, 3, RowBlock(q.x, q.y, q.z, q.w, inv_i.x, inv_i.y, inv_i.z, o.h))
+        scatter_row(world, idx, 3, RowBlock(turned.x, turned.y, turned.z, turned.w, inv_i.x, inv_i.y, inv_i.z, o.h))
     return 0
 
 

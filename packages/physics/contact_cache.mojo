@@ -105,6 +105,19 @@ def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scal
             patch.ju[j] = lost.dot(to_u) * share
 
 
+def was_pressed(world: PhysicsWorld, mask: Int, a: Int, b: Int) -> Bool:
+    """Whether a pair without a mesh ended the last step with an impulse along the normal."""
+    var table = world.u32_col(world.arrays.table)
+    var cache = patches_at(world, world.arrays.cache_a)
+    var at = _pair_slot(UInt32(a), UInt32(b), mask)
+    while table[unsafe_offset=at] != TABLE_EMPTY:
+        ref known = cache[unsafe_offset=Int(table[unsafe_offset=at])]
+        if known.body_a == UInt32(a) and known.body_b == UInt32(b):
+            return known.jn.reduce_max() > Float32(0.0)
+        at = (at + 1) & mask
+    return False
+
+
 def thaw_patches(mut world: PhysicsWorld):
     """Returns the patches of woken islands to the cache of the last step."""
     var flags = world.u32_col(world.off_flags)

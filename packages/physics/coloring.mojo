@@ -3,7 +3,7 @@
 from std.bit import count_leading_zeros, count_trailing_zeros
 from math.vec import TILE_WIDTH
 from .bounds import scratch_column
-from .contact import PatchPtr
+from .contact import MAX_PATCH_POINTS, PatchPtr
 from .contact_cache import TABLE_EMPTY
 from .joint_bank import PhysicsJointBank
 from .tree_order import NODE_COLUMN, NONE, TREE_COLUMN
@@ -24,7 +24,8 @@ comptime MARK_CONSTRAINED: UInt32 = 1 << 31    # Joined bodies and moving kinema
 
 def color_patches(world: PhysicsWorld, bank: PhysicsJointBank, patches: PatchPtr, count: Int, mut starts: GroupStarts):
     """Gives every patch a tile lane. `starts[g]` is the first tile of group g, and `starts[GROUPS]` the
-    end. The lanes of TREE_GROUP go by the node of their body."""
+    end. The lanes of TREE_GROUP go by the node of their body, those of the others by their number of points,
+    the most first: a tile costs as much as its longest contact."""
     var mark = world.u32_col(world.arrays.mark)
     var inv_m = world.f32_col(world.off_inv_mass)
     var flags = world.u32_col(world.off_flags)
@@ -34,7 +35,7 @@ def color_patches(world: PhysicsWorld, bank: PhysicsJointBank, patches: PatchPtr
     var nodes = Int(bank.trees()[unsafe_offset=bank.loose_trees - 1].node_end) if trees else -1
     for n in range(nodes + 1):
         bank.node_lanes()[unsafe_offset=n] = 0
-    var sizes = Array[Int, GROUPS](fill=0)
+    var sizes = Array[Int, GROUPS * MAX_PATCH_POINTS](fill=0)
     var all_colors = (UInt32(1) << UInt32(CONTACT_COLORS)) - 1
     for i in range(count):
         var a = Int(patches[unsafe_offset=i].body_a)
@@ -62,13 +63,19 @@ def color_patches(world: PhysicsWorld, bank: PhysicsJointBank, patches: PatchPtr
             mark[unsafe_offset=b] |= bit
         elif (flags[unsafe_offset=b] & BODY_FLAG_KINEMATIC) != 0:
             mark[unsafe_offset=b] |= MARK_CONSTRAINED
-        patches[unsafe_offset=i].slot = UInt32(color | ((place if color == TREE_GROUP else sizes[color]) << 5))
-        sizes[color] += 1
+        var size = (color + 1) * MAX_PATCH_POINTS - Int(patches[unsafe_offset=i].count)
+        patches[unsafe_offset=i].slot = UInt32(color | ((place if color == TREE_GROUP else sizes[size]) << 5))
+        sizes[size] += 1
 
     var next = 0
     for g in range(GROUPS):
         starts[g] = next
-        next += (sizes[g] + TILE_WIDTH - 1) // TILE_WIDTH
+        var lane = next * TILE_WIDTH
+        for k in range(g * MAX_PATCH_POINTS, (g + 1) * MAX_PATCH_POINTS):
+            var size = sizes[k]
+            sizes[k] = lane
+            lane += size
+        next = (lane + TILE_WIDTH - 1) // TILE_WIDTH
     starts[GROUPS] = next
     var lane = UInt32(starts[TREE_GROUP] * TILE_WIDTH)
     for n in range(nodes + 1):
@@ -80,7 +87,7 @@ def color_patches(world: PhysicsWorld, bank: PhysicsJointBank, patches: PatchPtr
         lanes[unsafe_offset=i] = TABLE_EMPTY
     for i in range(count - 1, -1, -1):
         var s = Int(patches[unsafe_offset=i].slot)
-        var slot = starts[s & 31] * TILE_WIDTH + (s >> 5)
+        var slot = sizes[((s & 31) + 1) * MAX_PATCH_POINTS - Int(patches[unsafe_offset=i].count)] + (s >> 5)
         if s & 31 == TREE_GROUP:
             # The end of a node goes back lane by lane to its start
             bank.node_lanes()[unsafe_offset=s >> 5] -= 1
