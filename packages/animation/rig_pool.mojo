@@ -1,19 +1,14 @@
-"""PAL-backed W=8 SIMD batched character rig pool and frustum-culled bone palette evaluator."""
+"""PAL-backed SIMD batched character rig pool and frustum-culled bone palette evaluator."""
 
-from std.memory import OpaquePointer
-from std.sys import size_of
+from std.math import floor
+from std.memory import OpaquePointer, pack_bits
+from std.sys import simd_width_of, size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
     FrustumSIMD,
     Mat3x4,
-    Mat3x4Tile,
-    QuatTile,
-    TileI32,
     frustum_test_aabb_tile,
-    mat3x4_mul_tile,
-    quat_nlerp_tile,
-    quat_to_mat3x4_tile,
 )
 from .skeleton import (
     AnimClipAsset,
@@ -27,14 +22,15 @@ from .skeleton import (
     skeleton_destroy,
     skeleton_init,
     skeleton_set_bone,
+    transpose_lanes,
 )
 from .types import AnimAllocFn, AnimFreeFn
 
 
-@always_inline
-def _floor_tile(x: TileF32) -> TileF32:
-    var i = x.cast[DType.int32]().cast[DType.float32]()
-    return i.gt(x).select(i - TileF32(1.0), i)
+# Rigs evaluated together: one AVX-512 register, else a tile.
+comptime RIG_LANES: Int = max(TILE_WIDTH, simd_width_of[DType.float32]())
+comptime RigLanes = SIMD[DType.float32, RIG_LANES]
+comptime RigLanesI32 = SIMD[DType.int32, RIG_LANES]
 
 
 @fieldwise_init
@@ -52,7 +48,8 @@ struct AnimRigPool(TrivialRegisterPassable):
     var rig_visible_bits_ptr: UInt64  # UInt64[(rig_cap + 63) // 64]
     var visible_indices_ptr: UInt64   # UInt32[rig_cap]
     var rig_palette_slot_ptr: UInt64  # Int32[rig_cap] (-1 if culled, else compacted slot)
-    var scratch_world_ptr: UInt64     # Mat3x4Tile[max_bones] (L1-resident 8-rig batch scratch)
+    var scratch_world_ptr: UInt64     # RigLanes[max_bones * 12] (column-major 3x4 of the current rig batch)
+    var scratch_span_ptr: UInt64      # Float32[max_bones * 20] (first key and key difference of a two-key clip)
     var palette_arena_ptr: UInt64     # Mat3x4[rig_cap * max_bones] (48B/bone write-only output)
 
     var rig_capacity: UInt32
@@ -64,7 +61,7 @@ struct AnimRigPool(TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     @always_inline
     def aabb_col(ref self, col: Int) -> Span[Float32, origin_of(self)]:
@@ -122,7 +119,8 @@ def anim_pool_init(
     var vis_bits_off = off; off += _align64(UInt64(vis_words * 8))
     var vis_idx_off = off; off += col_stride
     var pal_slot_off = off; off += col_stride
-    var scratch_off = off; off += _align64(UInt64(max_bones) * UInt64(size_of[Mat3x4Tile]()))
+    var scratch_off = off; off += _align64(UInt64(max_bones) * UInt64(12 * size_of[RigLanes]()))
+    var span_off = off; off += _align64(UInt64(max_bones) * 20 * 4)
     var palette_off = off; off += _align64(UInt64(cap) * UInt64(max_bones) * UInt64(size_of[Mat3x4]()))
 
     var total_bytes = _round_4k(off)
@@ -137,7 +135,7 @@ def anim_pool_init(
         base, total_bytes,
         base + time_off, base + aabb_off, col_stride,
         base + clip_off, base + vis_bits_off, base + vis_idx_off,
-        base + pal_slot_off, base + scratch_off, base + palette_off,
+        base + pal_slot_off, base + scratch_off, base + span_off, base + palette_off,
         UInt32(cap), 0, UInt32(max_bones), 0, UInt32(vis_words),
     )
     pool.palette_slots().fill(-1)
@@ -211,7 +209,7 @@ def anim_advance_times_simd(mut pool: AnimRigPool, dt: Float32, loop_period_s: F
         var o = t * TILE_WIDTH
         var next = times.unsafe_load[width=TILE_WIDTH](o) + vdt
         if loop_period_s > 0.0:
-            next -= _floor_tile(next / TileF32(loop_period_s)) * TileF32(loop_period_s)
+            next -= floor(next / TileF32(loop_period_s)) * TileF32(loop_period_s)
         times.unsafe_store(o, next)
 
 
@@ -242,40 +240,149 @@ def anim_cull_rigs_frustum_simd(mut pool: AnimRigPool, frustum: FrustumSIMD) -> 
         )
         var mask = frustum_test_aabb_tile(frustum, aabb)
         var lim = min(TILE_WIDTH, n_rigs - base)
-        var word_bits: UInt64 = 0
+        var tile_bits = Int(pack_bits(mask)) & ((1 << lim) - 1)
         for lane in range(lim):
             var r = base + lane
-            if mask[lane]:
-                word_bits |= UInt64(1) << UInt64(r & 63)
-                vis_idx[unsafe_offset=vis_cnt] = UInt32(r)
-                pal_slot[unsafe_offset=r] = Int32(vis_cnt)
-                vis_cnt += 1
-            else:
-                pal_slot[unsafe_offset=r] = -1
-        vis_bits[base >> 6] |= word_bits
+            var bit = (tile_bits >> lane) & 1
+            # `vis_cnt <= r`, so a culled rig only writes an entry that the next visible one replaces.
+            vis_idx[unsafe_offset=vis_cnt] = UInt32(r)
+            pal_slot[unsafe_offset=r] = Int32(vis_cnt | (bit - 1))
+            vis_cnt += bit
+        vis_bits.unsafe_get(base >> 6) |= UInt64(tile_bits) << UInt64(base & 63)
         base += TILE_WIDTH
 
     pool.visible_count = UInt32(vis_cnt)
     return UInt32(vis_cnt)
 
 
+def _build_span_table(clip: AnimClipAsset, n_bones: Int, spans: Pointer[Float32, MutUntrackedOrigin]):
+    """Per bone, the 10 channels of the first key of a two-key clip and their differences to the second one, whose
+    quaternion is taken on the shortest arc."""
+    var stride = Int(clip.kf_stride_floats)
+    for b in range(n_bones):
+        var span = spans.unsafe_offset(b * 20)
+        var dot: Float32 = 0.0
+        comptime for ch in range(3, 7):
+            var keys = clip.channel(ch).unsafe_ptr()
+            dot = keys[unsafe_offset=b].fma(keys[unsafe_offset=stride + b], dot)
+        comptime for ch in range(10):
+            var keys = clip.channel(ch).unsafe_ptr()
+            var end = keys[unsafe_offset=stride + b]
+            comptime if ch >= 3 and ch < 7:
+                end = -end if dot < 0.0 else end
+            span[unsafe_offset=ch] = keys[unsafe_offset=b]
+            span[unsafe_offset=10 + ch] = end - keys[unsafe_offset=b]
+
+
 @always_inline
-def _gather_kf_8[o: ImmOrigin](
-    ch: Pointer[Float32, o],
-    kf_idx: TileI32,
-    kf_stride: Int,
+def _load_transposed[o: MutOrigin](rows: Pointer[Float32, o]) -> Array[RigLanes, RIG_LANES]:
+    var m = Array[RigLanes, RIG_LANES](uninitialized=True)
+    comptime for i in range(RIG_LANES):
+        m.unsafe_ptr()[unsafe_offset=i] = rows.unsafe_load[width=RIG_LANES](i * RIG_LANES)
+    transpose_lanes(m)
+    return m^
+
+
+@always_inline
+def _sample_bone_block[o: MutOrigin](
+    clip: AnimClipAsset,
+    k0: RigLanesI32,
+    alpha: RigLanes,
+    base: Int,
+    out_trs: Pointer[Float32, o],
+):
+    """Interpolates bones `base..base + RIG_LANES` of every rig in the batch into `[channel][bone][rig]` lanes.
+    Keyframe rows are padded to 16 bones, so the last block stays inside the clip."""
+    var stride = Int(clip.kf_stride_floats)
+    comptime for rig in range(RIG_LANES):
+        var o0 = Int(k0[rig]) * stride + base
+        var t = RigLanes(alpha[rig])
+        var v = Array[RigLanes, 10](uninitialized=True)
+        var w = Array[RigLanes, 10](uninitialized=True)
+        comptime for ch in range(10):
+            var keys = clip.channel(ch).unsafe_ptr()
+            v[ch] = keys.unsafe_load[width=RIG_LANES](o0)
+            w[ch] = keys.unsafe_load[width=RIG_LANES](o0 + stride)
+        var dot = v[3].fma(w[3], v[4].fma(w[4], v[5].fma(w[5], v[6] * w[6])))
+        var flip = dot.lt(RigLanes(0.0))
+        comptime for ch in range(10):
+            var end = w[ch]
+            comptime if ch >= 3 and ch < 7:
+                end = flip.select(-end, end)
+            out_trs.unsafe_store((ch * RIG_LANES + rig) * RIG_LANES, (end - v[ch]).fma(t, v[ch]))
+    comptime for ch in range(10):
+        var rows = out_trs.unsafe_offset(ch * RIG_LANES * RIG_LANES)
+        var m = _load_transposed(rows)
+        comptime for bone in range(RIG_LANES):
+            rows.unsafe_store(bone * RIG_LANES, m.unsafe_ptr()[unsafe_offset=bone])
+
+
+@always_inline
+def _compose_world[o: MutOrigin](
+    trs: Array[RigLanes, 10],
+    parent: Int,
+    world: Pointer[RigLanes, o],
     bone: Int,
-) -> TileF32:
-    return TileF32(
-        ch[unsafe_offset=Int(kf_idx[0]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[1]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[2]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[3]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[4]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[5]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[6]) * kf_stride + bone],
-        ch[unsafe_offset=Int(kf_idx[7]) * kf_stride + bone],
-    )
+):
+    """Writes `parent * TRS` for one bone of the batch. The quaternion need not be unit length: dividing by its
+    squared norm replaces the square root of a normalization."""
+    ref qx = trs[3]; ref qy = trs[4]; ref qz = trs[5]; ref qw = trs[6]
+    var one = RigLanes(1.0)
+    var len_sq = qx.fma(qx, qy.fma(qy, qz.fma(qz, qw * qw)))
+    var k = len_sq.gt(RigLanes(1e-20)).select(RigLanes(2.0) / len_sq, RigLanes(0.0))
+    var x2 = qx * k
+    var y2 = qy * k
+    var z2 = qz * k
+    var wx = qw * x2
+    var wy = qw * y2
+    var wz = qw * z2
+    var local = Array[RigLanes, 12](uninitialized=True)
+    local[0] = (-qz).fma(z2, (-qy).fma(y2, one)) * trs[7]
+    local[1] = qx.fma(y2, wz) * trs[7]
+    local[2] = qx.fma(z2, -wy) * trs[7]
+    local[3] = qx.fma(y2, -wz) * trs[8]
+    local[4] = (-qz).fma(z2, (-qx).fma(x2, one)) * trs[8]
+    local[5] = qy.fma(z2, wx) * trs[8]
+    local[6] = qx.fma(z2, wy) * trs[9]
+    local[7] = qy.fma(z2, -wx) * trs[9]
+    local[8] = (-qy).fma(y2, (-qx).fma(x2, one)) * trs[9]
+    local[9] = trs[0]
+    local[10] = trs[1]
+    local[11] = trs[2]
+
+    var dst = world.unsafe_offset(bone * 12)
+    if parent < 0:
+        comptime for i in range(12):
+            dst[unsafe_offset=i] = local[i]
+        return
+    var src = world.unsafe_offset(parent * 12)
+    comptime for row in range(3):
+        var p0 = src[unsafe_offset=row]
+        var p1 = src[unsafe_offset=3 + row]
+        var p2 = src[unsafe_offset=6 + row]
+        comptime for col in range(3):
+            dst[unsafe_offset=col * 3 + row] = p0.fma(
+                local[col * 3], p1.fma(local[col * 3 + 1], p2 * local[col * 3 + 2])
+            )
+        dst[unsafe_offset=9 + row] = p0.fma(
+            local[9], p1.fma(local[10], p2.fma(local[11], src[unsafe_offset=9 + row]))
+        )
+
+
+@always_inline
+def _emit_four_bones[o: MutOrigin](
+    world: Pointer[RigLanes, o],
+    out_rig0: Pointer[Float32, MutUntrackedOrigin],
+    rig_stride: Int,
+    batch_n: Int,
+):
+    """Transposes 48 lanes, four bones of each rig, into 192 contiguous palette bytes per rig."""
+    comptime for block in range(48 // RIG_LANES):
+        var m = _load_transposed(world.unsafe_offset(block * RIG_LANES).unsafe_bitcast[Float32]())
+        var dst = out_rig0.unsafe_offset(block * RIG_LANES)
+        comptime for rig in range(RIG_LANES):
+            if rig < batch_n:
+                dst.unsafe_store(rig * rig_stride, m.unsafe_ptr()[unsafe_offset=rig])
 
 
 def anim_evaluate_visible_rigs_simd(
@@ -285,11 +392,9 @@ def anim_evaluate_visible_rigs_simd(
     out_palettes_ptr: Pointer[Mat3x4, MutUntrackedOrigin],
 ) -> UInt32:
     """
-    Evaluates all frustum-visible rigs 8 at a time (W=8 SIMD across rigs) in topological
-    bone order 0..bone_count-1:
-      keyframe sample -> shortest-path quat_nlerp_tile + pos/scale lerp
-      -> quat_to_mat3x4_tile -> mat3x4_mul_tile(parent_world, local)
-      -> strictly sequential write-only Mat3x4 palette emission.
+    Evaluates all frustum-visible rigs `RIG_LANES` at a time in topological bone order 0..bone_count-1:
+      keyframe sample -> shortest-path nlerp + pos/scale lerp -> TRS matrix -> parent_world * local
+      -> write-only Mat3x4 palette emission, four bones per rig at a time.
     Returns evaluated visible rig count.
     """
     var n_vis = Int(pool.visible_count)
@@ -304,94 +409,55 @@ def anim_evaluate_visible_rigs_simd(
     var vis_idx = pool.visible_indices().unsafe_ptr()
     var rig_times = pool.times().unsafe_ptr()
     var parents = skel.parents().unsafe_ptr()
-    var scratch = Pointer[Mat3x4Tile, MutUntrackedOrigin](unsafe_from_address=Int(pool.scratch_world_ptr))
+    var world = Pointer[RigLanes, MutUntrackedOrigin](unsafe_from_address=Int(pool.scratch_world_ptr))
+    var out_floats = out_palettes_ptr.unsafe_bitcast[Float32]()
+    var rig_stride = n_bones * 12
 
-    var c_px = clip.channel(0).unsafe_ptr(); var c_py = clip.channel(1).unsafe_ptr(); var c_pz = clip.channel(2).unsafe_ptr()
-    var c_qx = clip.channel(3).unsafe_ptr(); var c_qy = clip.channel(4).unsafe_ptr(); var c_qz = clip.channel(5).unsafe_ptr(); var c_qw = clip.channel(6).unsafe_ptr()
-    var c_sx = clip.channel(7).unsafe_ptr(); var c_sy = clip.channel(8).unsafe_ptr(); var c_sz = clip.channel(9).unsafe_ptr()
-    var kf_stride = Int(clip.kf_stride_floats)
     var two_kf = clip.keyframe_count == 2
-    var inv_dur = TileF32(clip.inv_duration)
-    var is_loop = clip.looping != 0
+    var spans = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pool.scratch_span_ptr))
+    if two_kf:
+        _build_span_table(clip, n_bones, spans)
+    var block = Array[RigLanes, 10 * RIG_LANES](uninitialized=True)
+    var block_ptr = block.unsafe_ptr().unsafe_bitcast[Float32]()
     var max_seg_i = Int(clip.keyframe_count) - 2
-    var max_seg_f = TileF32(Float32(Int(clip.keyframe_count) - 1))
 
-    var v = 0
-    while v < n_vis:
-        var batch_n = min(TILE_WIDTH, n_vis - v)
-        var t0 = rig_times[unsafe_offset=Int(vis_idx[unsafe_offset=v])]
-        var times = TileF32(t0)
+    for v in range(0, n_vis, RIG_LANES):
+        var batch_n = min(RIG_LANES, n_vis - v)
+        var times = RigLanes(rig_times[unsafe_offset=Int(vis_idx[unsafe_offset=v])])
         for lane in range(1, batch_n):
             times[lane] = rig_times[unsafe_offset=Int(vis_idx[unsafe_offset=v + lane])]
 
-        var norm = times * inv_dur
-        var u = (norm - _floor_tile(norm)) if is_loop else norm
-        u = min(max(u, TileF32(0.0)), TileF32(1.0))
+        var u = times * clip.inv_duration
+        if clip.looping != 0:
+            u -= floor(u)
+        var seg_f = min(max(u, RigLanes(0.0)), RigLanes(1.0)) * Float32(max_seg_i + 1)
+        var k0 = min(max(seg_f.cast[DType.int32](), RigLanesI32(0)), RigLanesI32(max_seg_i))
+        var alpha = seg_f - k0.cast[DType.float32]()
 
-        if two_kf:
-            var alpha = u
-            var one_m_a = TileF32(1.0) - alpha
-            for b in range(n_bones):
-                var o1 = kf_stride + b
-                var q0 = QuatTile(
-                    TileF32(c_qx[unsafe_offset=b]), TileF32(c_qy[unsafe_offset=b]),
-                    TileF32(c_qz[unsafe_offset=b]), TileF32(c_qw[unsafe_offset=b]),
-                )
-                var q1 = QuatTile(
-                    TileF32(c_qx[unsafe_offset=o1]), TileF32(c_qy[unsafe_offset=o1]),
-                    TileF32(c_qz[unsafe_offset=o1]), TileF32(c_qw[unsafe_offset=o1]),
-                )
-                var q = quat_nlerp_tile(q0, q1, alpha)
-                var px = TileF32(c_px[unsafe_offset=o1]).fma(alpha, TileF32(c_px[unsafe_offset=b]) * one_m_a)
-                var py = TileF32(c_py[unsafe_offset=o1]).fma(alpha, TileF32(c_py[unsafe_offset=b]) * one_m_a)
-                var pz = TileF32(c_pz[unsafe_offset=o1]).fma(alpha, TileF32(c_pz[unsafe_offset=b]) * one_m_a)
-                var sx = TileF32(c_sx[unsafe_offset=o1]).fma(alpha, TileF32(c_sx[unsafe_offset=b]) * one_m_a)
-                var sy = TileF32(c_sy[unsafe_offset=o1]).fma(alpha, TileF32(c_sy[unsafe_offset=b]) * one_m_a)
-                var sz = TileF32(c_sz[unsafe_offset=o1]).fma(alpha, TileF32(c_sz[unsafe_offset=b]) * one_m_a)
+        var out_batch = out_floats.unsafe_offset(v * rig_stride)
+        for b in range(n_bones):
+            var trs = Array[RigLanes, 10](uninitialized=True)
+            if two_kf:
+                var span = spans.unsafe_offset(b * 20)
+                comptime for ch in range(10):
+                    trs[ch] = RigLanes(span[unsafe_offset=10 + ch]).fma(alpha, RigLanes(span[unsafe_offset=ch]))
+            else:
+                var row = b & (RIG_LANES - 1)
+                if row == 0:
+                    _sample_bone_block(clip, k0, alpha, b, block_ptr)
+                comptime for ch in range(10):
+                    trs[ch] = block.unsafe_ptr()[unsafe_offset=ch * RIG_LANES + row]
+            _compose_world(trs, Int(parents[unsafe_offset=b]), world, b)
+            if (b & 3) == 3:
+                _emit_four_bones(world.unsafe_offset((b - 3) * 12), out_batch.unsafe_offset((b - 3) * 12), rig_stride, batch_n)
 
-                var local_m = quat_to_mat3x4_tile(q, px, py, pz, sx, sy, sz)
-                var p_idx = Int(parents[unsafe_offset=b])
-                var world_m = local_m if p_idx < 0 else mat3x4_mul_tile(scratch[unsafe_offset=p_idx], local_m)
-                scratch[unsafe_offset=b] = world_m
-        else:
-            var seg_f = u * max_seg_f
-            var k0_i = min(max(_floor_tile(seg_f).cast[DType.int32](), TileI32(0)), TileI32(max_seg_i))
-            var k1_i = k0_i + TileI32(1)
-            var alpha = min(max(seg_f - k0_i.cast[DType.float32](), TileF32(0.0)), TileF32(1.0))
-            var one_m_a = TileF32(1.0) - alpha
-            for b in range(n_bones):
-                var q0 = QuatTile(
-                    _gather_kf_8(c_qx, k0_i, kf_stride, b), _gather_kf_8(c_qy, k0_i, kf_stride, b),
-                    _gather_kf_8(c_qz, k0_i, kf_stride, b), _gather_kf_8(c_qw, k0_i, kf_stride, b),
-                )
-                var q1 = QuatTile(
-                    _gather_kf_8(c_qx, k1_i, kf_stride, b), _gather_kf_8(c_qy, k1_i, kf_stride, b),
-                    _gather_kf_8(c_qz, k1_i, kf_stride, b), _gather_kf_8(c_qw, k1_i, kf_stride, b),
-                )
-                var q = quat_nlerp_tile(q0, q1, alpha)
-                var px = _gather_kf_8(c_px, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_px, k0_i, kf_stride, b) * one_m_a)
-                var py = _gather_kf_8(c_py, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_py, k0_i, kf_stride, b) * one_m_a)
-                var pz = _gather_kf_8(c_pz, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_pz, k0_i, kf_stride, b) * one_m_a)
-                var sx = _gather_kf_8(c_sx, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_sx, k0_i, kf_stride, b) * one_m_a)
-                var sy = _gather_kf_8(c_sy, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_sy, k0_i, kf_stride, b) * one_m_a)
-                var sz = _gather_kf_8(c_sz, k1_i, kf_stride, b).fma(alpha, _gather_kf_8(c_sz, k0_i, kf_stride, b) * one_m_a)
-
-                var local_m = quat_to_mat3x4_tile(q, px, py, pz, sx, sy, sz)
-                var p_idx = Int(parents[unsafe_offset=b])
-                var world_m = local_m if p_idx < 0 else mat3x4_mul_tile(scratch[unsafe_offset=p_idx], local_m)
-                scratch[unsafe_offset=b] = world_m
-
-        # Strictly sequential write-only palette emission (UploadRing / WC-BAR safe)
-        for lane in range(batch_n):
-            var dst_base = (v + lane) * n_bones
-            for b in range(n_bones):
-                out_palettes_ptr[unsafe_offset=dst_base + b] = scratch[unsafe_offset=b].extract_lane(lane)
-
-        v += TILE_WIDTH
+        var lanes = world.unsafe_bitcast[Float32]()
+        for i in range((n_bones & ~3) * 12, rig_stride):
+            for rig in range(batch_n):
+                out_batch[unsafe_offset=rig * rig_stride + i] = lanes[unsafe_offset=i * RIG_LANES + rig]
 
     return UInt32(n_vis)
 
 
 def verify_anim_layouts():
     comptime assert size_of[Mat3x4]() == 48, "Mat3x4 must be 48 bytes"
-    comptime assert size_of[Mat3x4Tile]() == 384, "Mat3x4Tile must be 384 bytes"

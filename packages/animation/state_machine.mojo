@@ -1,5 +1,6 @@
 """Zero-heap Animation State Machine with inertialized transitions & exit-time triggers."""
 
+from std.bit import count_trailing_zeros
 from std.math import floor
 from .inertia import ANIM_VELOCITY_STEP_S, PoseInertializer, anim_velocity_sample
 from .skeleton import AnimClipAsset, anim_clip_sample_pose
@@ -87,6 +88,8 @@ struct AnimStateMachine(Copyable, Movable):
     var transitions: Array[AnimTransition, MAX_ANIM_TRANSITIONS]
     var state_count: Int
     var transition_count: Int
+    var exits: Array[UInt32, MAX_ANIM_STATES]  # Per state, bit `i` set when `transitions[i]` can leave it
+    var last_exit_norm: Array[Float32, MAX_ANIM_STATES]  # Per state, the latest of those exits, 1.0 at least
 
     var current_state: Int
     var current_time_s: Float32
@@ -106,6 +109,8 @@ struct AnimStateMachine(Copyable, Movable):
         self.transitions = Array[AnimTransition, MAX_ANIM_TRANSITIONS](fill=AnimTransition.empty())
         self.state_count = 0
         self.transition_count = 0
+        self.exits = Array[UInt32, MAX_ANIM_STATES](fill=0)
+        self.last_exit_norm = Array[Float32, MAX_ANIM_STATES](fill=1.0)
         self.current_state = 0
         self.current_time_s = 0.0
         self.loops = 0
@@ -144,6 +149,10 @@ struct AnimStateMachine(Copyable, Movable):
             Int32(from_state), Int32(to_state), trigger_id, max(fade_duration_s, Float32(0.0)), exit_time_norm
         )
         self.transition_count += 1
+        for s in range(MAX_ANIM_STATES):
+            if from_state == s or from_state == -1:
+                self.exits[s] |= UInt32(1) << UInt32(idx)
+                self.last_exit_norm[s] = max(self.last_exit_norm[s], exit_time_norm)
         return idx
 
     def trigger(mut self, trigger_id: UInt32):
@@ -232,18 +241,14 @@ struct AnimStateMachine(Copyable, Movable):
                 self.loops += cycles
             else:
                 # A one-shot clock only has to reach the last exit that can leave the state.
-                var last: Float32 = 1.0
-                for i in range(self.transition_count):
-                    var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
-                    if Int(tr.from_state) == self.current_state or Int(tr.from_state) == -1:
-                        last = max(last, tr.exit_time_norm)
+                var last = self.last_exit_norm.unsafe_ptr()[unsafe_offset=self.current_state]
                 self.current_time_s = min(max(end, Float32(0.0)), last * duration)
 
         var waiting = False
-        for i in range(self.transition_count):
-            var tr = self.transitions.unsafe_ptr()[unsafe_offset=i]
-            if Int(tr.from_state) != self.current_state and Int(tr.from_state) != -1:
-                continue
+        var exits = self.exits.unsafe_ptr()[unsafe_offset=self.current_state]
+        while exits != 0:
+            var tr = self.transitions.unsafe_ptr()[unsafe_offset=Int(count_trailing_zeros(exits))]
+            exits &= exits - 1
             var triggered = tr.trigger_id != ANIM_TRIGGER_NONE
             if triggered and tr.trigger_id != self.pending_trigger:
                 continue
