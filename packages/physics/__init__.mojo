@@ -130,4 +130,10 @@ from .physics import (
     physics_move_character,
     verify_physics_layouts,
     verify_constraint_layouts,
+    ACT_PER_BODY,
+    ActionKind,
+    OBS_PER_BODY,
+    VectorizedWorld,
+    physics_batch_destroy,
+    physics_batch_init,
 )
