@@ -21,61 +21,53 @@ MotionVSOut vs_motion(uint vid : SV_VertexID) {
     return o;
 }
 
-bool resolve_inst_motion(uint entity_id, out GpuInstanceXform out_xf, out GpuInstanceMeta out_meta) {
-    out_xf = (GpuInstanceXform)0;
-    out_meta = (GpuInstanceMeta)0;
+struct VisSurface {
+    float3x4 world_rel_cam;
+    float3   pos;
+    float3   bary;
+    uint3    verts;
+    uint64_t attrs;
+};
+
+// Homogeneous barycentrics relative to the pixel stay valid when a vertex lies behind the camera.
+bool load_vis_surface(uint2 vis, float2 ndc_p, float4 clip_x, float4 clip_y, float4 clip_w, out VisSurface s) {
+    s = (VisSurface)0;
     uint slot;
-    if (pc.bda_instances == nullptr ||
-        !visibility_slot(pc.bda_sirius_globals, pc.bda_inst_meta, entity_id, slot)) return false;
-    out_xf = pc.bda_instances[slot];
-    out_meta = pc.bda_inst_meta[slot];
+    if (!visibility_slot(pc.bda_sirius_globals, pc.bda_inst_meta, vis.x, slot)) return false;
+    uint asset = pc.bda_inst_meta[slot].mesh_asset_id;
+    s.world_rel_cam = pc.bda_instances[slot].world_rel_cam;
+    GpuMeshAsset* mesh = pc.bda_mesh_assets + ((asset < MAX_MESH_ASSETS_GPU) ? asset : 0u);
+    uint tb = (vis.y & 0x003FFFFFu) * 3u;
+    if (tb + 2u >= mesh->index_count) return false;
+
+    s.verts = *(uint3*)(mesh->index_bda + uint64_t(tb) * 4ULL);
+    s.attrs = mesh->vertex_attr_bda;
+    float3* positions = (float3*)mesh->vertex_pos_bda;
+    float3 p0 = positions[s.verts.x], p1 = positions[s.verts.y], p2 = positions[s.verts.z];
+
+    float4 px = clip_x - ndc_p.x * clip_w, py = clip_y - ndc_p.y * clip_w;
+    float4 lx = mul(px.xyz, s.world_rel_cam) + float4(0.0f, 0.0f, 0.0f, px.w);
+    float4 ly = mul(py.xyz, s.world_rel_cam) + float4(0.0f, 0.0f, 0.0f, py.w);
+    float2 e0 = float2(dot(lx.xyz, p0) + lx.w, dot(ly.xyz, p0) + ly.w);
+    float2 e1 = float2(dot(lx.xyz, p1) + lx.w, dot(ly.xyz, p1) + ly.w);
+    float2 e2 = float2(dot(lx.xyz, p2) + lx.w, dot(ly.xyz, p2) + ly.w);
+    float3 b = float3(e1.x * e2.y - e1.y * e2.x, e2.x * e0.y - e2.y * e0.x, e0.x * e1.y - e0.y * e1.x);
+    float sum = b.x + b.y + b.z;
+    float2 b12 = (abs(sum) > 1e-20f) ? saturate(b.yz / sum) : float2(1.0f / 3.0f);
+    s.bary = float3(1.0f - b12.x - b12.y, b12);
+    s.pos  = mul(s.world_rel_cam, float4(p0 + (p1 - p0) * b12.x + (p2 - p0) * b12.y, 1.0f));
     return true;
 }
 
-float3 xform_normal_cof(GpuInstanceXform xf, float3 ln) {
-    float3 c0 = float3(xf.world_rel_cam[0][0], xf.world_rel_cam[1][0], xf.world_rel_cam[2][0]);
-    float3 c1 = float3(xf.world_rel_cam[0][1], xf.world_rel_cam[1][1], xf.world_rel_cam[2][1]);
-    float3 c2 = float3(xf.world_rel_cam[0][2], xf.world_rel_cam[1][2], xf.world_rel_cam[2][2]);
+float3 xform_normal_cof(float3x4 xf, float3 ln) {
+    float3 c0 = float3(xf[0][0], xf[1][0], xf[2][0]);
+    float3 c1 = float3(xf[0][1], xf[1][1], xf[2][1]);
+    float3 c2 = float3(xf[0][2], xf[1][2], xf[2][2]);
     float3 n0 = cross(c1, c2), n1 = cross(c2, c0), n2 = cross(c0, c1);
     float sgn = (dot(c0, n0) < 0.0f) ? -1.0f : 1.0f;
     float3 wn = (n0 * ln.x + n1 * ln.y + n2 * ln.z) * sgn;
     float l2 = dot(wn, wn);
     return (l2 > 1e-30f) ? (wn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-}
-
-bool reconstruct_pos_normal(
-    GpuInstanceXform xf, GpuInstanceMeta meta, uint prim_id, float2 ndc_p,
-    out float3 out_world_p, out float3 out_world_n
-) {
-    out_world_p = float3(xf.world_rel_cam[0][3], xf.world_rel_cam[1][3], xf.world_rel_cam[2][3]);
-    out_world_n = float3(0.0f, 1.0f, 0.0f);
-    if (pc.bda_mesh_assets == nullptr || pc.bda_camera == nullptr) return false;
-    uint mesh_id = (meta.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? meta.mesh_asset_id : 0u;
-    GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
-    uint tb = prim_id * 3u;
-    if (mesh.index_bda == 0ULL || mesh.vertex_pos_bda == 0ULL || tb + 2u >= mesh.index_count) return false;
-
-    uint* idxs = (uint*)mesh.index_bda;
-    float3* positions = (float3*)mesh.vertex_pos_bda;
-    uint i0 = idxs[tb + 0u], i1 = idxs[tb + 1u], i2 = idxs[tb + 2u];
-    float3 wp0 = mul(xf.world_rel_cam, float4(positions[i0], 1.0f));
-    float3 wp1 = mul(xf.world_rel_cam, float4(positions[i1], 1.0f));
-    float3 wp2 = mul(xf.world_rel_cam, float4(positions[i2], 1.0f));
-
-    uint64_t ext_b = (pc.bda_sirius_globals != nullptr) ? pc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
-    float3 b = compute_vis_bary_safe(wp0, wp1, wp2, pc.bda_camera->view_proj, ext_b, ndc_p);
-
-    out_world_p = wp0 * b.x + wp1 * b.y + wp2 * b.z;
-    if (mesh.vertex_attr_bda != 0ULL) {
-        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-        float3 ln = attrs[i0].normal * b.x + attrs[i1].normal * b.y + attrs[i2].normal * b.z;
-        out_world_n = xform_normal_cof(xf, ln);
-    } else {
-        float3 fn = cross(wp1 - wp0, wp2 - wp0);
-        float l2 = dot(fn, fn);
-        out_world_n = (l2 > 1e-30f) ? (fn * rsqrt(l2)) : float3(0.0f, 1.0f, 0.0f);
-    }
-    return true;
 }
 
 [shader("fragment")]
@@ -101,11 +93,10 @@ float2 fs_motion(MotionVSOut input, float4 frag_coord : SV_Position) : SV_Target
         float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 0.0f, 0.0f);
         P = cam_pos + unproject_camera_ray(ext[0].inv_unjit_view_proj, vp_uv) * 500.0f;
     } else {
-        GpuInstanceXform xf;
-        GpuInstanceMeta  meta;
-        float3 N;
-        if (!resolve_inst_motion(entity_id, xf, meta)) return float2(0.0f, 0.0f);
-        if (!reconstruct_pos_normal(xf, meta, vis.y & 0x003FFFFFu, ndc_p, P, N)) return float2(0.0f, 0.0f);
+        float4x4 vp = pc.bda_camera->view_proj;
+        VisSurface s;
+        if (!load_vis_surface(vis, ndc_p, vp[0], vp[1], vp[3], s)) return float2(0.0f, 0.0f);
+        P = s.pos;
     }
 
     float4 curr_clip = mul(ext[0].unjit_view_proj, float4(P, 1.0f));
@@ -134,20 +125,21 @@ void cs_build_half_gbuf(uint3 tid : SV_DispatchThreadID) {
     uint* dst = (uint*)ext[0].bda_half_gbuf_curr;
     if (tid.x * 2u >= vp_w || tid.y * 2u >= vp_h) { dst[idx] = 0u; return; }
 
+    float4x4 vp = pc.bda_camera->view_proj;
     int2 fpx = int2(int(vp_x + tid.x * 2u), int(vp_y + tid.y * 2u));
     uint2 vis = g_vis_buffer.Load(int3(fpx, 0));
     uint entity_id = vis.x;
     if (entity_id == 0u || (entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) { dst[idx] = 0u; return; }
 
-    GpuInstanceXform xf;
-    GpuInstanceMeta  meta;
-    if (!resolve_inst_motion(entity_id, xf, meta)) { dst[idx] = 0u; return; }
-
     float2 vp_uv = (float2(float(tid.x * 2u) + 0.5f, float(tid.y * 2u) + 0.5f)) / float2(float(vp_w), float(vp_h));
-    float3 P, N;
-    if (!reconstruct_pos_normal(xf, meta, vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, P, N)) { dst[idx] = 0u; return; }
+    VisSurface s;
+    if (!load_vis_surface(vis, vp_uv * 2.0f - 1.0f, vp[0], vp[1], vp[3], s)) { dst[idx] = 0u; return; }
+
+    GpuVertexAttr32* attrs = (GpuVertexAttr32*)s.attrs;
+    float3 ln = attrs[s.verts.x].normal * s.bary.x + attrs[s.verts.y].normal * s.bary.y + attrs[s.verts.z].normal * s.bary.z;
+    float3 N = xform_normal_cof(s.world_rel_cam, ln);
 
     float3 cam_pos = (pc.bda_camera != nullptr) ? pc.bda_camera->cam_local_m : float3(0.0f, 0.0f, 0.0f);
-    float linear_depth = max(length(P - cam_pos), 0.01f);
+    float linear_depth = max(length(s.pos - cam_pos), 0.01f);
     dst[idx] = pack_half_gbuf_u32(N, linear_depth);
 }

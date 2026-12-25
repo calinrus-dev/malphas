@@ -20,35 +20,21 @@ struct VSOut {
 };
 
 [shader("vertex")]
-VSOut vs_main(
-    uint vertex_id : SV_VertexID,
-    uint inst_id   : SV_InstanceID,
-    uint base_inst : SV_StartInstanceLocation
-) {
-    uint inst_idx = inst_id + base_inst;
+VSOut vs_main(uint vertex_id : SV_VulkanVertexID, uint inst_idx : SV_VulkanInstanceID) {
+    // Culling emits one instance per draw at vertex_offset 0 and drops slots with flags == 0.
     GpuInstanceMeta meta = pc.bda_inst_meta[inst_idx];
-    if (meta.flags == 0u) {
-        VSOut empty_o;
-        empty_o.sv_pos = float4(2.0f, 2.0f, 2.0f, 1.0f);
-        empty_o.uv = float2(0.0f, 0.0f);
-        empty_o.entity_id = 0u;
-        empty_o.material_id = 0u;
-        return empty_o;
-    }
-
-    GpuInstanceXform xf = pc.bda_instances[inst_idx];
+    float3x4 world_rel_cam = pc.bda_instances[inst_idx].world_rel_cam;
+    float4x4 view_proj = pc.bda_camera->view_proj;
     uint mesh_id = (meta.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? meta.mesh_asset_id : 0u;
-    GpuMeshAsset mesh = pc.bda_mesh_assets[mesh_id];
-    float3* positions = (float3*)mesh.vertex_pos_bda;
-
-    float3 local_p = positions[vertex_id];
+    GpuMeshAsset* mesh = pc.bda_mesh_assets + mesh_id;
+    uint64_t pos_bda = mesh->vertex_pos_bda;
+    uint64_t attr_bda = mesh->vertex_attr_bda;
+    float3 local_p = ((float3*)pos_bda)[vertex_id];
     float2 local_uv = float2(0.0f, 0.0f);
-    if (mesh.vertex_attr_bda != 0ULL) {
-        GpuVertexAttr32* attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-        local_uv = attrs[vertex_id].uv;
-    }
-    float3 rel_p = mul(xf.world_rel_cam, float4(local_p, 1.0f));
-    float4 clip = mul(pc.bda_camera->view_proj, float4(rel_p, 1.0f));
+    // Keep this branch: an unconditional fetch makes the Bistro raster 13 % slower on NVIDIA 580.82.
+    if (attr_bda != 0ULL) local_uv = ((GpuVertexAttr32*)attr_bda)[vertex_id].uv;
+    float3 rel_p = mul(world_rel_cam, float4(local_p, 1.0f));
+    float4 clip = mul(view_proj, float4(rel_p, 1.0f));
 
     // Editor 3D gizmos render always-on-top inside the depth range [0.001, 0.02] while keeping self-occlusion
     if ((meta.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u && clip.w > 1e-4f) {
@@ -67,7 +53,15 @@ VSOut vs_main(
 
 [shader("fragment")]
 uint2 fs_main(VSOut input, uint prim_id : SV_PrimitiveID) : SV_Target0 {
-    if ((input.material_id & 0x80000000u) == 0u &&
-        !mask_solid(surface_coverage(pc.bda_sirius_globals, input.material_id, input.entity_id), input.uv)) discard;
+    if ((input.material_id & 0x80000000u) == 0u) {
+        SiriusGlobalsGPU* scene = pc.bda_sirius_globals;
+        GpuMaterialTexInfo16 info = (GpuMaterialTexInfo16)0;
+        if (scene != nullptr) {
+            // Scene flag 4 marks a frame with per-entity surfaces. Without it the material alone sets the coverage.
+            if ((scene[0].flags & 4u) != 0u) info = surface_coverage(scene, input.material_id, input.entity_id);
+            else info = mask_material(scene, input.material_id);
+        }
+        if (!mask_solid(info, input.uv)) discard;
+    }
     return uint2(input.entity_id, (prim_id & 0x003FFFFFu) | ((input.material_id & 0x3FFu) << 22u));
 }

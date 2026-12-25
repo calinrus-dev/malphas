@@ -56,6 +56,9 @@ static const float EXPOSURE_MIN = 0.25f;
 static const float EXPOSURE_MAX = 16.0f;
 
 groupshared uint s_hist[256];
+groupshared uint s_row_count[16];
+groupshared uint s_row_weight[16];
+groupshared uint s_row_bins[16];
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -73,9 +76,8 @@ void cs_exposure_hist(uint3 tid : SV_DispatchThreadID, uint gidx : SV_GroupIndex
         uint sy = vp_y + tid.y * 4u + 2u;
         if (sx < vp_x + vp_w && sy < vp_y + vp_h && sx < tpc.fb_width && sy < tpc.fb_height) {
             bool want_sky = (tpc.flags & 2u) != 0u;
-            if (tpc.bda_camera != 0ULL) {
-                GpuLightEnvHeader32 lh = ((GpuLightEnvHeader32*)(tpc.bda_camera + 96ULL))[0];
-                if (lh.sky_mode != 0u) want_sky = true;
+            if (!want_sky) {
+                if (tpc.bda_camera != 0ULL) want_sky = ((GpuLightEnvHeader32*)(tpc.bda_camera + 96ULL))[0].sky_mode != 0u;
             }
             bool include_px = true;
             if (!want_sky) {
@@ -119,36 +121,58 @@ void cs_exposure_adapt(uint gidx : SV_GroupIndex) {
     s_hist[gidx] = c;
     GroupMemoryBarrierWithGroupSync();
 
-    if (gidx != 0u) return;
+    // Rows of 16 bins keep the trimmed mean in integers, so its result does not depend on summation order.
+    uint bin0 = gidx * 16u;
+    if (gidx < 16u) {
+        uint row_count = 0u;
+        for (uint i = (gidx == 0u) ? 1u : 0u; i < 16u; ++i) row_count += s_hist[bin0 + i];
+        s_row_count[gidx] = row_count;
+    }
+    GroupMemoryBarrierWithGroupSync();
 
+    bool outdoor = (tpc.flags & 2u) != 0u;
     uint total_nonzero = 0u;
-    for (uint b = 1u; b < 256u; ++b) total_nonzero += s_hist[b];
-
-    float target_mul = 1.0f;
-    float avg_lum    = 0.25f;
-    if (total_nonzero > 16u) {
-        bool outdoor = (tpc.flags & 2u) != 0u;
+    if (gidx < 16u) {
+        uint accum = 0u;
+        for (uint r = 0u; r < 16u; ++r) {
+            uint n = s_row_count[r];
+            total_nonzero += n;
+            if (r < gidx) accum += n;
+        }
         // Indoor scenes trim top 16% so emissive panels or a sunlit accent wall never crush dark architecture
         uint low_cut  = (total_nonzero * (outdoor ? 10u : 15u)) / 100u;
         uint high_cut = (total_nonzero * (outdoor ? 92u : 84u)) / 100u;
-        uint accum = 0u;
-        float weighted_log = 0.0f;
-        float weight_sum   = 0.0f;
-        for (uint b = 1u; b < 256u; ++b) {
-            uint n = s_hist[b];
-            if (n == 0u) continue;
+        uint row_weight = 0u;
+        uint row_bins   = 0u;
+        for (uint i = (gidx == 0u) ? 1u : 0u; i < 16u; ++i) {
+            uint n = s_hist[bin0 + i];
             uint seg_lo = max(accum, low_cut);
             uint seg_hi = min(accum + n, high_cut);
             accum += n;
             if (seg_hi > seg_lo) {
-                float w = float(seg_hi - seg_lo);
-                float bin_log = LOG_LUM_MIN + (float(b - 1u) / 254.0f) * (LOG_LUM_MAX - LOG_LUM_MIN);
-                weighted_log += bin_log * w;
-                weight_sum   += w;
+                row_weight += seg_hi - seg_lo;
+                row_bins   += (seg_hi - seg_lo) * (bin0 + i - 1u);
             }
         }
-        if (weight_sum > 0.5f) {
-            avg_lum = exp2(weighted_log / weight_sum);
+        s_row_weight[gidx] = row_weight;
+        s_row_bins[gidx]   = row_bins;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gidx != 0u) return;
+
+    float target_mul = 1.0f;
+    float avg_lum    = 0.25f;
+    if (total_nonzero > 16u) {
+        uint weight_sum = 0u;
+        uint bin_sum    = 0u;
+        for (uint r = 0u; r < 16u; ++r) {
+            weight_sum += s_row_weight[r];
+            bin_sum    += s_row_bins[r];
+        }
+        if (weight_sum > 0u) {
+            float mean_bin = float(bin_sum) / float(weight_sum);
+            avg_lum = exp2(LOG_LUM_MIN + (mean_bin / 254.0f) * (LOG_LUM_MAX - LOG_LUM_MIN));
             float key = outdoor ? 0.30f : 0.36f;
             // Cover 70 % of the stops up to the key: a dim place stays dimmer than a bright one, but can be seen.
             target_mul = clamp(pow(key / avg_lum, 0.7f), EXPOSURE_MIN, EXPOSURE_MAX);
