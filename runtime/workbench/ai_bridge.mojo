@@ -1,13 +1,11 @@
-from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from workbench.tool_args import (
     _json_get_f32, _json_get_str, _json_get_u32, find_argument as _json_find_val_start, parse_axis_arg, parse_opt_bool_arg,
     read_uint32,
 )
 from abi.host import (
-    AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT,
-    AiBridgeTable, AiStatus, AllocPagesFn, FrameState, FreePagesFn,
+    AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT, AiBridgeTable, AiStatus, AllocPagesFn, FrameState,
+    FreePagesFn,
 )
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
@@ -17,9 +15,8 @@ from ecs.slab import (
 from ecs.world import ecs_get_telemetry, ecs_is_alive
 from math.xform import Quat
 from scene.scene_prefabs import (
-    PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB,
-    PREFAB_LIGHT_CANOPY, PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK,
-    PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL,
+    PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB, PREFAB_LIGHT_CANOPY,
+    PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK, PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL,
 )
 from scene.scene_refs import ecs_role_hash_bytes
 from scene.scene_state import scene_root, scene_state_get
@@ -28,37 +25,30 @@ from workbench.state_fmt import bytes_eq as _bytes_eq
 from workbench.light_properties import light_property_command
 from workbench.rotation import DEGREES, object_angles
 from ui.ui import ui_parse_hex_color
+from workbench.asset_catalog import LabelText, tuple_span
 from workbench.documents import agent_file_action
-from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_components import (
+    PRIM_CAMERA, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP, PRIM_POINT_LIGHT, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids,
+)
 from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_scene_json
 from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.commands import (
-    CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
-    CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE,
-    CMD_ERR_PIE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
-    CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_CYCLE_MATERIAL, CMD_DELETE, CMD_DUPLICATE,
-    CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
-    CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
-    CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
-    CMD_ALIGN, CMD_BIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
-    CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
-    CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
-    CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
-    CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
-    CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
+    CMD_NONE, CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
+    CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE, CMD_ERR_PIE_ACTIVE,
+    CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED, CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_DELETE, CMD_DUPLICATE,
+    CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE, CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW,
+    CMD_FLAG_HAS_Z, CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE, CMD_ALIGN,
+    CMD_BIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT, CMD_PLAY_STEP, CMD_PLAY_STOP,
+    CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO, CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32,
+    CMD_SET_SELECTION, CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE,
+    CMD_SET_VISIBILITY, CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT, CMD_TOGGLE_DATA,
+    CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
 )
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.state import (
-    AI_ROLE_ASSISTANT, AI_ROLE_TOOL,
-    CHECKPOINT_MAX_SLOTS,
-    LOG_INFO,
-    LOG_WARN,
-    VIEW_MODE_2D, VIEW_MODE_3D, VIEW_MODE_UI,
-    EditorWorldState,
-    ai_chat_append_bytes,
-    editor_set_status,
-    fmt_bytes, fmt_f32, fmt_i32, fmt_str, fmt_u64,
+    AI_ROLE_ASSISTANT, AI_ROLE_TOOL, CHECKPOINT_MAX_SLOTS, LOG_INFO, LOG_WARN, VIEW_MODE_2D, VIEW_MODE_3D,
+    VIEW_MODE_UI, EditorWorldState, ai_chat_append_bytes, editor_set_status, fmt_bytes, fmt_f32, fmt_str, fmt_u64,
 )
 
 comptime SPATIAL_GRID_W: Int = 24
@@ -91,6 +81,57 @@ def _err_str(code: UInt32) -> StaticString:
     return "command_failed"
 
 
+def _json_get_text(
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_text: LabelText[_], unique: Bool = False,
+) -> Bool:
+    """Replace `out_text` with a string argument. False if it is missing, malformed or empty."""
+    out_text.length = max(_json_get_str(ptr, length, key, out_text.buffer(), out_text.cap, unique), 0)
+    return out_text.length > 0
+
+
+def _read_transform(req_ptr: Pointer[UInt8, ImmAnyOrigin], req_len: Int, mut cmd: EditorCommand):
+    if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
+    if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
+    if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
+    if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
+    if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
+
+
+def _simple_command(tool: LabelText[_]) -> Tuple[UInt16, Bool]:
+    """Command of a tool that takes no arguments, and whether it acts on the target entity."""
+    if tool.equals("spawn_child"): return (CMD_SPAWN_CHILD, True)
+    if tool.equals("duplicate_entity"): return (CMD_DUPLICATE, True)
+    if tool.equals("delete_entity"): return (CMD_DELETE, True)
+    if tool.equals("toggle_velocity"): return (CMD_TOGGLE_VELOCITY, True)
+    if tool.equals("toggle_data"): return (CMD_TOGGLE_DATA, True)
+    if tool.equals("set_selection"): return (CMD_SET_SELECTION, True)
+    if tool.equals("focus_selected"): return (CMD_FOCUS_SELECTED, True)
+    if tool.equals("undo"): return (CMD_UNDO, False)
+    if tool.equals("redo"): return (CMD_REDO, False)
+    if tool.equals("play_toggle"): return (CMD_PLAY_TOGGLE, False)
+    if tool.equals("play_stop"): return (CMD_PLAY_STOP, False)
+    if tool.equals("play_step"): return (CMD_PLAY_STEP, False)
+    if tool.equals("group"): return (CMD_GROUP, False)
+    if tool.equals("ungroup"): return (CMD_UNGROUP, False)
+    if tool.equals("new_scene"): return (CMD_NEW_SCENE, False)
+    if tool.equals("save_scene"): return (CMD_SAVE_SCENE, False)
+    if tool.equals("load_scene"): return (CMD_LOAD_SCENE, False)
+    return (CMD_NONE, False)
+
+
+def _finish(out_buf: Pointer[UInt8, MutUntrackedOrigin], pos: Int, cap: Int) -> Int:
+    if pos < cap:
+        out_buf[unsafe_offset=pos] = 0
+    return pos
+
+
+def _reject(out_res: Pointer[UInt8, MutUntrackedOrigin], cap: Int, reply: StringSpan) -> Int32:
+    var pos = 0
+    fmt_str(out_res, pos, cap, reply)
+    _ = _finish(out_res, pos, cap)
+    return 0
+
+
 @always_inline
 def _spatial_sym(rank: Int) -> UInt8:
     if rank < 9:
@@ -104,11 +145,9 @@ def ai_serialize_spatial_view_json(
     state: EditorWorldState, frame: FrameState,
     out_buf: Pointer[UInt8, MutUntrackedOrigin], cap: Int,
 ) -> Int:
-    """
-    On-demand Spatial Vision (<0.05 ms CPU, 0.00 ms idle):
+    """On-demand Spatial Vision (<0.05 ms CPU, 0.00 ms idle):
     Projects every visible entity's 3D AABB into normalized [0,1] viewport screen rects,
-    NDC depth, frustum visibility, coverage, and a 24x12 CPU z-buffered ASCII composition grid.
-    """
+    NDC depth, frustum visibility, coverage, and a 24x12 CPU z-buffered ASCII composition grid."""
     var grid_ch = StaticTuple[UInt8, SPATIAL_GRID_W * SPATIAL_GRID_H](fill=46)  # '.'
     var grid_z = StaticTuple[Float32, SPATIAL_GRID_W * SPATIAL_GRID_H](fill=2.0)
 
@@ -155,11 +194,9 @@ def ai_serialize_spatial_view_json(
             var pr = project_world_to_screen(state.last_cam, cx, cy, cz, 0.0, 0.0, 1.0, 1.0)
             if pr.visible:
                 any_vis = True
-                if pr.sx < u0: u0 = pr.sx
-                if pr.sy < v0: v0 = pr.sy
-                if pr.sx > u1: u1 = pr.sx
-                if pr.sy > v1: v1 = pr.sy
-                if pr.ndc_z < min_z: min_z = pr.ndc_z
+                u0 = min(u0, pr.sx); v0 = min(v0, pr.sy)
+                u1 = max(u1, pr.sx); v1 = max(v1, pr.sy)
+                min_z = min(min_z, pr.ndc_z)
 
         var cu0 = min(max(u0, Float32(0.0)), Float32(1.0))
         var cv0 = min(max(v0, Float32(0.0)), Float32(1.0))
@@ -216,9 +253,7 @@ def ai_serialize_spatial_view_json(
                 pos += 1
         fmt_str(out_buf, pos, cap, "\"")
     fmt_str(out_buf, pos, cap, "]}")
-    if pos < cap:
-        out_buf[unsafe_offset=pos] = 0
-    return pos
+    return _finish(out_buf, pos, cap)
 
 
 def ai_serialize_checkpoints_json(
@@ -238,43 +273,34 @@ def ai_serialize_checkpoints_json(
         fmt_str(out_buf, pos, cap, ",\"alive\":"); fmt_u64(out_buf, pos, cap, UInt64(cp.alive_count))
         fmt_str(out_buf, pos, cap, ",\"time_s\":"); fmt_f32(out_buf, pos, cap, cp.time_s, 1)
         fmt_str(out_buf, pos, cap, ",\"label\":\"")
-        var lp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=cp.label)))
-        for k in range(Int(cp.label_len)):
-            var ch = lp[unsafe_offset=k]
+        var label = tuple_span(cp.label, Int(cp.label_len))
+        for k in range(len(label)):
+            var ch = label[k]
             if ch == 34 or ch == 92:
                 fmt_str(out_buf, pos, cap, "\\")
             if ch < 32:
                 fmt_str(out_buf, pos, cap, " ")
             else:
-                fmt_bytes(out_buf, pos, cap, lp.unsafe_offset(k), 1)
+                fmt_bytes(out_buf, pos, cap, label.unsafe_ptr().unsafe_offset(k).as_unsafe_any_origin(), 1)
         fmt_str(out_buf, pos, cap, "\"}")
         emitted += 1
     fmt_str(out_buf, pos, cap, "]}")
-    if pos < cap:
-        out_buf[unsafe_offset=pos] = 0
-    return pos
+    return _finish(out_buf, pos, cap)
 
 
 # Thin Bilingual JSON -> EditorCommand Codec
 def ai_execute_tool_json(
-    mut state: EditorWorldState,
-    mut frame: FrameState,
-    req_ptr: Pointer[UInt8, ImmAnyOrigin],
-    req_len: Int,
-    out_res: Pointer[UInt8, MutUntrackedOrigin],
-    out_cap: Int,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
+    mut state: EditorWorldState, mut frame: FrameState,
+    req_ptr: Pointer[UInt8, ImmAnyOrigin], req_len: Int,
+    out_res: Pointer[UInt8, MutUntrackedOrigin], out_cap: Int,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Int32:
     """Routes AI/IPC tool requests into read-only queries or authoritative EditorCommand bus."""
-    var tname_arr = StaticTuple[UInt8, 48](fill=0)
-    var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=tname_arr)))
-    var tlen = _json_get_str(req_ptr, req_len, "tool", tp, 48)
-    var pos = 0
-    if tlen <= 0:
-        fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"error\":\"missing_tool\"}")
-        return 0
-    var tim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp))
+    var tool = LabelText[48]()
+    if not _json_get_text(req_ptr, req_len, "tool", tool):
+        return _reject(out_res, out_cap, "{\"ok\":false,\"error\":\"missing_tool\"}")
+    var tim = tool.ptr()
+    var tlen = tool.length
 
     # Read-only queries (always allowed even when writes_locked == 1!)
     if _bytes_eq(tim, tlen, "inspect_scene"):
@@ -282,15 +308,12 @@ def ai_execute_tool_json(
         var limit = SCENE_PAGE_SIZE
         if not _json_get_u32(req_ptr, req_len, "after", after, True) or not _json_get_u32(req_ptr, req_len, "limit", limit, True):
             limit = 0
-        _ = tname_arr[0]
         return Int32(ai_serialize_scene_json(state, frame, out_res, out_cap, after, limit) > 0)
     if _bytes_eq(tim, tlen, "spatial_view"):
         _ = ai_serialize_spatial_view_json(state, frame, out_res, out_cap)
-        _ = tname_arr[0]
         return 1
     if _bytes_eq(tim, tlen, "checkpoint_list"):
         _ = ai_serialize_checkpoints_json(state, out_res, out_cap)
-        _ = tname_arr[0]
         return 1
 
     # Mutating / stateful tools -> construct EditorCommand(CMD_SRC_AGENT) & dispatch!
@@ -302,78 +325,55 @@ def ai_execute_tool_json(
         var offset = _json_find_val_start(req_ptr, req_len, "entity_id", True)
         var clear = _bytes_eq(tim, tlen, "set_selection") and read_uint32(req_ptr, req_len, offset) == 0
         if offset != -1 and not clear:
-            fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"error\":\"invalid_entity\"}")
-            if pos < out_cap:
-                out_res[unsafe_offset=pos] = 0
-            return 0
+            return _reject(out_res, out_cap, "{\"ok\":false,\"error\":\"invalid_entity\"}")
     var known = True
-    if _bytes_eq(tim, tlen, "spawn_entity"):
+    var simple = _simple_command(tool)
+    if simple[0] != CMD_NONE:
+        cmd.kind = simple[0]
+        if simple[1]: cmd.entity_id = target
+    elif _bytes_eq(tim, tlen, "spawn_entity"):
         cmd.kind = CMD_SPAWN
-        var pbuf = StaticTuple[UInt8, 24](fill=0)
-        var pp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=pbuf)))
-        var plen = _json_get_str(req_ptr, req_len, "prefab", pp, 24)
-        var pim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pp))
-        if plen > 0:
-            if _bytes_eq(pim, plen, "monolith"): cmd.arg0 = PREFAB_MONOLITH
-            elif _bytes_eq(pim, plen, "amber") or _bytes_eq(pim, plen, "sphere"): cmd.arg0 = PREFAB_AMBER
-            elif _bytes_eq(pim, plen, "emerald") or _bytes_eq(pim, plen, "torus"): cmd.arg0 = PREFAB_EMERALD
-            elif _bytes_eq(pim, plen, "pedestal"): cmd.arg0 = PREFAB_PEDESTAL
-            elif _bytes_eq(pim, plen, "column"): cmd.arg0 = PREFAB_COLUMN
-            elif _bytes_eq(pim, plen, "canopy") or _bytes_eq(pim, plen, "light"): cmd.arg0 = PREFAB_LIGHT_CANOPY
-            elif _bytes_eq(pim, plen, "chrome"): cmd.arg0 = PREFAB_CHROME_ORB
-            elif _bytes_eq(pim, plen, "gold"): cmd.arg0 = PREFAB_GOLD_ORB
-            elif _bytes_eq(pim, plen, "crimson_wall"): cmd.arg0 = PREFAB_WALL_CRIMSON
-            elif _bytes_eq(pim, plen, "teal_wall"): cmd.arg0 = PREFAB_WALL_TEAL
-            elif _bytes_eq(pim, plen, "back_wall"): cmd.arg0 = PREFAB_WALL_BACK
+        var prefab = LabelText[24]()
+        if _json_get_text(req_ptr, req_len, "prefab", prefab):
+            if prefab.equals("monolith"): cmd.arg0 = PREFAB_MONOLITH
+            elif prefab.equals("amber") or prefab.equals("sphere"): cmd.arg0 = PREFAB_AMBER
+            elif prefab.equals("emerald") or prefab.equals("torus"): cmd.arg0 = PREFAB_EMERALD
+            elif prefab.equals("pedestal"): cmd.arg0 = PREFAB_PEDESTAL
+            elif prefab.equals("column"): cmd.arg0 = PREFAB_COLUMN
+            elif prefab.equals("canopy") or prefab.equals("light"): cmd.arg0 = PREFAB_LIGHT_CANOPY
+            elif prefab.equals("chrome"): cmd.arg0 = PREFAB_CHROME_ORB
+            elif prefab.equals("gold"): cmd.arg0 = PREFAB_GOLD_ORB
+            elif prefab.equals("crimson_wall"): cmd.arg0 = PREFAB_WALL_CRIMSON
+            elif prefab.equals("teal_wall"): cmd.arg0 = PREFAB_WALL_TEAL
+            elif prefab.equals("back_wall"): cmd.arg0 = PREFAB_WALL_BACK
             else: known = False
-        if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
-        if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
-        if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
-        if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
-        if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
-        _ = pbuf[0]
+        _read_transform(req_ptr, req_len, cmd)
     elif _bytes_eq(tim, tlen, "spawn_primitive"):
         cmd.kind = CMD_SPAWN_PRIMITIVE
-        var name = Array[UInt8, 24](fill=0)
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name.unsafe_ptr()))
-        var n = _json_get_str(req_ptr, req_len, "kind", dst, 24)
-        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dst))
+        var kind = LabelText[24]()
+        _ = _json_get_text(req_ptr, req_len, "kind", kind)
         for i in range(1, 7):
-            if _bytes_eq(src, n, state.meshes.tool_kind(UInt32(i))):
+            if kind.equals(state.meshes.tool_kind(UInt32(i))):
                 cmd.arg0 = UInt32(i)
                 break
         if state.meshes.builtin_pool:
             # Scripts written against the previously anonymous built-ins still use slot order.
-            if _bytes_eq(src, n, "first"): cmd.arg0 = 1
-            elif _bytes_eq(src, n, "second"): cmd.arg0 = 2
-            elif _bytes_eq(src, n, "third"): cmd.arg0 = 3
-        if _bytes_eq(src, n, "point"): cmd.arg0 = 7
-        elif _bytes_eq(src, n, "spot"): cmd.arg0 = 8
-        elif _bytes_eq(src, n, "directional"): cmd.arg0 = 9
-        elif _bytes_eq(src, n, "camera"): cmd.arg0 = 10
-        elif _bytes_eq(src, n, "group"): cmd.arg0 = 11
+            if kind.equals("first"): cmd.arg0 = 1
+            elif kind.equals("second"): cmd.arg0 = 2
+            elif kind.equals("third"): cmd.arg0 = 3
+        if kind.equals("point"): cmd.arg0 = PRIM_POINT_LIGHT
+        elif kind.equals("spot"): cmd.arg0 = PRIM_SPOT_LIGHT
+        elif kind.equals("directional"): cmd.arg0 = PRIM_DIR_LIGHT
+        elif kind.equals("camera"): cmd.arg0 = PRIM_CAMERA
+        elif kind.equals("group"): cmd.arg0 = PRIM_EMPTY_GROUP
         elif cmd.arg0 == 0: known = False
         if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
         if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
         if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
-        _ = name.unsafe_ptr()
-    elif _bytes_eq(tim, tlen, "spawn_child"):
-        cmd.kind = CMD_SPAWN_CHILD
-        cmd.entity_id = target
-    elif _bytes_eq(tim, tlen, "duplicate_entity"):
-        cmd.kind = CMD_DUPLICATE
-        cmd.entity_id = target
-    elif _bytes_eq(tim, tlen, "delete_entity"):
-        cmd.kind = CMD_DELETE
-        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_transform"):
         cmd.kind = CMD_SET_TRANSFORM
         cmd.entity_id = target
-        if _json_get_f32(req_ptr, req_len, "x", cmd.f0): cmd.flags |= CMD_FLAG_HAS_X
-        if _json_get_f32(req_ptr, req_len, "y", cmd.f1): cmd.flags |= CMD_FLAG_HAS_Y
-        if _json_get_f32(req_ptr, req_len, "z", cmd.f2): cmd.flags |= CMD_FLAG_HAS_Z
-        if _json_get_f32(req_ptr, req_len, "scale", cmd.f3): cmd.flags |= CMD_FLAG_HAS_SCALE
-        if _json_get_f32(req_ptr, req_len, "yaw", cmd.f4): cmd.flags |= CMD_FLAG_HAS_YAW
+        _read_transform(req_ptr, req_len, cmd)
         known = cmd.flags != 0
     elif _bytes_eq(tim, tlen, "set_rotation"):
         # Degrees in the parent. An angle that the request leaves out keeps its value.
@@ -400,63 +400,45 @@ def ai_execute_tool_json(
     elif scene_attachment_command(state.ecs, target, tim, tlen, cmd):
         known = target != INVALID_ENTITY
     elif _bytes_eq(tim, tlen, "set_scene_choice"):
-        var field = Array[UInt8, 24](fill=0)
-        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(field.unsafe_ptr()))
-        var n = _json_get_str(req_ptr, req_len, "field", ptr, 24, unique=True)
+        var field = LabelText[24]()
+        _ = _json_get_text(req_ptr, req_len, "field", field, unique=True)
         cmd.entity_id = target
         var value: UInt32 = 0
         known = target != INVALID_ENTITY and _json_get_u32(req_ptr, req_len, "value", value)
-        known &= scene_choice_command(state.ecs, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, value, cmd)
-        _ = field.unsafe_ptr()
+        known &= scene_choice_command(state.ecs, field.ptr(), field.length, value, cmd)
     elif _bytes_eq(tim, tlen, "set_coverage"):
         cmd.entity_id = target
         var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
         known = cmd.entity_id != INVALID_ENTITY and cid >= 0
         cmd.arg0 = UInt32(max(cid, 0))
-        var buf = Array[UInt8, 24](fill=0)
-        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
-        var n = _json_get_str(req_ptr, req_len, "field", ptr, 24)
-        if _bytes_eq(src, n, "mode"):
+        var field = LabelText[24]()
+        _ = _json_get_text(req_ptr, req_len, "field", field)
+        if field.equals("mode"):
             cmd.kind = CMD_SET_SCENE_CHOICE
-            n = _json_get_str(req_ptr, req_len, "value", ptr, 24)
-            if _bytes_eq(src, n, "opaque"): cmd.flags = 0
-            elif _bytes_eq(src, n, "mask"): cmd.flags = 1
-            elif _bytes_eq(src, n, "blend"): cmd.flags = 2
+            _ = _json_get_text(req_ptr, req_len, "value", field)
+            if field.equals("opaque"): cmd.flags = 0
+            elif field.equals("mask"): cmd.flags = 1
+            elif field.equals("blend"): cmd.flags = 2
             else: known = False
         else:
             cmd.kind = CMD_SET_FIELD_F32
-            if _bytes_eq(src, n, "opacity"): cmd.arg1 = 1
-            elif _bytes_eq(src, n, "cutoff"): cmd.arg1 = 2
-            elif _bytes_eq(src, n, "transmission"): cmd.arg1 = 3
+            if field.equals("opacity"): cmd.arg1 = 1
+            elif field.equals("cutoff"): cmd.arg1 = 2
+            elif field.equals("transmission"): cmd.arg1 = 3
             else: known = False
             known &= _json_get_f32(req_ptr, req_len, "value", cmd.f0)
-        _ = buf.unsafe_ptr()
     elif _bytes_eq(tim, tlen, "set_light"):
-        var field_buf = StaticTuple[UInt8, 24](fill=0)
-        var field = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=field_buf)))
-        var size = _json_get_str(req_ptr, req_len, "field", field, 24)
+        var field = LabelText[24]()
+        _ = _json_get_text(req_ptr, req_len, "field", field)
         cmd.entity_id = target
         known = cmd.entity_id != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "value", cmd.f0)
-        known &= light_property_command(state.ecs, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(field)), size, cmd)
-        _ = field_buf[0]
+        known &= light_property_command(state.ecs, field.ptr(), field.length, cmd)
     elif _bytes_eq(tim, tlen, "set_field"):
         cmd.kind = CMD_SET_FIELD_F32
         cmd.entity_id = target
-        var ok_a = _json_get_u32(req_ptr, req_len, "comp_id", cmd.arg0)
-        var ok_b = _json_get_u32(req_ptr, req_len, "field_idx", cmd.arg1)
-        var ok_v = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
-        if not (ok_a and ok_b and ok_v):
-            known = False
-    elif _bytes_eq(tim, tlen, "toggle_velocity"):
-        cmd.kind = CMD_TOGGLE_VELOCITY
-        cmd.entity_id = target
-    elif _bytes_eq(tim, tlen, "toggle_data"):
-        cmd.kind = CMD_TOGGLE_DATA
-        cmd.entity_id = target
-    elif _bytes_eq(tim, tlen, "set_selection"):
-        cmd.kind = CMD_SET_SELECTION
-        cmd.entity_id = target
+        known = _json_get_u32(req_ptr, req_len, "comp_id", cmd.arg0)
+        known &= _json_get_u32(req_ptr, req_len, "field_idx", cmd.arg1)
+        known &= _json_get_f32(req_ptr, req_len, "value", cmd.f0)
     elif _bytes_eq(tim, tlen, "set_visibility"):
         cmd.kind = CMD_SET_VISIBILITY
         cmd.entity_id = target
@@ -479,77 +461,46 @@ def ai_execute_tool_json(
         var zoom: Float32 = 0
         if _json_get_f32(req_ptr, req_len, "ortho_zoom", zoom):
             cmd.set_camera_zoom(zoom)
-    elif _bytes_eq(tim, tlen, "focus_selected"):
-        cmd.kind = CMD_FOCUS_SELECTED
-        cmd.entity_id = target
     elif _bytes_eq(tim, tlen, "set_view_mode"):
         cmd.kind = CMD_SET_VIEW_MODE
-        var mbuf = StaticTuple[UInt8, 16](fill=0)
-        var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=mbuf)))
-        var mlen = _json_get_str(req_ptr, req_len, "mode", mp, 16)
-        var mim = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mp))
-        if _bytes_eq(mim, mlen, "2d") or _bytes_eq(mim, mlen, "2D"): cmd.arg0 = VIEW_MODE_2D
-        elif _bytes_eq(mim, mlen, "ui") or _bytes_eq(mim, mlen, "UI"): cmd.arg0 = VIEW_MODE_UI
-        elif _bytes_eq(mim, mlen, "3d") or _bytes_eq(mim, mlen, "3D"): cmd.arg0 = VIEW_MODE_3D
+        var mode = LabelText[16]()
+        _ = _json_get_text(req_ptr, req_len, "mode", mode)
+        if mode.equals("2d") or mode.equals("2D"): cmd.arg0 = VIEW_MODE_2D
+        elif mode.equals("ui") or mode.equals("UI"): cmd.arg0 = VIEW_MODE_UI
+        elif mode.equals("3d") or mode.equals("3D"): cmd.arg0 = VIEW_MODE_3D
         else: known = False
-        _ = mbuf[0]
     elif _bytes_eq(tim, tlen, "set_theme"):
         cmd.kind = CMD_SET_THEME
         if _json_find_val_start(req_ptr, req_len, "light") >= 0:
             known = _json_get_u32(req_ptr, req_len, "light", cmd.arg0)
             cmd.flags |= CMD_FLAG_HAS_LIGHT
-        var hbuf = StaticTuple[UInt8, 16](fill=0)
-        var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=hbuf)))
-        var hlen = _json_get_str(req_ptr, req_len, "accent_hex", hp, 16)
-        if hlen > 0 and ui_parse_hex_color(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(hp)), hlen, cmd.arg1):
+        var accent = LabelText[16]()
+        if _json_get_text(req_ptr, req_len, "accent_hex", accent) and ui_parse_hex_color(accent.ptr(), accent.length, cmd.arg1):
             cmd.flags |= CMD_FLAG_HAS_ACCENT
-        _ = hbuf[0]
     elif _bytes_eq(tim, tlen, "set_color"):
         cmd.kind = CMD_SET_COLOR
         cmd.entity_id = target
-        var buf = Array[UInt8, 16](fill=0)
-        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
-        var n = _json_get_str(req_ptr, req_len, "target", ptr, 16)
-        if _bytes_eq(src, n, "albedo"): cmd.arg0 = COLOR_ALBEDO
-        elif _bytes_eq(src, n, "emission"): cmd.arg0 = COLOR_EMISSION
-        elif _bytes_eq(src, n, "light"): cmd.arg0 = COLOR_LIGHT
+        var color = LabelText[16]()
+        _ = _json_get_text(req_ptr, req_len, "target", color)
+        if color.equals("albedo"): cmd.arg0 = COLOR_ALBEDO
+        elif color.equals("emission"): cmd.arg0 = COLOR_EMISSION
+        elif color.equals("light"): cmd.arg0 = COLOR_LIGHT
         else: known = False
-        n = _json_get_str(req_ptr, req_len, "hex", ptr, 16)
-        known &= cmd.entity_id != INVALID_ENTITY and n >= 6 and n <= 7 and ui_parse_hex_color(src, n, cmd.arg1)
-        _ = buf.unsafe_ptr()
-    elif _bytes_eq(tim, tlen, "undo"):
-        cmd.kind = CMD_UNDO
-    elif _bytes_eq(tim, tlen, "redo"):
-        cmd.kind = CMD_REDO
+        _ = _json_get_text(req_ptr, req_len, "hex", color)
+        known &= cmd.entity_id != INVALID_ENTITY and color.length >= 6 and color.length <= 7
+        known &= ui_parse_hex_color(color.ptr(), color.length, cmd.arg1)
     elif _bytes_eq(tim, tlen, "checkpoint_save"):
         cmd.kind = CMD_CHECKPOINT_SAVE
-        var lbuf = StaticTuple[UInt8, 16](fill=0)
-        var lp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=lbuf)))
-        var llen = _json_get_str(req_ptr, req_len, "label", lp, 16)
-        if llen > 0:
-            var cn = min(llen, 8)
-            while cn < llen and (lbuf[cn] & 0xC0) == 0x80: cn -= 1  # Never split a UTF-8 code point
-            for k in range(cn): cmd.tag[k] = lbuf[k]
-            cmd.tag_len = UInt32(cn)
-        else:
-            var d = String("agent")
-            var db = d.as_bytes()
-            for k in range(len(db)): cmd.tag[k] = db[k]
-            cmd.tag_len = UInt32(len(db))
-        _ = lbuf[0]
+        var label = LabelText[16]()
+        if not _json_get_text(req_ptr, req_len, "label", label):
+            label.text("agent")
+        var cn = min(label.length, 8)
+        while cn < label.length and (label.bytes[cn] & 0xC0) == 0x80: cn -= 1  # Never split a UTF-8 code point
+        for k in range(cn): cmd.tag[k] = label.bytes[k]
+        cmd.tag_len = UInt32(cn)
     elif _bytes_eq(tim, tlen, "checkpoint_restore"):
         cmd.kind = CMD_CHECKPOINT_RESTORE
-        cmd.arg0 = 0
         known = _json_get_u32(req_ptr, req_len, "id", cmd.arg0, True)
-    elif _bytes_eq(tim, tlen, "play_toggle"):
-        cmd.kind = CMD_PLAY_TOGGLE
-    elif _bytes_eq(tim, tlen, "play_stop"):
-        cmd.kind = CMD_PLAY_STOP
-    elif _bytes_eq(tim, tlen, "play_step"):
-        cmd.kind = CMD_PLAY_STEP
-    elif _bytes_eq(tim, tlen, "group") or _bytes_eq(tim, tlen, "ungroup"):
-        cmd.kind = CMD_GROUP if _bytes_eq(tim, tlen, "group") else CMD_UNGROUP
     elif _bytes_eq(tim, tlen, "align") or _bytes_eq(tim, tlen, "distribute"):
         cmd.kind = CMD_ALIGN if _bytes_eq(tim, tlen, "align") else CMD_DISTRIBUTE
         var ax = parse_axis_arg(req_ptr, req_len)
@@ -562,25 +513,16 @@ def ai_execute_tool_json(
         cmd.arg0 = UInt32(par & 0xFFFFFFFF); cmd.arg1 = UInt32(par >> 32); cmd.flags = UInt8(1 if kw == 1 else 0)
     elif _bytes_eq(tim, tlen, "bind_role"):
         cmd.kind = CMD_BIND_ROLE; cmd.entity_id = target
-        var rbuf = StaticTuple[UInt8, 32](fill=0)
-        var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=rbuf)))
-        var rlen = _json_get_str(req_ptr, req_len, "role", rp, 32, unique=True)
-        known = rlen > 0 and target != INVALID_ENTITY
-        var rh = ecs_role_hash_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)), rlen) if rlen > 0 else UInt64(0)
+        var role = LabelText[32]()
+        known = _json_get_text(req_ptr, req_len, "role", role, unique=True) and target != INVALID_ENTITY
+        var rh = ecs_role_hash_bytes(role.ptr(), role.length) if role.length > 0 else UInt64(0)
         cmd.arg0 = UInt32(rh & 0xFFFFFFFF); cmd.arg1 = UInt32(rh >> 32)
-        keep(rbuf)
     elif _bytes_eq(tim, tlen, "open_project") and state.file_mode == 0:
         cmd.kind = CMD_OPEN_PROJECT
-        var path = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
+        var path = Pointer(to=state.project_request).unsafe_bitcast[UInt8]().unsafe_origin_cast[MutUntrackedOrigin]()
         var n = _json_get_str(req_ptr, req_len, "path", path, 256, unique=True)
         known = n > 0 and n <= 240
         cmd.arg0 = UInt32(max(0, n))
-    elif _bytes_eq(tim, tlen, "new_scene"):
-        cmd.kind = CMD_NEW_SCENE
-    elif _bytes_eq(tim, tlen, "save_scene"):
-        cmd.kind = CMD_SAVE_SCENE
-    elif _bytes_eq(tim, tlen, "load_scene"):
-        cmd.kind = CMD_LOAD_SCENE
     elif _bytes_eq(tim, tlen, "set_sirius_gi"):
         cmd.kind = CMD_SET_SIRIUS_GI
         cmd.arg0 = 2
@@ -598,12 +540,9 @@ def ai_execute_tool_json(
         known = False
 
     if not known:
-        fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"error\":\"unknown_or_malformed_tool\"}")
-        if pos < out_cap:
-            out_res[unsafe_offset=pos] = 0
-        _ = tname_arr[0]
-        return 0
+        return _reject(out_res, out_cap, "{\"ok\":false,\"error\":\"unknown_or_malformed_tool\"}")
 
+    var pos = 0
     var res = CommandResult.fail()
     if cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE:
         res = agent_file_action(state, frame, cmd, req_ptr, req_len, alloc_fn, free_fn)
@@ -622,22 +561,16 @@ def ai_execute_tool_json(
         fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"tool\":\""); fmt_bytes(out_res, pos, out_cap, tim, tlen)
         fmt_str(out_res, pos, out_cap, "\",\"error\":\""); fmt_str(out_res, pos, out_cap, _err_str(res.err_code))
         fmt_str(out_res, pos, out_cap, "\"}")
-    if pos < out_cap:
-        out_res[unsafe_offset=pos] = 0
+    _ = _finish(out_res, pos, out_cap)
 
-    var log_arr = StaticTuple[UInt8, 96](fill=0)
-    var lp2 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=log_arr)))
-    var ln = 0
-    fmt_str(lp2, ln, 96, "Agent "); fmt_bytes(lp2, ln, 96, tim, tlen)
-    fmt_str(lp2, ln, 96, " -> OK" if res.ok else " -> ")
-    if not res.ok:
-        fmt_str(lp2, ln, 96, _err_str(res.err_code))
-    ai_chat_append_bytes(state, AI_ROLE_TOOL, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(lp2)), ln)
+    var log = LabelText[96]()
+    log.text("Agent "); log.text(tool.span())
+    log.text(" -> "); log.text("OK" if res.ok else _err_str(res.err_code))
+    ai_chat_append_bytes(state, AI_ROLE_TOOL, log.ptr(), log.length)
     if not res.ok:
         editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
     elif cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION:
         editor_set_status(state, "Ready", LOG_INFO)
-    keep(tname_arr); keep(log_arr)
     return 1 if res.ok else 0
 
 
@@ -645,27 +578,37 @@ def ai_push_config(mut state: EditorWorldState, frame: FrameState):
     if frame.ai_bridge_ptr == 0:
         return
     var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
-    var cfg = StaticTuple[UInt8, 512](fill=0)
-    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=cfg)))
-    var n = 0
-    fmt_str(cp, n, 512, "{\"provider_id\":"); fmt_u64(cp, n, 512, UInt64(state.ai.provider_id))
-    fmt_str(cp, n, 512, ",\"model\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))), Int(state.ai.model_len))
-    fmt_str(cp, n, 512, "\",\"endpoint\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))), Int(state.ai.endpoint_len))
-    fmt_str(cp, n, 512, "\",\"key_env\":\""); fmt_bytes(cp, n, 512, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))), Int(state.ai.key_env_len))
-    fmt_str(cp, n, 512, "\",\"temperature\":"); fmt_f32(cp, n, 512, state.ai.temperature, 2)
-    fmt_str(cp, n, 512, ",\"max_tokens\":"); fmt_i32(cp, n, 512, state.ai.max_tokens)
-    fmt_str(cp, n, 512, ",\"auto_approve\":"); fmt_u64(cp, n, 512, UInt64(0 if (state.ai.writes_locked != 0 or state.ai.auto_approve_tools == 0) else 1))
-    fmt_str(cp, n, 512, "}")
-    _ = br.configure(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), UInt32(n), 0)
+    var cfg = LabelText[512]()
+    cfg.text("{\"provider_id\":"); cfg.u64(UInt64(state.ai.provider_id))
+    cfg.text(",\"model\":\""); cfg.text(tuple_span(state.ai.model_buf, Int(state.ai.model_len)))
+    cfg.text("\",\"endpoint\":\""); cfg.text(tuple_span(state.ai.endpoint_buf, Int(state.ai.endpoint_len)))
+    cfg.text("\",\"key_env\":\""); cfg.text(tuple_span(state.ai.key_env_buf, Int(state.ai.key_env_len)))
+    cfg.text("\",\"temperature\":"); cfg.f32(state.ai.temperature, 2)
+    cfg.text(",\"max_tokens\":"); cfg.i32(state.ai.max_tokens)
+    cfg.text(",\"auto_approve\":"); cfg.u64(UInt64(0 if (state.ai.writes_locked != 0 or state.ai.auto_approve_tools == 0) else 1))
+    cfg.text("}")
+    _ = br.configure(br.ctx, cfg.ptr(), UInt32(cfg.length), 0)
     state.ai.config_dirty = 0
-    keep(cfg)
+
+
+# The host writes through these addresses. Take the owners as `mut` parameters: a call that names only
+# untracked pointers to its own locals becomes an LLVM `tail call`, and -O3 then drops the host writes.
+def _poll_state(br: AiBridgeTable, mut status: AiStatus, mut reply: LabelText[_]) -> Int32:
+    var dst = Pointer(to=status).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin]()
+    return br.poll_state(br.ctx, dst, reply.buffer(), UInt32(reply.cap - 1))
+
+
+def _poll_tool_req(br: AiBridgeTable, mut id: UInt32, mut request: LabelText[_]) -> Bool:
+    var dst = Pointer(to=id).unsafe_origin_cast[MutUntrackedOrigin]()
+    if br.poll_tool_req(br.ctx, dst, request.buffer(), UInt32(request.cap - 1)) != 1:
+        return False
+    while request.length < request.cap - 1 and request.bytes[request.length] != 0:
+        request.length += 1
+    return True
 
 
 def ai_poll_and_sync(
-    mut state: EditorWorldState,
-    mut frame: FrameState,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
+    mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     """Polls host AI runtime for responses, status/tokens, and pending real-time ECS tool calls."""
     if frame.ai_bridge_ptr == 0:
@@ -675,48 +618,31 @@ def ai_poll_and_sync(
         ai_push_config(state, frame)
 
     if state.layout_dirty != 0 or (frame.time_seconds - state.ai.last_ctx_publish_s) > 0.75:
-        var sbuf = Array[UInt8, 4096](fill=0)
-        var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
-        var sn = ai_serialize_scene_json(state, frame, sp, 4095)
-        _ = br.publish_scene_ctx(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp)), UInt32(sn), 0)
+        var scene = LabelText[4096]()
+        scene.length = ai_serialize_scene_json(state, frame, scene.buffer(), 4095)
+        _ = br.publish_scene_ctx(br.ctx, scene.ptr(), UInt32(scene.length), 0)
         state.ai.last_ctx_publish_s = frame.time_seconds
-        keep(sbuf)
 
     var st = AiStatus.empty()
-    var rbuf = Array[UInt8, 2048](fill=0)
-    var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(rbuf.unsafe_ptr()))
-    var active = br.poll_state(
-        br.ctx, OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=st))), rp, 2047,
-    )
+    var reply = LabelText[2048]()
+    var active = _poll_state(br, st, reply)
     if st.state != state.ai.last_status.state or st.queued_count != state.ai.last_status.queued_count:
         state.layout_dirty = 1
     state.ai.last_status = st
     if st.response_seq != state.ai.last_response_seq:
         state.ai.last_response_seq = st.response_seq
-        var rlen = min(Int(st.text_len), 2047)
-        if rlen > 0:
-            ai_chat_append_bytes(state, AI_ROLE_ASSISTANT, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rp)), rlen)
+        ai_chat_append_bytes(state, AI_ROLE_ASSISTANT, reply.ptr(), min(Int(st.text_len), 2047))
         state.layout_dirty = 1
-    keep(rbuf)
 
     # Aligned 4096B tool request/response buffers (zero truncation vs pal_ai.c AI_TOOL_JSON_MAX)
     var rid: UInt32 = 0
-    var req_buf = Array[UInt8, 4096](fill=0)
-    var req_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(req_buf.unsafe_ptr()))
-    var serviced = False
-    if br.poll_tool_req(br.ctx, Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=rid))), req_p, 4095) == 1:
-        var req_len = 0
-        while req_len < 4095 and req_p[unsafe_offset=req_len] != 0:
-            req_len += 1
-        var res_buf = Array[UInt8, 4096](fill=0)
-        var res_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(res_buf.unsafe_ptr()))
+    var request = LabelText[4096]()
+    var serviced = _poll_tool_req(br, rid, request)
+    if serviced:
+        var result = LabelText[4096]()
         var ok_code = ai_execute_tool_json(
-            state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(req_p)), req_len,
-            res_p, 4095, alloc_fn, free_fn,
+            state, frame, request.ptr(), request.length, result.buffer(), 4095, alloc_fn, free_fn,
         )
-        _ = br.submit_tool_result(br.ctx, rid, ok_code, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(res_p)))
-        serviced = True
+        _ = br.submit_tool_result(br.ctx, rid, ok_code, result.ptr())
         state.layout_dirty = 1
-        keep(res_buf)
-    keep(req_buf)
     return active != 0 or serviced or st.state == AI_STATE_THINKING or st.state == AI_STATE_STREAMING or st.state == AI_STATE_TOOL_WAIT or st.queued_count > 0

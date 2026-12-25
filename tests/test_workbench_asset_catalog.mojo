@@ -13,11 +13,24 @@ from scene.scene_prefabs import PREFAB_EMERALD
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.state import EditorWorldState
-from workbench.asset_catalog import ASSET_FAVORITES, ASSET_RECENT
+from workbench.state import ASSET_FILTER_ALL, ASSET_FILTER_ARCH, ASSET_FILTER_GEOM, ASSET_FILTER_ORBS, EditorWorldState
+from workbench.asset_catalog import ASSET_FAVORITES, ASSET_RECENT, AssetFilter, LabelText
+
+
+def _check_filters_and_text() raises:
+    for raw in [ASSET_FILTER_ALL, ASSET_FILTER_GEOM, ASSET_FILTER_ORBS, ASSET_FILTER_ARCH, ASSET_FAVORITES, ASSET_RECENT]:
+        assert_equal(AssetFilter.from_u32(raw).to_u32(), raw)
+    assert_true(AssetFilter.from_u32(ASSET_FILTER_GEOM).accepts(AssetFilter.geometry, False))
+    assert_true(not AssetFilter.from_u32(ASSET_FILTER_ORBS).accepts(AssetFilter.architecture, True))
+    assert_true(AssetFilter.from_u32(99) == AssetFilter.all)
+    var text = LabelText[8]()
+    text.text("n="); text.u64(42); text.text(" overflow")
+    assert_true(text.equals("n=42 ove"))
+    assert_equal(len(text.span()), 8)
 
 
 def main() raises:
+    _check_filters_and_text()
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
@@ -45,6 +58,7 @@ def main() raises:
     assert_true(not state.asset_shelf.set_name(999, "Missing"))
     assert_true(not state.asset_shelf.set_name(PREFAB_EMERALD, ""))
     assert_true(state.asset_shelf.set_name(PREFAB_EMERALD, "Scene Torus"))
+    assert_equal(String(StringSpan(unsafe_from_utf8=state.asset_shelf.name(PREFAB_EMERALD))), "Scene Torus")
     var query = String("TORUS")
     for ch in query.as_bytes():
         send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
@@ -66,7 +80,7 @@ def main() raises:
     state.asset_shelf.spawned(1)
     assert_equal(state.asset_shelf.recent[1], PREFAB_EMERALD)
     state.asset_shelf.invalidate_names()
-    assert_equal(state.asset_shelf.lengths[Int(PREFAB_EMERALD) - 1], UInt8(0))
+    assert_equal(len(state.asset_shelf.name(PREFAB_EMERALD)), 0)
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
     var eid = state.selected_entity_id
     var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]

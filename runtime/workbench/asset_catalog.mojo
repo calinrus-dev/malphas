@@ -2,10 +2,98 @@
 
 from std.utils import StaticTuple
 from scene.scene_prefabs import PREFAB_GOLD_ORB
+from workbench.state_fmt import bytes_eq, fmt_bytes, fmt_f32, fmt_i32, fmt_str, fmt_u64
 
 comptime ASSET_CATALOG_COUNT: Int = Int(PREFAB_GOLD_ORB)
 comptime ASSET_FAVORITES: UInt32 = 4
 comptime ASSET_RECENT: UInt32 = 5
+
+
+struct LabelText[cap: Int](Movable):
+    """Inline text for one label or argument, truncated at `cap` bytes."""
+
+    var bytes: Array[UInt8, Self.cap]
+    var length: Int
+
+    def __init__(out self):
+        self.bytes = Array[UInt8, Self.cap](fill=0)
+        self.length = 0
+
+    def buffer(mut self) -> Pointer[UInt8, MutUntrackedOrigin]:
+        return self.bytes.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def ptr(self) -> Pointer[UInt8, ImmAnyOrigin]:
+        return self.bytes.unsafe_ptr().as_unsafe_any_origin()
+
+    def span(self) -> Span[UInt8, origin_of(self.bytes)]:
+        return Span(self.bytes)[:self.length]
+
+    def equals(self, literal: StringSpan) -> Bool:
+        return bytes_eq(self.ptr(), self.length, literal)
+
+    def text(mut self, value: StringSpan):
+        fmt_str(self.buffer(), self.length, Self.cap, value)
+
+    def text(mut self, value: Span[UInt8, _]):
+        fmt_bytes(self.buffer(), self.length, Self.cap, value.unsafe_ptr().as_unsafe_any_origin(), len(value))
+
+    def u64(mut self, value: UInt64):
+        fmt_u64(self.buffer(), self.length, Self.cap, value)
+
+    def i32(mut self, value: Int32):
+        fmt_i32(self.buffer(), self.length, Self.cap, value)
+
+    def f32(mut self, value: Float32, decimals: Int = 2):
+        fmt_f32(self.buffer(), self.length, Self.cap, value, decimals)
+
+
+def tuple_span[n: Int](ref bytes: StaticTuple[UInt8, n], length: Int, start: Int = 0) -> Span[UInt8, origin_of(bytes)]:
+    """Borrow `length` bytes of an inline name or path."""
+    return Span(unsafe_ptr=Pointer(to=bytes).unsafe_bitcast[UInt8]().unsafe_offset(start), length=length)
+
+
+enum AssetFilter(TrivialRegisterPassable, Equatable):
+    """Decoded `EditorWorldState.asset_filter`. The state keeps the integer."""
+
+    case all
+    case geometry
+    case orbs
+    case architecture
+    case favorites
+    case recent
+
+    def to_u32(self) -> UInt32:
+        match self:
+            case AssetFilter.all: return 0
+            case AssetFilter.geometry: return 1
+            case AssetFilter.orbs: return 2
+            case AssetFilter.architecture: return 3
+            case AssetFilter.favorites: return ASSET_FAVORITES
+            case AssetFilter.recent: return ASSET_RECENT
+
+    @staticmethod
+    def from_u32(raw: UInt32) -> Self:
+        match raw:
+            case 1: return AssetFilter.geometry
+            case 2: return AssetFilter.orbs
+            case 3: return AssetFilter.architecture
+            case 4: return AssetFilter.favorites
+            case 5: return AssetFilter.recent
+            case _: return AssetFilter.all
+
+    def accepts(self, category: Self, favorite: Bool) -> Bool:
+        """Test one catalog card. Recent picks its own cards, so it accepts any."""
+        match self:
+            case AssetFilter.all: return True
+            case AssetFilter.geometry: return category == AssetFilter.geometry
+            case AssetFilter.orbs: return category == AssetFilter.orbs
+            case AssetFilter.architecture: return category == AssetFilter.architecture
+            case AssetFilter.favorites: return favorite
+            case AssetFilter.recent: return True
+
+    def on_shelf(self) -> Bool:
+        """Favorites and Recent need the wide drawer."""
+        return self == AssetFilter.favorites or self == AssetFilter.recent
 
 
 struct AssetShelf(Copyable, Movable):
@@ -37,6 +125,11 @@ struct AssetShelf(Copyable, Movable):
             if old == 0 or old == prefab:
                 break
             carry = old
+
+    def name(self, prefab: UInt32) -> Span[UInt8, origin_of(self.names)]:
+        """Return the pack name of a catalog prefab, or an empty span."""
+        var slot = Int(prefab) - 1
+        return tuple_span(self.names, Int(self.lengths[slot]), slot * 48)
 
     def invalidate_names(mut self):
         self.lengths = StaticTuple[UInt8, ASSET_CATALOG_COUNT](fill=0)
