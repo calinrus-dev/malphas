@@ -17,6 +17,7 @@ struct SdfScene {
     GpuInstanceXform* instances;
     GpuInstanceMeta*  metas;
     uint64_t          mesh_assets;
+    uint              count;
 };
 
 SdfScene sdf_scene(uint64_t clipmap, GpuInstanceXform* instances, GpuInstanceMeta* metas, uint64_t mesh_assets, SiriusGlobalsGPU* globals) {
@@ -26,7 +27,9 @@ SdfScene sdf_scene(uint64_t clipmap, GpuInstanceXform* instances, GpuInstanceMet
     s.instances   = instances;
     s.metas       = metas;
     s.mesh_assets = mesh_assets;
+    s.count       = 0u;
     if (globals != nullptr) {
+        s.count = globals[0].pad.w;
         FrameExt320* ext = (FrameExt320*)globals[0].bda_radiance_staging;
         if (ext != nullptr) s.nodes = ext[0].bda_solid_nodes;
     }
@@ -73,9 +76,13 @@ bool mesh_box(GpuMeshBounds32 box, float3 lo, float3 ld, out float t, out float3
     return false;
 }
 
-static const uint SHAPE_MISSED = 0u, SHAPE_MET = 1u, SHAPE_VOLUME = 2u;
+static const uint SHAPE_MISSED = 0u, SHAPE_MET = 1u, SHAPE_VOLUME = 2u, SHAPE_TURNED = 3u;
 
-// Where a ray meets an instance. SHAPE_VOLUME: it crosses the box of a mesh whose volume knows better.
+// A box that is turned in its own mesh has a volume, which rounds its edges. A mesh of 12 triangles is met exactly instead.
+static const uint TURNED_BOX_INDICES = 36u;
+
+// Where a ray meets an instance. SHAPE_VOLUME: it crosses the box of a mesh whose volume knows better. SHAPE_TURNED: ask
+// turned_box.
 uint instance_shape(SdfScene s, uint slot, float3 ro, float3 rd, out float t, out float3 n) {
     t = 0.0f;
     n = float3(0.0f, 1.0f, 0.0f);
@@ -95,16 +102,78 @@ uint instance_shape(SdfScene s, uint slot, float3 ro, float3 rd, out float t, ou
         box.min_p = float3(-0.5f);
         box.max_p = float3(0.5f);
         uint64_t volume = 0ULL;
+        uint indices = 0u;
         if (s.mesh_assets != 0ULL) {
             GpuMeshAsset* mesh = (GpuMeshAsset*)s.mesh_assets + ((m.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? m.mesh_asset_id : 0u);
             if (mesh[0].meshlet_bounds_bda != 0ULL) box = ((GpuMeshBounds32*)mesh[0].meshlet_bounds_bda)[0];
             volume = mesh[0].volume_bda;
+            indices = mesh[0].index_count;
         }
         if (!mesh_box(box, lo, ld, t, n)) return SHAPE_MISSED;
-        if (volume != 0ULL && s.clipmap != 0ULL) return SHAPE_VOLUME;
+        if (volume != 0ULL && s.clipmap != 0ULL) return (indices == TURNED_BOX_INDICES) ? SHAPE_TURNED : SHAPE_VOLUME;
     }
     n = sirius_xform_normal(xf, n);
     return SHAPE_MET;
+}
+
+GpuMeshAsset* instance_mesh(SdfScene s, uint slot) {
+    uint mesh = s.metas[slot].mesh_asset_id;
+    return (GpuMeshAsset*)s.mesh_assets + ((mesh < MAX_MESH_ASSETS_GPU) ? mesh : 0u);
+}
+
+// Whether only the volume of an instance says where its surface is.
+bool instance_needs_volume(SdfScene s, uint slot) {
+    bool needs = false;
+    if (s.mesh_assets != 0ULL) {
+        GpuMeshAsset* mesh = instance_mesh(s, slot);
+        needs = mesh[0].volume_bda != 0ULL && mesh[0].index_count != TURNED_BOX_INDICES;
+    }
+    return needs;
+}
+
+// Whether exact_shape gives the surface itself. The triangles of a sphere lie inside it, so spheres do not count.
+bool instance_is_exact(SdfScene s, uint slot) {
+    // Separate guards prevent llvmpipe SIMD from speculating on nullable BDA pointers.
+    if (slot == SDF_NONE) return false;
+    if (s.metas == nullptr) return false;
+    if (s.instances == nullptr) return false;
+    if (slot >= s.count) return false;
+    GpuInstanceMeta m = s.metas[slot];
+    if (m.flags == 0u) return false;
+    return (m.flags & MESH_SPHERE_PROXY) == 0u && !instance_needs_volume(s, slot);
+}
+
+// Where a ray meets the triangles of a turned box, with the normal by winding.
+bool turned_box(SdfScene s, uint slot, float3 ro, float3 rd, out float t, out float3 n) {
+    t = 1e20f;
+    n = float3(0.0f);
+    if (s.mesh_assets == 0ULL) return false;
+    GpuInstanceXform xf = s.instances[slot];
+    GpuMeshAsset* mesh = instance_mesh(s, slot);
+    if (mesh[0].index_bda == 0ULL || mesh[0].vertex_pos_bda == 0ULL) return false;
+    uint* idxs = (uint*)mesh[0].index_bda;
+    float3* verts = (float3*)mesh[0].vertex_pos_bda;
+    float3 lo, ld, face = float3(0.0f);
+    instance_ray(xf, ro, rd, lo, ld);
+    for (uint i = 0u; i < TURNED_BOX_INDICES; i += 3u) {
+        float3 a = verts[idxs[i]], ab = verts[idxs[i + 1u]] - a, ac = verts[idxs[i + 2u]] - a;
+        float3 out_n = cross(ab, ac), ao = lo - a, q = cross(ao, ld);
+        float det = -dot(ld, out_n);
+        if (!(abs(det) > 1e-12f)) continue;
+        float u = dot(ac, q) / det, v = -dot(ab, q) / det, at = dot(ao, out_n) / det;
+        if (!(u >= 0.0f && v >= 0.0f && u + v <= 1.0f && at > 0.008f && at < t)) continue;
+        t = at;
+        face = out_n;
+    }
+    n = sirius_xform_normal(xf, face);
+    return t < 1e20f;
+}
+
+// instance_shape with turned boxes resolved.
+uint exact_shape(SdfScene s, uint slot, float3 ro, float3 rd, out float t, out float3 n) {
+    uint shape = instance_shape(s, slot, ro, rd, t, n);
+    if (shape == SHAPE_TURNED) shape = turned_box(s, slot, ro, rd, t, n) ? SHAPE_MET : SHAPE_MISSED;
+    return shape;
 }
 
 static const uint BVH_NONE = 0xFFFFFFFFu;
@@ -147,16 +216,56 @@ uint bvh_trace(SdfScene s, float3 ro, float3 rd, float from, inout float to, boo
     return found;
 }
 
-// Where a ray meets the scene: the distance field up to the border of the clipmap, the instances beyond it. The field
-// leaves `slot` at BVH_NONE.
-bool scene_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, out uint slot, out float3 n) {
+// Where a ray meets the distance field from t on. The nearest voxel moves a face by up to 0.87 voxels, so where the
+// field meets an exact instance, its shape decides. Any other surface leaves `slot` at BVH_NONE.
+// One flat loop avoids nesting sdf_trace inside an exact-shape skip loop across inlined call sites.
+bool field_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, out uint slot, out float3 n) {
     slot = BVH_NONE;
     n = -rd;
-    if (sdf_trace(s.clipmap, ro, rd, t_end, t)) return true;
-    if (t >= t_end) return false;
+    if (s.clipmap == 0ULL) return false;
+    SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)s.clipmap;
+    if (hdr[0].flags == 0u) return false;
+    bool beside = true;
+    for (uint st = 0u; st < 72u && t < t_end; ++st) {
+        float3 p = ro + rd * t;
+        uint cas;
+        float d = sample_sdf(s.clipmap, p, cas);
+        if (cas >= 3u) return false;
+        float eps = 0.015f * float(1u << cas);
+        float voxel = hdr[0].base_voxel_size * float(1u << cas);
+        if (d <= eps) {
+            if (!beside || d < -0.6f * voxel || dot(sdf_gradient(s.clipmap, p), rd) <= 0.0f) {
+                uint near = sdf_instance(s.clipmap, p);
+                if (!instance_is_exact(s, near)) return true;
+                float at;
+                float3 at_n;
+                if (exact_shape(s, near, ro, rd, at, at_n) == SHAPE_MET && at <= min(t + voxel, t_end)) {
+                    t = at;
+                    slot = near;
+                    n = at_n;
+                    return true;
+                }
+            }
+            t += 0.5f * voxel;
+        } else {
+            beside = false;
+            t += max(d * 0.90f, eps * 0.75f);
+        }
+    }
+    return false;
+}
+
+// Where a ray meets the scene: boxes and spheres at any distance, the distance field up to the border of the clipmap.
+bool scene_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, out uint slot, out float3 n) {
     float to = t_end;
-    slot = bvh_trace(s, ro, rd, t, to, false, n);
+    uint solid = bvh_trace(s, ro, rd, t, to, false, n);
+    float3 field_n;
+    if (field_trace(s, ro, rd, to, t, slot, field_n)) {
+        n = field_n;
+        return true;
+    }
     t = to;
+    slot = solid;
     return slot != BVH_NONE;
 }
 
@@ -167,8 +276,14 @@ bool scene_visible(SdfScene s, float3 ro, float3 rd, float t_max) {
     if (hdr[0].flags == 0u) return true;
     float t_end = t_max - 2.0f * sdf_voxel_size(hdr, ro + rd * t_max);
     float t = 0.0f, to = t_max - 0.01f;
+    uint slot;
     float3 n;
-    return !sdf_trace(s.clipmap, ro, rd, t_end, t) && bvh_trace(s, ro, rd, min(t, max(t_end, 0.0f)), to, true, n) == BVH_NONE;
+    return bvh_trace(s, ro, rd, 0.0f, to, true, n) == BVH_NONE && !field_trace(s, ro, rd, t_end, t, slot, n);
+}
+
+// Where a ray from the surface of an instance starts. An exact shape does not end its own rays, so two centimetres will do.
+float3 scene_origin(SdfScene s, uint slot, float3 p, float3 n) {
+    return instance_is_exact(s, slot) ? p + n * 0.02f : sdf_origin(s.clipmap, p, n);
 }
 
 // The surface where scene_trace ended, t along the ray. The BVH gives the instance and the normal. The field is a voxel
@@ -180,7 +295,7 @@ SiriusSurfaceHit sdf_surface(SdfScene s, float3 ro, float3 rd, float t, uint slo
     bool known = slot < scene[0].pad.w;
     slot = known ? slot : 0u;
     float at;
-    if (!exact && known && instance_shape(s, slot, ro, rd, at, n) == SHAPE_MET && abs(at - t) < 2.0f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, p)) {
+    if (!exact && known && exact_shape(s, slot, ro, rd, at, n) == SHAPE_MET && abs(at - t) < 2.0f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, p)) {
         p = ro + rd * at;
     } else if (!exact) {
         n = sample_sdf_normal(s.clipmap, p);
