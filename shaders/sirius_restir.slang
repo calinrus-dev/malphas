@@ -240,7 +240,7 @@ bool trace_visibility_ray_opaque(float3 ro, float3 rd, float t_max_ray) {
 // Applies exact power-heuristic MIS weight w_NEE so bounce rays hitting emissives add (1 - w_NEE) with zero double counting.
 float3 eval_light_tile_emissive_di(
     SiriusLightSample32* tiles, uint tile_count, uint tile_size, uint2 wg_id,
-    float3 P, float3 N, float3 ro, inout uint rng,
+    float3 P, float3 N, float3 ro, float cell_lum, inout uint rng,
     out float3 out_dir, out float out_dist, out float3 out_hit_n
 ) {
     out_dir = N;
@@ -302,10 +302,17 @@ float3 eval_light_tile_emissive_di(
     }
 
     if (w_sum <= 0.0f || win_tp <= 1e-6f) return float3(0.0f, 0.0f, 0.0f);
+    float W = w_sum / (8.0f * win_tp);
+    // Russian roulette on samples under 1/4 of the light in the World Cache cell. A survivor adds cell_lum / 4 at most.
+    float survival = 4.0f * win_tp * W;
+    if (survival < cell_lum) {
+        survival /= cell_lum;
+        if (sirius_rand01(rng) >= survival) return float3(0.0f, 0.0f, 0.0f);
+        W /= survival;
+    }
     float t_max;
     float3 shadow_d = sirius_shadow_dir(ro, P, win_L, win_dist, t_max);
     if (!trace_visibility_ray(ro, shadow_d, t_max)) return float3(0.0f, 0.0f, 0.0f);
-    float W = w_sum / (8.0f * win_tp);
     out_dir   = win_L;
     out_dist  = win_dist;
     out_hit_n = win_ne;
@@ -561,6 +568,45 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     uint tile_size  = rpc.light_tile_cfg >> 16u;
     float inv_em_total_power = 0.0f;
 
+    // Scope wave-coalesced guide lookup tightly so the 32B cell dies BEFORE RayQuery traversal.
+    float3 rd;
+    float inv_pdf = 1.0f;
+    bool guided = false;
+    float cell_lum = 0.0f;
+    {
+        float2 uv_stbn = lut_stbn_vec2(ext_bda, tid.xy, rpc.frame_index, float2(sirius_rand01(rng), sirius_rand01(rng)));
+        float u1 = uv_stbn.x;
+        float u2 = uv_stbn.y;
+        float us = lut_stbn_scalar(ext_bda, tid.xy, rpc.frame_index, 0u, sirius_rand01(rng));
+        LightGuideCellVis cell = (LightGuideCellVis)0;
+        bool has_cell = false;
+        if (SPEC_SIRIUS_GUIDING != 0u && rpc.bda_light_guides != 0ULL && has_g) {
+            float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
+            uint cas = select_sirius_cascade_vis(P, rpc.bda_sirius_globals[0].origin, bcell, max(rpc.bda_sirius_globals[0].cascade_count, 1u));
+            uint64_t gkey = make_spatial_guide_key_vis(P, N, bcell * float(1u << cas), cas);
+#ifdef USE_HW_RAY_QUERY
+            uint at, samples;
+            if (sirius_find_cell((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, gkey, at, samples) && samples >= 16u) {
+                cell = ((LightGuideCellVis*)rpc.bda_light_guides)[at];
+                has_cell = true;
+            }
+#else // reading whole buckets takes the SDF kernel from 80 registers to 96
+            has_cell = lookup_light_guide_cell((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, gkey, cell)
+                       && ((cell.count_and_age & 0xFFFFu) >= 16u);
+#endif
+        }
+        if (SPEC_SIRIUS_GUIDING != 0u && has_cell) {
+            float pdf = INV_FOUR_PI;
+            rd = sample_guided_defensive_mis(cell, us, u1, u2, pdf);
+            inv_pdf = (1.0f / PI) / max(pdf, 1e-6f);
+            guided = true;
+            cell_lum = dot(unpack_rgb9e5_vis(cell.radiance_rgb9e5), float3(0.2126f, 0.7152f, 0.0722f));
+        } else {
+            rd = sample_cosine_hemisphere(N, u1, u2);
+            inv_pdf = 1.0f;
+        }
+    }
+
     // L1-coherent Light Tile Emissive NEE (M=8 contiguous candidates + 1 visibility ray + power MIS)
     float3 em_di = float3(0.0f, 0.0f, 0.0f);
     float3 em_dir = N;
@@ -573,37 +619,8 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
         inv_em_total_power = etris[0].inv_total_power;
         em_di = eval_light_tile_emissive_di(
             (SiriusLightSample32*)tiles_bda, tile_count, tile_size, wg_id.xy,
-            P, N, ro, rng, em_dir, em_dist, em_hit_n
+            P, N, ro, cell_lum, rng, em_dir, em_dist, em_hit_n
         );
-    }
-
-    // Scope wave-coalesced guide lookup tightly so the 32B cell dies BEFORE RayQuery traversal.
-    float3 rd;
-    float inv_pdf = 1.0f;
-    bool guided = false;
-    {
-        float2 uv_stbn = lut_stbn_vec2(ext_bda, tid.xy, rpc.frame_index, float2(sirius_rand01(rng), sirius_rand01(rng)));
-        float u1 = uv_stbn.x;
-        float u2 = uv_stbn.y;
-        float us = lut_stbn_scalar(ext_bda, tid.xy, rpc.frame_index, 0u, sirius_rand01(rng));
-        LightGuideCellVis cell = (LightGuideCellVis)0;
-        bool has_cell = false;
-        if (SPEC_SIRIUS_GUIDING != 0u && rpc.bda_light_guides != 0ULL && has_g) {
-            float bcell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
-            uint cas = select_sirius_cascade_vis(P, rpc.bda_sirius_globals[0].origin, bcell, max(rpc.bda_sirius_globals[0].cascade_count, 1u));
-            uint64_t gkey = make_spatial_guide_key_vis(P, N, bcell * float(1u << cas), cas);
-            has_cell = lookup_light_guide_cell((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, gkey, cell)
-                       && ((cell.count_and_age & 0xFFFFu) >= 16u);
-        }
-        if (SPEC_SIRIUS_GUIDING != 0u && has_cell) {
-            float pdf = INV_FOUR_PI;
-            rd = sample_guided_defensive_mis(cell, us, u1, u2, pdf);
-            inv_pdf = (1.0f / PI) / max(pdf, 1e-6f);
-            guided = true;
-        } else {
-            rd = sample_cosine_hemisphere(N, u1, u2);
-            inv_pdf = 1.0f;
-        }
     }
 
     float3 rad_raw = float3(0.0f, 0.0f, 0.0f);

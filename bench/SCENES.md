@@ -54,7 +54,7 @@ The runner checks device, extent, pass list, instance counts, frame counts, and 
 
 ## SDF coverage
 
-The former clipmap considered only the first 48 slots. Discard its timings when measuring the current path. Each 4 × 8 × 8 tile now tests every initialized slot in batches of 256. The tile keeps spheres within the eight-voxel distance range and takes the minimum over the surviving analytic proxies. The batch size limits shared storage. It imposes no limit on the number of batches. As each block of 4,096 packed instances arrives, the renderer rebuilds all slices before resuming incremental updates. When the window follows the camera by 2 m, the update fills the 16-voxel slab that the move exposes.
+The former clipmap considered only the first 48 slots. Discard its timings when measuring the current path. Each 4 × 8 × 8 tile now tests every initialized slot in batches of 1,856. The tile keeps spheres within the eight-voxel distance range and takes the minimum over the surviving analytic proxies. The batch size limits shared storage. It imposes no limit on the number of batches. As each block of 4,096 packed instances arrives, the renderer rebuilds all slices before resuming incremental updates. When the window follows the camera by 2 m, the update fills the 16-voxel slab that the move exposes.
 
 The SDF count records slots submitted to the builder. Disabled objects, editor gizmos and explicitly marked skylights remain filtered. Box and sphere proxies can over-occlude openings or miss fine detail. Matching slot counts do not imply matching triangle visibility.
 

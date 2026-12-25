@@ -234,7 +234,7 @@ int32_t malphas_vk_rt_load_dispatch(
 int32_t malphas_vk_rt_create_pipeline(struct MalphasVkRenderer* r, const char* shader_dir);
 void    malphas_vk_rt_destroy_pipeline(struct MalphasVkRenderer* r);
 int32_t malphas_vk_rt_rebuild_blas(struct MalphasVkRenderer* r);
-void    malphas_vk_rt_refit_blas(struct MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t mesh_index);
+void    malphas_vk_rt_refit_blases(struct MalphasVkRenderer* r, VkCommandBuffer cb, const uint32_t* meshes, uint32_t count);
 int32_t malphas_vk_rt_ensure_tlas(struct MalphasVkRenderer* r, uint32_t max_instances);
 void    malphas_vk_rt_record_tlas_build(struct MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t active_instances);
 void    malphas_vk_rt_destroy_blas(struct MalphasVkRenderer* r);
