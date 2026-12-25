@@ -1,6 +1,5 @@
 """Freestanding PAL-backed compiled WavePlan cache for O(runs) SIMD hierarchy propagation."""
 
-from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -16,7 +15,8 @@ from ecs.slab import (
 )
 from ecs.slab_ops import slab_slot_mark_row
 from ecs.archetype import HierarchyNode, MAX_DEPTH_LEVELS, entity_index
-from ecs.world_core import EcsWorld, _round_page_4k
+from ecs.row_site import f32_column
+from ecs.world_core import EcsWorld, _round_page_4k, free_pages
 
 comptime WAVE_CHAIN: UInt32 = 0
 comptime WAVE_SAME_PARENT: UInt32 = 1
@@ -189,17 +189,22 @@ struct WavePlanWriter(TrivialRegisterPassable):
     var upd: Int
 
     @always_inline
+    def batch(self) -> Pointer[WaveBatch, MutUntrackedOrigin]:
+        """The batch that takes the next op. Only once it is known to fit."""
+        return Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=self.batch_at)
+
+    @always_inline
     def add_batch(mut self, batch: WaveBatch):
         self.batch_at -= size_of[WaveBatch]()
         self.batch_cnt += 1
         if self.op_at <= self.batch_at:
-            Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=self.batch_at)[] = batch
+            self.batch()[] = batch
 
     @always_inline
     def add_op(mut self, op: WaveOp):
         if self.op_at + size_of[WaveOp]() <= self.batch_at:
             Pointer[WaveOp, MutUntrackedOrigin](unsafe_from_address=self.op_at)[] = op
-            Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=self.batch_at)[].op_count += 1
+            self.batch()[].op_count += 1
         self.op_at += size_of[WaveOp]()
         self.op_cnt += 1
 
@@ -313,11 +318,16 @@ def _scan_wave_plan(world: EcsWorld, buf: Int, buf_bytes: Int, local_cid: Int, w
 
 
 @always_inline
+def _plan_header(world: EcsWorld) -> Pointer[WavePlanHeader, MutUntrackedOrigin]:
+    """Start of the plan buffer. Only while `wave_plan_ptr` is not 0."""
+    return Pointer[WavePlanHeader, MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr))
+
+
+@always_inline
 def _wave_plan_matches(world: EcsWorld, local_cid: Int, world_cid: Int) -> Bool:
     if world.wave_plan_dirty != 0 or world.wave_plan_ptr == 0:
         return False
-    var hdr = Pointer[WavePlanHeader, ImmAnyOrigin](unsafe_from_address=Int(world.wave_plan_ptr))[]
-    return hdr.comp_pair_packed == _pack_wave_cids(local_cid, world_cid)
+    return _plan_header(world)[].comp_pair_packed == _pack_wave_cids(local_cid, world_cid)
 
 
 def _compile_wave_plan(mut world: EcsWorld, local_cid: Int = 0, world_cid: Int = 2) -> Bool:
@@ -337,19 +347,18 @@ def _compile_wave_plan(mut world: EcsWorld, local_cid: Int = 0, world_cid: Int =
             return False
         var new_addr = UInt64(Int(np.value()))
         if world.wave_plan_ptr != 0:
-            var ff = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
-            ff(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
+            free_pages(Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[], world.wave_plan_ptr, world.wave_plan_bytes)
         world.wave_plan_ptr = new_addr
         world.wave_plan_bytes = needed
         hdr = _scan_wave_plan(world, Int(new_addr), Int(needed), local_cid, world_cid)
-    Pointer[WavePlanHeader, MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr))[] = hdr
+    _plan_header(world)[] = hdr
     world.wave_plan_dirty = 0
     return True
 
 
 @always_inline
 def _column(x_col: UInt64, stride: UInt32, axis: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-    return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(x_col) + Int(stride) * axis)
+    return f32_column(x_col, Int(stride), axis)
 
 
 struct WaveColumns[mark: Bool](TrivialRegisterPassable):
@@ -604,13 +613,13 @@ def _execute_wave_plan[mark: Bool](world: EcsWorld) -> UInt32:
 
     `mark` stamps the world column of the tiles that moved. It needs a user world component: core columns have no slot.
     """
-    var base = Int(world.wave_plan_ptr)
-    var hdr = Pointer[WavePlanHeader, MutUntrackedOrigin](unsafe_from_address=base)[]
-    var ops = Pointer[WaveOp, MutUntrackedOrigin](unsafe_from_address=base + size_of[WavePlanHeader]())
-    var batch_at = base + Int(world.wave_plan_bytes)
+    var plan = _plan_header(world)
+    var hdr = plan[]
+    var ops = plan.unsafe_offset(1).unsafe_bitcast[WaveOp]()
+    var batch = plan.unsafe_bitcast[UInt8]().unsafe_offset(Int(world.wave_plan_bytes)).unsafe_bitcast[WaveBatch]()
     for _ in range(Int(hdr.batch_count)):
-        batch_at -= size_of[WaveBatch]()
-        var b = Pointer[WaveBatch, MutUntrackedOrigin](unsafe_from_address=batch_at)[]
+        batch = batch.unsafe_offset(-1)
+        var b = batch[]
         var moved: UInt64
         if b.mode == WAVE_CHAIN:
             moved = _run_chains[mark](b, ops)

@@ -361,13 +361,13 @@ def slab_col0_block(hdr: SlabHeader) -> UInt8:
 @always_inline
 def slab_tile_epochs(slab_addr: UInt64) -> Pointer[UInt32, MutUntrackedOrigin]:
     """Per-tile (W=8) write epoch array at offset 128 (0.5 B/entity, multi-consumer safe)."""
-    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + SLAB_HEADER_BYTES)
+    return slab_header(slab_addr).unsafe_offset(1).unsafe_bitcast[UInt32]()
 
 
 @always_inline
 def slab_col_entity_ids(slab_addr: UInt64) -> Pointer[UInt64, MutUntrackedOrigin]:
-    var e_bytes = Int(slab_header(slab_addr)[].epoch_col_bytes)
-    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + SLAB_HEADER_BYTES + e_bytes)
+    var hdr = slab_header(slab_addr)
+    return hdr.unsafe_bitcast[UInt8]().unsafe_offset(SLAB_HEADER_BYTES + Int(hdr[].epoch_col_bytes)).unsafe_bitcast[UInt64]()
 
 
 @always_inline
@@ -397,8 +397,7 @@ def slab_init_tiles(
     var epoch_bytes = slab_epoch_section_bytes(eff_tiles, blob_col_count)
     var ent_bytes = eff_tiles * TILE_WIDTH * 8
     var f32_stride = align_up_64(eff_tiles * TILE_WIDTH * 4)
-    var hdr = Pointer[SlabHeader, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr))
-    hdr[] = SlabHeader(
+    slab_header(slab_addr)[] = SlabHeader(
         0, comp_mask, ColumnDirtyMasks(0, 0), UInt32(ent_bytes),
         UInt16(eff_tiles * TILE_WIDTH), 0, UInt16(f32_stride >> 6), col_mask,
         UInt16(epoch_bytes), UInt16(blob_col_count), 0, 0,
@@ -579,14 +578,13 @@ def slab_col_byte_offset(hdr: SlabHeader, col: Int) -> Int:
 
 @always_inline
 def slab_col_f32(slab_addr: UInt64, col: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-    var hdr = slab_header(slab_addr)[]
-    return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + slab_col_byte_offset(hdr, col))
+    return slab_col_u32(slab_addr, col).unsafe_bitcast[Float32]()
 
 
 @always_inline
 def slab_col_u32(slab_addr: UInt64, col: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
-    var hdr = slab_header(slab_addr)[]
-    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(slab_addr) + slab_col_byte_offset(hdr, col))
+    var hdr = slab_header(slab_addr)
+    return hdr.unsafe_bitcast[UInt8]().unsafe_offset(slab_col_byte_offset(hdr[], col)).unsafe_bitcast[UInt32]()
 
 
 @always_inline

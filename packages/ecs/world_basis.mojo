@@ -8,6 +8,7 @@ from math.vec import TILE_WIDTH, TileF32, Vec3f
 from ecs.archetype import Archetype, entity_index
 from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
 from ecs.query import sincos_tile
+from ecs.row_site import f32_column
 from ecs.slab import (
     COL_SCALE_X, COL_YAW, slab_blob_col_addr, slab_col_entity_ids, slab_col_f32, slab_has_col, slab_header,
 )
@@ -86,7 +87,7 @@ struct BasisCols(TrivialRegisterPassable):
 
     @always_inline
     def leaf(self, base: UInt64, k: Int) -> Pointer[Float32, MutUntrackedOrigin]:
-        return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(base) + k * self.stride)
+        return f32_column(base, self.stride, k)
 
     @always_inline
     def tile(self, base: UInt64, k: Int, row: Int) -> TileF32:

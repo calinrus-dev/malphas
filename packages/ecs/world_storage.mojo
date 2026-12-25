@@ -23,8 +23,6 @@ from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
     REL_FLAG_ON_DELETE_REMOVE,
     MAX_SPARSE_POOLS,
-    RelationEdge,
-    RelationTypeDesc,
     sparse_pool_init,
     sparse_pool_set,
     sparse_pool_get,
@@ -52,8 +50,8 @@ from ecs.world_core import (
     EcsWorld,
     _alloc_raw,
     _round_page_4k,
-    _zero_u64_aligned,
     _copy_raw_bytes,
+    _zero_raw_bytes,
     ecs_is_alive,
     _fire_comp_lifecycle,
     _fire_observers_comp_id,
@@ -68,7 +66,7 @@ def _ensure_wave_slots(mut world: EcsWorld, alloc_fn: AllocPagesFn) -> Bool:
     var p = _alloc_raw(alloc_fn, bytes)
     if p == 0:
         return False
-    _zero_u64_aligned(p, bytes)
+    _zero_raw_bytes(p, Int(bytes))
     world.wave_slots_ptr = p
     return True
 
@@ -363,7 +361,7 @@ def ecs_find_relation_by_hash(world: EcsWorld, name_hash: UInt64) -> UInt32:
     """Returns registered relation ID matching name_hash, or 0 if not registered."""
     if name_hash == 0 or world.relations.types_ptr == 0:
         return 0
-    var types = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
+    var types = world.relations.types()
     for i in range(Int(world.relations.type_count)):
         var td = types[unsafe_offset=i]
         if td.name_hash == name_hash:
@@ -392,8 +390,7 @@ def ecs_send_event(mut world: EcsWorld, channel_id: Int, ev: EventRecord) -> Boo
     if Int(ch.cur_count) >= EVENT_CHANNEL_CAP:
         return False
     var bank_off = (channel_id * 2 + Int(ch.cur_bank)) * EVENT_CHANNEL_CAP + Int(ch.cur_count)
-    var buf = Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(world.events_ptr))
-    buf[unsafe_offset=bank_off] = ev
+    world.events()[unsafe_offset=bank_off] = ev
     ch.cur_count += 1
     chs[unsafe_offset=channel_id] = ch
     return True
@@ -422,7 +419,7 @@ def ecs_read_events(
     if cid < 0 or cid >= Int(world.event_channel_count) or world.events_ptr == 0:
         return 0
     var ch = world.event_channels()[unsafe_offset=cid]
-    var buf = Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(world.events_ptr))
+    var buf = world.events()
     var start_seq = max(reader.next_seq, ch.base_seq)
     var end_seq = ch.base_seq + UInt64(ch.prev_count) + UInt64(ch.cur_count)
     if start_seq >= end_seq:
@@ -493,6 +490,15 @@ def ecs_get_sparse_component(world: EcsWorld, entity_id: UInt64, comp_id: Int) -
     return sparse_pool_get(world.sparse_pools()[unsafe_offset=Int(desc.sparse_pool_idx)], Int(entity_index(entity_id)))
 
 
+@always_inline
+def sparse_value[T: AnyType, origin: Origin](world: EcsWorld, entity_id: UInt64, comp_id: Int) -> Optional[Pointer[T, origin]]:
+    """The value of sparse component `T`, or none for an entity without it."""
+    var addr = ecs_get_sparse_component(world, entity_id, comp_id)
+    if addr == 0:
+        return None
+    return Pointer[T, origin](unsafe_from_address=Int(addr))
+
+
 def ecs_remove_sparse_component(mut world: EcsWorld, entity_id: UInt64, comp_id: Int) -> Bool:
     if not ecs_is_alive(world, entity_id) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
         return False
@@ -544,9 +550,8 @@ def _find_exclusive_target(world: EcsWorld, entity_id: UInt64, rel_id: UInt32) -
     var idx = Int(entity_index(entity_id))
     if idx <= 0 or idx >= Int(world.relations.max_entities):
         return INVALID_ENTITY
-    var src_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-    var cur = Int(src_heads[unsafe_offset=idx])
+    var edges = world.relations.edges()
+    var cur = Int(world.relations.src_heads()[unsafe_offset=idx])
     var steps = 0
     while cur >= 0 and steps < 1024:
         var ed = edges[unsafe_offset=cur]

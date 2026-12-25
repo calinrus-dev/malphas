@@ -1,8 +1,6 @@
 """Component ids and schemas of a saved world."""
 
-from std.benchmark import keep
 from std.bit import pop_count
-from std.memory import OpaquePointer
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.archetype import MAX_ARCHETYPES
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES
@@ -12,7 +10,7 @@ from ecs.registry import (
 )
 from ecs.slab import MAX_BYTES_PER_ENTITY
 from ecs.sparse_rel import MAX_SPARSE_POOLS
-from ecs.world_core import EcsWorld, _alloc_raw, _copy_raw_bytes, _round_page_4k
+from ecs.world_core import EcsWorld, _alloc_raw, _copy_raw_bytes, _round_page_4k, free_pages
 from ecs.world_snapshot_val import (
     SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_RELATIONS, SNAP_FLAG_HAS_SCHEMAS, SNAP_FLAG_HAS_SPARSE,
     SNAP_SCHEMA_BYTES, _align_up_4, _read_u8, _read_u16, _read_u32, _read_u64_align4, _schema_entry_bytes,
@@ -188,7 +186,7 @@ def _snapshot_match_schemas(
     var count = Int(_read_u32(addr + schemas))
     var descs = world.comp_descs()
     var ids = Array[UInt8, MAX_COMPONENTS](fill=0)
-    var id_of = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ids.unsafe_ptr()))
+    var id_of = ids.unsafe_ptr()
     # An id without an entry stays 0, which the renumbering refuses, if the world uses it for something else
     for cid in range(MAX_COMPONENTS):
         if cid < 64 or descs[unsafe_offset=cid].name_hash == 0:
@@ -242,11 +240,9 @@ def _snapshot_match_schemas(
         if addr == 0:
             return -4
         _copy_raw_bytes(addr, source, Int(size))
-    var ok = ecs_snapshot_renumber(addr, size, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ids.unsafe_ptr())))
-    keep(ids)
-    if not ok:
+    if not ecs_snapshot_renumber(addr, size, id_of.as_imm()):
         if moved:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), _round_page_4k(size))
+            free_pages(free_fn, addr, _round_page_4k(size))
         return -3
     return 0
 

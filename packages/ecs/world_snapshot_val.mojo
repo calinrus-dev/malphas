@@ -1,5 +1,4 @@
 from std.bit import count_trailing_zeros, pop_count
-from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
@@ -12,8 +11,6 @@ from ecs.registry import (
 from ecs.sparse_rel import (
     MAX_SPARSE_POOLS,
     MAX_RELATION_TYPES,
-    RelationEdge,
-    RelationTypeDesc,
 )
 from ecs.slab import (
     MAX_BLOB_COLS_PER_ARCH,
@@ -44,11 +41,11 @@ from ecs.archetype import (
     MAX_DEPTH_LEVELS,
     OBS_ON_ADD,
     EntityRecord,
-    Archetype,
     make_depth_alive,
     entity_index,
     entity_generation,
 )
+from ecs.row_site import RowSite
 from ecs.world_core import (
     SNAPSHOT_MAGIC,
     EcsWorld,
@@ -85,9 +82,15 @@ def _align_up_4(n: UInt64) -> UInt64:
 
 
 @always_inline
+def _field[dt: DType](addr: UInt64) -> Pointer[Scalar[dt], MutUntrackedOrigin]:
+    """One field of a snapshot buffer. Only fields of up to 4 bytes are aligned."""
+    return Pointer[Scalar[dt], MutUntrackedOrigin](unsafe_from_address=Int(addr))
+
+
+@always_inline
 def _write_u64_align4(addr: UInt64, val: UInt64):
     """Writes UInt64 as two 4-byte aligned UInt32 halves (zero misaligned UInt64 access)."""
-    var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+    var p = _field[DType.uint32](addr)
     p[unsafe_offset=0] = UInt32(val & 0xFFFFFFFF)
     p[unsafe_offset=1] = UInt32(val >> 32)
 
@@ -95,38 +98,38 @@ def _write_u64_align4(addr: UInt64, val: UInt64):
 @always_inline
 def _read_u64_align4(addr: UInt64) -> UInt64:
     """Reads UInt64 as two 4-byte aligned UInt32 halves (zero misaligned UInt64 access)."""
-    var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+    var p = _field[DType.uint32](addr)
     return UInt64(p[unsafe_offset=0]) | (UInt64(p[unsafe_offset=1]) << 32)
 
 
 @always_inline
 def _write_u32(addr: UInt64, val: UInt32):
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = val
+    _field[DType.uint32](addr)[] = val
 
 
 @always_inline
 def _read_u32(addr: UInt64) -> UInt32:
-    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[]
+    return _field[DType.uint32](addr)[]
 
 
 @always_inline
 def _write_u16(addr: UInt64, val: UInt16):
-    Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = val
+    _field[DType.uint16](addr)[] = val
 
 
 @always_inline
 def _read_u16(addr: UInt64) -> UInt16:
-    return Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(addr))[]
+    return _field[DType.uint16](addr)[]
 
 
 @always_inline
 def _write_u8(addr: UInt64, val: UInt8):
-    Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = val
+    _field[DType.uint8](addr)[] = val
 
 
 @always_inline
 def _read_u8(addr: UInt64) -> UInt8:
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(addr))[]
+    return _field[DType.uint8](addr)[]
 
 
 @always_inline
@@ -162,8 +165,8 @@ def _validate_blob_descs_p1(
     expected_kind: UInt8,
     arch_mask: CompMask256,
     mut seen_in_arch: CompMask256,
-    p1_kind: Pointer[UInt8, MutUntrackedOrigin],
-    p1_size: Pointer[UInt16, MutUntrackedOrigin],
+    p1_kind: Pointer[UInt8, MutAnyOrigin],
+    p1_size: Pointer[UInt16, MutAnyOrigin],
 ) -> Bool:
     var total_ent_bytes = 0
     for i in range(count):
@@ -191,8 +194,8 @@ def _validate_blob_descs_p1(
 def _scan_mask_word_p1(
     word: UInt64,
     base_cid: Int,
-    p1_kind: Pointer[UInt8, MutUntrackedOrigin],
-    p1_size: Pointer[UInt16, MutUntrackedOrigin],
+    p1_kind: Pointer[UInt8, MutAnyOrigin],
+    p1_size: Pointer[UInt16, MutAnyOrigin],
     mut hot_cnt: Int,
     mut hot_bytes: Int,
     mut cold_cnt: Int,
@@ -313,9 +316,9 @@ def _snapshot_validate_pass1(
     var p1_kind_arr = Array[UInt8, MAX_COMPONENTS](fill=0)
     var p1_size_arr = Array[UInt16, MAX_COMPONENTS](fill=0)
     var p1_sparse_arr = Array[UInt8, MAX_COMPONENTS](fill=0)
-    var p1_kind = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(p1_kind_arr.unsafe_ptr()))
-    var p1_size = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(p1_size_arr.unsafe_ptr()))
-    var p1_sparse_seen = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(p1_sparse_arr.unsafe_ptr()))
+    var p1_kind = p1_kind_arr.unsafe_ptr()
+    var p1_size = p1_size_arr.unsafe_ptr()
+    var p1_sparse_seen = p1_sparse_arr.unsafe_ptr()
     var descs_chk = world.comp_descs()
     var pools_chk = world.sparse_pools()
     for cid in range(64, MAX_COMPONENTS):
@@ -345,7 +348,7 @@ def _snapshot_validate_pass1(
     var arch_cnt = Int(arch_cnt_u32)
     var valid_col_bits = UInt16((1 << MAX_PLANAR_COLS) - 1)
     var arch_hdr_arr = Array[UInt64, MAX_ARCHETYPES](fill=0)
-    var arch_hdr_offs = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_hdr_arr.unsafe_ptr()))
+    var arch_hdr_offs = arch_hdr_arr.unsafe_ptr()
     var scan_off: UInt64 = 32
     var sum_ents: UInt64 = 0
     var render_ents: UInt32 = 0
@@ -531,7 +534,7 @@ def _snapshot_validate_pass1(
         var has_rel_store = world.relations.types_ptr != 0
         var base_rel_types = Int(world.relations.type_count) if has_rel_store else 2
         var seen_nh_arr = Array[UInt64, MAX_RELATION_TYPES](fill=0)
-        var seen_nh = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(seen_nh_arr.unsafe_ptr()))
+        var seen_nh = seen_nh_arr.unsafe_ptr()
         var seen_nh_cnt = 0
         var new_rel_needed = 0
         for _ in range(Int(rel_type_cnt)):
@@ -542,7 +545,7 @@ def _snapshot_validate_pass1(
                 return SnapshotValResult.err(-3)
             var exists = False
             if has_rel_store:
-                var existing_t = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.types_ptr))
+                var existing_t = world.relations.types()
                 for e_t in range(Int(world.relations.type_count)):
                     if existing_t[unsafe_offset=e_t].name_hash == nh:
                         exists = True
@@ -560,7 +563,6 @@ def _snapshot_validate_pass1(
                 seen_nh[unsafe_offset=seen_nh_cnt] = nh
                 seen_nh_cnt += 1
                 new_rel_needed += 1
-        _ = seen_nh_arr.unsafe_ptr()
     scan_off += UInt64(rel_edge_cnt) * 16
 
     var snap_next_idx: UInt32 = 0
@@ -578,10 +580,6 @@ def _snapshot_validate_pass1(
     if has_schemas and schemas_off != scan_off:
         return SnapshotValResult.err(-3)
 
-    _ = p1_kind_arr.unsafe_ptr()
-    _ = p1_size_arr.unsafe_ptr()
-    _ = p1_sparse_arr.unsafe_ptr()
-    _ = arch_hdr_arr.unsafe_ptr()
     return SnapshotValResult(
         0, Int32(arch_cnt), total_ents_hdr, saved_epoch, section_flags,
         max_src_idx, sparse_sec_cnt, rel_type_cnt, rel_edge_cnt, render_ents, snap_next_idx,
@@ -591,8 +589,8 @@ def _snapshot_validate_pass1(
 def _has_childof_child(world: EcsWorld, entity_idx: Int) -> Bool:
     if world.childof_rel_id == 0 or world.relations.edges_ptr == 0:
         return False
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-    var cur = Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))[unsafe_offset=entity_idx])
+    var edges = world.relations.edges()
+    var cur = Int(world.relations.tgt_heads()[unsafe_offset=entity_idx])
     while cur >= 0:
         if edges[unsafe_offset=cur].rel_id == world.childof_rel_id:
             return True
@@ -669,9 +667,7 @@ def _spawn_exact_handles_arch(
 ) -> Int:
     """Restores n_ent entities at exact original (index, generation) handles for Undo/Redo & PIE."""
     var ents = world.entities()
-    var arch_p = Pointer[Archetype, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.archetypes()) + arch_idx * size_of[Archetype]()
-    )
+    var arch_p = world.archetypes().unsafe_offset(arch_idx)
     var has_render = (dst_w0 & COMP_RENDER) != 0
     var d_ch = (DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR) if has_render else (DIRTY_CH_XFORM | DIRTY_CH_EDITOR)
     var spawned = 0
@@ -687,12 +683,9 @@ def _spawn_exact_handles_arch(
         var row = Int(h.entity_count)
         hdr[].entity_count = UInt16(row + 1)
         slab_col_entity_ids(slab)[unsafe_offset=row] = eid
-        var p_cols = Int(pop_count(h.active_col_mask))
-        if p_cols > 0:
-            var p_base = Int(slab) + 128 + Int(h.epoch_col_bytes) + Int(h.ent_col_bytes)
-            var stride = Int(h.col_stride_64) << 6
-            for c in range(p_cols):
-                Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=p_base + c * stride)[unsafe_offset=row] = 0
+        var at = RowSite.of(slab, row)
+        for c in range(Int(pop_count(h.active_col_mask))):
+            at.leaf(c)[] = 0
         if has_render:
             slab_col_f32(slab, COL_SCALE_X)[unsafe_offset=row] = 1.0
             slab_col_f32(slab, COL_SCALE_Y)[unsafe_offset=row] = 1.0

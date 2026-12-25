@@ -1,5 +1,4 @@
 from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
@@ -16,10 +15,7 @@ from ecs.registry import (
     _job_run_schedule_wave,
     schedule_build,
 )
-from ecs.sparse_rel import INVALID_SPARSE_SLOT
 from ecs.slab import (
-    SLAB_FLAG_DIRECT_PAL,
-    SLAB_FLAG_COLD_DIRECT_PAL,
     COMP_VELOCITY,
     COL_LOCAL_X,
     COL_LOCAL_Y,
@@ -54,7 +50,6 @@ from ecs.archetype import (
     CMD_ADD_RELATION,
     CMD_REMOVE_RELATION,
     CMD_SEND_EVENT,
-    HierarchyNode,
     DeferredCommand,
     ENTITY_GEN_MASK,
     EntityRecord,
@@ -64,17 +59,16 @@ from ecs.archetype import (
 from ecs.world_core import (
     POOL_CMDS_BYTES,
     POOL_CMD_PAYLOAD_BYTES,
-    SLAB_ARENA_BLOCK_BYTES,
     EntityTelemetry,
     EcsWorld,
     _alloc_raw,
-    _round_page_4k,
-    _zero_u64_aligned,
     _copy_raw_bytes,
     _zero_raw_bytes,
     _fire_world_hooks_reset,
+    _release_chunks,
     ecs_advance_epoch,
     ecs_is_alive,
+    free_pages,
 )
 from ecs.world_storage import (
     ecs_send_event,
@@ -389,7 +383,9 @@ def ecs_schedule_run(
                     fp(w_addr, node.ctx_addr, 0, node.last_run_epoch)
         else:
             var dctx = ScheduleWaveDispatchCtx(
-                w_addr, UInt64(Int(Pointer(to=sched.systems))), UInt64(Int(Pointer(to=sched.wave_order))),
+                w_addr,
+                sched.systems.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                sched.wave_order.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
                 UInt32(w_start), UInt32(w_len),
             )
             var fn_ptr: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_run_schedule_wave
@@ -493,78 +489,19 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
     """
     if world.archetypes_ptr == 0 or world.readers != 0:
         return
-    var archs = world.archetypes()
-    for a in range(Int(world.archetype_count)):
-        var arch = archs[unsafe_offset=a]
-        var cur = arch.head_slab_ptr
-        while cur != 0:
-            var hdr = slab_header(cur)[]
-            var nxt = hdr.next_slab_ptr
-            if hdr.cold_slab_ptr != 0 and (hdr.slab_flags & SLAB_FLAG_COLD_DIRECT_PAL) != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(hdr.cold_slab_ptr)), UInt64(hdr.cold_capacity_bytes))
-            if (hdr.slab_flags & SLAB_FLAG_DIRECT_PAL) != 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(cur)), UInt64(hdr.capacity_bytes))
-            cur = nxt
-        if arch.slab_ptrs_ptr != 0 and arch.slab_ptrs_cap > 0:
-            var arr_bytes = _round_page_4k(UInt64(Int(arch.slab_ptrs_cap) * 8))
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr)), arr_bytes)
-
-    var ret = world.retired_direct_slabs
-    while ret != 0:
-        var nxt = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ret))[unsafe_offset=0]
-        var rbytes = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ret))[unsafe_offset=1]
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ret)), rbytes)
-        ret = nxt
-    world.retired_direct_slabs = 0
-
-    var blocks = world.arena_blocks()
-    for b in range(Int(world.arena_block_count)):
-        var bp = blocks[unsafe_offset=b]
-        if bp != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(bp)), SLAB_ARENA_BLOCK_BYTES)
-            blocks[unsafe_offset=b] = 0
-    world.arena_block_count = 0
-    world.arena_cur_ptr = 0
-    world.arena_end_ptr = 0
-    world.free_slab_1k = 0
-    world.free_slab_2k = 0
-    world.free_slab_4k = 0
-    world.free_slab_16k = 0
-
-    var d_ptrs = world.depth_level_ptrs()
-    var d_caps = world.depth_level_caps()
+    _release_chunks(world, free_fn)
     var d_cnts = world.depth_counts()
     var d_cln = world.depth_clean()
     for d in range(MAX_DEPTH_LEVELS):
-        var dp = d_ptrs[unsafe_offset=d]
-        if dp != 0:
-            var bytes = _round_page_4k(UInt64(Int(d_caps[unsafe_offset=d]) * size_of[HierarchyNode]()))
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(dp)), bytes)
-            d_ptrs[unsafe_offset=d] = 0
-            d_caps[unsafe_offset=d] = 0
         d_cnts[unsafe_offset=d] = 0
         d_cln[unsafe_offset=d] = 1
 
-    var max_e = Int(world.max_entities)
     var pools = world.sparse_pools()
     for sp in range(Int(world.sparse_pool_count)):
-        var pool = pools[unsafe_offset=sp]
-        if pool.active != 0 and pool.sparse_ptr != 0:
-            var sp_arr = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(pool.sparse_ptr))
-            for i in range(max_e):
-                sp_arr[unsafe_offset=i] = INVALID_SPARSE_SLOT
-            pool.count = 0
-            pools[unsafe_offset=sp] = pool
-
+        if pools[unsafe_offset=sp].active != 0:
+            pools[unsafe_offset=sp].clear()
     if world.relations.edges_ptr != 0:
-        var sh = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))
-        var th = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
-        for i in range(Int(world.relations.max_entities)):
-            sh[unsafe_offset=i] = -1
-            th[unsafe_offset=i] = -1
-        world.relations.edge_used = 0
-        world.relations.active_edge_count = 0
-        world.relations.free_edge_head = -1
+        world.relations.clear()
 
     # Generations outlive the records: every used slot goes to the free list, so the next handle of a
     # slot differs from the ones already issued. Index 1 is popped first.
@@ -577,13 +514,12 @@ def ecs_world_reset(mut world: EcsWorld, free_fn: FreePagesFn):
             if ents[unsafe_offset=i].is_alive():
                 gens[unsafe_offset=i] = max((gens[unsafe_offset=i] + 1) & ENTITY_GEN_MASK, 1)
             free[unsafe_offset=used - i] = UInt32(i)
-        _zero_u64_aligned(world.entities_ptr, UInt64(max_e * size_of[EntityRecord]()))
+        _zero_raw_bytes(world.entities_ptr, Int(world.max_entities) * size_of[EntityRecord]())
     if world.wave_slots_ptr != 0:
-        _zero_raw_bytes(world.wave_slots_ptr, max_e * 4)
-    if world.wave_plan_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.wave_plan_ptr)), world.wave_plan_bytes)
-        world.wave_plan_ptr = 0
-        world.wave_plan_bytes = 0
+        _zero_raw_bytes(world.wave_slots_ptr, Int(world.max_entities) * 4)
+    free_pages(free_fn, world.wave_plan_ptr, world.wave_plan_bytes)
+    world.wave_plan_ptr = 0
+    world.wave_plan_bytes = 0
     world.wave_plan_dirty = 1
 
     var ah = world.arch_hash()

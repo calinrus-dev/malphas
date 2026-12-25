@@ -1,20 +1,20 @@
-from std.memory import OpaquePointer
 from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from math.vec import TILE_WIDTH
 from ecs.sparse_rel import (
-    WILDCARD_TARGET, RelationEdge, relation_store_ensure_edge_cap, relation_add_pair, relation_remove_pair,
+    WILDCARD_TARGET, relation_store_ensure_edge_cap, relation_add_pair, relation_remove_pair,
 )
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
     COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
-    slab_header, slab_planar_base, slab_col_f32, slab_mark_row_epoch,
+    slab_header, slab_col_f32, slab_mark_row_epoch,
 )
+from ecs.row_site import RowSite
 from ecs.archetype import (
     ENTITY_FLAG_QUEUED, INVALID_ENTITY, MAX_DEPTH_LEVELS, HierarchyNode, EntityRecord, entity_index, entity_generation,
 )
-from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
+from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive, free_pages
 from ecs.world_storage import _ensure_relations_init, _ensure_wave_slots, ecs_has_relation
 from ecs.world_basis import BasisCols, BasisPass, orient_rows
 from ecs.world_wave_plan import _wave_plan_matches, _compile_wave_plan, _execute_wave_plan
@@ -41,8 +41,7 @@ def _depth_bucket_ensure(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: F
     var old_ptr = d_ptrs[unsafe_offset=d]
     if old_ptr != 0 and cur_cnt > 0:
         _copy_raw_bytes(new_ptr, old_ptr, cur_cnt * size_of[HierarchyNode]())
-        var old_bytes = _round_page_4k(UInt64(cur_cap * size_of[HierarchyNode]()))
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(old_ptr)), old_bytes)
+        free_pages(free_fn, old_ptr, _round_page_4k(UInt64(cur_cap * size_of[HierarchyNode]())))
     d_ptrs[unsafe_offset=d] = new_ptr
     d_caps[unsafe_offset=d] = UInt32(new_cap)
     return True
@@ -237,9 +236,8 @@ def _subtree_fits(world: EcsWorld, entity: UInt64, depth: Int) -> Bool:
         return False
     if world.relations.edges_ptr == 0:
         return True
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-    var heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
-    var cur = Int(heads[unsafe_offset=Int(entity_index(entity))])
+    var edges = world.relations.edges()
+    var cur = Int(world.relations.tgt_heads()[unsafe_offset=Int(entity_index(entity))])
     while cur >= 0:
         var edge = edges[unsafe_offset=cur]
         if edge.rel_id == world.childof_rel_id and ecs_is_alive(world, edge.source_entity):
@@ -386,9 +384,9 @@ def ecs_reparent(
     if world.childof_rel_id != 0 and world.relations.edges_ptr != 0 and world.relations.worklist_ptr != 0:
         # A despawn in progress owns the entries below worklist_base. Its pending victims are skipped:
         # each one turns its surviving children into roots when it dies.
-        var queue = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
-        var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-        var tgt_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
+        var queue = world.relations.worklist()
+        var edges = world.relations.edges()
+        var tgt_heads = world.relations.tgt_heads()
         var co_rel = world.childof_rel_id
         var q_head = Int(world.relations.worklist_base)
         var q_tail = q_head + 1
@@ -455,20 +453,15 @@ struct CoreCols(TrivialRegisterPassable):
     @staticmethod
     @always_inline
     def unbound() -> Self:
-        var p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=64)
+        var p = Pointer[Float32, MutUntrackedOrigin].unsafe_dangling()
         return Self(p, p, p, p, p, p)
 
     @staticmethod
     @always_inline
     def of(s: UInt64) -> Self:
-        var sh = slab_header(s)[]
-        if sh.active_col_mask == 0x1C7:
-            var p = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=slab_planar_base(s, sh))
-            var n = (Int(sh.col_stride_64) << 6) // size_of[Float32]()
-            return Self(
-                p, p.unsafe_offset(n), p.unsafe_offset(n * 2),
-                p.unsafe_offset(n * 3), p.unsafe_offset(n * 4), p.unsafe_offset(n * 5),
-            )
+        if slab_header(s)[].active_col_mask == 0x1C7:
+            var chunk = RowSite.of(s)
+            return Self(chunk.f32(0), chunk.f32(1), chunk.f32(2), chunk.f32(3), chunk.f32(4), chunk.f32(5))
         return Self(
             slab_col_f32(s, COL_LOCAL_X), slab_col_f32(s, COL_LOCAL_Y), slab_col_f32(s, COL_LOCAL_Z),
             slab_col_f32(s, COL_WORLD_X), slab_col_f32(s, COL_WORLD_Y), slab_col_f32(s, COL_WORLD_Z),
@@ -536,7 +529,7 @@ def _propagate_flat_slabs[oriented: Bool](world: EcsWorld, bases: BasisPass) -> 
         var use_arr = arch_p[].slab_ptrs_ptr != 0
         var s_idx = 0
         while (s_idx < n_slabs) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))[unsafe_offset=s_idx] if use_arr else cur
+            var s_addr = arch_p[].slab_ptrs()[unsafe_offset=s_idx] if use_arr else cur
             var hdr = slab_header(s_addr)
             var mask = hdr[].dirty_pos.changed_sim_mask
             if mask != 0:

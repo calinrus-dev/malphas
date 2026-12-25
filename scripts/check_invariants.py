@@ -39,12 +39,6 @@ OUT_PARAM_ALLOWED = {
     "modules/audio/modal_synth.mojo": "audio_mount_default_acoustics:out_sz",
     "modules/sim_runtime/gameplay.mojo": "_detect_triggers:hits",
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
-    "packages/ecs/snapshot_ids.mojo": "_snapshot_match_schemas:ids",
-    "packages/ecs/world_snapshot_val.mojo": (
-        "_snapshot_validate_pass1:p1_kind_arr _snapshot_validate_pass1:p1_size_arr "
-        "_snapshot_validate_pass1:p1_sparse_arr _snapshot_validate_pass1:arch_hdr_arr "
-        "_snapshot_validate_pass1:seen_nh_arr"
-    ),
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
     "packages/vfs/archive.mojo": "mpak_load_via_io:out_size",
     "runtime/workbench/ai_bridge.mojo": (

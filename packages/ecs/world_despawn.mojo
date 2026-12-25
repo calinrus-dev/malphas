@@ -3,18 +3,14 @@
 from ecs.archetype import (
     Archetype, ENTITY_FLAG_QUEUED, ENTITY_GEN_MASK, INVALID_ENTITY, OBS_ON_REMOVE, entity_index,
 )
-from ecs.slab import (
-    COMP_HIERARCHY, SLAB_FLAG_COLD_DIRECT_PAL, SLAB_FLAG_DIRECT_PAL, SLAB_FLAG_HAS_SYNCED_ENTS, SLAB_HEADER_BYTES, SlabHeader,
-    slab_header, slab_tile_epoch_lane_bytes,
-)
+from ecs.row_site import RowSite
+from ecs.slab import COMP_HIERARCHY, SLAB_FLAG_COLD_DIRECT_PAL, SLAB_FLAG_DIRECT_PAL, slab_header
 from ecs.slab_ops import cold_slab_copy_row_same_mask, slab_copy_row_same_mask
-from ecs.sparse_rel import (
-    REL_FLAG_ON_DELETE_CASCADE, RelationEdge, relation_type_flags, relation_unlink_edge, sparse_pool_remove,
-)
+from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, relation_type_flags, relation_unlink_edge, sparse_pool_remove
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_arena import _free_chunk_mem
 from ecs.world_chunk import _ensure_cold_slab
-from ecs.world_core import EcsWorld, _fire_entity_callbacks, ecs_is_alive
+from ecs.world_core import EcsWorld, _fire_entity_callbacks, ecs_is_alive, entity_buffer
 from ecs.world_hierarchy import _detach_hierarchy_node, _sync_node_self_ptr, ecs_reparent
 from ecs.world_storage import ecs_remove_sparse_component
 
@@ -22,125 +18,6 @@ from ecs.world_storage import ecs_remove_sparse_component
 # =========================================================================
 # O(1) Compact-to-Tail Swap-Remove (Hot + Cold Sibling + Contiguous Array)
 # =========================================================================
-@fieldwise_init
-struct RowSite(TrivialRegisterPassable):
-    """One row of a chunk, with the chunk geometry read once from its header.
-
-    Every address is an offset from `base`: `unsafe_from_address` tests for null each time, and stores to the
-    chunk make the compiler reload the header.
-    """
-    var base: Pointer[UInt8, MutUntrackedOrigin]
-    var row: Int
-    var epoch_bytes: Int
-    var col0_bytes: Int
-    var stride: Int
-
-    @staticmethod
-    @always_inline
-    def of(slab: UInt64, row: Int) -> Self:
-        var hdr = slab_header(slab)
-        var epoch_bytes = Int(hdr[].epoch_col_bytes)
-        return Self(
-            hdr.unsafe_bitcast[UInt8](), row, epoch_bytes,
-            SLAB_HEADER_BYTES + epoch_bytes + Int(hdr[].ent_col_bytes), Int(hdr[].col_stride_64) << 6,
-        )
-
-    @always_inline
-    def hdr(self) -> Pointer[SlabHeader, MutUntrackedOrigin]:
-        return self.base.unsafe_bitcast[SlabHeader]()
-
-    @always_inline
-    def entity(self) -> Pointer[UInt64, MutUntrackedOrigin]:
-        return self.base.unsafe_offset(SLAB_HEADER_BYTES + self.epoch_bytes).unsafe_bitcast[UInt64]().unsafe_offset(self.row)
-
-    @always_inline
-    def leaf(self) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return self.base.unsafe_offset(self.col0_bytes).unsafe_bitcast[UInt32]().unsafe_offset(self.row)
-
-    @always_inline
-    def tile(self) -> Int:
-        return (self.row >> 3) & 63
-
-    @always_inline
-    def epochs(self) -> Pointer[UInt32, MutUntrackedOrigin]:
-        return self.base.unsafe_offset(SLAB_HEADER_BYTES).unsafe_bitcast[UInt32]()
-
-    @always_inline
-    def lane(self) -> Int:
-        """Step in UInt32 between the tile epochs of two slots, 0 for a chunk of one tile."""
-        return slab_tile_epoch_lane_bytes(Int(self.hdr()[].entity_capacity) >> 3) >> 2
-
-    @always_inline
-    def copy_uniform_4b(self, src: Self, copy_cols: Int, zero_cols: Int = 0):
-        """Copies the entity id and the first `copy_cols` leaf columns, then zeroes the next `zero_cols`."""
-        self.entity()[] = src.entity()[]
-        var d = self.leaf()
-        var s = src.leaf()
-        for _ in range(copy_cols):
-            d[] = s[]
-            d = d.unsafe_offset(self.stride >> 2)
-            s = s.unsafe_offset(src.stride >> 2)
-        for _ in range(zero_cols):
-            d[] = 0
-            d = d.unsafe_offset(self.stride >> 2)
-
-    @always_inline
-    def mark(self, epoch: UInt32, slots: Int):
-        """Marks the row in the transform and editor channels and in the epochs of its first `slots` slots."""
-        var hdr = self.hdr()
-        var bit = UInt64(1) << UInt64(self.tile())
-        hdr[].dirty_pos.changed_sim_mask |= bit
-        hdr[].dirty_pos.changed_editor_mask |= bit
-        hdr[].slab_max_epoch = max(hdr[].slab_max_epoch, epoch)
-        var lane = self.lane()
-        var te = self.epochs().unsafe_offset(self.tile())
-        if lane != 0:
-            te[] = max(te[], epoch)
-        if slots <= 1:
-            return
-        var meta = self.epochs().unsafe_offset(slots * lane)
-        for _ in range(1, slots):
-            if lane != 0:
-                te = te.unsafe_offset(lane)
-                te[] = max(te[], epoch)
-            meta[] = max(meta[], epoch)
-            meta = meta.unsafe_offset(2)
-
-    @always_inline
-    def carry_epochs(self, src: Self, slots: Int):
-        """The tile of this row keeps every slot epoch and dirty channel that the tile of the moved row had."""
-        var sh = src.hdr()
-        var dh = self.hdr()
-        var to_tile = UInt64(self.tile())
-        var from_tile = UInt64(src.tile())
-        var masks = sh[].dirty_ch1_kinematics | sh[].dirty_ch2_render | sh[].dirty_cold_mask
-        if (masks | UInt64(sh[].cold_max_epoch) | UInt64(sh[].slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS)) != 0:
-            dh[].slab_flags |= sh[].slab_flags & SLAB_FLAG_HAS_SYNCED_ENTS
-            dh[].dirty_ch1_kinematics |= ((sh[].dirty_ch1_kinematics >> from_tile) & 1) << to_tile
-            dh[].dirty_ch2_render |= ((sh[].dirty_ch2_render >> from_tile) & 1) << to_tile
-            dh[].dirty_cold_mask |= ((sh[].dirty_cold_mask >> from_tile) & 1) << to_tile
-            dh[].cold_max_epoch = max(dh[].cold_max_epoch, sh[].cold_max_epoch)
-        if slots <= 1:
-            return
-        var s_lane = src.lane()
-        var d_lane = self.lane()
-        var s_te = src.epochs().unsafe_offset(src.tile())
-        var d_te = self.epochs().unsafe_offset(self.tile())
-        var s_meta = src.epochs().unsafe_offset(slots * s_lane)
-        var d_meta = self.epochs().unsafe_offset(slots * d_lane)
-        for _ in range(1, slots):
-            s_te = s_te.unsafe_offset(s_lane)
-            d_te = d_te.unsafe_offset(d_lane)
-            var epoch = max(s_te[], s_meta[unsafe_offset=1]) if s_lane != 0 else s_meta[]
-            var known = max(d_te[], d_meta[unsafe_offset=1]) if d_lane != 0 else d_meta[]
-            if epoch > known:
-                if d_lane != 0:
-                    d_te[] = epoch
-                d_meta[] = max(d_meta[], epoch)
-            s_meta = s_meta.unsafe_offset(2)
-            d_meta = d_meta.unsafe_offset(2)
-
-
 @no_inline
 def _copy_row_any_layout(
     world: EcsWorld, arch_p: Pointer[Archetype, MutUntrackedOrigin], src: UInt64, src_row: Int, dst: UInt64, dst_row: Int,
@@ -148,7 +25,7 @@ def _copy_row_any_layout(
     """Out of line: its by-value layout vectors would spill in every inlined despawn and transition."""
     slab_copy_row_same_mask(
         src, src_row, dst, dst_row, arch_p[].blob_elem_sizes,
-        arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts_addr(),
+        arch_p[].blob_planar_mask, arch_p[].blob_comp_ids, world.comp_planar_layouts(),
     )
 
 
@@ -195,7 +72,7 @@ def _release_tail_slab(mut world: EcsWorld, arch_p: Pointer[Archetype, MutUntrac
         var last_arr_idx = Int(arch_p[].slab_count) - 1
         var rm_idx = Int(tail_hdr[].slab_array_idx)
         if arch_p[].slab_ptrs_ptr != 0 and rm_idx >= 0 and rm_idx <= last_arr_idx:
-            var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch_p[].slab_ptrs_ptr))
+            var s_arr = arch_p[].slab_ptrs()
             if rm_idx != last_arr_idx:
                 var moved_s = s_arr[unsafe_offset=last_arr_idx]
                 s_arr[unsafe_offset=rm_idx] = moved_s
@@ -334,18 +211,15 @@ def _ecs_despawn_single(
 
     # Clean up M:N relations, enqueue cascade / ChildOf victims, and turn the other children into roots
     if world.relations.edges_ptr != 0:
-        var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-        var src_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))
-        var tgt_heads = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.tgt_head_ptr))
-
-        var cur_out = Int(src_heads[unsafe_offset=idx])
+        var edges = world.relations.edges()
+        var cur_out = Int(world.relations.src_heads()[unsafe_offset=idx])
         while cur_out >= 0:
             var nxt_out = Int(edges[unsafe_offset=cur_out].next_src_edge)
             relation_unlink_edge(world.relations, cur_out)
             cur_out = nxt_out
 
         var co_rel = world.childof_rel_id
-        var cur_in = Int(tgt_heads[unsafe_offset=idx])
+        var cur_in = Int(world.relations.tgt_heads()[unsafe_offset=idx])
         while cur_in >= 0:
             var ce = edges[unsafe_offset=cur_in]
             var nxt_in = Int(ce.next_tgt_edge)
@@ -381,10 +255,9 @@ def _ecs_despawn_bfs(mut world: EcsWorld, entity_id: UInt64, include_childof: Bo
     if world.relations.edges_ptr == 0 or world.relations.worklist_ptr == 0:
         if (world.entities()[unsafe_offset=Int(entity_index(entity_id))].depth_and_alive & ENTITY_FLAG_QUEUED) != 0:
             return 0
-        var dummy = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=64)
         var tail = 0
-        return UInt32(1) if _ecs_despawn_single(world, entity_id, dummy, tail, False, False) else UInt32(0)
-    var q = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+        return UInt32(1) if _ecs_despawn_single(world, entity_id, entity_buffer(0), tail, False, False) else UInt32(0)
+    var q = world.relations.worklist()
     # Callbacks may despawn or reparent: they queue behind the victims already listed here.
     var base = Int(world.relations.worklist_base)
     var head = base; var tail = base; var killed: UInt32 = 0

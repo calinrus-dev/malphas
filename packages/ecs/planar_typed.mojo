@@ -11,7 +11,6 @@ from ecs.registry import (
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
     MAX_FIELD_DESCS,
-    FieldDesc,
     CompPlanarLayout,
     CompNameEntry,
 )
@@ -23,7 +22,7 @@ from ecs.world_storage import (
     ecs_register_component,
     ecs_find_component_by_hash,
     ecs_set_sparse_component,
-    ecs_get_sparse_component,
+    sparse_value,
     _find_isa_target,
 )
 from ecs.world_mutate import ecs_set_dynamic_blob, ecs_get_dynamic_blob
@@ -75,9 +74,7 @@ def _attach_schema_fields[T: AnyType](mut world: EcsWorld, comp_id: Int, is_cold
     var start = Int(world.field_desc_count)
     if start + n_leaves > MAX_FIELD_DESCS:
         return
-    var dst = Pointer[FieldDesc, MutUntrackedOrigin](
-        unsafe_from_address=Int(world.field_descs()) + start * size_of[FieldDesc]()
-    )
+    var dst = world.field_descs().unsafe_offset(start)
     var written = PlanarSchema[T].emit_field_descs(dst, n_leaves, UInt32(comp_id), is_cold, is_planar)
     if written > 0:
         var cd = world.comp_descs()[unsafe_offset=comp_id]
@@ -241,10 +238,10 @@ def ecs_get_sparse_fast[T: Copyable & Deinitable](
     comp_id: Int,
 ) -> Optional[T]:
     """Zero-overhead checked O(1) lookup for STORAGE_SPARSE_SET user structs."""
-    var src = ecs_get_sparse_component(world, entity_id, comp_id)
-    if src == 0:
+    var value = sparse_value[T, ImmAnyOrigin](world, entity_id, comp_id)
+    if not value:
         return None
-    return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(src))[].copy()
+    return value.value()[].copy()
 
 
 def ecs_get_typed[T: Copyable & Deinitable](
@@ -282,29 +279,28 @@ def ecs_get_typed[T: Copyable & Deinitable](
             leaf_base += UInt64(align_up_64(cap * lsz))
         return True
 
-    var src_addr: UInt64
     if sk == STORAGE_SPARSE_SET:
         if cd.sparse_pool_idx < 0 or Int(world.sparse_pools()[unsafe_offset=Int(cd.sparse_pool_idx)].elem_bytes) != size_of[T]():
             return False
-        src_addr = ecs_get_sparse_component(world, entity_id, comp_id)
-        if src_addr == 0:
+        var value = sparse_value[T, ImmAnyOrigin](world, entity_id, comp_id)
+        if not value:
             return False
-    elif sk == STORAGE_TABLE_BLOB or sk == STORAGE_TABLE_COLD:
-        src_addr = ecs_get_dynamic_blob(world, entity_id, comp_id)
-        if src_addr == 0:
-            if sk == STORAGE_TABLE_COLD:
-                var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
-                var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-                if arch.find_cold_slot(UInt8(comp_id)) >= 0:
-                    var z_p = Pointer(to=out_val).unsafe_bitcast[UInt8]()
-                    for i in range(size_of[T]()):
-                        z_p[unsafe_offset=i] = 0
-                    return True
-            return False
-    else:
+        out_val = value.value()[].copy()
+        return True
+    if sk != STORAGE_TABLE_BLOB and sk != STORAGE_TABLE_COLD:
         return False
-    out_val = Pointer[T, MutUntrackedOrigin](unsafe_from_address=Int(src_addr))[].copy()
-    return True
+    var src_addr = ecs_get_dynamic_blob(world, entity_id, comp_id)
+    if src_addr != 0:
+        out_val = Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(src_addr))[].copy()
+        return True
+    if sk == STORAGE_TABLE_COLD:
+        var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
+        if world.archetypes().unsafe_offset(Int(rec.archetype_idx))[].find_cold_slot(UInt8(comp_id)) >= 0:
+            var z_p = Pointer(to=out_val).unsafe_bitcast[UInt8]()
+            for i in range(size_of[T]()):
+                z_p[unsafe_offset=i] = 0
+            return True
+    return False
 
 
 @always_inline

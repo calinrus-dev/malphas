@@ -12,11 +12,12 @@ from math.vec import TILE_WIDTH, TileF32
 from ecs.access import ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ, AccessMarker
 from ecs.handle import Entity, is_sparse_type
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES, PlanarSchema, is_cold_type, schema_hash_of
-from ecs.planar_views import _add_tiles_4x, _copy_tiles_4x, slab_fma_col_4x, slab_scale_col_4x
+from ecs.planar_views import _add_tiles_4x, _copy_tiles_4x, _leaf_ptr, slab_fma_col_4x, slab_scale_col_4x
 from ecs.slab import COLD_UNWRITTEN, align_up_64, slab_col_entity_ids, slab_mark_cold_row_epoch
 from ecs.slab_ops import slab_slot_mark_row
-from ecs.world_core import EcsWorld
-from ecs.world_storage import ecs_get_sparse_component
+from ecs.world_core import world_at
+from ecs.world_memory import copy_leaf
+from ecs.world_storage import sparse_value
 
 
 # =========================================================================
@@ -43,19 +44,9 @@ def _check_field_dtype[T: AnyType, name: StringLiteral, dt: DType]():
 
 
 @always_inline
-def _leaf_addr[T: AnyType, leaf: Int](base_addr: UInt64, cap: Int) -> UInt64:
-    comptime if leaf == 0:
-        return base_addr
-    comptime sizes = PlanarSchema[T].leaf_sizes()
-    var cur = base_addr
-    comptime for k in range(leaf):
-        cur += UInt64(align_up_64(cap * Int(sizes[k])))
-    return cur
-
-
-@always_inline
 def _planar_leaf_addrs[T: AnyType](base_addr: UInt64, cap: Int) -> SIMD[DType.uint64, 16]:
     var addrs = SIMD[DType.uint64, 16](0)
+    # Tests for null here, once per slab, so that the compiler can drop the test in `_leaf_ptr` from the tile loops.
     _ = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(base_addr))
     comptime sizes = PlanarSchema[T].leaf_sizes()
     comptime n_leaves = min(PlanarSchema[T].LEAF_COUNT, MAX_PLANAR_SOA_LEAVES)
@@ -67,10 +58,23 @@ def _planar_leaf_addrs[T: AnyType](base_addr: UInt64, cap: Int) -> SIMD[DType.ui
 
 
 @always_inline
-def _leaf_ptr[dt: DType, origin: Origin](addrs: SIMD[DType.uint64, 16], leaf: Int) -> Pointer[Scalar[dt], origin]:
-    """Offsets leaf 0, which `_planar_leaf_addrs` checked: `Pointer` from an address repeats its null check per tile."""
-    var base = Pointer[UInt8, origin](unsafe_from_address=Int(addrs[0]))
-    return base.unsafe_offset(Int(addrs[leaf] - addrs[0])).unsafe_bitcast[Scalar[dt]]()
+def _blob_col[T: AnyType, origin: Origin](slot_base: UInt64) -> Pointer[T, origin]:
+    """The rows of a hot or cold blob slot, which holds whole `T` values."""
+    return Pointer[T, origin](unsafe_from_address=Int(slot_base))
+
+
+@always_inline
+def _blob_span[T: AnyType, origin: Origin](base: UInt64, count: UInt32) -> Span[T, origin]:
+    """Empty for a component that the archetype lacks, and for a cold one that no row has written."""
+    if base <= COLD_UNWRITTEN:
+        return Span[T, origin](unsafe_ptr=Pointer[T, origin].unsafe_dangling(), length=0)
+    return Span[T, origin](unsafe_ptr=_blob_col[T, origin](base), length=Int(count))
+
+
+@always_inline
+def _entity_span[origin: ImmOrigin](slab_addr: UInt64, count: UInt32) -> ImmSpan[Entity, origin]:
+    var ids = slab_col_entity_ids(slab_addr).unsafe_bitcast[Entity]().as_imm().unsafe_origin_cast[origin]()
+    return ImmSpan[Entity, origin](unsafe_ptr=ids, length=Int(count))
 
 
 @always_inline
@@ -152,15 +156,7 @@ def _gather_planar[T: Copyable & Deinitable](addrs: SIMD[DType.uint64, 16], row:
     comptime offs = PlanarSchema[T].leaf_offsets()
     comptime for k in range(n_leaves):
         comptime lsz = Int(sizes[k])
-        comptime foff = Int(offs[k])
-        comptime if lsz == 4:
-            dst_base.unsafe_offset(foff).unsafe_bitcast[UInt32]()[] = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row]
-        elif lsz == 8:
-            dst_base.unsafe_offset(foff).unsafe_bitcast[UInt64]()[] = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row]
-        elif lsz == 2:
-            dst_base.unsafe_offset(foff).unsafe_bitcast[UInt16]()[] = Pointer[UInt16, ImmAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row]
-        elif lsz == 1:
-            dst_base.unsafe_offset(foff)[] = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row]
+        copy_leaf[lsz](dst_base.unsafe_offset(Int(offs[k])), _leaf_ptr[DType.uint8, ImmAnyOrigin](addrs, k).unsafe_offset(row * lsz))
     var out = buf.unsafe_ptr().unsafe_bitcast[T]()[].copy()
     keep(buf)
     return out^
@@ -175,15 +171,7 @@ def _scatter_planar[T: Copyable & Deinitable](addrs: SIMD[DType.uint64, 16], row
     comptime offs = PlanarSchema[T].leaf_offsets()
     comptime for k in range(n_leaves):
         comptime lsz = Int(sizes[k])
-        comptime foff = Int(offs[k])
-        comptime if lsz == 4:
-            Pointer[UInt32, MutAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row] = src_base.unsafe_offset(foff).unsafe_bitcast[UInt32]()[]
-        elif lsz == 8:
-            Pointer[UInt64, MutAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row] = src_base.unsafe_offset(foff).unsafe_bitcast[UInt64]()[]
-        elif lsz == 2:
-            Pointer[UInt16, MutAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row] = src_base.unsafe_offset(foff).unsafe_bitcast[UInt16]()[]
-        elif lsz == 1:
-            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(addrs[k]))[unsafe_offset=row] = src_base.unsafe_offset(foff)[]
+        copy_leaf[lsz](_leaf_ptr[DType.uint8, MutAnyOrigin](addrs, k).unsafe_offset(row * lsz), src_base.unsafe_offset(Int(offs[k])))
     keep(local_v)
 
 
@@ -329,7 +317,7 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
         _check_field_dtype[Self.T, name, DType.float32](); _check_field_dtype[U, u_name, DType.float32]()
         var n_tiles = self.tile_count()
         if n_tiles > 0:
-            slab_fma_col_4x(self._addrs[_leaf_index_of[Self.T, name]()], src._addrs[_leaf_index_of[U, u_name]()], n_tiles, scale)
+            slab_fma_col_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles, scale)
 
     @always_inline
     def fma_all[U: AnyType, so: ImmOrigin](self, src: ReadPlanar[U, so], scale: Float32):
@@ -342,30 +330,30 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
             return
         var st = align_up_64(Int(self._cap) * 4)
         if n_tiles * 32 == st and n_leaves > 1:
-            slab_fma_col_4x(self._addrs[0], src._addrs[0], n_tiles * n_leaves, scale); return
+            slab_fma_col_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, 0), _leaf_ptr[DType.float32, so](src._addrs, 0), n_tiles * n_leaves, scale); return
         comptime for k in range(n_leaves):
-            slab_fma_col_4x(self._addrs[k], src._addrs[k], n_tiles, scale)
+            slab_fma_col_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, k), _leaf_ptr[DType.float32, so](src._addrs, k), n_tiles, scale)
 
     @always_inline
     def scale_field[name: StringLiteral](self, scale: Float32):
         _check_field_dtype[Self.T, name, DType.float32]()
         var n_tiles = self.tile_count()
         if n_tiles > 0:
-            slab_scale_col_4x(self._addrs[_leaf_index_of[Self.T, name]()], n_tiles, scale)
+            slab_scale_col_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), n_tiles, scale)
 
     @always_inline
     def add_field[name: StringLiteral, U: AnyType, u_name: StringLiteral, so: ImmOrigin](self, src: ReadPlanar[U, so]):
         _check_field_dtype[Self.T, name, DType.float32](); _check_field_dtype[U, u_name, DType.float32]()
         var n_tiles = self.tile_count()
         if n_tiles > 0:
-            _add_tiles_4x(Pointer[Float32, Self.origin](unsafe_from_address=Int(self._addrs[_leaf_index_of[Self.T, name]()])), Pointer[Float32, so](unsafe_from_address=Int(src._addrs[_leaf_index_of[U, u_name]()])), n_tiles)
+            _add_tiles_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles)
 
     @always_inline
     def copy_field[name: StringLiteral, U: AnyType, u_name: StringLiteral, so: ImmOrigin](self, src: ReadPlanar[U, so]):
         _check_field_dtype[Self.T, name, DType.float32](); _check_field_dtype[U, u_name, DType.float32]()
         var n_tiles = self.tile_count()
         if n_tiles > 0:
-            _copy_tiles_4x(Pointer[Float32, Self.origin](unsafe_from_address=Int(self._addrs[_leaf_index_of[Self.T, name]()])), Pointer[Float32, so](unsafe_from_address=Int(src._addrs[_leaf_index_of[U, u_name]()])), n_tiles)
+            _copy_tiles_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles)
 
 
 # =========================================================================
@@ -398,8 +386,7 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
 
     @always_inline
     def entities(self) -> ImmSpan[Entity, Self.origin]:
-        var ep = Pointer[Entity, Self.origin](unsafe_from_address=Int(slab_col_entity_ids(self._slab_addr)))
-        return ImmSpan[Entity, Self.origin](unsafe_ptr=ep, length=Int(self._count))
+        return _entity_span[Self.origin](self._slab_addr, self._count)
 
     @always_inline
     def planar[T: AnyType](self) -> ReadPlanar[T, Self.origin]:
@@ -409,11 +396,7 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
 
     @always_inline
     def col[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> Span[Scalar[dt], Self.origin]:
-        comptime m = _marker_index_read[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Read[T] or Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        var p = Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self._slot_bases[m], Int(self._cap))))
-        return Span[Scalar[dt], Self.origin](unsafe_ptr=p, length=Int(self._count))
+        return self.planar[T]().col[name, dt]()
 
     @always_inline
     def opt_planar[T: AnyType](self) -> Optional[ReadPlanar[T, Self.origin]]:
@@ -428,10 +411,7 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
     def blob[T: AnyType](self) -> ImmSpan[T, Self.origin]:
         comptime m_idx = _marker_index_read[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared in Query"
-        var base = self._slot_bases[m_idx]
-        if base <= COLD_UNWRITTEN:
-            return ImmSpan[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=64), length=0)
-        return ImmSpan[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=Int(base)), length=Int(self._count))
+        return _blob_span[T, Self.origin](self._slot_bases[m_idx], self._count)
 
 
 struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
@@ -461,8 +441,7 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
 
     @always_inline
     def entities(self) -> ImmSpan[Entity, origin_of(Self.origin)]:
-        var ep = Pointer[Entity, origin_of(Self.origin)](unsafe_from_address=Int(slab_col_entity_ids(self._slab_addr)))
-        return ImmSpan[Entity, origin_of(Self.origin)](unsafe_ptr=ep, length=Int(self._count))
+        return _entity_span[origin_of(Self.origin)](self._slab_addr, self._count)
 
     @always_inline
     def planar[T: AnyType](self) -> ReadPlanar[T, origin_of(Self.origin)]:
@@ -478,19 +457,11 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
 
     @always_inline
     def col[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> ImmSpan[Scalar[dt], origin_of(Self.origin)]:
-        comptime m = _marker_index_read[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Read[T] or Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        var p = Pointer[Scalar[dt], origin_of(Self.origin)](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self._slot_bases[m], Int(self._cap))))
-        return ImmSpan[Scalar[dt], origin_of(Self.origin)](unsafe_ptr=p, length=Int(self._count))
+        return self.planar[T]().col[name, dt]()
 
     @always_inline
     def mut_col[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> Span[Scalar[dt], Self.origin]:
-        comptime m = _marker_index_mut[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        var p = Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self._slot_bases[m], Int(self._cap))))
-        return Span[Scalar[dt], Self.origin](unsafe_ptr=p, length=Int(self._count))
+        return self.mut_planar[T]().col[name, dt]()
 
     @always_inline
     def opt_planar[T: AnyType](self) -> Optional[ReadPlanar[T, origin_of(Self.origin)]]:
@@ -505,75 +476,41 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
     def blob[T: AnyType](self) -> ImmSpan[T, origin_of(Self.origin)]:
         comptime m_idx = _marker_index_read[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared in Query"
-        var base = self._slot_bases[m_idx]
-        if base <= COLD_UNWRITTEN:
-            return ImmSpan[T, origin_of(Self.origin)](unsafe_ptr=Pointer[T, origin_of(Self.origin)](unsafe_from_address=64), length=0)
-        return ImmSpan[T, origin_of(Self.origin)](unsafe_ptr=Pointer[T, origin_of(Self.origin)](unsafe_from_address=Int(base)), length=Int(self._count))
+        return _blob_span[T, origin_of(Self.origin)](self._slot_bases[m_idx], self._count)
 
     @always_inline
     def mut_blob[T: AnyType](self) -> Span[T, Self.origin]:
         comptime m_idx = _marker_index_mut[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared as Mut[T] in Query"
-        var base = self._slot_bases[m_idx]
-        if base <= COLD_UNWRITTEN:
-            return Span[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=64), length=0)
-        return Span[T, Self.origin](unsafe_ptr=Pointer[T, Self.origin](unsafe_from_address=Int(base)), length=Int(self._count))
+        return _blob_span[T, Self.origin](self._slot_bases[m_idx], self._count)
+
+    @always_inline
+    def _source_of[DstT: AnyType, SrcT: AnyType](self) -> ReadPlanar[SrcT, ImmAnyOrigin]:
+        """The columns that a kernel over `DstT` reads. They share its origin, and the markers prove them disjoint."""
+        comptime dm = _marker_index_mut[DstT, *Self.Ts](); comptime sm = _marker_index_read[SrcT, *Self.Ts]()
+        comptime assert dm >= 0 and sm >= 0 and dm != sm, "column kernels require distinct Mut[DstT] and Read[SrcT]"
+        return ReadPlanar[SrcT, ImmAnyOrigin](_planar_leaf_addrs[SrcT](self._slot_bases[sm], Int(self._cap)), self._count, self._cap)
 
     @always_inline
     def fma_all[DstT: AnyType, SrcT: AnyType](self, scale: Float32):
         """Disjoint-verified 4x-unrolled AVX2 FMA (`DstT += SrcT * scale`) across all Float32 leaves."""
-        comptime dm = _marker_index_mut[DstT, *Self.Ts](); comptime sm = _marker_index_read[SrcT, *Self.Ts]()
-        comptime assert dm >= 0 and sm >= 0 and dm != sm, "fma_all requires distinct Mut[DstT] and Read[SrcT]"
-        comptime n_leaves = min(PlanarSchema[DstT].LEAF_COUNT, MAX_PLANAR_SOA_LEAVES)
-        comptime assert n_leaves == min(PlanarSchema[SrcT].LEAF_COUNT, MAX_PLANAR_SOA_LEAVES), "fma_all leaf mismatch"
-        comptime assert _all_f32_leaves[DstT]() and _all_f32_leaves[SrcT](), "fma_all requires Float32 planar structs"
-        var n_tiles = self.tile_count()
-        if n_tiles <= 0:
-            return
-        var d0 = self._slot_bases[dm]; var s0 = self._slot_bases[sm]; var st = align_up_64(Int(self._cap) * 4)
-        if n_tiles * 32 == st and n_leaves > 1:
-            slab_fma_col_4x(d0, s0, n_tiles * n_leaves, scale); return
-        comptime for k in range(n_leaves):
-            slab_fma_col_4x(d0 + UInt64(k * st), s0 + UInt64(k * st), n_tiles, scale)
+        self.mut_planar[DstT]().fma_all(self._source_of[DstT, SrcT](), scale)
 
     @always_inline
     def fma_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self, scale: Float32):
-        comptime dm = _marker_index_mut[DstT, *Self.Ts](); comptime sm = _marker_index_read[SrcT, *Self.Ts]()
-        comptime assert dm >= 0 and sm >= 0 and dm != sm, "fma_field requires distinct Mut[DstT] and Read[SrcT]"
-        _check_field_dtype[DstT, d_name, DType.float32](); _check_field_dtype[SrcT, s_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            var cap = Int(self._cap)
-            slab_fma_col_4x(_leaf_addr[DstT, _leaf_index_of[DstT, d_name]()](self._slot_bases[dm], cap), _leaf_addr[SrcT, _leaf_index_of[SrcT, s_name]()](self._slot_bases[sm], cap), n_tiles, scale)
+        self.mut_planar[DstT]().fma_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT](), scale)
 
     @always_inline
     def scale_field[DstT: AnyType, d_name: StringLiteral](self, scale: Float32):
-        comptime dm = _marker_index_mut[DstT, *Self.Ts]()
-        comptime assert dm >= 0, "Component DstT not declared as Mut[DstT] in Query"
-        _check_field_dtype[DstT, d_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            slab_scale_col_4x(_leaf_addr[DstT, _leaf_index_of[DstT, d_name]()](self._slot_bases[dm], Int(self._cap)), n_tiles, scale)
+        self.mut_planar[DstT]().scale_field[d_name](scale)
 
     @always_inline
     def add_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self):
-        comptime dm = _marker_index_mut[DstT, *Self.Ts](); comptime sm = _marker_index_read[SrcT, *Self.Ts]()
-        comptime assert dm >= 0 and sm >= 0 and dm != sm, "add_field requires distinct Mut[DstT] and Read[SrcT]"
-        _check_field_dtype[DstT, d_name, DType.float32](); _check_field_dtype[SrcT, s_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            var cap = Int(self._cap)
-            _add_tiles_4x(Pointer[Float32, MutAnyOrigin](unsafe_from_address=Int(_leaf_addr[DstT, _leaf_index_of[DstT, d_name]()](self._slot_bases[dm], cap))), Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(_leaf_addr[SrcT, _leaf_index_of[SrcT, s_name]()](self._slot_bases[sm], cap))), n_tiles)
+        self.mut_planar[DstT]().add_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT]())
 
     @always_inline
     def copy_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self):
-        comptime dm = _marker_index_mut[DstT, *Self.Ts](); comptime sm = _marker_index_read[SrcT, *Self.Ts]()
-        comptime assert dm >= 0 and sm >= 0 and dm != sm, "copy_field requires distinct Mut[DstT] and Read[SrcT]"
-        _check_field_dtype[DstT, d_name, DType.float32](); _check_field_dtype[SrcT, s_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            var cap = Int(self._cap)
-            _copy_tiles_4x(Pointer[Float32, MutAnyOrigin](unsafe_from_address=Int(_leaf_addr[DstT, _leaf_index_of[DstT, d_name]()](self._slot_bases[dm], cap))), Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(_leaf_addr[SrcT, _leaf_index_of[SrcT, s_name]()](self._slot_bases[sm], cap))), n_tiles)
+        self.mut_planar[DstT]().copy_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT]())
 
 
 struct ReadTile[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable):
@@ -589,10 +526,7 @@ struct ReadTile[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable):
 
     @always_inline
     def load[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> SIMD[dt, TILE_WIDTH]:
-        comptime m = _marker_index_read[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Read[T] or Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        return Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self.slab._slot_bases[m], Int(self.slab._cap)))).unsafe_load[width=TILE_WIDTH](self.index * TILE_WIDTH)
+        return self.slab.planar[T]().unsafe_load_tile[name, dt](self.index)
 
     @always_inline
     def entities(self) -> ImmSpan[Entity, Self.origin]:
@@ -613,17 +547,11 @@ struct MutTile[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable):
 
     @always_inline
     def load[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> SIMD[dt, TILE_WIDTH]:
-        comptime m = _marker_index_read[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Read[T] or Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        return Pointer[Scalar[dt], origin_of(Self.origin)](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self.slab._slot_bases[m], Int(self.slab._cap)))).unsafe_load[width=TILE_WIDTH](self.index * TILE_WIDTH)
+        return self.slab.planar[T]().unsafe_load_tile[name, dt](self.index)
 
     @always_inline
     def store[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self, val: SIMD[dt, TILE_WIDTH]):
-        comptime m = _marker_index_mut[T, *Self.Ts]()
-        comptime assert m >= 0, "Component T not declared as Mut[T] in Query"
-        _check_field_dtype[T, name, dt]()
-        Pointer[Scalar[dt], Self.origin](unsafe_from_address=Int(_leaf_addr[T, _leaf_index_of[T, name]()](self.slab._slot_bases[m], Int(self.slab._cap)))).unsafe_store(self.index * TILE_WIDTH, val)
+        self.slab.mut_planar[T]().unsafe_store_tile[name, dt](self.index, val)
 
     @always_inline
     def entities(self) -> ImmSpan[Entity, origin_of(Self.origin)]:
@@ -636,9 +564,7 @@ def _row_read[T: Copyable & Deinitable](
     base: UInt64, cap: Int, row: Int, world_addr: UInt64, entity: Entity, cid: Int
 ) -> T:
     comptime if is_sparse_type[T]():
-        var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(world_addr))
-        var ptr = ecs_get_sparse_component(wp[], entity.raw(), cid)
-        return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(ptr))[].copy()
+        return sparse_value[T, ImmAnyOrigin](world_at[ImmAnyOrigin](world_addr)[], entity.raw(), cid).value()[].copy()
     elif PlanarSchema[T].IS_PLANAR_ELIGIBLE:
         return _gather_planar[T](_planar_leaf_addrs[T](base, cap), row)
     else:
@@ -646,7 +572,7 @@ def _row_read[T: Copyable & Deinitable](
             if base == COLD_UNWRITTEN:
                 var zero = Array[UInt64, (size_of[T]() + 7) // 8](fill=0)
                 return Pointer(to=zero).unsafe_bitcast[T]()[].copy()
-        return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(base) + row * size_of[T]())[].copy()
+        return _blob_col[T, ImmAnyOrigin](base)[unsafe_offset=row].copy()
 
 
 @always_inline
@@ -654,8 +580,7 @@ def _row_read_opt[T: Copyable & Deinitable](
     base: UInt64, cap: Int, row: Int, world_addr: UInt64, entity: Entity, cid: Int
 ) -> Optional[T]:
     comptime if is_sparse_type[T]():
-        var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(world_addr))
-        if ecs_get_sparse_component(wp[], entity.raw(), cid) == 0:
+        if not sparse_value[T, ImmAnyOrigin](world_at[ImmAnyOrigin](world_addr)[], entity.raw(), cid):
             return None
     else:
         if base == 0:
@@ -738,14 +663,13 @@ struct MutRow[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable):
             if slot >= 0:
                 slab_slot_mark_row(self._slab._slab_addr, slot, self._row, self._epoch)
         elif is_sparse_type[T]():
-            var wp = Pointer[EcsWorld, ImmAnyOrigin](unsafe_from_address=Int(self._world_addr))
-            var ptr = ecs_get_sparse_component(wp[], self.entity().raw(), Int(self._comp_ids[m_idx]))
-            if ptr != 0:
-                Pointer[T, MutAnyOrigin](unsafe_from_address=Int(ptr))[] = val.copy()
+            var value = sparse_value[T, MutAnyOrigin](world_at[ImmAnyOrigin](self._world_addr)[], self.entity().raw(), Int(self._comp_ids[m_idx]))
+            if value:
+                value.value()[] = val.copy()
         else:
             if base <= COLD_UNWRITTEN:
                 return
-            Pointer[T, MutAnyOrigin](unsafe_from_address=Int(base) + self._row * size_of[T]())[] = val.copy()
+            _blob_col[T, MutAnyOrigin](base)[unsafe_offset=self._row] = val.copy()
             comptime if is_cold_type[T]():
                 slab_mark_cold_row_epoch(self._slab._slab_addr, self._row, self._epoch)
             else:

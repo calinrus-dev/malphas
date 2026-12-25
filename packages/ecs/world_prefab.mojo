@@ -1,5 +1,4 @@
 """Lazy unfragmented (IsA, Prefab) instantiation and O(1) inherited component resolution."""
-from std.memory import OpaquePointer
 
 from std.bit import count_trailing_zeros
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -10,11 +9,11 @@ from ecs.slab import (
     COMP_PREFAB,
     COL_GPU_SLOT,
     slab_header,
-    slab_col_byte_offset,
+    slab_col_u32,
     slab_blob_col_addr,
 )
 from ecs.archetype import INVALID_ENTITY, REL_ISA, entity_index
-from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive
+from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive, entity_buffer, free_pages
 from ecs.world_storage import _ensure_relations_init, _find_isa_target, ecs_get_sparse_component
 from ecs.world_spawn import ecs_spawn_batch_dynamic_256
 from ecs.world_mutate import ecs_get_dynamic_blob
@@ -59,8 +58,7 @@ def ecs_instantiate_prefab(
 
     var got = ecs_spawn_batch_dynamic_256(world, alloc_fn, free_fn, count, inst_m, eids_buf)
     if got <= 0:
-        if tmp_ptr != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(tmp_ptr)), tmp_bytes)
+        free_pages(free_fn, tmp_ptr, tmp_bytes)
         return 0
 
     # Spawning into the prefab's own archetype may promote/free its chunk: resolve the source row afterwards.
@@ -69,7 +67,7 @@ def ecs_instantiate_prefab(
     var pf_slab = pf_rec.slab_ptr
     var pf_row = Int(pf_rec.row_in_slab)
     var pf_hdr = slab_header(pf_slab)[]
-    var out_eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(eids_buf))
+    var out_eids = entity_buffer(eids_buf)
     var layouts = world.comp_planar_layouts()
     var rel_ok = _ensure_relations_init(world, alloc_fn, free_fn)
     var isa_id = world.isa_rel_id if world.isa_rel_id != 0 else REL_ISA
@@ -95,12 +93,7 @@ def ecs_instantiate_prefab(
             cm &= cm - 1
             if col == COL_GPU_SLOT:
                 continue
-            var src_val = Pointer[UInt32, MutUntrackedOrigin](
-                unsafe_from_address=Int(pf_slab) + slab_col_byte_offset(pf_hdr, col)
-            )[unsafe_offset=pf_row]
-            Pointer[UInt32, MutUntrackedOrigin](
-                unsafe_from_address=Int(islab) + slab_col_byte_offset(ihdr, col)
-            )[unsafe_offset=irow] = src_val
+            slab_col_u32(islab, col)[unsafe_offset=irow] = slab_col_u32(pf_slab, col)[unsafe_offset=pf_row]
 
         # Copy hot blob and STORAGE_TABLE_PLANAR_SOA columns
         for b in range(pf_blobs):
@@ -126,8 +119,7 @@ def ecs_instantiate_prefab(
                 _ = relation_store_ensure_edge_cap(world.relations, alloc_fn, free_fn)
             _ = relation_add_pair(world.relations, eid, isa_id, prefab_entity)
 
-    if tmp_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(tmp_ptr)), tmp_bytes)
+    free_pages(free_fn, tmp_ptr, tmp_bytes)
     return got
 
 

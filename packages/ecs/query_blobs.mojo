@@ -13,6 +13,8 @@ from ecs.archetype import (
     QueryCache,
     query_refresh_cache,
 )
+from ecs.planar_views import _blob_field
+from ecs.world_memory import _zero_raw_bytes
 
 
 @always_inline
@@ -26,13 +28,17 @@ def _query_ensure_cold_direct(s_addr: UInt64, arch: Archetype, alloc_fn: AllocPa
     if not opt:
         return 0
     var ptr = UInt64(Int(opt.value()))
-    var up = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
-    for i in range(Int(need >> 3)):
-        up[unsafe_offset=i] = 0
+    _zero_raw_bytes(ptr, Int(need))
     hdr[].cold_slab_ptr = ptr
     hdr[].cold_capacity_bytes = UInt32(need)
     hdr[].slab_flags |= SLAB_FLAG_COLD_DIRECT_PAL
     return ptr
+
+
+@always_inline
+def _first_f32(col: Pointer[UInt8, MutUntrackedOrigin], elem_bytes: Int, row: Int) -> Pointer[Float32, MutUntrackedOrigin]:
+    """The Float32 that one row starts with."""
+    return col.unsafe_offset(row * elem_bytes).unsafe_bitcast[Float32]()
 
 
 def query_dynamic_blobs_update(
@@ -47,7 +53,7 @@ def query_dynamic_blobs_update(
 ) -> Float64:
     """Iterates arbitrary hot/cold blob columns across heterogeneous archetypes over contiguous slab_ptrs."""
     query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
+    var matches = qc.matches()
     var acc: Float64 = 0.0
     for m in range(Int(qc.match_count)):
         var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
@@ -70,7 +76,7 @@ def query_dynamic_blobs_update(
         var cur = arch.head_slab_ptr
         var s_i = 0
         while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(arch.slab_ptrs_ptr))[unsafe_offset=s_i] if use_arr else cur
+            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
             var h = slab_header(s_addr)[]
             var n_ent = Int(h.entity_count)
             if n_ent > 0:
@@ -78,39 +84,42 @@ def query_dynamic_blobs_update(
                     _ = _query_ensure_cold_direct(s_addr, arch, alloc_fn.value())
                     h = slab_header(s_addr)[]
                 if not a_is_cold and b_is_cold and h.cold_slab_ptr == 0:
-                    var base_a = Int(slab_blob_col_addr(s_addr, h, slot_a, arch.blob_elem_sizes, arch.blob_planar_mask))
+                    var base_a = slab_blob_col_addr(s_addr, h, slot_a, arch.blob_elem_sizes, arch.blob_planar_mask)
+                    var a = _blob_field(base_a, eb_a, 0, 0)
                     for r in range(n_ent):
-                        acc += Float64(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + r * eb_a)[])
+                        acc += Float64(_first_f32(a, eb_a, r)[])
                     slab_mark_all_epochs(s_addr, n_ent, epoch)
                 elif (not a_is_cold and not b_is_cold) or h.cold_slab_ptr != 0:
-                    var base_a = Int(
+                    var base_a = (
                         cold_slab_col_addr(h.cold_slab_ptr, Int(h.entity_capacity), slot_a, arch.cold_blob_elem_sizes)
                         if a_is_cold
                         else slab_blob_col_addr(s_addr, h, slot_a, arch.blob_elem_sizes, arch.blob_planar_mask)
                     )
-                    var base_b = Int(
+                    var base_b = (
                         cold_slab_col_addr(h.cold_slab_ptr, Int(h.entity_capacity), slot_b, arch.cold_blob_elem_sizes)
                         if b_is_cold
                         else slab_blob_col_addr(s_addr, h, slot_b, arch.blob_elem_sizes, arch.blob_planar_mask)
                     )
+                    var a = _blob_field(base_a, eb_a, 0, 0)
+                    var b = _blob_field(base_b, eb_b, 0, 0)
                     var acc4 = SIMD[DType.float64, 4](0.0)
                     var r = 0
                     while r + 4 <= n_ent:
-                        var pa0 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + r * eb_a)
-                        var pa1 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + (r + 1) * eb_a)
-                        var pa2 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + (r + 2) * eb_a)
-                        var pa3 = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + (r + 3) * eb_a)
-                        var n0 = pa0[] + Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_b + r * eb_b)[]
-                        var n1 = pa1[] + Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_b + (r + 1) * eb_b)[]
-                        var n2 = pa2[] + Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_b + (r + 2) * eb_b)[]
-                        var n3 = pa3[] + Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_b + (r + 3) * eb_b)[]
+                        var pa0 = _first_f32(a, eb_a, r)
+                        var pa1 = _first_f32(a, eb_a, r + 1)
+                        var pa2 = _first_f32(a, eb_a, r + 2)
+                        var pa3 = _first_f32(a, eb_a, r + 3)
+                        var n0 = pa0[] + _first_f32(b, eb_b, r)[]
+                        var n1 = pa1[] + _first_f32(b, eb_b, r + 1)[]
+                        var n2 = pa2[] + _first_f32(b, eb_b, r + 2)[]
+                        var n3 = pa3[] + _first_f32(b, eb_b, r + 3)[]
                         pa0[] = n0; pa1[] = n1; pa2[] = n2; pa3[] = n3
                         acc4 += SIMD[DType.float64, 4](Float64(n0), Float64(n1), Float64(n2), Float64(n3))
                         r += 4
                     acc += acc4.reduce_add()
                     while r < n_ent:
-                        var pa = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_a + r * eb_a)
-                        var nv = pa[] + Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=base_b + r * eb_b)[]
+                        var pa = _first_f32(a, eb_a, r)
+                        var nv = pa[] + _first_f32(b, eb_b, r)[]
                         pa[] = nv
                         acc += Float64(nv)
                         r += 1

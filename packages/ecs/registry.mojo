@@ -444,8 +444,8 @@ def systems_conflict(a: SystemNode, b: SystemNode) -> Bool:
 @fieldwise_init
 struct ScheduleWaveDispatchCtx(TrivialRegisterPassable):
     var world_addr: UInt64
-    var systems_ptr: UInt64
-    var wave_order_ptr: UInt64
+    var systems: Pointer[SystemNode, ImmUntrackedOrigin]
+    var wave_order: Pointer[UInt16, ImmUntrackedOrigin]
     var wave_start: UInt32
     var wave_len: UInt32
 
@@ -460,13 +460,11 @@ def _job_run_schedule_wave(
     if ctx_raw == 0:
         return
     var ctx = Pointer[ScheduleWaveDispatchCtx, MutUntrackedOrigin](unsafe_from_address=Int(ctx_raw))
-    var sys_arr = Pointer[SystemNode, MutUntrackedOrigin](unsafe_from_address=Int(ctx[].systems_ptr))
-    var order = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(ctx[].wave_order_ptr))
     var w_addr = ctx[].world_addr
     var w_start = Int(ctx[].wave_start)
     for k in range(Int(begin_idx), Int(end_idx)):
-        var s_idx = Int(order[unsafe_offset=w_start + k])
-        var node = sys_arr[unsafe_offset=s_idx]
+        var s_idx = Int(ctx[].wave_order[unsafe_offset=w_start + k])
+        var node = ctx[].systems[unsafe_offset=s_idx]
         if node.enabled != 0 and node.fn_addr != 0:
             var fp = Pointer(to=node.fn_addr).unsafe_bitcast[SystemRunFn]()[]
             fp(w_addr, node.ctx_addr, worker_id, node.last_run_epoch)

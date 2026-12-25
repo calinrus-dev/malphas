@@ -60,8 +60,9 @@ from ecs.registry import (
 )
 from ecs.access import Mut, Without
 from ecs.api import World
-from ecs.handle import EcsError, Sparse
+from ecs.handle import EcsError, Entity, Sparse
 from ecs.snapshot_ids import ecs_snapshot_renumber
+from ecs.views import MutSlab
 from ecs.slab import (
     COMP_TRANSFORM,
     COMP_VELOCITY,
@@ -1585,6 +1586,60 @@ def test_a_query_loop_refuses_changes_that_escape_its_borrow() raises:
     except err:
         raise Error("the loop still counts after a break")
     assert_equal(restored, 20)
+
+
+@fieldwise_init
+struct LoopDoor(TrivialRegisterPassable):
+    """Leads back to the world that stores it, and counts the changes that the world refused."""
+    var world: UInt64
+    var refused: Int64
+
+
+def _knock[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]]):
+    var homes = slab.col[LoopDoor, "world", DType.uint64]()
+    var refused = slab.mut_col[LoopDoor, "refused", DType.int64]()
+    for i in range(len(slab)):
+        ref world = Pointer[World, MutUntrackedOrigin](unsafe_from_address=Int(homes[i]))[]
+        var e = slab.entities()[i]
+        refused[i] += Int64(Int(not world.despawn(e)))
+        refused[i] += Int64(Int(not world.insert(e, LoopVel(1.0))))
+        refused[i] += Int64(Int(not world.remove[LoopDoor](e)))
+        refused[i] += Int64(Int(world.flush_commands() == 0))
+
+
+def _knock_and_count[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]], mut rows: Int):
+    _knock(slab)
+    rows += len(slab)
+
+
+def _knock_from_worker[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]], tag: Int):
+    _knock(slab)
+
+
+def test_slab_callbacks_refuse_changes_of_their_world() raises:
+    var world: World
+    try:
+        world = World.create(_standalone_alloc, _standalone_free)
+    except e:
+        raise Error("World.create failed")
+    var ents = List[Entity]()
+    for _ in range(20):
+        ents.append(world.spawn(LoopDoor(UInt64(Int(Pointer(to=world))), 0)))
+    var q = world.query[Mut[LoopDoor]]()
+    _ = world.commands().despawn(ents[0])
+
+    q.each_slab[_knock](world)
+    var rows = 0
+    q.each_slab_ctx[Int, _knock_and_count](world, rows)
+    assert_equal(rows, 20)
+    _ = q.par_each_slab[Int, _knock_from_worker](world, 0)
+    for i in range(20):
+        assert_equal(world.get[LoopDoor](ents[i]).value().refused, Int64(12))
+
+    # The callbacks are over: the command that waited runs, and so does a direct change.
+    assert_equal(world.flush_commands(), 1)
+    assert_true(world.despawn(ents[1]))
+    assert_equal(world.entity_count(), 18)
 
 
 def main() raises:
