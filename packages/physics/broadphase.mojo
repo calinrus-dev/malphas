@@ -425,6 +425,9 @@ def _scan(world: PhysicsWorld, box: _Box, body: UInt32, start: Int, end: Int, la
     """Tests the sorted entries `[start, end)` up to `last_key` against one box."""
     var key = _scratch_u32(world, COL_KEY)
     var bodies = _scratch_u32(world, COL_BODY)
+    var awake = (out.role[unsafe_offset=Int(body)] & ROLE_PAIR) == ROLE_PAIR
+    var layers = out.layers[unsafe_offset=Int(body)]
+    var mask = out.mask[unsafe_offset=Int(body)]
     var j = start
     while j < end:
         var hit = (
@@ -439,8 +442,16 @@ def _scan(world: PhysicsWorld, box: _Box, body: UInt32, start: Int, end: Int, la
         if end - j < TILE_WIDTH:
             bits &= (UInt8(1) << UInt8(end - j)) - 1
         while bits != 0:
-            out.add(body, bodies[unsafe_offset=j + Int(count_trailing_zeros(bits))])
+            var other = bodies[unsafe_offset=j + Int(count_trailing_zeros(bits))]
             bits &= bits - 1
+            if awake and (out.role[unsafe_offset=Int(other)] & ROLE_PAIR) == ROLE_PAIR and out.count < out.cap:
+                # Two awake bodies, as in most pairs of a pile. The slot is written first and kept if their layers meet.
+                out.pairs[unsafe_offset=out.count] = (UInt64(min(body, other)) << 32) | UInt64(max(body, other))
+                out.count += Int(
+                    (layers & out.mask[unsafe_offset=Int(other)]) != 0 and (out.layers[unsafe_offset=Int(other)] & mask) != 0
+                )
+            else:
+                out.add(body, other)
         j += TILE_WIDTH
         if j <= end and key[unsafe_offset=j - 1] > last_key:
             return
