@@ -99,6 +99,7 @@ class WorkbenchShards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             meminfo = Path(directory) / "meminfo"
             self.assertEqual(shards_in_memory(4, meminfo), 4)
-            for free_gib, shards in ((3, 1), (10, 2), (64, 4)):
+            for free_gib, shards, suites in ((3, 1, 1), (10, 1, 4), (15, 2, 7), (64, 4, 20)):
                 meminfo.write_text(f"MemTotal: 65536000 kB\nMemAvailable:   {free_gib << 20} kB\n")
                 self.assertEqual(shards_in_memory(4, meminfo), shards, free_gib)
+                self.assertEqual(shards_in_memory(20, meminfo, mib=2100), suites, free_gib)

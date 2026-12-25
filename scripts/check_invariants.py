@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject layout edits without a schema bump, API breaks without a migration note, and unsafe or unapproved code."""
+"""Reject unversioned layout edits, undocumented API breaks, test suites that nothing runs, and unsafe or unapproved code."""
 
 from __future__ import annotations
 
@@ -319,6 +319,21 @@ def check_packages(root: Path) -> list[str]:
     ]
 
 
+def check_test_suites(root: Path) -> list[str]:
+    """Requires a task, script, workflow or other test to name each Mojo suite in tests/."""
+    tests = root / "tests"
+    runners = [
+        root / "pixi.toml", tests / "test_workbench.mojo", *tests.glob("test_*.py"), *(root / "scripts").rglob("*.py"),
+        *(root / ".github/workflows").glob("*.yml"),
+    ]
+    named = {name for p in runners if p.is_file() for name in re.findall(r"\btest_\w+", p.read_text(encoding="utf-8"))}
+    return [
+        f"TEST-001 tests/{p.name}: nothing runs this suite. Add it to a task in pixi.toml, to PACKAGES in "
+        "scripts/check_standalone_packages.py or to tests/test_workbench.mojo."
+        for p in sorted(tests.glob("test_*.mojo")) if p.stem not in named
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
@@ -326,9 +341,13 @@ def main() -> int:
     args = parser.parse_args()
     root = args.root.resolve()
 
-    out_params, stale_params = check_out_params(root)
-    cpu_counts, stale_counts = check_cpu_counts(root)
-    errors = [*out_params, *cpu_counts, *check_packages(root)]
+    out_params, stale_params = check_out_params(root, OUT_PARAM_ALLOWED)
+    cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
+    errors = [
+        *out_params, *cpu_counts, *check_packages(root), *check_test_suites(root),
+        *(f"MOJO-001 {site}: needs no exception. Remove it from OUT_PARAM_ALLOWED." for site in stale_params),
+        *(f"PAL-001 {site}: needs no exception. Remove it from CPU_COUNT_ALLOWED." for site in stale_counts),
+    ]
     base = args.base or "origin/main"
     try:
         git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
@@ -339,8 +358,6 @@ def main() -> int:
     else:
         errors += [*check_schema_bumps(root, base), *check_public_api(root, base)]
 
-    for entry in (*stale_params, *stale_counts):
-        print(f"WARN: allowlist entry no longer needed: {entry}")
     for error in errors:
         print(f"FAIL {error}")
     print(f"{'FAIL' if errors else 'PASS'} INVARIANTS | failures={len(errors)} base={base}")

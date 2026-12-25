@@ -33,8 +33,8 @@ INCLUDE_DIRS = (
     ROOT / "deps" / "phoenix" / "src",
 )
 
-# Peak memory of one shard at -O0 on Linux x86-64.
-SHARD_MIB = 4500
+# Peak memory of the larger of two shards, the split that CI uses, at -O0 on Linux x86-64.
+SHARD_MIB = 7000
 
 # Standalone packages ordered by dependency layer for `mojo precompile` caching.
 PRECOMPILE_PACKAGES: tuple[tuple[str, Path], ...] = (
@@ -167,12 +167,12 @@ def partition_suites(suites: list[tuple[str, str]], num_shards: int) -> list[lis
     return [b for b in buckets if b]
 
 
-def shards_in_memory(count: int, meminfo: Path = Path("/proc/meminfo")) -> int:
-    """How many of `count` shards fit in free memory, at least one. All of them where the system has no meminfo."""
+def shards_in_memory(count: int, meminfo: Path = Path("/proc/meminfo"), mib: int = SHARD_MIB) -> int:
+    """How many of `count` runs of `mib` fit in free memory, at least one. All of them where the system has no meminfo."""
     if not meminfo.is_file():
         return count
     free_mib = int(re.search(r"MemAvailable:\s+(\d+)", meminfo.read_text())[1]) // 1024
-    return max(1, min(count, free_mib // SHARD_MIB))
+    return max(1, min(count, free_mib // mib))
 
 
 def _run_shard(

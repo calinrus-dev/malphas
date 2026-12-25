@@ -41,6 +41,7 @@ from scene.scene_components import (
 from scene.scene_refs import AuthoredMeshRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from sim_runtime.gameplay import GAMEPLAY_ACTION_JUMP
 from sim_runtime.scene_ids import match_scene_components
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
@@ -53,10 +54,11 @@ comptime MAX_FRAME_STEPS: Int = 5
 
 
 def make_gameplay_input_map() -> InputActionMap:
-    """Authoritative project gameplay input map: axis 0 = D/A, axis 1 = W/S."""
+    """Project input map for Workbench Play and the Player: axis 0 = D/A, axis 1 = W/S, jump = J (Space pauses in both)."""
     var m = InputActionMap.empty()
     _ = m.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
     _ = m.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
+    _ = m.bind_key_action(GAMEPLAY_ACTION_JUMP, UInt32(ord("J")))
     return m^
 
 

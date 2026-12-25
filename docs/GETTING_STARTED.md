@@ -96,7 +96,7 @@ Choose from three starter templates via `--template`:
 | Template | Command | Best for |
 | --- | --- | --- |
 | `blank` (default) | `malphas new my-game --template blank` | Minimal `malphas.project` + `main.mscene` + basic spin/move systems |
-| `third-person` | `malphas new my-game --template third-person` | Third-person avatar controller & spring-arm camera rig following [Sanctum Demo](../examples/sanctum_demo/README.md) |
+| `third-person` | `malphas new my-game --template third-person` | Kinematic character controller with wall collision, sprint and jump, plus a spring-arm camera, as in the [playable slice](../samples/README.md) |
 | `voxel` | `malphas new my-voxel-game --template voxel` | GPU-first external voxel repositories (32-byte `VoxelInstance`, `16x16x16` chunk indexing, ARGB/damage helpers) |
 
 ---

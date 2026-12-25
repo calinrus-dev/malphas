@@ -17,6 +17,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
+from sim_runtime import make_gameplay_input_map
 from ui.ui import (
     ACCENT_COUNT,
     UiColorPickerState,
@@ -447,9 +448,7 @@ struct EditorWorldState(Copyable, Movable):
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
         self.systems_generation = 0
-        self.play_keys = InputActionMap.empty()
-        _ = self.play_keys.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
-        _ = self.play_keys.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
+        self.play_keys = make_gameplay_input_map()
         self.keys_held_mask = 0
         self.pending_pick_click = 0
         self.last_cam = CameraDataGPU.identity()

@@ -81,7 +81,7 @@ Open the template’s `main` scene. With **Systems ready**, press **Play** to sp
 
 In the Player, Space pauses or resumes the simulation, G toggles Sirius GI and L toggles the guide lobes. With a project loaded, R restarts it from the authored scene.
 
-The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build a fresh template and test 20 ticks through the shared library.
+The configured systems package exports `tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S, and J is `GAMEPLAY_ACTION_JUMP`. Compiled code can import the ECS, math, input, physics and animation packages. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
 
@@ -315,7 +315,7 @@ Reset all published catalogs when the active pack changes. Request a redraw afte
 
 ## Checks
 
-Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. Each shard needs about 4.5 GB, so only as many run at a time as fit in free memory. `--jobs N` overrides that. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
+Run `pixi run test-workbench` for the editor tests included in `pixi run test`. This includes two in-memory documents, history allocation failure, grouped colliders, playback and recovery. Each shard needs up to 7 GB, so only as many run at a time as fit in free memory. `--jobs N` overrides that. To measure CPU time and PAL allocations with a synthetic frame queue, run the session metrics separately.
 
 ```sh
 pixi run mojo run -I packages -I modules -I runtime -I tests \

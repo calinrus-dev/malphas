@@ -1,10 +1,13 @@
 """Each invariant rejects the defect it was written for and accepts the corrected source."""
 
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -134,6 +137,19 @@ class InvariantTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
+    def run_gate(self, base: str, out_params: dict = {}, cpu_counts: set = frozenset()) -> tuple[int, str]:
+        """Runs the command with these allowlists and returns its exit code and output."""
+        output = io.StringIO()
+        with (
+            mock.patch.multiple(gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts),
+            mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
+        ):
+            try:
+                return gate.main(), output.getvalue()
+            except SystemExit as usage_error:
+                return usage_error.code, output.getvalue()
+
     def test_layout_changes_require_their_constant(self):
         write(self.root, FILES)
         git(self.root, "init", "-q")
@@ -174,10 +190,9 @@ class InvariantTest(unittest.TestCase):
         errors = gate.check_schema_bumps(self.root, "HEAD^")
         self.assertEqual((len(errors), "changed (EditorWorldState)." in errors[0]), (1, True), errors)
 
-        command = [sys.executable, str(ROOT / "scripts/check_invariants.py"), "--root", str(self.root), "--base"]
         for base, code in (("HEAD^", 1), ("HEAD", 0), ("missing", 2)):
-            result = subprocess.run([*command, base], capture_output=True, text=True)
-            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            result, output = self.run_gate(base)
+            self.assertEqual(result, code, output)
 
     def test_api_breaks_require_a_migration_note(self):
         write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})
@@ -371,9 +386,43 @@ class InvariantTest(unittest.TestCase):
         self.assertEqual(len(errors), 6)
         self.assertTrue(all("samples/" in e for e in errors), errors)
 
+    def test_stale_exceptions_fail(self):
+        write(self.root, {"runtime/sample.mojo": "def load():\n    pass\n", "pal/pool.c": "int count(void) {\n    return 1;\n}\n"})
+        git(self.root, "init", "-q")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "base")
+        cases = [
+            ("none", {}, set(), 0, "PASS"),
+            ("fixed out-param", {"runtime/sample.mojo": "load:size"}, set(), 1, "MOJO-001 runtime/sample.mojo load:size"),
+            ("deleted file", {"runtime/gone.mojo": "load:size"}, set(), 1, "MOJO-001 runtime/gone.mojo load:size"),
+            ("fixed CPU count", {}, {("pal/pool.c", "count")}, 1, "PAL-001 pal/pool.c count"),
+        ]
+        for name, out_params, cpu_counts, code, message in cases:
+            with self.subTest(name):
+                result, output = self.run_gate("HEAD", out_params, cpu_counts)
+                self.assertEqual((result, message in output), (code, True), output)
+
+    def test_every_mojo_suite_has_a_runner(self):
+        task = 'test-workbench = "mojo run tests/test_workbench.mojo"\n'
+        files = {"pixi.toml": task, "tests/test_workbench.mojo": "", "tests/test_sweep.mojo": ""}
+        cases = [
+            ("no runner", {}, 1),
+            ("pixi task", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep.mojo"\n'}, 0),
+            ("script", {"scripts/check_packages.py": 'SUITES = ("tests/test_sweep.mojo",)\n'}, 0),
+            ("Workbench entry", {"tests/test_workbench.mojo": "from test_sweep import main as check_sweep\n"}, 0),
+            ("Python test", {"tests/test_sweep_parity.py": 'COMMAND = ["mojo", "run", "tests/test_sweep.mojo"]\n'}, 0),
+            ("workflow", {".github/workflows/ci.yml": "run: mojo run tests/test_sweep.mojo\n"}, 0),
+            ("longer name", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep_fast.mojo"\n'}, 1),
+            ("document", {"docs/CI.md": "Run `tests/test_sweep.mojo`.\n"}, 1),
+        ]
+        for name, edits, count in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                write(Path(directory), files | edits)
+                self.assertEqual(len(gate.check_test_suites(Path(directory))), count)
+
     def test_repository_is_clean(self):
         out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
-        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT)], [])
+        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT)], [])
         self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
 
 

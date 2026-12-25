@@ -172,7 +172,7 @@ class TestMalphasCLI(unittest.TestCase):
     def test_new_templates_blank_third_person_voxel(self) -> None:
         for template, expected_token in (
             ("blank", "MoveWithInput"),
-            ("third-person", "ThirdPersonCameraRig"),
+            ("third-person", "SpringArmCamera"),
             ("voxel", "VoxelInstance"),
         ):
             with self.subTest(template=template):
