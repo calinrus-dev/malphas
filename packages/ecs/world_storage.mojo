@@ -514,7 +514,7 @@ def ecs_remove_sparse_component(mut world: EcsWorld, entity_id: UInt64, comp_id:
 def _ensure_relations_init(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     if world.relations.edges_ptr != 0:
         return True
-    var edge_cap = max(Int(world.max_entities) * 4, 32768)
+    var edge_cap = Int(world.max_entities) * 2
     if not relation_store_init(world.relations, alloc_fn, free_fn, Int(world.max_entities), edge_cap):
         return False
     # Register REL_ISA first so its rel_id == REL_ISA (1) matches the canonical constant!
