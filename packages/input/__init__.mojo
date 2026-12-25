@@ -43,6 +43,7 @@ from .input import (
     ActionBinding,
     AxisBinding,
     InputActionMap,
+    InputDevice,
     input_normalize_key_code,
     verify_input_layouts,
 )

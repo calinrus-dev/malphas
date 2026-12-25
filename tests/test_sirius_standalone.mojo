@@ -502,17 +502,15 @@ def test_tier0_sdf_clipmap_sphere_trace() raises:
                     var d = sdf_box_signed_distance(wp, box_c, box_h)
                     buf[sdf_voxel_slot(hdr, cas, x, y, z)] = sdf_quantize_snorm8(d, max_d)
 
-    var vptr = Pointer[Int8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
     var hit_t: Float32 = 0.0
-    var hit = sdf_clipmap_sphere_trace(vptr, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
+    var hit = sdf_clipmap_sphere_trace(buf, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 0.0, -1.0), Float32(0.05), Float32(6.0), hit_t)
     assert_true(hit)
     # Front face of box at z = -0.9 + 0.25 = -0.65 -> expected distance from z=0.5 is 1.15m
     assert_almost_equal(hit_t, Float32(1.15), atol=0.18)
 
     var miss_t: Float32 = 0.0
-    var miss = sdf_clipmap_sphere_trace(vptr, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
+    var miss = sdf_clipmap_sphere_trace(buf, hdr, org + Vec3f(0.0, 0.0, 0.5), Vec3f(0.0, 1.0, 0.0), Float32(0.05), Float32(6.0), miss_t)
     assert_true(not miss)
-    _ = buf[0]
 
 
 def test_reconnection_jacobian_and_pairwise_mis_invariants() raises:
