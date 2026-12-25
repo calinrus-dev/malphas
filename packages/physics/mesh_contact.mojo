@@ -12,14 +12,17 @@ Everything happens in the axes of the mesh, around the center of the body. A tri
 its face and is met only by bodies whose center is in front of it.
 """
 
+from std.bit import count_leading_zeros
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
+from math.xform import TileU32
 from .box_contact import AXIS_BIAS, AXIS_NOISE, CLIP_SLACK, ShapeAxes, _vec3
 from .contact import MAX_PATCH_POINTS, ContactSet, PatchF32
 from .hull import HULL_FACES, HullEdge
 from .hull_bodies import body_hull
 from .hull_contact import (
-    CLIP_POINTS, ID_CORNER_A, ID_CORNER_B, ID_CROSS, ID_ROUND, BoxFaces, Faces, _at, _best_edges,
-    _clip_on_face, _collide_on_edges, _Cut, _EdgeTiles, _eight, _Frame, _Placed, faces_of, spread_points,
+    CLIP_POINTS, ID_CORNER_A, ID_CORNER_B, ID_CROSS, ID_ROUND, LANES, BoxFaces, Faces, _arcs_cross, _at,
+    _clip_on_face, _collide_on_edges, _Cut, _edge_gaps, _EdgeTiles, _eight, _Frame, _Placed, faces_of, spread_points,
 )
 from .mesh import (
     EDGE_BENDS, EDGE_DROPS, EDGE_PLACE, EDGE_RISES, NO_TRIANGLE, MeshTriangle, NearTriangles, PhysicsMesh, is_summit,
@@ -197,6 +200,39 @@ struct _Triangle:
         return self.bends[k] and d.dot(self.beyond[k]) <= top + Float32(2.0) * slack
 
 
+def _best_triangle_edges[plate: Bool = False](
+    a: Faces, middle: Vec3f, b: _EdgeTiles, noise: Float32, margin: Float32
+) -> Tuple[Int, Int, Float32]:
+    """The pair of edges of a triangle and a solid that separates most, or the first one found beyond the margin.
+    With three edges a list of the tiles that count, as hulls use, costs more than it saves."""
+    var best_a = 0
+    var best_b = 0
+    var most = Float32(-3e38)
+    for i in range(a.edge_count):
+        var edge = a.edges[unsafe_offset=i]
+        var pa = a.vertex(Int(edge.a))
+        var ea = a.vertex(Int(edge.b)) - pa
+        var arm = pa - middle
+        comptime if plate:
+            arm = arm - ea * (arm.dot(ea) / ea.dot(ea))
+        var along = _eight(ea)
+        var left = _eight(a.normal(Int(edge.left)))
+        var right = _eight(a.normal(Int(edge.right)))
+        for t in range(b.count):
+            var arcs = _arcs_cross(b, t, along, left, right)
+            if not arcs.reduce_or():
+                continue
+            var sep = _edge_gaps[plate](b, t, pa, along, arm, arcs)
+            var top = sep.reduce_max()
+            if top > most:
+                most = top
+                best_a = i
+                best_b = t * TILE_WIDTH + TILE_WIDTH - 1 - Int(count_leading_zeros(pack_bits(sep.eq(TileF32(top)))))
+                if most - noise > margin:
+                    return best_a, best_b, most - noise
+    return best_a, best_b, most - noise
+
+
 struct _Solid:
     """A box or hull in its own axes and in those of the mesh."""
     var faces: Faces
@@ -241,6 +277,8 @@ struct _Solid:
         """Height of a triangle in the axes of the solid over each of its faces. Returns the face that separates most,
         and by how much."""
         ref f = self.faces
+        var most = TileF32(-3e38)
+        var at = TileU32(0)
         for i in range(0, f.face_count, TILE_WIDTH):
             var n = Vec3Tile(
                 f.nx.unsafe_load[width=TILE_WIDTH](i), f.ny.unsafe_load[width=TILE_WIDTH](i), f.nz.unsafe_load[width=TILE_WIDTH](i)
@@ -248,12 +286,12 @@ struct _Solid:
             var low = TileF32(3e38)
             for k in range(3):
                 low = min(low, n.x * t.x[k] + n.y * t.y[k] + n.z * t.z[k])
-            gaps.unsafe_ptr().unsafe_store[width=TILE_WIDTH](i, low - f.offset.unsafe_load[width=TILE_WIDTH](i))
-        var best = 0
-        for i in range(1, f.face_count):
-            if gaps[i] > gaps[best]:
-                best = i
-        return best, gaps[best]
+            low -= f.offset.unsafe_load[width=TILE_WIDTH](i)
+            gaps.unsafe_ptr().unsafe_store[width=TILE_WIDTH](i, low)
+            at = low.gt(most).select(TileU32(UInt32(i)) + LANES, at)
+            most = max(most, low)
+        var top = most.reduce_max()
+        return Int(most.eq(TileF32(top)).select(at, TileU32(0xFFFFFFFF)).reduce_min()), top
 
     def gap(self, mut t: _Triangle, beside: Float32, margin: Float32) -> Float32:
         """Distance to a triangle with nothing around it, or minus the shortest way out. `beside` is the most that a
@@ -261,7 +299,7 @@ struct _Solid:
         var plate = t.alone(self.faces.thin)
         return max(
             self.placed.lowest(t.normal) - t.offset[0],
-            max(beside, _best_edges[True](plate, t.middle, self.edges, self.noise, margin)[2]),
+            max(beside, _best_triangle_edges[True](plate, t.middle, self.edges, self.noise, margin)[2]),
         )
 
     @always_inline
@@ -381,7 +419,7 @@ struct _Solid:
         var sep_edges = Float32(-3e38)
         var inside = t.middle - t.normal * (Float32(1e-3) * (t.corner(1) - t.corner(0)).length())
         if t.edge_count > 0:
-            i, j, sep_edges = _best_edges(tri, inside, self.edges, self.noise, margin)
+            i, j, sep_edges = _best_triangle_edges(tri, inside, self.edges, self.noise, margin)
             if sep_edges > margin:
                 return
         # The face of the triangle comes first. Another way out needs a part of the mesh that sticks out that way.

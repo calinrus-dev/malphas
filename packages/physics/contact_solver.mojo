@@ -157,6 +157,14 @@ def _normal_turn[W: SIMDLength, //](r: Vec3Lanes[W], i: SymMat3Lanes[W]) -> SIMD
 
 
 @always_inline
+def _turn_by_normal[W: SIMDLength, //](i: SymMat3Lanes[W], r: Vec3Lanes[W], j: SIMD[DType.float32, W]) -> Vec3Lanes[W]:
+    """I . (r x n j), without the products with the zero of r x n."""
+    var x = r.y * j
+    var y = -r.x * j
+    return Vec3Lanes(i.xx.fma(x, i.xy * y), i.xy.fma(x, i.yy * y), i.xz.fma(x, i.yz * y))
+
+
+@always_inline
 def _put_masses(t: RowPtr, row: Int, used: TileBool, kn: TileF32, ktt: TileF32, kuu: TileF32, ktu: TileF32):
     """Effective masses of the point at `row`, from its compliance along the axes of the contact."""
     var zero = TileF32(0.0)
@@ -286,9 +294,8 @@ struct _PairTile[W: SIMDLength](TrivialRegisterPassable):
     def push_normal(mut self, ra: Vec3Lanes[Self.W], rb: Vec3Lanes[Self.W], j: SIMD[DType.float32, Self.W]):
         self.pushed.z = self.pushed.z + j
         self.v.z = self.v.z + j * self.mass
-        var zero = SIMD[DType.float32, Self.W](0.0)
-        self.wa = self.wa - self.ia.mul(Vec3Lanes(ra.y * j, -ra.x * j, zero))
-        self.wb = self.wb + self.ib.mul(Vec3Lanes(rb.y * j, -rb.x * j, zero))
+        self.wa = self.wa - _turn_by_normal(self.ia, ra, j)
+        self.wb = self.wb + _turn_by_normal(self.ib, rb, j)
 
     @always_inline
     def push_friction(
@@ -481,8 +488,8 @@ struct _EvenPush[W: SIMDLength](TrivialRegisterPassable):
         # `count` impulses of j, and their arms summed
         pair.pushed.z = pair.pushed.z + j * self.count
         pair.v.z = pair.v.z + j * self.count * pair.mass
-        pair.wa = pair.wa - pair.ia.mul(Vec3Lanes(self.arm_a.y * j, -self.arm_a.x * j, zero))
-        pair.wb = pair.wb + pair.ib.mul(Vec3Lanes(self.arm_b.y * j, -self.arm_b.x * j, zero))
+        pair.wa = pair.wa - _turn_by_normal(pair.ia, self.arm_a, j)
+        pair.wb = pair.wb + _turn_by_normal(pair.ib, self.arm_b, j)
         return j
 
 
@@ -625,6 +632,19 @@ def solve_contacts[use_bias: Bool](crew: CrewPtr, world: PhysicsWorld, starts: G
 
 
 @always_inline
+def _plus[W: SIMDLength, //](v: Vec3Lanes[W], d: Vec3Lanes[W], s: SIMD[DType.float32, W]) -> Vec3Lanes[W]:
+    """v + d * s."""
+    return Vec3Lanes(d.x.fma(s, v.x), d.y.fma(s, v.y), d.z.fma(s, v.z))
+
+
+@always_inline
+def _lost[W: SIMDLength, //](w: Vec3Lanes[W], x: Vec3Lanes[W], y: Vec3Lanes[W], z: Vec3Lanes[W]) -> Vec3Lanes[W]:
+    """Sum of (w x arm) x impulse over the points, from the rows of the sum of arm x impulse^T."""
+    var trace = x.x + y.y + z.z
+    return Vec3Lanes(x.dot(w) - w.x * trace, y.dot(w) - w.y * trace, z.dot(w) - w.z * trace)
+
+
+@always_inline
 def _warm_tile[W: SIMDLength, serial: Bool](world: PhysicsWorld, tile: Int, h: Float32, lane: Int):
     comptime F32W = SIMD[DType.float32, W]
     var t = _tile(world, tile)
@@ -640,30 +660,56 @@ def _warm_tile[W: SIMDLength, serial: Bool](world: PhysicsWorld, tile: Int, h: F
     var turn_b = none
     var lost_a = none
     var lost_b = none
-    for k in range(points):
-        var row = ROW_POINTS + k * POINT_ROWS
-        var j = Vec3Lanes(_get[W](t, row + PT_JT), _get[W](t, row + PT_JU), _get[W](t, row + PT_JN))
-        var ra = _get3[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
-        var rb = ra - centers
-        push = push + j
-        turn_a = turn_a + ra.cross(j)
-        turn_b = turn_b + rb.cross(j)
-        lost_a = lost_a + pair.wa.cross(Vec3Lanes(ra.x, ra.y, ra.z - round_a)).cross(j)
-        lost_b = lost_b + pair.wb.cross(Vec3Lanes(rb.x, rb.y, rb.z + round_b)).cross(j)
+    if points < 3:  # Too few to pay for the sum below
+        for k in range(points):
+            var row = ROW_POINTS + k * POINT_ROWS
+            var j = Vec3Lanes(_get[W](t, row + PT_JT), _get[W](t, row + PT_JU), _get[W](t, row + PT_JN))
+            var ra = _get3[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
+            var rb = ra - centers
+            push = push + j
+            turn_a = turn_a + ra.cross(j)
+            turn_b = turn_b + rb.cross(j)
+            lost_a = lost_a + pair.wa.cross(Vec3Lanes(ra.x, ra.y, ra.z - round_a)).cross(j)
+            lost_b = lost_b + pair.wb.cross(Vec3Lanes(rb.x, rb.y, rb.z + round_b)).cross(j)
+    else:
+        # Rows of the sum of arm x impulse^T over the points, about A. Both torques and both losses are linear in
+        # it, and that of B differs by the way between the centers.
+        var mx = none
+        var my = none
+        var mz = none
+        for k in range(points):
+            var row = ROW_POINTS + k * POINT_ROWS
+            var j = Vec3Lanes(_get[W](t, row + PT_JT), _get[W](t, row + PT_JU), _get[W](t, row + PT_JN))
+            var ra = _get3[W, ARM_TILE_ROWS](at, k * ARM_ROWS + ARM_A)
+            push = push + j
+            mx = _plus(mx, j, ra.x)
+            my = _plus(my, j, ra.y)
+            mz = _plus(mz, j, ra.z)
+        var nx = _plus(mx, push, -centers.x)
+        var ny = _plus(my, push, -centers.y)
+        var nz = _plus(mz, push, -centers.z)
+        turn_a = Vec3Lanes(my.z - mz.y, mz.x - mx.z, mx.y - my.x)
+        turn_b = Vec3Lanes(ny.z - nz.y, nz.x - nx.z, nx.y - ny.x)
+        lost_a = _lost(pair.wa, mx, my, _plus(mz, push, -round_a))
+        lost_b = _lost(pair.wb, nx, ny, _plus(nz, push, round_b))
     var error = (lost_a.dot(pair.ia.mul(lost_a)) + lost_b.dot(pair.ib.mul(lost_b))) * F32W(h * h)
     var room = push.dot(push) * pair.mass * F32W(WARM_ERROR)
     var over = error.gt(room)
     comptime if serial:
         over = over & _only[W](lane)
-    var keep = over.select(room / over.select(error, F32W(1.0)), F32W(1.0))
-    for k in range(points):
-        var row = ROW_POINTS + k * POINT_ROWS
-        _put(t, row + PT_JN, _get[W](t, row + PT_JN) * keep)
-        _put(t, row + PT_JT, _get[W](t, row + PT_JT) * keep)
-        _put(t, row + PT_JU, _get[W](t, row + PT_JU) * keep)
-    pair.pushed = push * keep
-    pair.wa = pair.wa - pair.ia.mul(turn_a * keep)
-    pair.wb = pair.wb + pair.ib.mul(turn_b * keep)
+    if over.reduce_or():
+        var keep = over.select(room / over.select(error, F32W(1.0)), F32W(1.0))
+        for k in range(points):
+            var row = ROW_POINTS + k * POINT_ROWS
+            _put(t, row + PT_JN, _get[W](t, row + PT_JN) * keep)
+            _put(t, row + PT_JT, _get[W](t, row + PT_JT) * keep)
+            _put(t, row + PT_JU, _get[W](t, row + PT_JU) * keep)
+        push = push * keep
+        turn_a = turn_a * keep
+        turn_b = turn_b * keep
+    pair.pushed = push
+    pair.wa = pair.wa - pair.ia.mul(turn_a)
+    pair.wb = pair.wb + pair.ib.mul(turn_b)
     pair.store[serial](world, lane)
 
 

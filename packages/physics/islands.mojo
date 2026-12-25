@@ -110,8 +110,11 @@ def update_sleep(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32):
     var kinds = awake | BODY_FLAG_SLEEPING
     for i in range(n):
         if (flags[unsafe_offset=i] & kinds) == awake:
+            # Parents come first, so one step from a parent already leads to its root
+            var r = island[unsafe_offset=Int(island[unsafe_offset=i])]
+            island[unsafe_offset=i] = r
             var own = state[unsafe_offset=i] | (RESTLESS if timer[unsafe_offset=i] < world.sleep_delay_sec else UInt32(0))
-            state[unsafe_offset=_root(island, i)] |= own
+            state[unsafe_offset=Int(r)] |= own
     var falls = Vec3f(world.gravity_x, world.gravity_y, world.gravity_z).length_sq() > Float32(0.0)
     var ready = HELD if falls else UInt32(0)
     var slept = False
@@ -119,11 +122,8 @@ def update_sleep(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32):
     for i in range(n):
         if (flags[unsafe_offset=i] & kinds) != awake:
             continue
-        var r = _root(island, i)
-        if (state[unsafe_offset=r] & (RESTLESS | ready)) != ready:
+        if (state[unsafe_offset=Int(island[unsafe_offset=i])] & (RESTLESS | ready)) != ready:
             continue
-        # Roots are the lowest index, so the entry of a root is final before its members use it.
-        island[unsafe_offset=i] = UInt32(r)
         flags[unsafe_offset=i] |= BODY_FLAG_SLEEPING
         _store_vec3(world, i, world.off_vx, world.off_vy, world.off_vz, still)
         _store_vec3(world, i, world.off_wx, world.off_wy, world.off_wz, still)

@@ -1,5 +1,6 @@
 """64B-aligned Planar SoA PhysicsWorld storage, body lifecycle, and per-body accessors."""
-from std.memory import OpaquePointer
+from std.bit import count_trailing_zeros
+from std.memory import OpaquePointer, pack_bits
 
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f
@@ -526,10 +527,13 @@ def _wake_index(mut world: PhysicsWorld, idx: Int):
         return
     var island = world.u32_col(world.arrays.island)
     var root = island[unsafe_offset=idx]
-    for i in range(world.high_water):
-        if (flags[unsafe_offset=i] & BODY_FLAG_SLEEPING) != 0 and island[unsafe_offset=i] == root:
-            flags[unsafe_offset=i] &= ~BODY_FLAG_SLEEPING
-            timer[unsafe_offset=i] = 0.0
+    for i in range(0, world.high_water, TILE_WIDTH):
+        var f8 = flags.unsafe_load[width=TILE_WIDTH](i)
+        var woken = (f8 & BODY_FLAG_SLEEPING).ne(0) & island.unsafe_load[width=TILE_WIDTH](i).eq(root)
+        if woken.reduce_or():
+            flags.unsafe_store[width=TILE_WIDTH](i, woken.select(f8 & ~BODY_FLAG_SLEEPING, f8))
+            var t8 = timer.unsafe_load[width=TILE_WIDTH](i)
+            timer.unsafe_store[width=TILE_WIDTH](i, woken.select(TileF32(0.0), t8))
     world.arrays.thaw = True
 
 
@@ -565,9 +569,10 @@ def _wake_neighbors(mut world: PhysicsWorld, idx: Int):
         if not asleep.reduce_or():
             continue
         var hit = asleep if everywhere else (asleep & aabb_overlap_tile(near, body_bounds_tile(world, i)))
-        for k in range(TILE_WIDTH):
-            if hit[k]:
-                _wake_index(world, i + k)
+        var bits = pack_bits(hit)
+        while bits != 0:
+            _wake_index(world, i + Int(count_trailing_zeros(bits)))
+            bits &= bits - 1
 
 
 def physics_wake_body(mut world: PhysicsWorld, handle: UInt64):

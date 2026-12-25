@@ -9,8 +9,8 @@ from std.bit import count_leading_zeros, count_trailing_zeros
 from std.math import sqrt
 from std.memory import Pointer, pack_bits
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
-from math.xform import Quat, TileBool
-from .box_contact import AXIS_BIAS, AXIS_NOISE, CLIP_SLACK, ShapeAxes, _vec3
+from math.xform import Quat, TileBool, TileU32
+from .box_contact import AXIS_BIAS, AXIS_NOISE, CLIP_SLACK, ShapeAxes, _dot3, _vec3
 from .contact import MAX_PATCH_POINTS, ContactSet, PatchF32
 from .distance import ConvexCore, _wide, core_distance
 from .hull import HULL_EDGES, HULL_FACES, HullEdge, PhysicsHull
@@ -19,7 +19,7 @@ from .types import HULL_VERTICES, SHAPE_CAPSULE
 comptime CLIP_POINTS: Int = 2 * HULL_VERTICES  # Of a face cut by the sides of another one
 comptime EDGE_TILES: Int = (HULL_EDGES + TILE_WIDTH - 1) // TILE_WIDTH
 comptime BOUND_SLACK: Float32 = 1e-3  # Of the sizes: how far a vertex can lie off its face, with room to spare
-comptime LANES = TileF32(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+comptime LANES = TileU32(0, 1, 2, 3, 4, 5, 6, 7)
 comptime PARALLEL: Float32 = 1e-6  # Squared sine of the angle below which two edges give no axis
 
 # Names of a point, the same whichever shape cuts the other: a vertex, or a crossing of two edges by
@@ -75,6 +75,7 @@ def _at[T: AnyType, N: Int, //](ref a: Array[T, N]) -> Pointer[T, ImmUntrackedOr
     return Pointer[T, ImmUntrackedOrigin](unsafe_from_address=Int(a.unsafe_ptr()))
 
 
+@always_inline
 def faces_of(hull: PhysicsHull) -> Faces:
     return Faces(
         _at(hull.x), _at(hull.y), _at(hull.z), _at(hull.nx), _at(hull.ny), _at(hull.nz), _at(hull.offset),
@@ -112,6 +113,20 @@ struct _Frame(TrivialRegisterPassable):
         )
 
 
+@always_inline
+def _lowest(
+    x: Pointer[Float32, _], y: Pointer[Float32, _], z: Pointer[Float32, _], count: Int, n: Vec3f
+) -> Float32:
+    """Least height of a vertex along `n`."""
+    var low = TileF32(3e38)
+    for i in range(0, count, TILE_WIDTH):
+        low = min(low, (
+            x.unsafe_load[width=TILE_WIDTH](i) * n.x + y.unsafe_load[width=TILE_WIDTH](i) * n.y
+            + z.unsafe_load[width=TILE_WIDTH](i) * n.z
+        ))
+    return low.reduce_min()
+
+
 struct _Placed:
     """The vertices of a polyhedron in the frame of the other one."""
     var x: Array[Float32, HULL_VERTICES]
@@ -134,15 +149,7 @@ struct _Placed:
 
     @always_inline
     def lowest(self, n: Vec3f) -> Float32:
-        """Least height of a vertex along `n`."""
-        var low = TileF32(3e38)
-        for i in range(0, self.count, TILE_WIDTH):
-            low = min(low, (
-                self.x.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i) * n.x
-                + self.y.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i) * n.y
-                + self.z.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i) * n.z
-            ))
-        return low.reduce_min()
+        return _lowest(self.x.unsafe_ptr(), self.y.unsafe_ptr(), self.z.unsafe_ptr(), self.count, n)
 
     @always_inline
     def vertex(self, i: Int) -> Vec3f:
@@ -162,18 +169,17 @@ struct _Heights:
 
     def __init__(out self, f: Faces, center: Vec3f):
         self.over = Array[Float32, HULL_FACES + 4](uninitialized=True)
-        self.top = 0
-        var most = Float32(-3e38)
+        var most = TileF32(-3e38)
+        var at = TileU32(0)
         for i in range(0, f.face_count, TILE_WIDTH):
             var h = (
                 f.nx.unsafe_load[width=TILE_WIDTH](i) * center.x + f.ny.unsafe_load[width=TILE_WIDTH](i) * center.y
                 + f.nz.unsafe_load[width=TILE_WIDTH](i) * center.z - f.offset.unsafe_load[width=TILE_WIDTH](i)
             )
             self.over.unsafe_ptr().unsafe_store[width=TILE_WIDTH](i, h)
-            var high = h.reduce_max()
-            if high > most:
-                most = high
-                self.top = i + Int(count_trailing_zeros(pack_bits(h.eq(TileF32(high)))))
+            at = h.gt(most).select(TileU32(UInt32(i)) + LANES, at)
+            most = max(most, h)
+        self.top = Int(most.eq(TileF32(most.reduce_max())).select(at, TileU32(0xFFFFFFFF)).reduce_min())
 
 
 def _best_face(f: Faces, heights: _Heights, other: _Placed, ball: Float32, margin: Float32) -> Tuple[Int, Float32]:
@@ -192,11 +198,20 @@ def _best_face(f: Faces, heights: _Heights, other: _Placed, ball: Float32, margi
             if sep > most or (sep == most and i < best):
                 most = sep
                 best = i
+                open &= pack_bits(heights.over.unsafe_ptr().unsafe_load[width=TILE_WIDTH](t).gt(TileF32(most + ball)))
     return best, most
 
 
 def _best_face(f: Faces, other: _Placed, margin: Float32) -> Tuple[Int, Float32]:
     return _best_face(f, _Heights(f, other.vertex(0)), other, -BOUND_SLACK * f.size, margin)
+
+
+@always_inline
+def _top_gap(f: Faces, heights: _Heights, axes: ShapeAxes, other: Faces, other_axes: ShapeAxes) -> Float32:
+    """How far the face furthest below the center of the other polyhedron separates them, but for the rounding."""
+    var n = f.normal(heights.top)
+    var turned = _vec3(other_axes.to_local(axes.to_world(PatchF32(n.x, n.y, n.z, 0.0))))
+    return heights.over[heights.top] + _lowest(other.x, other.y, other.z, other.vertex_count, turned)
 
 
 struct _NearEdges:
@@ -257,57 +272,72 @@ struct _EdgeTiles:
                 l.x[k] = nl.x; l.y[k] = nl.y; l.z[k] = nl.z
                 r.x[k] = nr.x; r.y[k] = nr.y; r.z[k] = nr.z
             # The lanes left over take no part, as edges without length
-            var used = LANES.lt(TileF32(Float32(f.edge_count - t * TILE_WIDTH)))
+            var used = LANES.lt(TileU32(UInt32(f.edge_count - t * TILE_WIDTH)))
             self.start[t] = p
             self.along[t] = (q - p) * used.select(TileF32(1.0), TileF32(0.0))
             self.left[t] = frame.turn_tile(l) * TileF32(-1.0); self.right[t] = frame.turn_tile(r) * TileF32(-1.0)
 
 
-def _best_edges[plate: Bool = False](
-    a: Faces, middle: Vec3f, b: _EdgeTiles, noise: Float32, margin: Float32
-) -> Tuple[Int, Int, Float32]:
-    """The pair of edges that separates most, in the frame of A, which has the point `middle` inside. If A is a
-    plate, pairs that only repeat its face do not count: which side they look to is up to the rounding."""
+@always_inline
+def _arcs_cross(b: _EdgeTiles, t: Int, along: Vec3Tile, left: Vec3Tile, right: Vec3Tile) -> TileBool:
+    """Which edges of a tile make a face on the Minkowski sum with an edge of the other polyhedron."""
     var zero = TileF32(0.0)
-    var best_a = 0
-    var best_b = 0
-    var most = Float32(-3e38)
+    var cba = b.left[t].dot(along)
+    var dba = b.right[t].dot(along)
+    var adc = left.dot(b.along[t])
+    var bdc = right.dot(b.along[t])
+    return (cba * dba).lt(zero) & (adc * bdc).lt(zero) & (cba * bdc).gt(zero)
+
+
+@always_inline
+def _edge_gaps[plate: Bool = False](
+    b: _EdgeTiles, t: Int, start: Vec3f, along: Vec3Tile, arm: Vec3f, crossing: TileBool
+) -> TileF32:
+    """How far the edges of a tile and one that begins at `start` separate, where their arcs cross. `arm` goes to it
+    from the inside. Of a plate, pairs that only repeat its face do not count: rounding picks their side."""
+    var n = along.cross(b.along[t])
+    var n2 = n.dot(n)
+    var arcs = crossing & n2.gt(along.dot(along) * b.along[t].dot(b.along[t]) * PARALLEL)
+    var out = n.dot(_eight(arm))
+    comptime if plate:
+        arcs = arcs & (out * out).gt(n2 * TileF32(Float32(1e-4) * arm.dot(arm)))
+    var sep = (b.start[t] - _eight(start)).dot(n) * out.lt(TileF32(0.0)).select(TileF32(-1.0), TileF32(1.0))
+    return arcs.select(sep / sqrt(max(n2, TileF32(1e-38))), TileF32(-3e38))
+
+
+def _best_edges(a: Faces, middle: Vec3f, b: _EdgeTiles, noise: Float32) -> Tuple[Int, Int, Float32]:
+    """The pair of edges that separates most, in the frame of A, which has the point `middle` inside."""
+    # Few tiles have arcs that cross, and which ones is hard to predict
+    var crossing = Array[UInt32, HULL_EDGES * EDGE_TILES](uninitialized=True)
+    var count = 0
     for i in range(a.edge_count):
         var edge = a.edges[unsafe_offset=i]
-        var pa = a.vertex(Int(edge.a))
-        var ea = a.vertex(Int(edge.b)) - pa
-        var from_a = _eight(pa)
-        var arm = pa - middle
-        comptime if plate:
-            arm = arm - ea * (arm.dot(ea) / ea.dot(ea))
-        var out_a = _eight(arm)
-        var along_a = _eight(ea)
-        var left_a = _eight(a.normal(Int(edge.left)))
-        var right_a = _eight(a.normal(Int(edge.right)))
+        var along = _eight(a.vertex(Int(edge.b)) - a.vertex(Int(edge.a)))
+        var left = _eight(a.normal(Int(edge.left)))
+        var right = _eight(a.normal(Int(edge.right)))
         for t in range(b.count):
-            var cba = b.left[t].dot(along_a)
-            var dba = b.right[t].dot(along_a)
-            var adc = left_a.dot(b.along[t])
-            var bdc = right_a.dot(b.along[t])
-            var arcs = (cba * dba).lt(zero) & (adc * bdc).lt(zero) & (cba * bdc).gt(zero)
-            if not arcs.reduce_or():
-                continue
-            var n = along_a.cross(b.along[t])
-            var n2 = n.dot(n)
-            arcs = arcs & n2.gt(along_a.dot(along_a) * b.along[t].dot(b.along[t]) * PARALLEL)
-            var out = n.dot(out_a)
-            comptime if plate:
-                arcs = arcs & (out * out).gt(n2 * TileF32(Float32(1e-4) * arm.dot(arm)))
-            var sep = (b.start[t] - from_a).dot(n) * out.lt(zero).select(TileF32(-1.0), TileF32(1.0))
-            sep = arcs.select(sep / sqrt(max(n2, TileF32(1e-38))), TileF32(-3e38))
-            var top = sep.reduce_max()
-            if top > most:
-                most = top
-                best_a = i
-                best_b = t * TILE_WIDTH + TILE_WIDTH - 1 - Int(count_leading_zeros(pack_bits(sep.eq(TileF32(top)))))
-                if most - noise > margin:
-                    return best_a, best_b, most - noise
-    return best_a, best_b, most - noise
+            crossing[count] = UInt32(i * EDGE_TILES + t)
+            count += Int(_arcs_cross(b, t, along, left, right).reduce_or())
+    var most = TileF32(-3e38)
+    var found = TileU32(0)  # The entry of `crossing` behind each lane of `most`
+    for k in range(count):
+        var t = Int(crossing[k]) % EDGE_TILES
+        var edge = a.edges[unsafe_offset=Int(crossing[k]) // EDGE_TILES]
+        var pa = a.vertex(Int(edge.a))
+        var along = _eight(a.vertex(Int(edge.b)) - pa)
+        var arcs = _arcs_cross(b, t, along, _eight(a.normal(Int(edge.left))), _eight(a.normal(Int(edge.right))))
+        var sep = _edge_gaps(b, t, pa, along, pa - middle, arcs)
+        found = sep.gt(most).select(TileU32(UInt32(k)), found)
+        most = max(most, sep)
+    var top = most.reduce_max()
+    if top == Float32(-3e38):
+        return 0, 0, top - noise
+    # Of equals the first tile counts, and in it the last lane
+    var at = most.eq(TileF32(top)).select(found, TileU32(0xFFFFFFFF))
+    var first = at.reduce_min()
+    var lane = TILE_WIDTH - 1 - Int(count_leading_zeros(pack_bits(at.eq(TileU32(first)))))
+    var pair = Int(crossing[Int(first)])
+    return pair // EDGE_TILES, pair % EDGE_TILES * TILE_WIDTH + lane, top - noise
 
 
 struct _Cut:
@@ -360,11 +390,17 @@ def _clip_on_face(
     var facing = 0
     var least = Float32(3e38)
     var back = frame.turn_back(n)
-    for i in range(other.face_count):
-        var c = other.normal(i).dot(back)
-        if c < least:
-            least = c
-            facing = i
+    for i in range(0, other.face_count, TILE_WIDTH):
+        var c = (
+            other.nx.unsafe_load[width=TILE_WIDTH](i) * back.x + other.ny.unsafe_load[width=TILE_WIDTH](i) * back.y
+            + other.nz.unsafe_load[width=TILE_WIDTH](i) * back.z
+        )
+        # Beside the face of a triangle lie the planes of its neighbors
+        c = LANES.lt(TileU32(UInt32(other.face_count - i))).select(c, TileF32(3e38))
+        var low = c.reduce_min()
+        if low < least:
+            least = low
+            facing = i + Int(count_trailing_zeros(pack_bits(c.eq(TileF32(low)))))
     var corner_ref = ID_CORNER_A if ref_is_a else ID_CORNER_B
     var corner_other = ID_CORNER_B if ref_is_a else ID_CORNER_A
     var corners = other.corners(facing)
@@ -374,6 +410,7 @@ def _clip_on_face(
     var sides = ref_.corners(f)
     var slack = CLIP_SLACK * ref_.thin
     var rest = _Cut()
+    var ways = Array[Float32, CLIP_POINTS](uninitialized=True)
     for s in range(sides):
         var va = ref_.corner(f, s)
         var vb = ref_.corner(f, (s + 1) % sides)
@@ -386,8 +423,9 @@ def _clip_on_face(
         var reach = Float32(3e38)
         var most = Float32(-3e38)
         for i in range(cut.count):
-            reach = min(reach, outward.dot(cut.p[i]))
-            most = max(most, outward.dot(cut.p[i]))
+            ways[i] = outward.dot(cut.p[i])
+            reach = min(reach, ways[i])
+            most = max(most, ways[i])
         if reach >= limit - Float32(2.0) * slack and sep > -(slack + tie):
             return 0
         if most <= limit:
@@ -395,8 +433,8 @@ def _clip_on_face(
         rest.count = 0
         for i in range(cut.count):
             var j = i + 1 if i + 1 < cut.count else 0
-            var hi = outward.dot(cut.p[i]) - limit
-            var hj = outward.dot(cut.p[j]) - limit
+            var hi = ways[i] - limit
+            var hj = ways[j] - limit
             if hi <= Float32(0.0):
                 rest.push(cut.p[i], cut.name[i], cut.side[i])
             if (hi <= Float32(0.0)) == (hj <= Float32(0.0)):
@@ -542,16 +580,23 @@ def _collide_polyhedra(a: Faces, qa: Quat, b: Faces, qb: Quat, d: Vec3f, margin:
     var ax = ShapeAxes.of(qa)
     var bx = ShapeAxes.of(qb)
     var shift = PatchF32(d.x, d.y, d.z, 0.0)
-    var b_in_a = _Frame(ax.to_local(bx.x), ax.to_local(bx.y), ax.to_local(bx.z), _vec3(ax.to_local(shift)))
+    var at = _vec3(ax.to_local(shift))
+    var over_a = _Heights(a, at)
+    # Most pairs do not touch, and one of these two faces shows it before any vertex is placed
+    var room = margin + Float32(4.0) * AXIS_NOISE * (a.size + b.size + at.length())
+    if _top_gap(a, over_a, ax, b, bx) > room:
+        return
+    var over_b = _Heights(b, -_vec3(bx.to_local(shift)))
+    if _top_gap(b, over_b, bx, a, ax) > room:
+        return
+    var b_in_a = _Frame(ax.to_local(bx.x), ax.to_local(bx.y), ax.to_local(bx.z), at)
     var a_in_b = _Frame(bx.to_local(ax.x), bx.to_local(ax.y), bx.to_local(ax.z), -_vec3(bx.to_local(shift)))
     var placed_b = _Placed(b, b_in_a)
     var slack = BOUND_SLACK * (a.size + b.size)
-    var over_a = _Heights(a, b_in_a.at)
     var fa, sep_a = _best_face(a, over_a, placed_b, b.thin - slack, margin)
     if sep_a > margin:
         return
     var placed_a = _Placed(a, a_in_b)
-    var over_b = _Heights(b, a_in_b.at)
     var fb, sep_b = _best_face(b, over_b, placed_a, a.thin - slack, margin)
     if sep_b > margin:
         return
@@ -565,7 +610,7 @@ def _collide_polyhedra(a: Faces, qa: Quat, b: Faces, qb: Quat, d: Vec3f, margin:
     var edges_b = _NearEdges(b, over_b, least + a.thin)
     var near_a = edges_a.of(a)
     var near_b = edges_b.of(b)
-    var i, j, sep_edges = _best_edges(near_a, center, _EdgeTiles(near_b, b_in_a, placed_b), noise, margin)
+    var i, j, sep_edges = _best_edges(near_a, center, _EdgeTiles(near_b, b_in_a, placed_b), noise)
     if sep_edges > margin:
         return
     var points = Array[Vec3f, MAX_PATCH_POINTS](fill=Vec3f(0.0, 0.0, 0.0))
@@ -621,13 +666,18 @@ struct BoxFaces:
         self.edges = Array[HullEdge, 12](uninitialized=True)
         self.loop = Array[UInt8, 32](uninitialized=True)
         self.half = half
-        self.x = [-half.x, half.x, -half.x, half.x, -half.x, half.x, -half.x, half.x]
-        self.y = [-half.y, -half.y, half.y, half.y, -half.y, -half.y, half.y, half.y]
-        self.z = [-half.z, -half.z, -half.z, -half.z, half.z, half.z, half.z, half.z]
+        self.x = Array[Float32, 8](uninitialized=True)
+        self.y = Array[Float32, 8](uninitialized=True)
+        self.z = Array[Float32, 8](uninitialized=True)
+        self.offset = Array[Float32, 8](uninitialized=True)
+        # Whole tiles, as they are read back at once
+        self.x.unsafe_ptr().unsafe_store(0, TileF32(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0) * half.x)
+        self.y.unsafe_ptr().unsafe_store(0, TileF32(-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0) * half.y)
+        self.z.unsafe_ptr().unsafe_store(0, TileF32(-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0) * half.z)
+        self.offset.unsafe_ptr().unsafe_store(0, TileF32(half.x, half.x, half.y, half.y, half.z, half.z, 1e30, 1e30))
         self.nx = [1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         self.ny = [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]
         self.nz = [0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]
-        self.offset = [half.x, half.x, half.y, half.y, half.z, half.z, 1e30, 1e30]
         self.edges.unsafe_ptr().unsafe_bitcast[UInt8]().unsafe_store[width=32](0, BOX_EDGES)
         self.edges.unsafe_ptr().unsafe_bitcast[UInt8]().unsafe_store[width=16](32, BOX_LAST_EDGES)
         self.loop.unsafe_ptr().unsafe_store[width=32](0, BOX_LOOPS)
@@ -649,6 +699,15 @@ def collide_round_polyhedron(
     var axes = ShapeAxes.of(qp)
     var a = axes.to_local(PatchF32(-d.x - u.x, -d.y - u.y, -d.z - u.z, 0.0))  # Ends of the core seen from B
     var b = axes.to_local(PatchF32(u.x - d.x, u.y - d.y, u.z - d.z, 0.0))
+    # Most pairs do not touch, and the plane across the way to the nearest point of the core shows it
+    var line = b - a
+    var line2 = _dot3(line, line)
+    var c = a + line * min(max(-_dot3(a, line) / max(line2, Float32(1e-30)), Float32(0.0)), Float32(1.0))
+    var c2 = _dot3(c, c)
+    var room = r + margin + Float32(4.0) * AXIS_NOISE * (p.size + sqrt(_dot3(a, a)) + sqrt(line2))
+    var low = min(_dot3(a, c), _dot3(b, c))  # Of the core. Rounding can tilt the way to a long one
+    if low + _lowest(p.x, p.y, p.z, p.vertex_count, -_vec3(c)) > room * sqrt(c2):
+        return
     var round = ConvexCore.of(SHAPE_CAPSULE, Vec3f(r, u.length(), r), Quat.identity())
     round.a = _wide(u)
     var near = core_distance(round, core, _wide(d), Float64(r) + Float64(margin))

@@ -105,18 +105,24 @@ def _append_events(world: PhysicsWorld, mut bank: PhysicsJointBank):
     var fl = world.u32_col(world.off_flags)
     var shape = world.u32_col(world.off_shape)
     var px = world.f32_col(world.off_px); var py = world.f32_col(world.off_py); var pz = world.f32_col(world.off_pz)
+    var min_x = world.f32_col(world.off_min_x); var max_x = world.f32_col(world.off_max_x)
     var contact = ContactSet.empty()
     for t in range(world.high_water):
         if (fl[unsafe_offset=t] & (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER)) != (BODY_FLAG_ALIVE | BODY_FLAG_TRIGGER):
             continue
         var plane = shape[unsafe_offset=t] == SHAPE_PLANE
         var box = AabbTile(
-            TileF32(world.f32_col(world.off_min_x)[unsafe_offset=t]), TileF32(world.f32_col(world.off_min_y)[unsafe_offset=t]),
-            TileF32(world.f32_col(world.off_min_z)[unsafe_offset=t]), TileF32(world.f32_col(world.off_max_x)[unsafe_offset=t]),
+            TileF32(min_x[unsafe_offset=t]), TileF32(world.f32_col(world.off_min_y)[unsafe_offset=t]),
+            TileF32(world.f32_col(world.off_min_z)[unsafe_offset=t]), TileF32(max_x[unsafe_offset=t]),
             TileF32(world.f32_col(world.off_max_y)[unsafe_offset=t]), TileF32(world.f32_col(world.off_max_z)[unsafe_offset=t]),
         )
         for base in range(0, world.high_water, TILE_WIDTH):
             var kind = shape.unsafe_load[width=TILE_WIDTH](base)
+            # Most tiles are apart on x alone
+            var level = min_x.unsafe_load[width=TILE_WIDTH](base).le(box.max_x)
+            level = level & max_x.unsafe_load[width=TILE_WIDTH](base).ge(box.min_x)
+            if not plane and not (level | kind.eq(SHAPE_PLANE)).reduce_or():
+                continue
             var near = (fl.unsafe_load[width=TILE_WIDTH](base) & BODY_FLAG_ALIVE).ne(0)
             # Bounds only filter bounded shapes: a plane has none.
             near = near & (kind.ne(SHAPE_PLANE) if plane else (kind.eq(SHAPE_PLANE) | aabb_overlap_tile(box, body_bounds_tile(world, base))))

@@ -7,7 +7,9 @@ the bias added. All other bodies follow the closed-form solution of free flight,
 swept against the scene.
 """
 
+from std.bit import pop_count
 from std.math import ceil
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH, Vec3f
 from .box_contact import CLIP_SLACK, GRAZE
 from .bounds import pair_margin, settle_bounds, stretch_bounds
@@ -303,18 +305,17 @@ def _solve(
 
 def _count_bodies(mut world: PhysicsWorld):
     var flags = world.u32_col(world.off_flags)
-    var awake = UInt32(0)
-    var asleep = UInt32(0)
-    for i in range(world.high_water):
-        var f = flags[unsafe_offset=i]
-        if (f & BODY_FLAG_DYNAMIC) != 0:
-            if (f & BODY_FLAG_SLEEPING) != 0:
-                asleep += 1
-            else:
-                awake += 1
+    var awake = 0
+    var asleep = 0
+    for i in range(0, world.high_water, TILE_WIDTH):
+        var f = flags.unsafe_load[width=TILE_WIDTH](i)
+        var dynamic = (f & BODY_FLAG_DYNAMIC).ne(0)
+        var sleeps = (f & BODY_FLAG_SLEEPING).ne(0)
+        awake += Int(pop_count(pack_bits(dynamic & ~sleeps)))
+        asleep += Int(pop_count(pack_bits(dynamic & sleeps)))
     world.stats.body_count = UInt32(world.body_count)
-    world.stats.active_dynamic = awake
-    world.stats.sleeping_count = asleep
+    world.stats.active_dynamic = UInt32(awake)
+    world.stats.sleeping_count = UInt32(asleep)
 
 
 def _advance(crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank, step: Float32):

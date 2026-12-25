@@ -7,10 +7,12 @@ contact and solves the impact. Rotation is not swept: a body that turned into it
 it moved is swept as the ball inside it, which no rotation changes.
 """
 
+from std.bit import count_trailing_zeros, pop_count
+from std.memory import pack_bits
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
-from math.xform import Quat, TileU32
+from math.xform import Quat, TileBool, TileU32
 from .bounds import MARGIN_SHARE, body_extents, load_col, load_col3, load_start, scratch_column, store_bounds
-from .broadphase import find_fast_pairs
+from .broadphase import _max_col, _min_col, _scan_from, _scratch_f32, _scratch_u32, find_fast_pairs
 from .distance import NEVER, ConvexCore, TouchTime, Vec3d, _dot, _wide, core_touch_time
 from .dynamics import load_displacement
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies
@@ -36,6 +38,11 @@ comptime SWEPT_CONSTRAINED: UInt32 = 2
 # Scratch columns with the earliest touch of each swept body, once the pairs are found
 comptime COL_TIME: Int = 0
 comptime COL_STOP: Int = 1  # x, y, z of the position it stops at
+comptime COL_ROW: Int = 4   # The dynamic bodies in the order of a _Row
+comptime COL_ROW_BOX: Int = 5  # Their bounds in that order: low and high along x, y and z
+
+comptime ROW_CELLS: Int = 1024
+comptime ROW_FROM: Int = 64  # Swept CCD bodies from which sorting the dynamic ones pays off
 
 
 def keep_start_positions(world: PhysicsWorld):
@@ -164,11 +171,20 @@ def _sweep_pair(world: PhysicsWorld, a: Int, b: Int):
 
 
 def _joined(world: PhysicsWorld, bank: PhysicsJointBank, a: Int, b: Int) -> Bool:
+    var flags = world.u32_col(world.off_flags)
+    if (flags[unsafe_offset=a] & flags[unsafe_offset=b] & BODY_FLAG_JOINED) == 0:
+        return False
     for k in range(bank.joint_count):
         var i, j, moves = joint_bodies(world, bank, k)
         if moves and ((i == a and j == b) or (i == b and j == a)):
             return True
     return False
+
+
+@always_inline
+def _solid_dynamic(world: PhysicsWorld, i: Int) -> TileBool:
+    var f = world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i)
+    return (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_TRIGGER)).eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)
 
 
 def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
@@ -183,13 +199,107 @@ def _sweep_dynamic(world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
         )
         if not near.reduce_or():
             continue
-        var f = world.u32_col(world.off_flags).unsafe_load[width=TILE_WIDTH](i)
-        near = near & (f & (BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_TRIGGER)).eq(BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC)
+        near = near & _solid_dynamic(world, i)
         near = near & load_col(world, world.off_min_y, i).le(TileF32(hi.y)) & load_col(world, world.off_max_y, i).ge(TileF32(lo.y))
         if near.reduce_or():
             for k in range(TILE_WIDTH):
-                if near[k] and i + k != a and layers_meet(world, a, i + k) and not _joined(world, bank, a, i + k):
-                    _sweep_pair(world, a, i + k)
+                if near[k]:
+                    _sweep_other(world, bank, a, i + k)
+
+
+@always_inline
+def _sweep_other(world: PhysicsWorld, bank: PhysicsJointBank, a: Int, b: Int):
+    if a != b and layers_meet(world, a, b) and not _joined(world, bank, a, b):
+        _sweep_pair(world, a, b)
+
+
+struct _Row:
+    """The dynamic bodies in cells by their low bound, along the axis on which those spread most."""
+
+    var axis: Int
+    var low: Float32
+    var scale: Float32
+    var widest: Float32
+    var starts: Array[UInt32, ROW_CELLS + 1]
+
+    def __init__(out self, world: PhysicsWorld):
+        self.axis = 0
+        self.low = 0.0
+        self.widest = 0.0
+        self.starts = Array[UInt32, ROW_CELLS + 1](fill=UInt32(0))
+        var spread = Float32(-1.0)
+        for axis in range(3):
+            var least = TileF32(3e38)
+            var most = TileF32(-3e38)
+            for i in range(0, world.high_water, TILE_WIDTH):
+                var lanes = _solid_dynamic(world, i)
+                var v = _min_col(world, axis).unsafe_load[width=TILE_WIDTH](i)
+                least = min(least, lanes.select(v, least))
+                most = max(most, lanes.select(v, most))
+            if most.reduce_max() - least.reduce_min() > spread:
+                spread = most.reduce_max() - least.reduce_min()
+                self.axis = axis
+                self.low = least.reduce_min()
+        self.scale = Float32(ROW_CELLS) / max(spread, Float32(1e-6))
+        var lower = _min_col(world, self.axis)
+        var upper = _max_col(world, self.axis)
+        for i in range(0, world.high_water, TILE_WIDTH):
+            var left = pack_bits(_solid_dynamic(world, i))
+            while left != 0:
+                var j = i + Int(count_trailing_zeros(left))
+                left &= left - 1
+                self.starts[self.cell(lower[unsafe_offset=j])] += 1
+                self.widest = max(self.widest, upper[unsafe_offset=j] - lower[unsafe_offset=j])
+        for c in range(ROW_CELLS):
+            self.starts[c + 1] += self.starts[c]
+        # Each cell is filled from its end, which leaves its start
+        for i in range(0, world.high_water, TILE_WIDTH):
+            var left = pack_bits(_solid_dynamic(world, i))
+            while left != 0:
+                var j = i + Int(count_trailing_zeros(left))
+                left &= left - 1
+                var c = self.cell(lower[unsafe_offset=j])
+                self.starts[c] -= 1
+                var at = Int(self.starts[c])
+                _scratch_u32(world, COL_ROW)[unsafe_offset=at] = UInt32(j)
+                for k in range(3):
+                    _scratch_f32(world, COL_ROW_BOX + 2 * k)[unsafe_offset=at] = _min_col(world, k)[unsafe_offset=j]
+                    _scratch_f32(world, COL_ROW_BOX + 2 * k + 1)[unsafe_offset=at] = _max_col(world, k)[unsafe_offset=j]
+
+    @always_inline
+    def cell(self, x: Float32) -> Int:
+        return Int(min(max((x - self.low) * self.scale, Float32(0.0)), Float32(ROW_CELLS - 1)))
+
+    def sweep(self, world: PhysicsWorld, bank: PhysicsJointBank, a: Int):
+        """`_sweep_dynamic` over the cells near the way of body `a`."""
+        var lower = _min_col(world, self.axis)[unsafe_offset=a]
+        var upper = _max_col(world, self.axis)[unsafe_offset=a]
+        var end = Int(self.starts[self.cell(upper) + 1])
+        var found = world.u32_col(world.arrays.pairs_tmp)
+        var n = 0
+        for at in range(Int(self.starts[self.cell(_scan_from(lower, self.widest))]), end, TILE_WIDTH):
+            var near = TileBool(fill=True)
+            comptime for k in range(3):
+                near = (
+                    near
+                    & _scratch_f32(world, COL_ROW_BOX + 2 * k).unsafe_load[width=TILE_WIDTH](at).le(TileF32(_max_col(world, k)[unsafe_offset=a]))
+                    & _scratch_f32(world, COL_ROW_BOX + 2 * k + 1).unsafe_load[width=TILE_WIDTH](at).ge(TileF32(_min_col(world, k)[unsafe_offset=a]))
+                )
+            var left = UInt32(pack_bits(near))
+            if end - at < TILE_WIDTH:
+                left &= (UInt32(1) << UInt32(end - at)) - 1
+            while left != 0:
+                # In body order, which decides between touches at the same time
+                var body = _scratch_u32(world, COL_ROW)[unsafe_offset=at + Int(count_trailing_zeros(left))]
+                left &= left - 1
+                var j = n
+                while j > 0 and found[unsafe_offset=j - 1] > body:
+                    found[unsafe_offset=j] = found[unsafe_offset=j - 1]
+                    j -= 1
+                found[unsafe_offset=j] = body
+                n += 1
+        for j in range(n):
+            _sweep_other(world, bank, a, Int(found[unsafe_offset=j]))
 
 
 def _sweep_plane(world: PhysicsWorld, a: Int, b: Int):
@@ -257,6 +367,13 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
     var keys = world.u64_col(world.arrays.pairs)
     for i in range(pairs):
         _sweep_pair(world, Int(keys[unsafe_offset=i] & 0xFFFFFFFF), Int(keys[unsafe_offset=i] >> 32))
+    var many = 0
+    for i in range(0, world.high_water, TILE_WIDTH):
+        var ccd = (flags.unsafe_load[width=TILE_WIDTH](i) & BODY_FLAG_CCD).ne(0)
+        many += Int(pop_count(pack_bits(ccd & mark.unsafe_load[width=TILE_WIDTH](i).ne(0))))
+    var row = Optional[_Row](None)
+    if many >= ROW_FROM:
+        row = _Row(world)
     for i in range(world.high_water):
         if mark[unsafe_offset=i] == 0:
             continue
@@ -265,7 +382,10 @@ def stop_fast_bodies(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float3
             if (flags[unsafe_offset=b] & BODY_FLAG_TRIGGER) == 0 and layers_meet(world, i, b):
                 _sweep_plane(world, i, b)
         if (flags[unsafe_offset=i] & BODY_FLAG_CCD) != 0:
-            _sweep_dynamic(world, bank, i)
+            if row:
+                row.value().sweep(world, bank, i)
+            else:
+                _sweep_dynamic(world, bank, i)
     for i in range(world.high_water):
         world.stats.ccd_hits += UInt32(1) if time[unsafe_offset=i] < Float32(1.0) else UInt32(0)
     if world.stats.ccd_hits == 0:

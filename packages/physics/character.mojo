@@ -1,12 +1,14 @@
 """Freestanding Continuous Collision Detection (CCD) sphere/capsule sweeps & 3D Kinematic Character Controller."""
 
+from std.bit import count_trailing_zeros
 from std.math import sqrt
-from math.vec import Vec3f
-from math.xform import Quat
+from std.memory import pack_bits
+from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
+from math.xform import Quat, TileBool, TileU32
+from .bounds import body_extents, load_col3
 from .distance import ConvexCore, Vec3d, _wide, core_distance, core_touch_time
 from .types import (
     ALL_LAYERS,
-    BODY_FLAG_ALIVE,
     BODY_FLAG_TRIGGER,
     INVALID_BODY,
     SHAPE_BOX,
@@ -23,6 +25,7 @@ from .types import (
 from .hull_bodies import body_core, sweep_core_hull
 from .mesh_bodies import sweep_core_mesh
 from .inertia import is_identity_quat
+from .queries import _seen
 from .world import PhysicsWorld, body_quat, load_vec3, physics_is_alive
 from .geometry import ray_vs_oriented_capsule, ray_vs_rounded_box, ray_vs_rounded_obb, ray_vs_sphere, ray_vs_vertical_capsule
 
@@ -171,6 +174,47 @@ def _narrow(v: Vec3d) -> Vec3f:
     return Vec3f(Float32(v[0]), Float32(v[1]), Float32(v[2]))
 
 
+@always_inline
+def _on_path(
+    w: PhysicsWorld, i: Int, start: Vec3f, delta: Vec3f, until: Float32, radius: Float32, half_height: Float32
+) -> TileBool:
+    """Those of eight bodies whose world bounds an upright capsule can meet before share `until` of its way. The bounds
+    have room for the rounding of the exact tests, which grows with the coordinates and the whole way. Planes and
+    meshes always pass."""
+    var half = delta * (until * Float32(0.5))
+    var at = load_col3(w, w.off_px, w.off_py, w.off_pz, i)
+    var c = Vec3Tile(at.x - (start.x + half.x), at.y - (start.y + half.y), at.z - (start.z + half.z))
+    var far = abs(at.x) + abs(at.y) + abs(at.z) + (
+        abs(start.x) + abs(start.y) + abs(start.z) + abs(delta.x) + abs(delta.y) + abs(delta.z) + radius + half_height
+    )
+    var room = far * Float32(1e-5) + radius
+    var ext = body_extents(w, i)
+    var x = ext.x * Float32(1.0001) + room
+    var y = ext.y * Float32(1.0001) + room + half_height
+    var z = ext.z * Float32(1.0001) + room
+    # Scaled to a largest part of 1: with the way itself the products below overflow from 1e19 m on
+    var u = delta * (Float32(1.0) / max(abs(delta.x), abs(delta.y), abs(delta.z)))
+    var ux = abs(u.x)
+    var uy = abs(u.y)
+    var uz = abs(u.z)
+    var kind = w.u32_col(w.off_shape).unsafe_load[width=TILE_WIDTH](i)
+    return (
+        abs(c.x).le(x + abs(half.x)) & abs(c.y).le(y + abs(half.y)) & abs(c.z).le(z + abs(half.z))
+        & abs(c.z * u.y - c.y * u.z).le(z * uy + y * uz)
+        & abs(c.x * u.z - c.z * u.x).le(x * uz + z * ux)
+        & abs(c.y * u.x - c.x * u.y).le(y * ux + x * uy)
+    ) | kind.eq(TileU32(SHAPE_PLANE)) | kind.eq(TileU32(SHAPE_MESH))
+
+
+@no_inline
+def _touch_point(w: PhysicsWorld, i: Int, start: Vec3f, delta: Vec3f, t: Float32, inset: Vec3f, core: ConvexCore) -> Vec3f:
+    """Where a swept capsule touches body `i`. The touch lies off the point of the axis next to the body, which seldom
+    is the center. Not inlined: the compiler does not fuse a product shared with the sweep, which moves the last bits."""
+    var at = start + delta * t
+    var c = core_distance(core, body_core(w, i), _wide(load_vec3(w, w.off_px, w.off_py, w.off_pz, i)) - _wide(at))
+    return at + _narrow(c.on_a) - inset
+
+
 def physics_sweep_capsule(
     w: PhysicsWorld,
     start: Vec3f,
@@ -198,7 +242,6 @@ def physics_sweep_capsule(
     var ch = max(half_height, Float32(0.0))
 
     var flags_p = w.u32_col(w.off_flags)
-    var layers_p = w.u32_col(w.off_layers)
     var shape_p = w.u32_col(w.off_shape)
     var gen_p = w.u32_col(w.off_gen)
     var px_p = w.f32_col(w.off_px)
@@ -208,10 +251,17 @@ def physics_sweep_capsule(
     var hy_p = w.f32_col(w.off_hy)
     var hz_p = w.f32_col(w.off_hz)
 
-    for i in range(w.high_water):
-        var fl = flags_p[unsafe_offset=i]
-        if (fl & BODY_FLAG_ALIVE) == 0 or (fl & BODY_FLAG_TRIGGER) != 0 or (layers_p[unsafe_offset=i] & mask) == 0:
-            continue
+    var first = 0
+    var left = UInt32(0)
+    while True:
+        while left == 0 and first < w.high_water:
+            var solid = (flags_p.unsafe_load[width=TILE_WIDTH](first) & BODY_FLAG_TRIGGER).eq(0)
+            left = UInt32(pack_bits(_seen(w, first, mask) & solid & _on_path(w, first, start, delta, best.toi, r, ch)))
+            first += TILE_WIDTH
+        if left == 0:
+            break
+        var i = first - TILE_WIDTH + Int(count_trailing_zeros(left))
+        left &= left - 1
         var handle = body_handle_make(UInt32(i), gen_p[unsafe_offset=i])
         if handle == ignore_body or handle == also_ignore:
             continue
@@ -292,14 +342,7 @@ def physics_sweep_capsule(
 
     var hit = body_handle_index(best.body)
     if best.hit != 0 and ch > Float32(0.0) and shape_p[unsafe_offset=hit] != SHAPE_PLANE and shape_p[unsafe_offset=hit] != SHAPE_MESH:
-        # The touch lies off the point of the axis next to the body, which seldom is the center.
-        var at = start + delta * best.toi
-        var c = core_distance(
-            _upright_core(r, ch),
-            body_core(w, hit),
-            _wide(load_vec3(w, w.off_px, w.off_py, w.off_pz, hit)) - _wide(at),
-        )
-        best.point = at + _narrow(c.on_a) - best.normal * r
+        best.point = _touch_point(w, hit, start, delta, best.toi, best.normal * r, _upright_core(r, ch))
     return best
 
 

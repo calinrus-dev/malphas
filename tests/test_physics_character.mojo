@@ -404,11 +404,12 @@ def test_character_invalid_config_and_extreme_move() raises:
 
     # A 1e20 move must stop at the wall instead of overflowing length() to +inf -> NaN sweep.
     var cfg = CharacterConfig.humanoid()
-    var s_wall = standing(cfg, 8)
-    physics_move_character(w, cfg, s_wall, Vec3f(Float32(1.0e20), 0, 0))
-    assert_true(isfinite(s_wall.position.x) and isfinite(s_wall.position.y) and isfinite(s_wall.position.z))
-    assert_almost_equal(s_wall.position.x, Float32(9.5) - cfg.radius - cfg.skin_width, atol=1e-3)
-    assert_equal(s_wall.grounded, UInt32(1))
+    for side in [Float32(0), Float32(1.0e20)]:
+        var s_wall = standing(cfg, 8)
+        physics_move_character(w, cfg, s_wall, Vec3f(Float32(1.0e20), 0, side))
+        assert_true(isfinite(s_wall.position.x) and isfinite(s_wall.position.y) and isfinite(s_wall.position.z))
+        assert_almost_equal(s_wall.position.x, Float32(9.5) - cfg.radius - cfg.skin_width, atol=1e-3)
+        assert_equal(s_wall.grounded, UInt32(1))
 
     var s_open = standing(cfg, 12)
     physics_move_character(w, cfg, s_open, Vec3f(Float32(1.0e20), 0, 0))
