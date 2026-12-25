@@ -62,6 +62,12 @@ static void swarm_mark_dirty(struct MalphasVkSwarmExt* s, uint32_t first, uint32
     s->dirty[s->dirty_count++] = (SwarmRange){ first, end };
 }
 
+static uint32_t swarm_popcount(uint32_t v) {
+    v -= (v >> 1u) & 0x55555555u;
+    v  = (v & 0x33333333u) + ((v >> 2u) & 0x33333333u);
+    return (((v + (v >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+}
+
 int32_t malphas_vk_swarm_create_pipelines(MalphasVkRenderer* r, const char* shader_dir) {
     if (!r || !r->device || !shader_dir) return -1;
 
@@ -301,25 +307,26 @@ int32_t malphas_vk_swarm_write_voxels(
     if (!voxels_ptr) return -2;
     if (!r->swarm_ext->voxels || !r->swarm_ext->voxel_vis_bitset) return -4;
 
-    /* Track visibility transitions strictly in cached CPU RAM (0 WC BAR reads). */
-    uint32_t* vis_bits = r->swarm_ext->voxel_vis_bitset;
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t slot = first_slot + i;
-        const uint32_t widx = slot >> 5u;
-        const uint32_t mask = 1u << (slot & 31u);
-        const uint32_t was_vis = (vis_bits[widx] & mask) != 0u ? 1u : 0u;
-        const MalphasVoxelInstance32* new_v = &voxels_ptr[i];
-        const uint32_t now_vis = (new_v->scale > 0.0f && (new_v->flags & MALPHAS_VOXEL_FLAG_HIDDEN) == 0u) ? 1u : 0u;
-        if (now_vis && !was_vis) {
-            vis_bits[widx] |= mask;
-            r->swarm_ext->voxel_visible_count += 1u;
-        } else if (!now_vis && was_vis) {
-            vis_bits[widx] &= ~mask;
-            if (r->swarm_ext->voxel_visible_count > 0u) r->swarm_ext->voxel_visible_count -= 1u;
+    /* One bitset word at a time in cached CPU RAM (0 WC BAR reads), copying each block while it is in L1. */
+    struct MalphasVkSwarmExt* const s = r->swarm_ext;
+    for (uint32_t done = 0u; done < count;) {
+        const uint32_t slot = first_slot + done;
+        const uint32_t bit  = slot & 31u;
+        const uint32_t n    = count - done < 32u - bit ? count - done : 32u - bit;
+        const MalphasVoxelInstance32* const src = voxels_ptr + done;
+        uint32_t visible = 0u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            visible |= (uint32_t)((src[i].scale > 0.0f) & ((src[i].flags & MALPHAS_VOXEL_FLAG_HIDDEN) == 0u)) << i;
         }
+        visible <<= bit;
+        uint32_t* const word = &s->voxel_vis_bitset[slot >> 5u];
+        const uint32_t was = *word & ((UINT32_MAX >> (32u - n)) << bit);
+        s->voxel_visible_count += swarm_popcount(visible) - swarm_popcount(was);
+        *word ^= was ^ visible;
+        memcpy(s->voxels + slot, src, (size_t)n * sizeof(*src));
+        done += n;
     }
-    memcpy(r->swarm_ext->voxels + first_slot, voxels_ptr, (size_t)count * sizeof(MalphasVoxelInstance32));
-    swarm_mark_dirty(r->swarm_ext, first_slot, first_slot + count);
+    swarm_mark_dirty(s, first_slot, first_slot + count);
     return 0;
 }
 
@@ -381,6 +388,7 @@ void malphas_vk_swarm_record_pass(
     spc.sim_time         = sim_time;
     spc.seed             = 0x51A7F00Du;
     spc.mode             = r->swarm_mode;
+    spc.dirty_first      = is_voxel_mode ? 0u : frame_index;
     spc.dirty_count      = r->swarm_count;
 
     const uint32_t wg = (r->swarm_count + 63u) / 64u;

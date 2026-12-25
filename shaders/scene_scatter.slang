@@ -88,15 +88,15 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    DirtyXformPacket pkt = spc.bda_upload_ring[idx];
+    DirtyXformPacket pkt = loadAligned<16>(spc.bda_upload_ring + idx);
     uint slot = pkt.gpu_slot;
     if (slot >= spc.max_instances) {
         return;
     }
 
     // Snapshot previous transform/meta before overwriting so Sirius invalidates vacated volume too
-    GpuInstanceXform prev_xf   = spc.bda_inst_xform[slot];
-    GpuInstanceMeta  prev_meta = spc.bda_inst_meta[slot];
+    GpuInstanceXform prev_xf   = loadAligned<16>(spc.bda_inst_xform + slot);
+    GpuInstanceMeta  prev_meta = loadAligned<16>(spc.bda_inst_meta + slot);
 
     uint curr_mesh_id = (pkt.mesh_asset_id < spc.max_mesh_assets) ? pkt.mesh_asset_id : 0u;
     GpuInstanceMeta meta;
@@ -115,14 +115,14 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
         if (!coverage_solid(flags, max_alpha)) meta.flags |= INSTANCE_EMPTY_COVERAGE;
     }
     if (pkt.bound_sphere.w == 0.0f) meta.flags = 0u;  // Hidden or without size
-    spc.bda_inst_meta[slot] = meta;
+    storeAligned<16>(spc.bda_inst_meta + slot, meta);
     arvo_world_aabb(pkt.world_rel_cam, curr_lmin, curr_lmax, curr_wmin, curr_wmax);
 
     // The packet only knows the position and scale. Culling needs the sphere around the mesh.
     GpuInstanceXform xf;
     xf.world_rel_cam = pkt.world_rel_cam;
     xf.bound_sphere  = float4(0.5f * (curr_wmin + curr_wmax), 0.5f * length(curr_wmax - curr_wmin));
-    spc.bda_inst_xform[slot] = xf;
+    storeAligned<16>(spc.bda_inst_xform + slot, xf);
 
     DirtyWorldAabb curr_aabb;
     curr_aabb.min_p    = curr_wmin;
@@ -149,8 +149,8 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
     uint out_cap = (spc.max_dirty_aabbs > 0u) ? spc.max_dirty_aabbs : (spc.packet_count * 2u);
     uint base_out = idx * 2u;
     if (base_out + 1u < out_cap) {
-        spc.bda_dirty_aabbs[base_out]      = prev_aabb;
-        spc.bda_dirty_aabbs[base_out + 1u] = curr_aabb;
+        storeAligned<16>(spc.bda_dirty_aabbs + base_out, prev_aabb);
+        storeAligned<16>(spc.bda_dirty_aabbs + base_out + 1u, curr_aabb);
     } else if (idx < out_cap) {
         DirtyWorldAabb merged = curr_aabb;
         if (prev_aabb.flags != 0u) {
@@ -158,6 +158,6 @@ void cs_apply_dirty_instances(uint3 tid : SV_DispatchThreadID) {
             merged.max_p = max(prev_aabb.max_p, curr_aabb.max_p);
             merged.flags = 1u;
         }
-        spc.bda_dirty_aabbs[idx] = merged;
+        storeAligned<16>(spc.bda_dirty_aabbs + idx, merged);
     }
 }
