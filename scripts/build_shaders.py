@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
-"""Compiles Slang shaders to optimized Vulkan 1.3 SPIR-V and validates with spirv-val."""
+"""Compiles Slang shaders to optimized Vulkan 1.3 SPIR-V and validates with spirv-val.
+
+Modules build in parallel. `build/shaders.json` records what each one was built from, and a module whose
+sources, output and toolchain still match is kept. `--force` rebuilds all of them.
+"""
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,26 +86,16 @@ PROBE_TARGETS = (
 )
 
 
-def main() -> int:
-    slangc = shutil.which("slangc")
-    if not slangc:
-        print("error: 'slangc' not found in PATH (install via pixi).", file=sys.stderr)
-        return 1
+class Module:
+    """One SPIR-V output, with the text its commands printed and the record that keeps it."""
 
-    spirv_opt = shutil.which("spirv-opt")
-    spirv_val = shutil.which("spirv-val")
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    use_external_opt = False
-    opt_mode = "slangc -O2"
-
-    for src_rel, entry, stage, out_name, extra_args, needs_rq in (*TARGETS, *PROBE_TARGETS):
-        src = ROOT / src_rel
-        dst = OUT_DIR / out_name
+    def __init__(self, slangc: str, src_rel: str, entry: str, stage: str, out_name: str, extra_args: tuple[str, ...], needs_rq: bool):
+        self.name = out_name
+        self.dst = OUT_DIR / out_name
         caps = "spvGroupNonUniform+spvGroupNonUniformBallot" + ("+spvRayQueryKHR" if needs_rq else "")
-        base_cmd = [
+        self.base_cmd = [
             slangc,
-            str(src),
+            str(ROOT / src_rel),
             "-I", str(ROOT / "shaders"),
             "-target", "spirv",
             "-profile", "spirv_1_5",
@@ -103,55 +105,131 @@ def main() -> int:
             "-emit-spirv-directly",
             "-fvk-use-scalar-layout",
         ]
-        tail_cmd = [
+        self.tail_cmd = [
             "-entry", entry,
             "-stage", stage,
-            "-o", str(dst),
+            "-o", str(self.dst),
         ]
+        self.log: list[tuple[str, str]] = []
+        self.record: dict[str, object] | None = None
 
-        if not use_external_opt:
-            cmd = [*base_cmd, "-O2", *tail_cmd]
-            print("+", " ".join(cmd))
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            if res.returncode != 0:
-                if "failed to load downstream compiler 'spirv-opt'" in res.stderr:
-                    use_external_opt = True
-                    opt_mode = "spirv-opt -O" if spirv_opt else "slangc -O0 (no spirv-opt)"
-                else:
-                    if res.stdout:
-                        sys.stdout.write(res.stdout)
-                    if res.stderr:
-                        sys.stderr.write(res.stderr)
-                    return res.returncode
+    def _run(self, cmd: list[str], *unlogged: str, echo: bool = True) -> None:
+        res = subprocess.run([*cmd, *unlogged], capture_output=True, text=True)
+        self.log.append(((f"+ {' '.join(cmd)}\n" if echo else "") + res.stdout, res.stderr))
+        if res.returncode:
+            raise subprocess.CalledProcessError(res.returncode, cmd)
 
-        if use_external_opt:
-            cmd = [*base_cmd, "-O0", *tail_cmd]
-            print("+", " ".join(cmd))
-            subprocess.run(cmd, check=True)
-            if spirv_opt:
-                opt_cmd = [
-                    spirv_opt,
-                    "-O",
-                    "--target-env=vulkan1.3",
-                    "--scalar-block-layout",
-                    str(dst),
-                    "-o", str(dst),
-                ]
-                print("+", " ".join(opt_cmd))
-                subprocess.run(opt_cmd, check=True)
-
+    def compile(self, opt_level: str, spirv_opt: str | None, spirv_val: str | None) -> None:
+        started = time.time_ns()
+        with tempfile.TemporaryDirectory(prefix="malphas_shader_") as tmp:
+            depfile = Path(tmp) / "deps.d"
+            self._run([*self.base_cmd, opt_level, *self.tail_cmd], "-depfile", str(depfile))
+            # Make syntax: "output: source include...", with blanks escaped and `$` doubled.
+            deps = shlex.split(depfile.read_text(encoding="utf-8").replace("$$", "$"))[1:]
+        if opt_level == "-O0" and spirv_opt:
+            self._run([
+                spirv_opt,
+                "-O",
+                "--target-env=vulkan1.3",
+                "--scalar-block-layout",
+                str(self.dst),
+                "-o", str(self.dst),
+            ])
         if spirv_val:
-            subprocess.run(
-                [spirv_val, "--target-env", "vulkan1.3", "--scalar-block-layout", str(dst)],
-                check=True,
-            )
+            self._run([spirv_val, "--target-env", "vulkan1.3", "--scalar-block-layout", str(self.dst)], echo=False)
+        # slangc may have missed the last edit of a source saved during the build. Hash first, so that an
+        # edit after the check no longer matches the record.
+        record = {"cmd": [*self.base_cmd, *self.tail_cmd], "deps": deps, "sha256": self._digest(deps)}
+        if all(os.stat(dep).st_mtime_ns < started for dep in deps):
+            self.record = record
 
+    def _digest(self, deps: list[str]) -> str:
+        files = hashlib.sha256()
+        for path in (*deps, self.dst):
+            files.update(hashlib.sha256(Path(path).read_bytes()).digest())
+        return files.hexdigest()
+
+    def is_current(self, record: dict[str, object] | None) -> bool:
+        if record is None or record["cmd"] != [*self.base_cmd, *self.tail_cmd]:
+            return False
+        try:
+            return record["sha256"] == self._digest(record["deps"])
+        except FileNotFoundError:
+            return False
+
+
+def find_opt_level(module: Module) -> str:
+    """Returns -O2, or -O0 when slangc cannot load its own spirv-opt and the external one has to run."""
+    cmd = [*module.base_cmd, "-O2", *module.tail_cmd]
+    if "failed to load downstream compiler 'spirv-opt'" not in subprocess.run(cmd, capture_output=True, text=True).stderr:
+        return "-O2"
+    print("+", " ".join(cmd))
+    return "-O0"
+
+
+def toolchain_id(slangc: str, *tools: str | None) -> list[list[object]]:
+    libs = sorted((Path(slangc).resolve().parent.parent / "lib").glob("libslang*"))
+    paths = [Path(p).resolve() for p in (__file__, slangc, *tools, *libs) if p]
+    return [[str(p), p.stat().st_size, p.stat().st_mtime_ns] for p in paths]
+
+
+def main(force: bool = False) -> int:
+    slangc = shutil.which("slangc")
+    if not slangc:
+        print("error: 'slangc' not found in PATH (install via pixi).", file=sys.stderr)
+        return 1
+
+    spirv_opt = shutil.which("spirv-opt")
+    spirv_val = shutil.which("spirv-val")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    cache_path = OUT_DIR.with_suffix(".json")
+    try:
+        cache = json.loads(cache_path.read_bytes()) if cache_path.is_file() and not force else {}
+    except ValueError:  # Truncated or overwritten: rebuild every module
+        cache = {}
+    toolchain = toolchain_id(slangc, spirv_opt, spirv_val)
+    if cache.get("toolchain") != toolchain:
+        cache = {"toolchain": toolchain, "opt_level": None, "modules": {}}
+    records = cache["modules"]
+
+    modules = [Module(slangc, *target) for target in (*TARGETS, *PROBE_TARGETS)]
+    stale = [m for m in modules if not m.is_current(records.get(m.name))]
+    if stale and cache["opt_level"] is None:
+        cache["opt_level"] = find_opt_level(stale[0])
+    opt_level = cache["opt_level"]
+
+    with ThreadPoolExecutor(getattr(os, "process_cpu_count", os.cpu_count)()) as pool:
+        jobs = [pool.submit(m.compile, opt_level, spirv_opt, spirv_val) for m in stale]
+        for module, job in zip(stale, jobs):
+            error = job.exception()
+            for stdout, stderr in module.log:
+                print(stdout, end="", flush=True)
+                print(stderr, end="", file=sys.stderr)
+            records[module.name] = module.record
+            if error:
+                pool.shutdown(cancel_futures=True)
+                break
+
+    partial = cache_path.with_suffix(".json.tmp")
+    partial.write_text(json.dumps(cache), encoding="utf-8")
+    partial.replace(cache_path)
+    if stale and error:
+        if isinstance(error, subprocess.CalledProcessError) and opt_level == "-O2" and error.cmd[0] == slangc:
+            return error.returncode
+        raise error
+
+    compiled = sum(target[3] in {m.name for m in stale} for target in TARGETS)
+    kept = f", kept {len(TARGETS) - compiled}" if compiled < len(TARGETS) else ""
+    opt_mode = "slangc -O2" if opt_level == "-O2" else "spirv-opt -O" if spirv_opt else "slangc -O0 (no spirv-opt)"
     print(
-        f"PASS SHADERS | compiled {len(TARGETS)} SPIR-V modules ({opt_mode}) "
+        f"PASS SHADERS | compiled {compiled} SPIR-V modules{kept} ({opt_mode}) "
         f"into {OUT_DIR.relative_to(ROOT)}"
     )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description="Compile the SPIR-V modules whose sources changed.")
+    parser.add_argument("--force", action="store_true", help="Rebuild every module")
+    raise SystemExit(main(force=parser.parse_args().force))

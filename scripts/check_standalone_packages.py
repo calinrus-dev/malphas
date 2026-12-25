@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -279,7 +280,7 @@ def resolve_mojo_executable(root: Path) -> list[str]:
     raise RuntimeError("mojo compiler not found in PATH and pixi is unavailable")
 
 
-def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage) -> tuple[bool, float, str]:
+def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage, pool: ThreadPoolExecutor) -> tuple[bool, float, str]:
     t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix=f"malphas_isolated_{pkg_spec.short_name}_") as tmp_str:
         tmp_root = Path(tmp_str)
@@ -311,15 +312,17 @@ def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage)
                 entries.append(run_dir / src_test.name)
                 shutil.copy2(src_test, entries[-1])
 
-        output = []
-        for entry in entries:
-            res = subprocess.run(
+        def run_entry(entry: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
                 [*mojo_cmd, "run", "-I", str(inc_dir), str(entry)],
                 cwd=str(tmp_root),
                 capture_output=True,
                 text=True,
                 check=False,
             )
+
+        output = []
+        for res in list(pool.map(run_entry, entries)):  # No run may outlive its directory
             if res.returncode != 0:
                 detail = (res.stdout + "\n" + res.stderr).strip()
                 return False, time.perf_counter() - t0, detail
@@ -345,9 +348,11 @@ def main() -> int:
     passed = 0
     failed_names: list[str] = []
 
-    for idx, pkg_spec in enumerate(PACKAGES, start=1):
+    # Each package has a thread that waits for its runs. The runs share one slot per CPU.
+    runs = ThreadPoolExecutor(getattr(os, "process_cpu_count", os.cpu_count)())
+    results = ThreadPoolExecutor(len(PACKAGES)).map(lambda spec: verify_package(root, mojo_cmd, spec, runs), PACKAGES)
+    for idx, (pkg_spec, (ok, elapsed, detail)) in enumerate(zip(PACKAGES, results), start=1):
         deps_str = ", ".join(pkg_spec.allowed_pkgs)
-        ok, elapsed, detail = verify_package(root, mojo_cmd, pkg_spec)
         if ok:
             passed += 1
             print(f"  [{idx}/{len(PACKAGES)}] {pkg_spec.pkg_name:<15} (isolated -I: {deps_str:<13}) PASS ({elapsed:.2f}s)")

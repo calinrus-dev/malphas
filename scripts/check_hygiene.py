@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -45,6 +46,7 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
 
 # Tokens are split so this file never matches its own rules.
 LEGACY_GI_RE = re.compile("sol" + "ari|ser" + "ius", re.IGNORECASE)
+LEGACY_GI_TRIGGER = re.compile("sol" + "ari|ser" + "ius")
 NOMENCLATURE_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", "samples", ".github")
 NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
     "AGENTS.md", "CONTRIBUTING.md", "README.md", "bench/README.md", "bench/RESULTS.md", "bench/run_all.py",
@@ -52,27 +54,30 @@ NOMENCLATURE_ROOT_FILES: tuple[str, ...] = (
 # No-versioning rules apply everywhere except .github/. External versions such as
 # `Vulkan 1.3`, `SPIR-V 1.5`, `Mojo 1.3`, `glTF 2.0`, `Flecs v4.2.0`, and `Bevy 0.20.1`
 # never match because each rule requires an engine subsystem prefix or a devlog label.
+# The last field matches wherever the rule can in `fold_case` text. It is case-sensitive, so `re`
+# skips through a clean file far faster than with the rule itself.
 VERSIONING_DIRS: tuple[str, ...] = ("packages", "modules", "runtime", "sdk", "pal", "shaders", "scripts", "docs", "tests", "examples", "samples")
-VERSIONING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+VERSIONING_RULES: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
     ("internal version label", re.compile(
         r"\b(?:malphas|ecs|snapshot|planar|sirius|rcpg|ui|vfs|pal|rhi|workbench|editor|engine|scene|archive|mpak|mscene|"
         + "sche" + "ma|taxo" + "nomy|matu" + "rity)"
         r"[\s_-]*v\d+\b",
         re.IGNORECASE,
-    )),
-    ("versioned identifier suffix", re.compile(r"\b[A-Za-z][A-Za-z0-9]*_v\d+\b")),
-    ("devlog milestone label", re.compile(r"(?<![A-Za-z0-9_])pha" + r"se[\s_-]*[0-9]+[a-z]?(?![0-9A-Za-z_])", re.IGNORECASE)),
-    ("devlog codename", re.compile(r"\bnext[\s-]gen\b|\bvan" + r"guard\b", re.IGNORECASE)),
+    ), re.compile(r"v\d")),
+    ("versioned identifier suffix", re.compile(r"\b[A-Za-z][A-Za-z0-9]*_v\d+\b"), re.compile(r"_v\d")),
+    ("devlog milestone label", re.compile(r"(?<![A-Za-z0-9_])pha" + r"se[\s_-]*[0-9]+[a-z]?(?![0-9A-Za-z_])", re.IGNORECASE), re.compile("pha" + "se")),
+    ("devlog codename", re.compile(r"\bnext[\s-]gen\b|\bvan" + r"guard\b", re.IGNORECASE), re.compile(r"next[\s-]gen|van" + "guard")),
     ("marketing buzzword", re.compile(
         r"\b(?:pro" + r"be|evid" + r"ence)[\s-]+certi" + r"fied\b|"
         r"\b(?:world|produc" + r"tion|enter" + r"prise)[\s-]+(?:cl" + r"ass|gr" + r"ade)\b|"
         r"\bbat" + r"tle[\s-]+tes" + r"ted\b|\bzero[\s-]+compro" + r"mise\b",
         re.IGNORECASE,
-    )),
-    ("Rust ecosystem term (use Mojo package)", re.compile(r"\bcra" + r"te(?:s(?!\.io\b))?\b", re.IGNORECASE)),
+    ), re.compile("certi" + "fied|cl" + "ass|gr" + "ade|tes" + "ted|compro" + "mise")),
+    ("Rust ecosystem term (use Mojo package)", re.compile(r"\bcra" + r"te(?:s(?!\.io\b))?\b", re.IGNORECASE), re.compile("cra" + "te")),
 )
 OPAQUE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal", "shaders", "scripts", "examples", "samples"})
 OPAQUE_CODE_SUFFIXES: frozenset[str] = frozenset({".mojo", ".c", ".h", ".m", ".slang", ".py"})
+OPAQUE_TRIGGER = re.compile("hel" + "per|ut" + "il|m" + "gr|mana" + "ger|mi" + "sc")
 OPAQUE_PASCAL_RE = re.compile(
     r"\b[A-Za-z0-9_]*(?:Hel" + r"per|Hel" + r"pers|Ut" + r"il|Ut" + r"ils|M" + r"gr|Mana" + r"ger|Mi" + r"sc)(?![a-z])"
 )
@@ -146,6 +151,9 @@ FREESTANDING_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Mojo coroutine parallelize", re.compile(r"\bparallelize\b")),
     ("builtin open()", re.compile(r"(?<![\w.])(?<!def )open\(")),
 )
+FREESTANDING_TRIGGER = re.compile(
+    r"(?:from|import)\s+(?:std\.)?(?:python|os|pathlib|io|subprocess)\b|Python\.|external_call|parallelize|open\("
+)
 ENGINE_CODE_DIRS: frozenset[str] = frozenset({"packages", "modules", "runtime", "pal"})
 VERSIONED_STEM_RE = re.compile(r"_(?:v\d+|new|old)$")
 
@@ -194,110 +202,36 @@ class ModuleMetrics:
         }
 
 
+# An unterminated literal ends with its line, an unterminated block at the end of the file.
+_QUOTED = r""""(?:[^"\\\n]+|\\.)*+(?:["\n]|\\?\Z)|'(?:[^'\\\n]+|\\.)*+(?:['\n]|\\?\Z)"""
+_TRIPLE = (
+    r'''"""(?:[^"\\]+|\\.|"(?!""))*+(?:"""|\\?\Z)'''
+    r"""|'''(?:[^'\\]+|\\.|'(?!''))*+(?:'''|\\?\Z)"""
+)
+_BLOCK_COMMENT = r"/\*.*?(?:\*/|\Z)"
+MOJO_TOKEN_RE = re.compile(rf"#[^\n]*|{_TRIPLE}|{_QUOTED}", re.DOTALL)
+C_TOKEN_RE = re.compile(rf"//[^\n]*|{_BLOCK_COMMENT}|{_QUOTED}", re.DOTALL)
+NON_NEWLINE_RE = re.compile(r"[^\n]")
+
+
+def _blank(match: re.Match[str]) -> str:
+    return NON_NEWLINE_RE.sub(" ", match[0])
+
+
+@functools.cache
 def strip_mojo_comments_and_strings(text: str) -> str:
     """Replaces Mojo comments and string literals with spaces while preserving line numbers."""
-    out: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if ch == "#":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if text[i : i + 3] in ('"""', "'''"):
-            quote = text[i : i + 3]
-            out.append("   ")
-            i += 3
-            while i < n:
-                if text[i : i + 3] == quote:
-                    out.append("   ")
-                    i += 3
-                    break
-                if text[i] == "\\" and i + 1 < n:
-                    out.append(" ")
-                    out.append("\n" if text[i + 1] == "\n" else " ")
-                    i += 2
-                    continue
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            continue
-        if ch in ('"', "'"):
-            quote = ch
-            out.append(" ")
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    out.append(" ")
-                    out.append("\n" if text[i + 1] == "\n" else " ")
-                    i += 2
-                    continue
-                if c == quote:
-                    out.append(" ")
-                    i += 1
-                    break
-                if c == "\n":
-                    out.append("\n")
-                    i += 1
-                    break
-                out.append(" ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return MOJO_TOKEN_RE.sub(_blank, text)
 
 
 def strip_c_comments_and_strings(text: str) -> str:
     """Replaces C/ObjC/Slang comments and string literals with spaces while preserving line numbers."""
-    out: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if text[i : i + 2] == "//":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if text[i : i + 2] == "/*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if text[i : i + 2] == "*/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            continue
-        if ch in ('"', "'"):
-            quote = ch
-            out.append(" ")
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    out.append(" ")
-                    out.append("\n" if text[i + 1] == "\n" else " ")
-                    i += 2
-                    continue
-                if c == quote:
-                    out.append(" ")
-                    i += 1
-                    break
-                if c == "\n":
-                    out.append("\n")
-                    i += 1
-                    break
-                out.append(" ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return C_TOKEN_RE.sub(_blank, text)
+
+
+def fold_case(text: str) -> str:
+    """Lowercases `text` and the three non-ASCII letters that re.IGNORECASE equates with `i` and `s`."""
+    return text.replace("\u0130", "i").replace("\u0131", "i").replace("\u017f", "s").lower()
 
 
 def collect_source_files(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
@@ -398,6 +332,8 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
 
         cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
+            if "import" not in line:
+                continue
             imported_mods: list[str] = []
             m_from = IMPORT_FROM_RE.match(line)
             if m_from:
@@ -431,6 +367,8 @@ def check_freestanding_core(root: Path, mojo_files: list[Path]) -> list[str]:
     for path in mojo_files:
         rel = path.relative_to(root).as_posix()
         cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        if not FREESTANDING_TRIGGER.search(cleaned):
+            continue
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
             for label, pattern in FREESTANDING_FORBIDDEN:
                 if pattern.search(line):
@@ -563,17 +501,19 @@ def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
             failures.append(f"{rel}: versioned file name")
         if top in ENGINE_CODE_DIRS and path.suffix == ".py":
             failures.append(f"{rel}: Python source in engine code")
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if LEGACY_GI_RE.search(line):
+        folded = fold_case(text)
+        legacy_gi = LEGACY_GI_TRIGGER.search(folded)
+        rules = [rule for rule in VERSIONING_RULES if versioned and rule[2].search(folded)]
+        lines = zip(text.splitlines(), folded.splitlines()) if legacy_gi or rules else ()
+        for lineno, (line, folded_line) in enumerate(lines, start=1):
+            if legacy_gi and LEGACY_GI_RE.search(line):
                 failures.append(f"{rel}:{lineno}: legacy or misspelled GI name (use 'Sirius')")
-            if not versioned:
-                continue
-            for label, pattern in VERSIONING_RULES:
-                match = pattern.search(line)
+            for label, pattern, trigger in rules:
+                match = trigger.search(folded_line) and pattern.search(line)
                 if match:
                     failures.append(f"{rel}:{lineno}: {label} '{match.group(0)}'")
         suffix = path.suffix.lower()
-        if top in OPAQUE_CODE_DIRS and suffix in OPAQUE_CODE_SUFFIXES:
+        if top in OPAQUE_CODE_DIRS and suffix in OPAQUE_CODE_SUFFIXES and OPAQUE_TRIGGER.search(folded):
             code_only = (
                 strip_mojo_comments_and_strings(text)
                 if suffix in {".mojo", ".py"}
@@ -598,136 +538,30 @@ def module_area(root: Path, path: Path) -> str:
     return top
 
 
-def _skip_quoted_literal(text: str, start: int, quote: str) -> tuple[int, int, bool]:
-    """Advances past a single- or double-quoted literal; returns (next_index, extra_lines, line_has_code)."""
-    n = len(text)
-    i = start + 1
-    extra_lines = 0
-    line_has_code = True
-    while i < n:
-        c = text[i]
-        if c == "\\" and i + 1 < n:
-            if text[i + 1] == "\n":
-                extra_lines += int(line_has_code)
-                line_has_code = False
-            else:
-                line_has_code = True
-            i += 2
-            continue
-        if c == quote:
-            return i + 1, extra_lines, True
-        if c == "\n":
-            return i, extra_lines, line_has_code
-        if c not in (" ", "\t", "\r"):
-            line_has_code = True
-        i += 1
-    return i, extra_lines, line_has_code
+ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
 
 
-def _count_mojo_code_lines(text: str) -> int:
-    """Counts non-blank, non-comment, non-docstring lines in Mojo source."""
-    code_lines = 0
-    line_has_code = False
-    in_docstring: str | None = None
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if in_docstring is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif text[i : i + 3] == in_docstring:
-                in_docstring = None
-                i += 3
-            else:
-                i += 1
-            continue
-
-        if ch == "\n":
-            code_lines += int(line_has_code)
-            line_has_code = False
-            i += 1
-        elif ch in (" ", "\t", "\r"):
-            i += 1
-        elif ch == "#":
-            nl = text.find("\n", i)
-            i = n if nl == -1 else nl
-        elif text[i : i + 3] in ('"""', "'''"):
-            quote = text[i : i + 3]
-            if not line_has_code:
-                in_docstring = quote
-                i += 3
-                continue
-            i += 3
-            while i < n:
-                if text[i] == "\\" and i + 1 < n:
-                    if text[i + 1] == "\n":
-                        code_lines += int(line_has_code)
-                        line_has_code = False
-                    i += 2
-                elif text[i : i + 3] == quote:
-                    line_has_code = True
-                    i += 3
-                    break
-                elif text[i] == "\n":
-                    code_lines += int(line_has_code)
-                    line_has_code = False
-                    i += 1
-                else:
-                    if text[i] not in (" ", "\t", "\r"):
-                        line_has_code = True
-                    i += 1
-        elif ch in ('"', "'"):
-            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
-            code_lines += extra
+def _keep_code(text: str, token_re: re.Pattern[str]) -> str:
+    """Drops comments and docstrings and keeps each line of a literal that has something besides blanks."""
+    out: list[str] = []
+    line = ""  # What `out` holds of the current line
+    pos = 0
+    for match in token_re.finditer(text):
+        token = match[0]
+        code = text[pos:match.start()]
+        pos = match.end()
+        line = (line + code).rpartition("\n")[2]
+        if token.startswith("/*"):
+            kept = "\n" * token.count("\n")
+        elif token.startswith(("#", "//")):
+            kept = ""
+        elif token.startswith(('"""', "'''")) and token_re is MOJO_TOKEN_RE:
+            kept = ESCAPE_RE.sub(lambda esc: "\n" if esc[1] == "\n" else "", token) if line.strip(" \t\r") else ""
         else:
-            line_has_code = True
-            i += 1
-
-    return code_lines + int(line_has_code)
-
-
-def _count_c_like_code_lines(text: str) -> int:
-    """Counts non-blank, non-comment lines in C, Objective-C, and Slang source."""
-    code_lines = 0
-    line_has_code = False
-    in_block = False
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if in_block:
-            if ch == "\n":
-                code_lines += int(line_has_code)
-                line_has_code = False
-                i += 1
-            elif text[i : i + 2] == "*/":
-                in_block = False
-                i += 2
-            else:
-                i += 1
-            continue
-
-        if ch == "\n":
-            code_lines += int(line_has_code)
-            line_has_code = False
-            i += 1
-        elif ch in (" ", "\t", "\r"):
-            i += 1
-        elif text[i : i + 2] == "//":
-            nl = text.find("\n", i)
-            i = n if nl == -1 else nl
-        elif text[i : i + 2] == "/*":
-            in_block = True
-            i += 2
-        elif ch in ('"', "'"):
-            i, extra, line_has_code = _skip_quoted_literal(text, i, ch)
-            code_lines += extra
-        else:
-            line_has_code = True
-            i += 1
-
-    return code_lines + int(line_has_code)
+            kept = ESCAPE_RE.sub(lambda esc: "\n" if esc[1] == "\n" else "x", token)
+        line = (line + kept).rpartition("\n")[2]
+        out += (code, kept)
+    return "".join(out) + text[pos:]
 
 
 def count_code_lines(text: str, suffix: str) -> tuple[int, int]:
@@ -736,9 +570,8 @@ def count_code_lines(text: str, suffix: str) -> tuple[int, int]:
     total_lines = len(normalized.splitlines())
     if total_lines == 0:
         return 0, 0
-    if suffix.lower() == ".mojo":
-        return total_lines, _count_mojo_code_lines(normalized)
-    return total_lines, _count_c_like_code_lines(normalized)
+    kept = _keep_code(normalized, MOJO_TOKEN_RE if suffix.lower() == ".mojo" else C_TOKEN_RE)
+    return total_lines, sum(1 for line in kept.split("\n") if line.strip(" \t\r"))
 
 
 def collect_code_metrics(
