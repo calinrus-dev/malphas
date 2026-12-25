@@ -69,6 +69,18 @@ from .blend import (
     anim_pose_blend_masked,
     anim_pose_make_additive,
 )
+from .blend_tree import (
+    BLEND_PARAM_LIMIT,
+    MAX_BLEND_POSES,
+    MAX_BLEND_SAMPLES,
+    BlendSpace1D,
+    BlendSpace2D,
+    BlendWeights,
+    apply_additive_pose,
+    blend_poses_weighted,
+    extract_root_motion_delta,
+    make_additive_pose,
+)
 from .inertia import (
     ANIM_VELOCITY_STEP_S,
     PoseInertializer,

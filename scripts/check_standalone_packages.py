@@ -274,7 +274,10 @@ PACKAGES: tuple[StandalonePackage, ...] = (
             "tests/test_physics_batch.mojo",
         ),
     ),
-    StandalonePackage("malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo"),
+    StandalonePackage(
+        "malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo",
+        more_tests=("tests/test_animation_blend_tree.mojo",),
+    ),
     StandalonePackage("malphas_nav", "nav", ("math", "nav"), "tests/test_nav_standalone.mojo"),
     StandalonePackage("malphas_hud", "hud", ("math", "hud"), "tests/test_hud_standalone.mojo"),
     StandalonePackage("malphas_tween", "tween", ("math", "tween"), "tests/test_tween_standalone.mojo"),
