@@ -99,6 +99,7 @@ The matrix lists permitted imports, including the package itself. For the sevent
 | **Renderer Module** | `modules/renderer/` | `abi`, `math`, `ecs`, `sirius`, `render_graph`, `scene`, `renderer` | Zero-extract GPU scene mirror (`UploadRing[2]`), `FramePushConstants128`, camera projection, Visibility Buffer & 3D gizmo projection. Never imports `workbench`. |
 | **Anim Runtime Module** | `modules/anim_runtime/` | `abi`, `math`, `ecs`, `animation`, `scene`, `anim_runtime` | `SkinRuntime` + `SkinAnimGraph` (per-slot `AnimStateMachine`, `BoneMask`/additive layers, Two-Bone/LookAt IK, ECS `SceneAnimator` sync). Never imports `workbench`. |
 | **Spatial Audio Module** | `modules/audio/` | `abi`, `math`, `phx_audio`, `audio` | PAL-backed 64-voice FOA/HRTF spatial world, 4× modal material impact banks, Vulkan GPU / CPU FDTD room IR baking. Never imports `workbench`. |
+| **Gameplay Module** | `modules/gameplay/` | `math`, `physics`, `gameplay` | Spring-arm camera with sphere-sweep occlusion and trauma shake, trigger volumes, checkpoints, collectibles and jump timing. No heap allocation. |
 | **Standalone Player** | `runtime/player/` | Standalone libraries, engine modules, `abi`, `player` | No Workbench imports. CI checks the Linux Player shared library and the Win64 Player object for editor symbols. |
 | **Malphas Workbench** | `runtime/workbench/` | Standalone libraries, engine modules, `abi`, `workbench` | Editor entry point and project adapter. Neither the Player nor the engine modules may import Workbench. |
 

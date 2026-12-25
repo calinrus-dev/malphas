@@ -44,6 +44,7 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "scene": frozenset({"math", "ecs", "scene"}),
     "audio": frozenset({"abi", "math", "phx_audio", "audio"}),
     "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
+    "gameplay": frozenset({"math", "physics", "gameplay"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
     "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
     # runtime/player & runtime/workbench
