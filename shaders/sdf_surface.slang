@@ -225,14 +225,15 @@ bool field_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, o
     if (s.clipmap == 0ULL) return false;
     SdfClipmapHeader64* hdr = (SdfClipmapHeader64*)s.clipmap;
     if (hdr[0].flags == 0u) return false;
+    SdfField field = sdf_field(s.clipmap);
     bool beside = true;
     for (uint st = 0u; st < 72u && t < t_end; ++st) {
         float3 p = ro + rd * t;
         uint cas;
-        float d = sample_sdf(s.clipmap, p, cas);
+        float d = sample_sdf(field, p, cas);
         if (cas >= 3u) return false;
         float eps = 0.015f * float(1u << cas);
-        float voxel = hdr[0].base_voxel_size * float(1u << cas);
+        float voxel = field.base_voxel * float(1u << cas);
         if (d <= eps) {
             if (!beside || d < -0.6f * voxel || dot(sdf_gradient(s.clipmap, p), rd) <= 0.0f) {
                 uint near = sdf_instance(s.clipmap, p);

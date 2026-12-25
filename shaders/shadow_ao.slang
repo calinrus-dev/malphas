@@ -118,58 +118,6 @@ bool reconstruct_sao_primary(
 }
 
 #ifdef USE_HW_RAY_QUERY
-// Same result as commit_masked_hits. A ray through a tree meets many leaves of one instance in a row, so its material
-// and mesh stay loaded until the instance changes.
-void commit_masked_run<let flags : uint>(inout RayQuery<flags> q) {
-    uint held = 0xFFFFFFFFu;
-    GpuMaterialTexInfo16 ti = (GpuMaterialTexInfo16)0;
-    uint* idx = nullptr;
-    GpuVertexAttr32* attrs = nullptr;
-    bool has_geom = false;
-    uint tri_count = 0u;
-    while (q.Proceed()) {
-        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
-        if (spc.bda_inst_meta == nullptr) {
-            q.CommitNonOpaqueTriangleHit();
-            continue;
-        }
-        uint instance = q.CandidateInstanceID();
-        if (instance != held) {
-            held = instance;
-            has_geom = false;
-            tri_count = 0u;
-            idx = nullptr;
-            attrs = nullptr;
-            GpuInstanceMeta m = spc.bda_inst_meta[instance];
-            ti = surface_coverage(spc.bda_sirius_globals, m.material_id, m.entity_id);
-            if (spc.bda_mesh_assets != 0ULL) {
-                uint mid = (m.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? m.mesh_asset_id : 0u;
-                GpuMeshAsset mesh = ((GpuMeshAsset*)spc.bda_mesh_assets)[mid];
-                if (mesh.index_bda != 0ULL) {
-                    if (mesh.vertex_attr_bda != 0ULL) {
-                        idx = (uint*)mesh.index_bda;
-                        attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
-                        tri_count = mesh.index_count / 3u;
-                        has_geom = true;
-                    }
-                }
-            }
-        }
-        float2 uv = float2(0.0f);
-        if (coverage_has_texture(ti)) {
-            if (has_geom) {
-                uint prim = q.CandidatePrimitiveIndex();
-                if (prim < tri_count) {
-                    float2 b = q.CandidateTriangleBarycentrics();
-                    uint i = prim * 3u;
-                    uv = attrs[idx[i]].uv * (1.0f - b.x - b.y) + attrs[idx[i + 1u]].uv * b.x + attrs[idx[i + 2u]].uv * b.y;
-                }
-            }
-        }
-        if (mask_solid(ti, uv)) q.CommitNonOpaqueTriangleHit();
-    }
-}
-
 float trace_sun_vis_rt(float3 ro, float3 rd) {
     RayDesc ray;
     ray.Origin    = ro;
@@ -178,7 +126,7 @@ float trace_sun_vis_rt(float3 ro, float3 rd) {
     ray.TMax      = 256.0f;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
-    commit_masked_run(q);
+    commit_masked_run(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
 }
 
@@ -190,7 +138,7 @@ float trace_rtao_rt(float3 ro, float3 rd, float max_dist) {
     ray.TMax      = max_dist;
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
-    commit_masked_run(q);
+    commit_masked_run(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         float t = saturate(q.CommittedRayT() / max_dist);
         return t * t;
