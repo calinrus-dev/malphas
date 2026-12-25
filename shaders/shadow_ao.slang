@@ -118,6 +118,58 @@ bool reconstruct_sao_primary(
 }
 
 #ifdef USE_HW_RAY_QUERY
+// Same result as commit_masked_hits. A ray through a tree meets many leaves of one instance in a row, so its material
+// and mesh stay loaded until the instance changes.
+void commit_masked_run<let flags : uint>(inout RayQuery<flags> q) {
+    uint held = 0xFFFFFFFFu;
+    GpuMaterialTexInfo16 ti = (GpuMaterialTexInfo16)0;
+    uint* idx = nullptr;
+    GpuVertexAttr32* attrs = nullptr;
+    bool has_geom = false;
+    uint tri_count = 0u;
+    while (q.Proceed()) {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        if (spc.bda_inst_meta == nullptr) {
+            q.CommitNonOpaqueTriangleHit();
+            continue;
+        }
+        uint instance = q.CandidateInstanceID();
+        if (instance != held) {
+            held = instance;
+            has_geom = false;
+            tri_count = 0u;
+            idx = nullptr;
+            attrs = nullptr;
+            GpuInstanceMeta m = spc.bda_inst_meta[instance];
+            ti = surface_coverage(spc.bda_sirius_globals, m.material_id, m.entity_id);
+            if (spc.bda_mesh_assets != 0ULL) {
+                uint mid = (m.mesh_asset_id < MAX_MESH_ASSETS_GPU) ? m.mesh_asset_id : 0u;
+                GpuMeshAsset mesh = ((GpuMeshAsset*)spc.bda_mesh_assets)[mid];
+                if (mesh.index_bda != 0ULL) {
+                    if (mesh.vertex_attr_bda != 0ULL) {
+                        idx = (uint*)mesh.index_bda;
+                        attrs = (GpuVertexAttr32*)mesh.vertex_attr_bda;
+                        tri_count = mesh.index_count / 3u;
+                        has_geom = true;
+                    }
+                }
+            }
+        }
+        float2 uv = float2(0.0f);
+        if (coverage_has_texture(ti)) {
+            if (has_geom) {
+                uint prim = q.CandidatePrimitiveIndex();
+                if (prim < tri_count) {
+                    float2 b = q.CandidateTriangleBarycentrics();
+                    uint i = prim * 3u;
+                    uv = attrs[idx[i]].uv * (1.0f - b.x - b.y) + attrs[idx[i + 1u]].uv * b.x + attrs[idx[i + 2u]].uv * b.y;
+                }
+            }
+        }
+        if (mask_solid(ti, uv)) q.CommitNonOpaqueTriangleHit();
+    }
+}
+
 float trace_sun_vis_rt(float3 ro, float3 rd) {
     RayDesc ray;
     ray.Origin    = ro;
@@ -126,7 +178,7 @@ float trace_sun_vis_rt(float3 ro, float3 rd) {
     ray.TMax      = 256.0f;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x01u, ray);
-    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    commit_masked_run(q);
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
 }
 
@@ -138,7 +190,7 @@ float trace_rtao_rt(float3 ro, float3 rd, float max_dist) {
     ray.TMax      = max_dist;
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
-    commit_masked_hits(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    commit_masked_run(q);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         float t = saturate(q.CommittedRayT() / max_dist);
         return t * t;
@@ -155,14 +207,16 @@ float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
     float3 ro = (sdf_cascade(hdr, p) < 3u) ? p + (n * 1.5f + u - 0.5f) * sdf_voxel_size(hdr, p) : p + n * 0.02f;
     float t = 0.0f;
     float vis = 1.0f;
-    for (uint s = 0u; s < 32u; ++s) {
+    SdfField field = sdf_field(spc.bda_sdf_clipmap);
+    uint steps = (hdr[0].flags != 0u) ? 32u : 0u;
+    for (uint s = 0u; s < steps; ++s) {
         uint cas;
-        float d = sample_sdf(spc.bda_sdf_clipmap, ro + rd * t, cas);
+        float d = sample_sdf(field, ro + rd * t, cas);
         if (cas >= 3u) break;
         float eps = 0.025f * float(1u << cas);
         if (d <= eps) return 0.0f;
         // A distance clamped to the range is only a lower bound and does not narrow the penumbra.
-        float range = hdr[0].range_voxels * hdr[0].base_voxel_size * float(1u << cas);
+        float range = field.range_voxels * field.base_voxel * float(1u << cas);
         if (d < range) vis = min(vis, saturate(8.0f * d / max(t, 0.1f)));
         t += max(d, eps);
         if (t > 40.0f) break;
@@ -243,6 +297,21 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
     float u1 = float(h1 & 0x00FFFFFFu) * (1.0f / 16777216.0f);
     float u2 = float(pcg_sao(h1) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 
+    // 1-ray 1.75m cosine-hemisphere RTAO (Tier-1) or Hi-Z Horizon GTAO (Tier-0). Measures faster ahead of the sun ray.
+    float ao = 1.0f;
+#ifdef USE_HW_RAY_QUERY
+    float r_ao = sqrt(saturate(u2));
+    float p_ao = 6.2831853f * u0;
+    float3 aup = (abs(N.y) < 0.92f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+    float3 aT = normalize(cross(aup, N));
+    float3 aB = cross(N, aT);
+    float3 ao_dir = normalize(aT * (r_ao * cos(p_ao)) + aB * (r_ao * sin(p_ao)) + N * sqrt(max(0.0f, 1.0f - u2)));
+    ao = trace_rtao_rt(ro, ao_dir, 1.75f);
+#else
+    float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
+    ao = eval_hiz_gtao(fb_uv, curr_z, u0 * 6.2831853f);
+#endif
+
     float sun_vis = 1.0f;
     if ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) == 0u) {
         if (dot(N, sun) <= 0.0f) {
@@ -262,21 +331,6 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
 #endif
         }
     }
-
-    // 1-ray 1.75m cosine-hemisphere RTAO (Tier-1) or Hi-Z Horizon GTAO (Tier-0)
-    float ao = 1.0f;
-#ifdef USE_HW_RAY_QUERY
-    float r_ao = sqrt(saturate(u2));
-    float p_ao = 6.2831853f * u0;
-    float3 aup = (abs(N.y) < 0.92f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-    float3 aT = normalize(cross(aup, N));
-    float3 aB = cross(N, aT);
-    float3 ao_dir = normalize(aT * (r_ao * cos(p_ao)) + aB * (r_ao * sin(p_ao)) + N * sqrt(max(0.0f, 1.0f - u2)));
-    ao = trace_rtao_rt(ro, ao_dir, 1.75f);
-#else
-    float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
-    ao = eval_hiz_gtao(fb_uv, curr_z, u0 * 6.2831853f);
-#endif
 
     // Motion-reprojected temporal EMA with half_gbuf normal/depth disocclusion guard
     float out_s = sun_vis;
@@ -318,27 +372,51 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
     dst_buf[idx] = pack_sao_u32(out_s, out_a, out_h, 1.0f);
 }
 
+// The group's 8x8 pixels and a border of one, decoded once instead of once per neighbour.
+groupshared uint   tile_sao[100];
+groupshared float4 tile_gbuf[100]; // normal and depth, zero depth for none
+
 // Single-pass 3x3 edge-stopping bilateral spatial filter (normal^32 + depth)
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void cs_shadow_ao_filter(uint3 tid : SV_DispatchThreadID) {
+void cs_shadow_ao_filter(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    if (spc.bda_aux0 == 0ULL || spc.bda_aux1 == 0ULL) return;
     uint hw = spc.half_wh_packed & 0xFFFFu;
     uint hh = spc.half_wh_packed >> 16u;
-    if (tid.x >= hw || tid.y >= hh || spc.bda_aux0 == 0ULL || spc.bda_aux1 == 0ULL) return;
-    uint idx = tid.y * hw + tid.x;
+    if (hw == 0u || hh == 0u) return;
     uint* src_buf = (uint*)spc.bda_aux0;
     uint* dst_buf = (uint*)spc.bda_aux1;
 
-    float4 cv = unpack_sao_u32(src_buf[idx]);
-    if (cv.w < 0.5f) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
-
-    uint64_t ext_bda = (spc.bda_sirius_globals != nullptr) ? spc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;
+    uint64_t ext_bda = 0ULL;
+    if (spc.bda_sirius_globals != nullptr) {
+        ext_bda = spc.bda_sirius_globals[0].bda_radiance_staging;
+    }
     FrameExt320* ext = (FrameExt320*)ext_bda;
-    uint64_t gb_bda = (ext_bda != 0ULL) ? ext[0].bda_half_gbuf_curr : 0ULL;
+    uint64_t gb_bda = 0ULL;
+    if (ext_bda != 0ULL) {
+        gb_bda = ext[0].bda_half_gbuf_curr;
+    }
     uint* gb = (uint*)gb_bda;
-    float3 cn = float3(0.0f, 1.0f, 0.0f);
-    float  cz = 1.0f;
-    bool has_gb = (gb_bda != 0ULL) && unpack_half_gbuf_u32(gb[idx], cn, cz);
+    int2 first = int2(group.xy * 8u) - 1;
+    for (uint k = gi; k < 100u; k += 64u) {
+        int2 px = clamp(first + int2(int(k % 10u), int(k / 10u)), int2(0, 0), int2(int(hw) - 1, int(hh) - 1));
+        uint nidx = uint(px.y) * hw + uint(px.x);
+        tile_sao[k] = src_buf[nidx];
+        uint packed = 0u;
+        if (gb_bda != 0ULL) packed = gb[nidx];
+        float3 tn;
+        float  tz;
+        bool known = unpack_half_gbuf_u32(packed, tn, tz);
+        tile_gbuf[k] = float4(tn, known ? tz : 0.0f);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x >= hw || tid.y >= hh) return;
+
+    uint idx = tid.y * hw + tid.x;
+    uint at = (lane.y + 1u) * 10u + lane.x + 1u;
+    float4 cv = unpack_sao_u32(tile_sao[at]);
+    if (cv.w < 0.5f) { dst_buf[idx] = pack_sao_u32(1.0f, 1.0f, 0.0f, 0.0f); return; }
+    float4 cg = tile_gbuf[at];
 
     static const float K3[3] = { 0.25f, 0.5f, 0.25f };
     float2 sum_sa = cv.xy;
@@ -346,18 +424,12 @@ void cs_shadow_ao_filter(uint3 tid : SV_DispatchThreadID) {
     [unroll] for (int dy = -1; dy <= 1; ++dy) {
         [unroll] for (int dx = -1; dx <= 1; ++dx) {
             if (dx == 0 && dy == 0) continue;
-            int nx = clamp(int(tid.x) + dx, 0, int(hw) - 1);
-            int ny = clamp(int(tid.y) + dy, 0, int(hh) - 1);
-            uint nidx = uint(ny) * hw + uint(nx);
-            float4 tv = unpack_sao_u32(src_buf[nidx]);
-            if (tv.w < 0.5f) continue;
-            float gw = 1.0f;
-            if (has_gb) {
-                float3 tn; float tz;
-                if (!unpack_half_gbuf_u32(gb[nidx], tn, tz)) continue;
-                gw = pow(max(dot(cn, tn), 0.0f), 32.0f) * exp(-min(abs(cz - tz) / (0.08f * cz + 0.04f), 16.0f));
-            }
-            float w = K3[dx + 1] * K3[dy + 1] * gw;
+            uint n = uint(int(at) + dy * 10 + dx);
+            float4 tv = unpack_sao_u32(tile_sao[n]);
+            float4 tg = tile_gbuf[n];
+            float gw = pow(max(dot(cg.xyz, tg.xyz), 0.0f), 32.0f) * exp(-min(abs(cg.w - tg.w) / (0.08f * cg.w + 0.04f), 16.0f));
+            gw = (cg.w <= 0.0f) ? 1.0f : ((tg.w <= 0.0f) ? 0.0f : gw);
+            float w = (tv.w < 0.5f) ? 0.0f : K3[dx + 1] * K3[dy + 1] * gw;
             sum_sa += tv.xy * w;
             sum_w  += w;
         }
