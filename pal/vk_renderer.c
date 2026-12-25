@@ -67,6 +67,7 @@ int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t heig
 }
 
 static void read_completed_frame_telemetry(MalphasVkRenderer* r, uint32_t fi, MalphasVkCaps* caps) {
+    malphas_vk_capture_slot_completed(r, fi);
     if (caps && r->buf_pick[fi].mapped) {
         caps->picked_entity_id = (uint64_t)(((const uint32_t*)r->buf_pick[fi].mapped)[0]);
     }
@@ -423,6 +424,7 @@ int32_t malphas_vk_renderer_draw_frame(
             return -4;
         }
     }
+    const uint32_t capture_region = malphas_vk_capture_prepare(r);
 
     VkCommandBuffer cb = r->cmd_buf[fi];
     r->reset_cmd_buf(cb, 0u);
@@ -432,9 +434,9 @@ int32_t malphas_vk_renderer_draw_frame(
 
     const uint32_t do_atlas_upload = record_frame_preamble(r, cb, fi);
     MalphasVkFramePasses fp;
-    malphas_vk_build_frame_graph(r, img_idx, capture_buf.buf != 0, &fp);
+    malphas_vk_build_frame_graph(r, img_idx, capture_buf.buf != 0 || capture_region, &fp);
     malphas_vk_record_geometry_passes(r, cb, fi, frame, &pc, &fp, dirty_count, draw_instances, ray_slots, inst_cap, vp_x, vp_y, vp_w, vp_h);
-    malphas_vk_record_shading_and_ui_passes(r, cb, fi, img_idx, frame, env, &pc, &fp, dirty_count, ray_slots, vp_x, vp_y, vp_w, vp_h, capture_buf.buf);
+    malphas_vk_record_shading_and_ui_passes(r, cb, fi, img_idx, frame, env, &pc, &fp, dirty_count, ray_slots, vp_x, vp_y, vp_w, vp_h, capture_buf.buf, capture_region);
     r->end_cmd_buf(cb);
 
     VkFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -457,6 +459,7 @@ int32_t malphas_vk_renderer_draw_frame(
         if (submitted != r->pak_inst_count) r->last_partial_frame = r->scene_frames;
     }
     r->frame_submitted[fi] = 1u;
+    malphas_vk_capture_submitted(r, fi);
     malphas_vk_rg_record_submitted_plan(r, fi, (fp.post_ready ? fp.p_tonemap : fp.p_resolve) + 1u);
     r->scene_buffers_cleared = 1u;
     r->hiz_valid             = 1u;

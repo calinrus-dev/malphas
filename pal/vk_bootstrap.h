@@ -152,6 +152,22 @@ int32_t  malphas_vk_renderer_draw_frame(
     uint32_t           vp_h,
     const char*        capture_ppm_path
 );
+/* Region readback that never waits on the GPU. `pixels` is tightly packed 4-byte texels, or NULL on failure. */
+typedef struct MalphasVkCapture {
+    const uint8_t* pixels;
+    uint32_t       ticket;
+    uint32_t       x;
+    uint32_t       y;
+    uint32_t       width;
+    uint32_t       height;
+    uint32_t       bgra;
+} MalphasVkCapture;
+/* Copies the region from the next drawn frame. Returns -1 while another capture is in flight. */
+int32_t  malphas_vk_renderer_request_capture(
+    void* renderer, uint32_t ticket, uint32_t x, uint32_t y, uint32_t w, uint32_t h
+);
+/* Returns 1 once per capture, after begin_frame has seen its fence. `pixels` lasts until the next request. */
+int32_t  malphas_vk_renderer_poll_capture(void* renderer, MalphasVkCapture* out);
 int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
 /* Adds the meshes of a .glb to the live pool. Returns 0, or -1 with the pool unchanged and a message in out->message. */
 int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, MalphasGlbImport* out);

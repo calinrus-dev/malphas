@@ -599,6 +599,7 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->buf_guide_readback[i]);
         malphas_vk_destroy_bda_buffer(r, &r->buf_draw_counts[i]);
     }
+    malphas_vk_destroy_bda_buffer(r, &r->buf_capture);
     free(r->mesh_vcounts);    r->mesh_vcounts    = NULL;
     free(r->mesh_alpha_mask); r->mesh_alpha_mask = NULL;
     free(r->mesh_bounds);     r->mesh_bounds     = NULL;

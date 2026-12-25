@@ -26,6 +26,7 @@ set(MALPHAS_ANDROID_SOURCES
     "${MALPHAS_ROOT}/pal/vk_device.c"
     "${MALPHAS_ROOT}/pal/vk_swapchain.c"
     "${MALPHAS_ROOT}/pal/vk_surfaces.c"
+    "${MALPHAS_ROOT}/pal/vk_capture.c"
     "${MALPHAS_ROOT}/pal/vk_mesh.c"
     "${MALPHAS_ROOT}/pal/vk_tex.c"
     "${MALPHAS_ROOT}/pal/vk_rt.c"

@@ -85,6 +85,23 @@ static int32_t wait_for_os_or_reload(
     return malphas_xcb_wait(xcb_win, (int32_t)inotify_fd, timeout_ms, out_reload_ready);
 }
 
+/* Moves viewport captures between the assistant and the renderer. Returns 1 while a request still needs frames. */
+static int pump_ai_capture(MalphasAiRuntime* ai_rt, void* renderer, const MalphasFrameState* frame) {
+    MalphasVkCapture cap;
+    if (malphas_vk_renderer_poll_capture(renderer, &cap)) {
+        pal_ai_complete_capture(ai_rt, cap.ticket, cap.pixels, cap.width, cap.height, cap.bgra);
+    }
+    uint32_t window = 0u;
+    const uint32_t ticket = pal_ai_poll_capture_req(ai_rt, &window);
+    if (ticket == 0u) return 0;
+    /* Refused while this ticket, or one that timed out, is still in flight. */
+    (void)malphas_vk_renderer_request_capture(
+        renderer, ticket, window ? 0u : frame->vp_x, window ? 0u : frame->vp_y,
+        window ? frame->fb_width : frame->vp_w, window ? frame->fb_height : frame->vp_h
+    );
+    return 1;
+}
+
 #endif /* __linux__ */
 
 int main(int argc, char** argv) {
@@ -540,15 +557,10 @@ int main(int argc, char** argv) {
                 }
             }
 
-            /* Check for on-demand AI agent viewport capture request before entering idle wait */
-            char ai_cap_dst[192], ai_cap_tmp[216];
-            uint32_t ai_cap_win = 0u, ai_cap_max_w = 640u;
-            const int has_ai_cap = pal_ai_poll_capture_req(
-                ai_rt, ai_cap_dst, (uint32_t)sizeof(ai_cap_dst), &ai_cap_win, &ai_cap_max_w
-            );
+            const int ai_capture = pump_ai_capture(ai_rt, vk_renderer, &frame);
 
             /* Never block in idle poll(-1) while GPU pick readback, headless render, or capture is pending */
-            if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && !has_ai_cap) {
+            if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && !ai_capture) {
                 ++idle_entries;
                 uint32_t reload_ready = 0u;
 
@@ -594,10 +606,6 @@ int main(int argc, char** argv) {
                                     ((max_frames == 0u && rendered_frames == 1u) ||
                                      (max_frames > 0u && rendered_frames + 1u == max_frames));
             const char* active_ppm = capture_now ? screenshot_ppm : NULL;
-            if (!active_ppm && has_ai_cap) {
-                snprintf(ai_cap_tmp, sizeof(ai_cap_tmp), "%s.raw", ai_cap_dst);
-                active_ppm = ai_cap_tmp;
-            }
 
             int32_t drc = (fail_draw_frame > 0u && rendered_frames + 1u == fail_draw_frame)
                 ? -99
@@ -612,19 +620,6 @@ int main(int argc, char** argv) {
                     frame.vp_x, frame.vp_y, frame.vp_w, frame.vp_h,
                     active_ppm
                 );
-            }
-            if (has_ai_cap) {
-                uint32_t cw = 0u, ch = 0u;
-                const uint32_t cx = ai_cap_win ? 0u : frame.vp_x;
-                const uint32_t cy = ai_cap_win ? 0u : frame.vp_y;
-                const uint32_t c_w = ai_cap_win ? frame.fb_width : frame.vp_w;
-                const uint32_t c_h = ai_cap_win ? frame.fb_height : frame.vp_h;
-                const char* src_p = capture_now ? screenshot_ppm : ai_cap_tmp;
-                int32_t cok = (drc == 0) && pal_ai_crop_downsample_ppm(
-                    src_p, ai_cap_dst, cx, cy, c_w, c_h, ai_cap_max_w, &cw, &ch
-                );
-                if (!capture_now) (void)unlink(ai_cap_tmp);
-                pal_ai_complete_capture(ai_rt, cok, cw, ch, cok ? "" : "swapchain_capture_failed");
             }
             if (drc < 0) {
                 if (drc == -4 && active_ppm) {

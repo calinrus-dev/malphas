@@ -19,6 +19,7 @@ on:
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
+      - "tests/test_viewport_capture.py"
       - ".github/workflows/visual-ci.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -37,6 +38,7 @@ on:
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
+      - "tests/test_viewport_capture.py"
       - ".github/workflows/visual-ci.yml"
 
 permissions:
@@ -80,11 +82,12 @@ jobs:
           activate-environment: true
           locked: true
 
-      - name: Build PAL, SPIR-V shaders, Player core, and showcase archive
+      - name: Build PAL, SPIR-V shaders, Player and Workbench cores, and showcase archive
         run: |
           pixi run --frozen build-pal
           pixi run --frozen build-shaders
           pixi run --frozen build-player
+          pixi run --frozen build-editor
           pixi run --frozen bake-showcase
 
       - name: Run visual regression unit and live Lavapipe tests
@@ -92,6 +95,9 @@ jobs:
 
       - name: Play the vertical slice in an Xvfb window with real key events
         run: python3 -m unittest -v tests/test_playable_slice.py
+
+      - name: Capture the live Workbench through the MCP server
+        run: python3 -m unittest -v tests/test_viewport_capture.py
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |

@@ -235,6 +235,10 @@ typedef struct MeshImport {
 #define UI_FRAME_HEADER_BYTES 64u
 #define GUIDE_BUFFER_CAP     65536u
 #define GUIDE_READBACK_CAP   4u
+#define MALPHAS_VK_CAPTURE_IDLE      0u
+#define MALPHAS_VK_CAPTURE_REQUESTED 1u
+#define MALPHAS_VK_CAPTURE_SUBMITTED 2u
+#define MALPHAS_VK_CAPTURE_DONE      3u
 #define MAX_SCENE_INSTANCES  65536u
 #define MAX_MESH_ASSETS      2048u
 #define UPLOAD_RING_CAPACITY 4096u
@@ -331,6 +335,9 @@ typedef struct MalphasVkRenderer {
     VkFence           fence[FRAMES_IN_FLIGHT];
     uint32_t          frame_submitted[FRAMES_IN_FLIGHT];
     uint32_t          slot_waited[FRAMES_IN_FLIGHT];
+    MalphasVkCapture  capture;
+    uint32_t          capture_state;
+    uint32_t          capture_slot;
     uint32_t          scene_buffers_cleared;
     uint32_t          scene_seeded;
 
@@ -434,6 +441,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_pick[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_sirius_globals[FRAMES_IN_FLIGHT];
     BdaBuffer         buf_guide_readback[FRAMES_IN_FLIGHT];
+    BdaBuffer         buf_capture;
     struct MalphasVkSirius*   sirius;
     struct MalphasVkPost*     post;
     struct MalphasVkSpecular* specular;
@@ -591,6 +599,10 @@ void     malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi);
 uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi);
 void     malphas_vk_fill_dirty_packet(DirtyXformPacket* pkt, float tx, float ty, float tz, float sx, float sy, float sz, float yaw_rad, uint32_t gpu_slot, uint32_t entity_id);
 int32_t  malphas_vk_write_ppm(const char* path, const uint8_t* px, uint32_t w, uint32_t h, int32_t fmt);
+uint32_t malphas_vk_capture_prepare(MalphasVkRenderer* r);
+void     malphas_vk_capture_record(MalphasVkRenderer* r, VkCommandBuffer cb, VkImage image);
+void     malphas_vk_capture_submitted(MalphasVkRenderer* r, uint32_t fi);
+void     malphas_vk_capture_slot_completed(MalphasVkRenderer* r, uint32_t fi);
 typedef struct MalphasVkFramePasses {
     uint32_t post_ready;
     uint32_t spec_ready;
@@ -634,7 +646,7 @@ void malphas_vk_record_shading_and_ui_passes(
     const MalphasFrameState* frame, const GpuLightEnvHeader32* env,
     const FramePushConstants128GPU* pc, const MalphasVkFramePasses* fp,
     uint32_t dirty_count, uint32_t ray_slots, uint32_t vp_x, uint32_t vp_y, uint32_t vp_w, uint32_t vp_h,
-    VkBuffer capture_buf
+    VkBuffer capture_buf, uint32_t capture_region
 );
 
 static inline uint32_t malphas_vk_effective_max_draws(const MalphasVkRenderer* r, uint32_t requested) {

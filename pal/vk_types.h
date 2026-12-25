@@ -175,6 +175,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT             2048ULL
 #define VK_PIPELINE_STAGE_2_TRANSFER_BIT                   4096ULL
 #define VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT             8192ULL
+#define VK_PIPELINE_STAGE_2_HOST_BIT                       16384ULL
 #define VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT                0x1000000000ULL
 
 #define VK_ACCESS_2_NONE                                   0ULL
@@ -188,6 +189,7 @@ typedef void (VK_CALL *PFN_vkVoidFunction)(void);
 #define VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_RW_BIT        1536ULL
 #define VK_ACCESS_2_TRANSFER_READ_BIT                      2048ULL
 #define VK_ACCESS_2_TRANSFER_WRITE_BIT                     4096ULL
+#define VK_ACCESS_2_HOST_READ_BIT                          8192ULL
 #define VK_ACCESS_2_SHADER_SAMPLED_READ_BIT                4294967296ULL
 #define VK_ACCESS_2_SHADER_STORAGE_READ_BIT                8589934592ULL
 #define VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT               17179869184ULL

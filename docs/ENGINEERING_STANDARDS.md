@@ -56,7 +56,7 @@ Benchmark reports identify the actual target, sample count and warmup. Keep GPU 
    - Mapped `DEVICE_LOCAL | HOST_VISIBLE` (`ReBAR`) buffers and `UploadRing[2]` upload slots are strictly **write-only** from the CPU using sequential 64B-aligned SIMD stores.
    - Reading write-combined memory can stall the CPU. Keep readback buffers separate. [vk_device.c](../pal/vk_device.c) prefers `HOST_CACHED` for pick and guide readbacks and accepts coherent host-visible memory as a fallback.
 3. **Zero Per-Frame Synchronous `vkWaitForFences` Bubbles:**
-   - Keep `vkQueueWaitIdle` and same-frame fence waits out of steady-state rendering. [Explicit image capture](../pal/vk_renderer.c) waits for the submitted frame before writing the PPM. Exclude capture frames from timing comparisons.
+   - Keep `vkQueueWaitIdle` and same-frame fence waits out of steady-state rendering. `--screenshot` in [vk_renderer.c](../pal/vk_renderer.c) waits for the submitted frame before writing the PPM. Agent captures in [vk_capture.c](../pal/vk_capture.c) do not wait. Exclude capture frames from timing comparisons.
    - With `FRAMES_IN_FLIGHT = 2`, wait for the frame slot being reused, read completed results from that slot and honor `pick_drain_frames` before entering a blocking idle wait.
 4. **Hardware Performance Counter Verification (`perf stat`):**
    - Use `python3 bench/run_all.py --perf --no-write` from the repository root for the [hot/cold workload](../bench/run_all.py). The runner collects Linux hardware counters for case 21 only. If `perf` or counter access is unavailable, report the skipped measurement. A timing alone cannot establish the cache behavior of another workload.

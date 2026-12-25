@@ -33,20 +33,20 @@ int32_t pal_ai_wake_fd(const MalphasAiRuntime* rt);
 /* Drains pending wake-up bytes after poll() wakes. */
 void pal_ai_drain_wake(MalphasAiRuntime* rt);
 
-/* On-demand viewport capture handshake (0.00 ms overhead when idle). */
-int32_t pal_ai_poll_capture_req(
-    MalphasAiRuntime* rt,
-    char*             out_path,
-    uint32_t          path_cap,
-    uint32_t*         out_scope_window,
-    uint32_t*         out_max_w
-);
+/* Viewport capture handshake. Returns the ticket of a waiting request, or 0. */
+uint32_t pal_ai_poll_capture_req(MalphasAiRuntime* rt, uint32_t* out_scope_window);
+
+/*
+ * Answers `ticket` with tightly packed 4-byte texels, or NULL on failure. A ticket that already timed out is ignored.
+ * The texels must stay valid until pal_ai_poll_capture_req returns another ticket or the runtime is destroyed.
+ */
 void pal_ai_complete_capture(
     MalphasAiRuntime* rt,
-    int32_t           ok,
-    uint32_t          out_w,
-    uint32_t          out_h,
-    const char*       err_msg
+    uint32_t          ticket,
+    const uint8_t*    px,
+    uint32_t          w,
+    uint32_t          h,
+    uint32_t          bgra
 );
 
 /* Cleanly stops worker + IPC threads, removes socket, frees all memory (0 leaks). */
@@ -92,17 +92,16 @@ int32_t pal_ai_exec_workspace_tool(
     uint32_t    out_cap
 );
 
-/* Crops and box-downsamples a raw P6 PPM framebuffer image to <= max_w for agent vision. */
-int32_t pal_ai_crop_downsample_ppm(
-    const char* src_ppm,
-    const char* dst_ppm,
-    uint32_t    crop_x,
-    uint32_t    crop_y,
-    uint32_t    crop_w,
-    uint32_t    crop_h,
-    uint32_t    max_w,
-    uint32_t*   out_w,
-    uint32_t*   out_h
+/* Box-downsamples 4-byte texels to at most max_w columns and writes them as a P6 PPM. Returns 1 on success. */
+int32_t pal_ai_write_reduced_ppm(
+    const char*    path,
+    const uint8_t* px,
+    uint32_t       w,
+    uint32_t       h,
+    uint32_t       bgra,
+    uint32_t       max_w,
+    uint32_t*      out_w,
+    uint32_t*      out_h
 );
 
 #ifdef __cplusplus

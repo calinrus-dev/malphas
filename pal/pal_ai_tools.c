@@ -432,80 +432,46 @@ int32_t pal_ai_exec_workspace_tool(
 }
 
 /* =========================================================================
- * On-Demand Viewport Crop + Box-Downsample PPM (Agent Spatial Vision)
+ * Box-Downsampled PPM (Agent Spatial Vision)
  * ========================================================================= */
-int32_t pal_ai_crop_downsample_ppm(
-    const char* src_ppm, const char* dst_ppm,
-    uint32_t crop_x, uint32_t crop_y, uint32_t crop_w, uint32_t crop_h,
+int32_t pal_ai_write_reduced_ppm(
+    const char* path, const uint8_t* px, uint32_t w, uint32_t h, uint32_t bgra,
     uint32_t max_w, uint32_t* out_w, uint32_t* out_h
 ) {
-    if (!src_ppm || !dst_ppm) return 0;
-    FILE* fi = fopen(src_ppm, "rb");
-    if (!fi) return 0;
-    unsigned sw = 0u, sh = 0u, maxv = 0u;
-    if (fscanf(fi, "P6 %u %u %u", &sw, &sh, &maxv) != 3 || sw == 0u || sh == 0u || sw > 16384u || sh > 16384u || maxv != 255u) {
-        fclose(fi); return 0;
-    }
-    (void)fgetc(fi); /* consume single whitespace byte after header */
-    const size_t total = (size_t)sw * (size_t)sh * 3u;
-    uint8_t* raw = (uint8_t*)malloc(total);
-    if (!raw || fread(raw, 1u, total, fi) != total) {
-        free(raw); fclose(fi); return 0;
-    }
-    fclose(fi);
+    const uint32_t dw = w > max_w ? max_w : w;
+    uint32_t dh = (uint32_t)((uint64_t)h * dw / w);
+    if (dh == 0u) dh = 1u;
 
-    if (crop_x >= sw) crop_x = 0u;
-    if (crop_y >= sh) crop_y = 0u;
-    if (crop_w == 0u || crop_w > sw - crop_x) crop_w = sw - crop_x;
-    if (crop_h == 0u || crop_h > sh - crop_y) crop_h = sh - crop_y;
-    if (max_w < 64u) max_w = 640u;
+    const size_t row_bytes = (size_t)dw * 3u;
+    uint8_t* row = (uint8_t*)malloc(row_bytes);
+    FILE* f = row ? fopen(path, "wb") : NULL;
+    if (!f) { free(row); return 0; }
+    int ok = fprintf(f, "P6\n%u %u\n255\n", dw, dh) > 0;
 
-    uint32_t dw = crop_w, dh = crop_h;
-    if (dw > max_w) {
-        dh = (uint32_t)(((uint64_t)crop_h * (uint64_t)max_w) / (uint64_t)crop_w);
-        if (dh == 0u) dh = 1u;
-        dw = max_w;
-    }
-
-    FILE* fo = fopen(dst_ppm, "wb");
-    if (!fo) { free(raw); return 0; }
-    fprintf(fo, "P6\n%u %u\n255\n", dw, dh);
-    uint8_t* row = (uint8_t*)malloc((size_t)dw * 3u);
-    if (row) {
-        for (uint32_t y = 0u; y < dh; ++y) {
-            const uint32_t sy0 = crop_y + (uint32_t)(((uint64_t)y * (uint64_t)crop_h) / (uint64_t)dh);
-            const uint32_t sy1 = crop_y + (uint32_t)(((uint64_t)(y + 1u) * (uint64_t)crop_h) / (uint64_t)dh);
-            const uint32_t y_end = (sy1 > sy0) ? sy1 : (sy0 + 1u);
-            if (dw == crop_w) {
-                (void)fwrite(raw + ((size_t)sy0 * (size_t)sw + crop_x) * 3u, 1u, (size_t)dw * 3u, fo);
-                continue;
-            }
-            uint32_t sx0 = crop_x;
-            for (uint32_t x = 0u; x < dw; ++x) {
-                const uint32_t sx1 = crop_x + (uint32_t)(((uint64_t)(x + 1u) * (uint64_t)crop_w) / (uint64_t)dw);
-                const uint32_t x_end = (sx1 > sx0) ? sx1 : (sx0 + 1u);
-                uint32_t r = 0u, g = 0u, b = 0u, cnt = 0u;
-                for (uint32_t sy = sy0; sy < y_end && sy < sh; ++sy) {
-                    const uint8_t* sr = raw + ((size_t)sy * (size_t)sw) * 3u;
-                    for (uint32_t sx = sx0; sx < x_end && sx < sw; ++sx) {
-                        r += sr[sx * 3u + 0u]; g += sr[sx * 3u + 1u]; b += sr[sx * 3u + 2u];
-                        ++cnt;
-                    }
+    const uint32_t red = bgra ? 2u : 0u;
+    for (uint32_t y = 0u; ok && y < dh; ++y) {
+        const uint32_t y0 = (uint32_t)((uint64_t)y * h / dh);
+        const uint32_t y1 = (uint32_t)(((uint64_t)y + 1u) * h / dh);
+        for (uint32_t x = 0u; x < dw; ++x) {
+            const uint32_t x0 = (uint32_t)((uint64_t)x * w / dw);
+            const uint32_t x1 = (uint32_t)(((uint64_t)x + 1u) * w / dw);
+            const uint32_t n = (y1 - y0) * (x1 - x0);
+            uint32_t sum[3] = { n / 2u, n / 2u, n / 2u };
+            for (uint32_t sy = y0; sy < y1; ++sy) {
+                const uint8_t* p = px + ((size_t)sy * w + x0) * 4u;
+                for (uint32_t sx = x0; sx < x1; ++sx, p += 4) {
+                    sum[0] += p[red]; sum[1] += p[1]; sum[2] += p[2u - red];
                 }
-                if (cnt == 0u) cnt = 1u;
-                row[x * 3u + 0u] = (uint8_t)(r / cnt);
-                row[x * 3u + 1u] = (uint8_t)(g / cnt);
-                row[x * 3u + 2u] = (uint8_t)(b / cnt);
-                sx0 = sx1;
             }
-            (void)fwrite(row, 1u, (size_t)dw * 3u, fo);
+            for (uint32_t c = 0u; c < 3u; ++c) row[x * 3u + c] = (uint8_t)(sum[c] / n);
         }
-        free(row);
+        ok = fwrite(row, 1u, row_bytes, f) == row_bytes;
     }
-    fclose(fo);
-    free(raw);
-    if (out_w) *out_w = dw;
-    if (out_h) *out_h = dh;
+    free(row);
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) return 0;
+    *out_w = dw;
+    *out_h = dh;
     return 1;
 }
 
