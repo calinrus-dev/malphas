@@ -1,7 +1,7 @@
 """Bodies with the shape of a convex hull: how they enter a world, touch the other shapes and meet rays."""
 
 from std.memory import Pointer
-from math.vec import Vec3f
+from math.vec import TILE_WIDTH, TileF32, Vec3f
 from math.xform import Quat
 from .box_contact import ShapeAxes, _vec3
 from .contact import ContactSet, PatchF32
@@ -69,6 +69,26 @@ def body_core(world: PhysicsWorld, i: Int, inset: Float32 = 0.0) -> ConvexCore:
     return core
 
 
+@always_inline
+def _reach(world: PhysicsWorld, i: Int, kind: UInt32, half: Vec3f, q: Quat, way: Vec3f) -> Float32:
+    """How far a body reaches from its center along the unit vector `way`."""
+    if kind == SHAPE_SPHERE:
+        return half.x
+    var u = q.conjugate().rotate_vec3(way)
+    if kind == SHAPE_CAPSULE:
+        return half.x + half.y * abs(u.y)
+    if kind == SHAPE_BOX:
+        return half.x * abs(u.x) + half.y * abs(u.y) + half.z * abs(u.z)
+    var f = faces_of(body_hull(world, i)[])
+    var far = TileF32(-3e38)
+    for k in range(0, f.vertex_count, TILE_WIDTH):
+        far = max(far, (
+            f.x.unsafe_load[width=TILE_WIDTH](k) * u.x + f.y.unsafe_load[width=TILE_WIDTH](k) * u.y
+            + f.z.unsafe_load[width=TILE_WIDTH](k) * u.z
+        ))
+    return far.reduce_max()
+
+
 def collide_hull_bodies(world: PhysicsWorld, a: Int, b: Int, d: Vec3f, margin: Float32, mut out: ContactSet) -> Bool:
     """Contact of two bodies of which one at least is a hull, B being at `d` from A."""
     out = ContactSet.empty()
@@ -78,6 +98,13 @@ def collide_hull_bodies(world: PhysicsWorld, a: Int, b: Int, d: Vec3f, margin: F
     var hb = load_vec3(world, world.off_hx, world.off_hy, world.off_hz, b)
     var qa = body_quat(world, a)
     var qb = body_quat(world, b)
+    if kind_b != SHAPE_PLANE:
+        # The bounds of a hull are those of the box around it, so most pairs do not touch. The way between the
+        # centers parts nearly all of these.
+        var dist = d.length()
+        var way = d * (Float32(1.0) / max(dist, Float32(1e-18)))
+        if dist - _reach(world, a, kind_a, ha, qa, way) - _reach(world, b, kind_b, hb, qb, -way) > margin:
+            return False
     if kind_b == SHAPE_PLANE:
         collide_plane_polyhedron(faces_of(body_hull(world, a)[]), qa, -d.dot(hb), hb, margin, out)
     elif kind_a == SHAPE_SPHERE or kind_a == SHAPE_CAPSULE:
