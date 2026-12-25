@@ -43,10 +43,12 @@ Repeat with `--screenshot build/visual-local/run_b.ppm` to verify run-to-run sta
 
 ## Comparing frames with `scripts/visual_diff.py`
 
-`scripts/visual_diff.py` uses only the Python 3.11+ standard library and supports three CLI modes:
+`scripts/visual_diff.py` uses only the Python 3.11+ standard library and supports five CLI modes:
 
 - **Single-frame sanity gate (`--check-frame`)**: validates P6 PPM structure, exact dimensions, spatial RMS channel standard deviation (`--min-stddev`), and distinct RGB color count (`--min-distinct`) to catch black, blank, or solid-fill renders.
 - **Perceptual regression gate (`--compare`)**: computes MAE, RMSE, PSNR (dB), and channel-wise 8x8 block SSIM between an actual and reference P6 PPM frame, with optional amplified diff heatmap output (`--diff-out`).
+- **Golden reference gate (`--golden`)**: reduces a P6 PPM frame to a quarter per axis and compares it with a committed PNG by MAE, SSIM and the MAE of the worst 10x10 tile.
+- **Golden update (`--update-golden`)**: writes that PNG from a P6 PPM frame.
 - **PNG export (`--to-png`)**: converts a P6 PPM frame into a lossless 8-bit RGB PNG for inspection.
 
 ```bash
@@ -63,6 +65,46 @@ python3 scripts/visual_diff.py \
   --to-png build/visual-local/diff.ppm build/visual-local/diff.png
 ```
 
+## Golden references
+
+Two runs of one build cannot show that the image changed since the last commit. `tests/golden/showcase_front.png` and `tests/golden/showcase_side.png` (160x90, 43 KB together) hold the expected Lavapipe image of the showcase from two cameras. CI renders both and fails when either differs.
+
+The golden frames use 16 frames and a fixed exposure. Automatic exposure adapts with wall-clock time, so its result depends on how fast the runner is. Reproduce the check with:
+
+```bash
+mkdir -p build/visual-local
+export VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)"
+export MALPHAS_DISABLE_RT=1
+render() {
+  ./build/verify/pal_posix \
+    --core build/host-player/libmalphas_core.so \
+    --shaders build/shaders \
+    --pak build/assets/showcase.mpak \
+    --headless-render --width 640 --height 360 --max-frames 16 \
+    --fixed-ev100 0 --swarm 0 --hide-ui "$@"
+}
+render --screenshot build/visual-local/golden_front.ppm
+render --cam-lookat "3.5,2.2,4.5,0.0,0.8,0.0" --screenshot build/visual-local/golden_side.ppm
+for view in front side; do
+  python3 scripts/visual_diff.py \
+    --golden "build/visual-local/golden_${view}.ppm" "tests/golden/showcase_${view}.png" \
+    --diff-out "build/visual-local/golden_${view}_diff.ppm"
+done
+```
+
+After an intended change to the image, look at the new frames, then replace the references and commit them with the change that caused it:
+
+```bash
+for view in front side; do
+  python3 scripts/visual_diff.py \
+    --update-golden "build/visual-local/golden_${view}.ppm" "tests/golden/showcase_${view}.png"
+done
+```
+
+Always render the references on Lavapipe: the startup line must name `llvmpipe`, not a hardware GPU. The `golden_front.ppm` and `golden_side.ppm` files in the CI artifact also work as input.
+
+The limits leave room for driver updates. Mesa 25.2.8 and 26.3.3, 128-bit and 256-bit vectors, and 1 to 32 cores stay within MAE 0.75, tile MAE 4.8 and SSIM 0.985. Mesa 25.0.7 and older cannot create the pipelines. Removing sun shadows, sun specular, rough specular or metalness, desaturating albedo, scaling GI by 0.7 or exposure by 0.8 or 1.2 fails in both views, from MAE 1.27 up. Removing only ambient occlusion or only bloom stays within the noise of these views and passes. The gate does not cover automatic exposure or hardware ray tracing.
+
 ## Gate thresholds
 
 | Metric | CI gate threshold | Purpose |
@@ -71,6 +113,9 @@ python3 scripts/visual_diff.py \
 | Distinct RGB colors | `>= 2` (`>= 32` in live test) | Confirms shaded scene detail rather than flat clear color |
 | PSNR | `>= 35.0 dB` | Bounds overall pixel error while allowing minor stochastic GI noise |
 | Mean 8x8 SSIM | `>= 0.98` | Detects structural, lighting, projection, or material regressions |
+| Golden MAE | `<= 1.1` | Catches shading, material and exposure changes against the committed reference |
+| Golden worst 10x10 tile MAE | `<= 8.0` | Catches a small missing or misplaced object |
+| Golden SSIM | `>= 0.975` | Catches structural changes against the committed reference |
 | MAE | `<= 5.0` (0–255 scale) | Caps average per-channel drift across the framebuffer |
 
 ## Automated tests and CI workflow
@@ -83,4 +128,4 @@ python3 -m unittest -v tests/test_visual_regression.py
 
 Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/host-player/libmalphas_core.so`, `build/shaders/`, and `build/assets/showcase.mpak` are present, and also run explicitly against Lavapipe whenever an `lvp_icd*.json` manifest is installed under `/usr/share/vulkan/icd.d/` or `/etc/vulkan/icd.d/`.
 
-The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/test_visual_regression.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.
+The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/golden/**`, `tests/test_visual_regression.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.

@@ -6,6 +6,7 @@ import base64
 import json
 import math
 import os
+import random
 import struct
 import subprocess
 import sys
@@ -19,10 +20,13 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from new_project import create_project  # noqa: E402
 from visual_diff import (  # noqa: E402
+    GOLDEN_SCALE,
     PpmImage,
     analyze_frame,
     build_diff_heatmap,
     compare_images,
+    downsample,
+    read_png,
     read_ppm,
     write_png,
     write_ppm,
@@ -439,6 +443,34 @@ class VisualDiffUnitTests(unittest.TestCase):
                     "--min-red-minus-blue", "8.0",
                 )
                 self.assertEqual(res.returncode, rc, f"{name}: {res.stdout}{res.stderr}")
+
+    def test_golden_passes_grain_and_fails_small_or_global_regressions(self) -> None:
+        base = _make_gradient_image(640, 360)
+        rng = random.Random(7)
+        grain = bytes(min(255, max(0, v + rng.randint(-8, 8))) for v in base.data)
+        dimmed = bytes(v * 98 // 100 for v in base.data)
+        lost_object = bytearray(base.data)
+        for y in range(160, 200):
+            lost_object[(y * 640 + 320) * 3 : (y * 640 + 360) * 3] = bytes(40 * 3)
+        cases = {"grain": (grain, []), "dimmed": (dimmed, ["MAE"]), "lost_object": (bytes(lost_object), ["worst"])}
+        with tempfile.TemporaryDirectory() as tmp:
+            source, golden = Path(tmp) / "base.ppm", Path(tmp) / "golden.png"
+            write_ppm(source, base)
+            updated = _run_cli("--update-golden", str(source), str(golden))
+            self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+            self.assertEqual(read_png(golden), downsample(base, GOLDEN_SCALE))
+            for name, (data, failures) in cases.items():
+                actual = Path(tmp) / f"{name}.ppm"
+                write_ppm(actual, PpmImage(640, 360, 255, data))
+                res = _run_cli("--golden", str(actual), str(golden), "--json")
+                errors = json.loads(res.stdout)["errors"]
+                self.assertEqual([error.split()[0] for error in errors], failures, name)
+                self.assertEqual(res.returncode, int(bool(failures)), name)
+
+            write_ppm(source, _make_gradient_image(320, 180))
+            self.assertIn("dimension mismatch", _run_cli("--golden", str(source), str(golden)).stdout)
+            golden.write_bytes(golden.read_bytes()[:60])
+            self.assertIn("corrupt PNG", _run_cli("--golden", str(actual), str(golden)).stdout)
 
 
 class LiveHeadlessVulkanTests(unittest.TestCase):
