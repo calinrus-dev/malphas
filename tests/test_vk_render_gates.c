@@ -150,6 +150,7 @@ static char g_order[64];
 static void note(char c) { size_t n = strlen(g_order); if (n + 1u < sizeof(g_order)) g_order[n] = c; }
 
 #define PASS_ARGS MalphasVkRenderer* r, void* cb, const void* pc, const MalphasFrameState* f
+void malphas_vk_spec_forget_pool(MalphasVkRenderer* r)  { (void)r; }
 void malphas_vk_spec_record_shadow_trace(PASS_ARGS)     { (void)r; (void)cb; (void)pc; (void)f; note('S'); }
 void malphas_vk_spec_record_shadow_filter(PASS_ARGS)    { (void)r; (void)cb; (void)pc; (void)f; note('F'); }
 void malphas_vk_spec_record_specular_trace(PASS_ARGS)   { (void)r; (void)cb; (void)pc; (void)f; note('T'); }

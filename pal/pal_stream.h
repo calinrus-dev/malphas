@@ -6,6 +6,7 @@
  * - Linux: native io_uring direct syscall ring (zero liburing dependency) with
  *   automatic fallback to a POSIX pread() background worker ring if seccomp blocks io_uring.
  * - Windows: native Win32 FILE_FLAG_OVERLAPPED asynchronous ReadFile.
+ * - One client thread per queue submits, polls and waits. Completions can arrive out of order.
  * - Strictly <stdint.h> fixed-width ABI types and <= 4 scalar arguments per call.
  */
 #include "malphas_abi.h"

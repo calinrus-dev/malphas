@@ -175,6 +175,8 @@ uint32_t malphas_stream_wait(MalphasStreamQueue* q, MalphasStreamCompletion* out
     #define MALPHAS_HAS_IO_URING 0
   #endif
 
+#define POSIX_STREAM_WORKERS 4u
+
 typedef struct PosixAsyncReq {
     int      fd;
     void*    dst;
@@ -206,8 +208,8 @@ struct MalphasStreamQueue {
     uint64_t uring_tags[MALPHAS_STREAM_MAX_INFLIGHT];
     uint8_t  uring_used[MALPHAS_STREAM_MAX_INFLIGHT];
 #endif
-    /* Fallback POSIX pread() background worker ring */
-    pthread_t       worker;
+    /* Fallback POSIX pread() background workers. mu guards the two rings and stop. */
+    pthread_t       workers[POSIX_STREAM_WORKERS];
     pthread_mutex_t mu;
     pthread_cond_t  cv_req;
     pthread_cond_t  cv_done;
@@ -219,9 +221,9 @@ struct MalphasStreamQueue {
     uint32_t        done_head;
     uint32_t        done_tail;
     uint32_t        done_count;
-    uint32_t        inflight;
+    uint32_t        inflight; /* only the client thread submits and collects */
     uint32_t        stop;
-    uint32_t        worker_started;
+    uint32_t        worker_count;
 };
 
 #if MALPHAS_HAS_IO_URING
@@ -275,15 +277,12 @@ static int try_init_uring(MalphasStreamQueue* q, uint32_t entries) {
 
 static void* posix_stream_worker(void* arg) {
     MalphasStreamQueue* q = (MalphasStreamQueue*)arg;
+    pthread_mutex_lock(&q->mu);
     for (;;) {
-        pthread_mutex_lock(&q->mu);
         while (q->req_count == 0u && !q->stop) {
             pthread_cond_wait(&q->cv_req, &q->mu);
         }
-        if (q->stop && q->req_count == 0u) {
-            pthread_mutex_unlock(&q->mu);
-            break;
-        }
+        if (q->req_count == 0u) break;
         PosixAsyncReq r = q->req_q[q->req_head];
         q->req_head = (q->req_head + 1u) % MALPHAS_STREAM_MAX_INFLIGHT;
         q->req_count--;
@@ -312,8 +311,8 @@ static void* posix_stream_worker(void* arg) {
         q->done_tail  = (q->done_tail + 1u) % MALPHAS_STREAM_MAX_INFLIGHT;
         q->done_count++;
         pthread_cond_signal(&q->cv_done);
-        pthread_mutex_unlock(&q->mu);
     }
+    pthread_mutex_unlock(&q->mu);
     return NULL;
 }
 
@@ -331,14 +330,15 @@ MalphasStreamQueue* malphas_stream_create(uint32_t ring_depth) {
     pthread_mutex_init(&q->mu, NULL);
     pthread_cond_init(&q->cv_req, NULL);
     pthread_cond_init(&q->cv_done, NULL);
-    if (pthread_create(&q->worker, NULL, posix_stream_worker, q) != 0) {
+    while (q->worker_count < POSIX_STREAM_WORKERS
+           && pthread_create(&q->workers[q->worker_count], NULL, posix_stream_worker, q) == 0) ++q->worker_count;
+    if (q->worker_count == 0u) {
         pthread_cond_destroy(&q->cv_done);
         pthread_cond_destroy(&q->cv_req);
         pthread_mutex_destroy(&q->mu);
         free(q);
         return NULL;
     }
-    q->worker_started = 1u;
     return q;
 }
 
@@ -361,16 +361,14 @@ void malphas_stream_destroy(MalphasStreamQueue* q) {
         return;
     }
 #endif
-    if (q->worker_started) {
-        pthread_mutex_lock(&q->mu);
-        q->stop = 1u;
-        pthread_cond_broadcast(&q->cv_req);
-        pthread_mutex_unlock(&q->mu);
-        pthread_join(q->worker, NULL);
-        pthread_cond_destroy(&q->cv_done);
-        pthread_cond_destroy(&q->cv_req);
-        pthread_mutex_destroy(&q->mu);
-    }
+    pthread_mutex_lock(&q->mu);
+    q->stop = 1u;
+    pthread_cond_broadcast(&q->cv_req);
+    pthread_mutex_unlock(&q->mu);
+    for (uint32_t i = 0u; i < q->worker_count; ++i) pthread_join(q->workers[i], NULL);
+    pthread_cond_destroy(&q->cv_done);
+    pthread_cond_destroy(&q->cv_req);
+    pthread_mutex_destroy(&q->mu);
     free(q);
 }
 
@@ -424,16 +422,10 @@ int32_t malphas_stream_submit(MalphasStreamQueue* q, const MalphasStreamReadDesc
     }
 #endif
 
-    pthread_mutex_lock(&q->mu);
-    if (q->inflight >= q->cap || q->req_count >= MALPHAS_STREAM_MAX_INFLIGHT) {
-        pthread_mutex_unlock(&q->mu);
-        return MALPHAS_STREAM_ERR_FULL;
-    }
+    if (q->inflight >= q->cap) return MALPHAS_STREAM_ERR_FULL;
     int fd = open(desc->path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        pthread_mutex_unlock(&q->mu);
-        return MALPHAS_STREAM_ERR_IO;
-    }
+    if (fd < 0) return MALPHAS_STREAM_ERR_IO;
+    pthread_mutex_lock(&q->mu);
     PosixAsyncReq* r = &q->req_q[q->req_tail];
     r->fd     = fd;
     r->dst    = desc->dst_buf;

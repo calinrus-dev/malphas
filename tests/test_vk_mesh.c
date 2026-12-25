@@ -29,7 +29,7 @@ int32_t malphas_vk_create_bda_buffer_ex(
     g_sizes[g_requests++] = size;
     return g_requests < 3u ? 0 : -1;
 }
-void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) { (void)r; free(b->mapped); memset(b, 0, sizeof(*b)); }
+void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) { (void)r; free((void*)(uintptr_t)b->bda); memset(b, 0, sizeof(*b)); }
 int32_t malphas_vk_tex_load_from_mpak(
     MalphasVkRenderer* r, const MalphasMpakView* mpak, uint32_t material_count,
     GpuMaterialTexInfo16* out_tex_info, uint32_t* out_emission

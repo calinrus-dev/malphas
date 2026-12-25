@@ -281,10 +281,6 @@ static int32_t build_mesh_blas(MalphasVkRenderer* r, const TempMesh* meshes, con
     return rc;
 }
 
-static void mesh_copy_stream(void* pool, uint32_t offset, const void* src, uint32_t count, size_t stride) {
-    memcpy((uint8_t*)pool + offset * stride, src, count * stride);
-}
-
 static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t mesh_count,
                                 const GpuMaterial32* mats, uint32_t mat_count, const MalphasMpakView* mpak) {
     if (!r || !meshes || mesh_count == 0u || mesh_count > MAX_MESH_ASSETS || !r->mesh_vcounts) return -1;
@@ -303,7 +299,7 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
     const VkFlags ssbo      = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags rt_in     = r->rt_enabled ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0u;
     const VkFlags host_vis  = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const VkDeviceSize mat_stride = sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16) + sizeof(uint32_t);
+    const size_t mat_bytes  = MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16) + sizeof(uint32_t));
 
     BdaBuffer n_verts = {0}, n_attrs = {0}, n_indices = {0}, n_bounds = {0}, n_mats = {0};
     const struct { BdaBuffer* buf; VkDeviceSize bytes; VkFlags usage; } pool[] = {
@@ -311,24 +307,26 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
         { &n_attrs,   total_verts * sizeof(GpuVertexAttr32),         ssbo },
         { &n_indices, total_indices * sizeof(uint32_t),              ssbo | rt_in | VK_BUFFER_USAGE_INDEX_BUFFER_BIT },
         { &n_bounds,  MAX_MESH_ASSETS * sizeof(GpuMeshBounds32),     ssbo },
-        { &n_mats,    MALPHAS_MAX_GPU_MATERIALS * mat_stride,        ssbo },
+        { &n_mats,    mat_bytes,                                     ssbo },
     };
     int32_t rc = -2;
+    /* The frame reads the material tables too, so the pool keeps them in host memory and maps only the upload. */
+    GpuMaterial32* dst_mats = (GpuMaterial32*)calloc(1u, mat_bytes);
+    if (!dst_mats) goto fail;
+    /* A buffer mapped by the PAL is cleared first. From half a block on it has its own memory, so map that without the clear. */
     for (uint32_t i = 0u; i < 5u; ++i) {
-        if (malphas_vk_create_bda_buffer_ex(r, pool[i].bytes, pool[i].usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host_vis,
-                                            host_vis, 1u, pool[i].buf) != 0) goto fail;
+        if (malphas_vk_create_bda_buffer_ex(r, pool[i].bytes, pool[i].usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host_vis, host_vis,
+                                            pool[i].bytes < MALPHAS_VRAM_DEFAULT_DEVICE_BLOCK / 2u, pool[i].buf) != 0) goto fail;
+    }
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        BdaBuffer* b = pool[i].buf;
+        if (!b->mapped && r->map_mem(r->device, (VkDeviceMemory)b->alloc.device_memory, 0u, VK_WHOLE_SIZE, 0u, &b->mapped) != VK_SUCCESS) goto fail;
     }
 
-    GpuMeshBounds32* dst_bounds = (GpuMeshBounds32*)n_bounds.mapped;
-    for (uint32_t i = 0u; i < mesh_count; ++i) {
-        const TempMesh* m = &meshes[i];
-        mesh_copy_stream(n_verts.mapped, m->v_offset, m->pos, m->vcount, 12u);
-        mesh_copy_stream(n_attrs.mapped, m->v_offset, m->attr, m->vcount, sizeof(GpuVertexAttr32));
-        mesh_copy_stream(n_indices.mapped, m->i_offset, m->idx, m->icount, sizeof(uint32_t));
-        dst_bounds[i] = m->bounds;
-    }
+    PoolCopy copy = { meshes, n_verts.mapped, n_attrs.mapped, n_indices.mapped };
+    mesh_dispatch(pool_copy_job, &copy, mesh_count);
+    for (uint32_t i = 0u; i < mesh_count; ++i) ((GpuMeshBounds32*)n_bounds.mapped)[i] = meshes[i].bounds;
 
-    GpuMaterial32* dst_mats = (GpuMaterial32*)n_mats.mapped;
     const uint32_t def_n = malphas_default_pbr_materials(dst_mats, MALPHAS_MAX_GPU_MATERIALS);
     uint32_t final_mats = def_n;
     if (mats && mat_count > 0u) {
@@ -348,12 +346,15 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
     if (r->device && r->device_wait_idle && r->buf_verts.buf) r->device_wait_idle(r->device);
     malphas_vk_mesh_pool_destroy(r);
 
-    GpuMaterialTexInfo16* dst_tex = (GpuMaterialTexInfo16*)((uint8_t*)n_mats.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
+    GpuMaterialTexInfo16* dst_tex = (GpuMaterialTexInfo16*)(dst_mats + MALPHAS_MAX_GPU_MATERIALS);
     uint32_t* emission = (uint32_t*)(dst_tex + MALPHAS_MAX_GPU_MATERIALS);
     if (malphas_vk_tex_load_from_mpak(r, mpak, final_mats, dst_tex, emission) < 0) {
         malphas_vk_tex_destroy_all(r);
         goto fail;
     }
+
+    memcpy(n_mats.mapped, dst_mats, mat_bytes);
+    n_mats.mapped = dst_mats;
 
     r->buf_verts       = n_verts;
     r->buf_attrs       = n_attrs;
@@ -387,6 +388,7 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
     return 0;
 
 fail:
+    free(dst_mats);
     for (uint32_t i = 0u; i < 5u; ++i) malphas_vk_destroy_bda_buffer(r, pool[i].buf);
     return rc;
 }
@@ -397,6 +399,7 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_skin_unload(r);
     BdaBuffer* const pool[] = { &r->buf_verts, &r->buf_attrs, &r->buf_indices, &r->buf_mesh_bounds, &r->buf_guide_nodes,
                                 &r->buf_solid_nodes, &r->buf_mesh_volumes, &r->buf_materials };
+    free(r->buf_materials.mapped); /* host tables, see upload_mesh_pool */
     for (uint32_t i = 0u; i < sizeof(pool) / sizeof(pool[0]); ++i) malphas_vk_destroy_bda_buffer(r, pool[i]);
     free(r->pak_lights);
     r->pak_lights = NULL;
@@ -536,17 +539,15 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
     free(volumes);
 }
 
-/* The table builder reads the pool through its mapping, which is uncached in device-local memory. Point it at host copies
- * of the materials and of the meshes that may emit. */
+/* The table builder reads the streams through their mapping, which is uncached in device-local memory. Point it at host
+ * copies of the meshes that may emit. */
 static void rebuild_emissive_table(MalphasVkRenderer* r, TempMesh* meshes) {
-    const BdaBuffer verts = r->buf_verts, indices = r->buf_indices, materials = r->buf_materials;
-    const size_t mat_bytes = r->material_count * sizeof(GpuMaterial32);
-    uint8_t* host = (uint8_t*)malloc(mat_bytes + (size_t)(verts.size + indices.size));
+    const BdaBuffer verts = r->buf_verts, indices = r->buf_indices;
+    uint8_t* host = (uint8_t*)malloc((size_t)(verts.size + indices.size));
     if (host) {
-        const GpuMaterial32* mats = (const GpuMaterial32*)memcpy(host, materials.mapped, mat_bytes);
-        r->buf_materials.mapped = host;
-        r->buf_verts.mapped     = host + mat_bytes;
-        r->buf_indices.mapped   = host + mat_bytes + verts.size;
+        const GpuMaterial32* mats = (const GpuMaterial32*)r->buf_materials.mapped;
+        r->buf_verts.mapped   = host;
+        r->buf_indices.mapped = host + verts.size;
         for (uint32_t i = 0u; i < r->pak_inst_count; ++i) {
             const MinstRecord64* rec = &r->pak_insts[i];
             const float* e = mats[rec->material_id > 0u ? (rec->material_id - 1u) % r->material_count : 0u].emissive;
@@ -558,9 +559,8 @@ static void rebuild_emissive_table(MalphasVkRenderer* r, TempMesh* meshes) {
         }
     }
     malphas_vk_sirius_rebuild_emissive_table(r);
-    r->buf_materials = materials;
-    r->buf_verts     = verts;
-    r->buf_indices   = indices;
+    r->buf_verts   = verts;
+    r->buf_indices = indices;
     free(host);
 }
 

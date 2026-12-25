@@ -40,8 +40,20 @@ def _lin_to_srgb_u8(val: float) -> int:
     return int(s * 255.0 + 0.5)
 
 
+_inherited: tuple[Callable, list] | None = None  # What the forked workers of `map_processes` run
+
+
+def _run_inherited(index: int):
+    fn, jobs = _inherited
+    return fn(jobs[index])
+
+
 def map_processes(fn: Callable, jobs: list) -> list:
-    """`[fn(job) for job in jobs]` across the available cores, with results in job order."""
+    """`[fn(job) for job in jobs]` across the available cores, with results in job order.
+
+    Workers inherit the jobs through fork, so only the results are pickled.
+    """
+    global _inherited
     # Forking is unsafe with other threads running, and spawning would import the caller's main module again.
     can_fork = sys.platform == "linux" and threading.active_count() == 1
     workers = min(len(jobs), len(os.sched_getaffinity(0))) if can_fork else 1
@@ -49,8 +61,12 @@ def map_processes(fn: Callable, jobs: list) -> list:
         return [fn(job) for job in jobs]
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
-    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as pool:
-        return list(pool.map(fn, jobs))
+    _inherited = fn, jobs
+    try:
+        with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as pool:
+            return list(pool.map(_run_inherited, range(len(jobs))))
+    finally:
+        _inherited = None
 
 
 def _srgb_thresholds() -> tuple[float, ...]:

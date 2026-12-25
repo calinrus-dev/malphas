@@ -277,31 +277,70 @@ static inline uint32_t malphas_omm_micro_tri_index(uint32_t iu, uint32_t iv, uin
     return malphas_omm_spread_bits(b0) | (malphas_omm_spread_bits(b1) << 1u);
 }
 
-static inline uint32_t malphas_omm_texel(const MalphasOmmAlphaMask* mask, int64_t x, int64_t y) {
-    const int64_t w = (int64_t)mask->width, h = (int64_t)mask->height;
-    /* Most samples stay inside the first repeat, where the divisions would dominate the bake. */
-    if (x < 0 || x >= w) { x %= w; x += x < 0 ? w : 0; }
-    if (y < 0 || y >= h) { y %= h; y += y < 0 ? h : 0; }
-    return mask->alpha_u8[(size_t)(y * w + x)];
+/* Texel coordinates stay below 2^31, where the conversion is exact and cheaper than floor(). */
+static inline int64_t malphas_omm_floor(double v) {
+    const int64_t i = (int64_t)v;
+    return i - ((double)i > v ? 1 : 0);
+}
+
+/* Most samples stay inside the first repeat, where the division would dominate the bake. */
+static inline size_t malphas_omm_wrap(int64_t v, int64_t size) {
+    if (v >= 0 && v < size) return (size_t)v;
+    v %= size;
+    return (size_t)(v < 0 ? v + size : v);
+}
+
+/* Verdicts in a run of texels: 1 if one is transparent, plus 2 if one is solid. */
+static inline uint32_t malphas_omm_verdicts(const MalphasOmmAlphaMask* mask, const uint8_t* texels, size_t count) {
+    uint8_t lo = 255u, hi = 0u;
+    size_t at = 0u;
+    if (count >= 16u) {
+        uint8_t los[16], his[16];
+        memcpy(los, texels, sizeof(los));
+        memcpy(his, texels, sizeof(his));
+        for (at = 16u; count - at >= 16u; at += 16u) {
+            for (uint32_t i = 0u; i < 16u; ++i) { /* compiles to one vector minimum and maximum */
+                const uint8_t a = texels[at + i];
+                los[i] = a < los[i] ? a : los[i];
+                his[i] = a > his[i] ? a : his[i];
+            }
+        }
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            lo = los[i] < lo ? los[i] : lo;
+            hi = his[i] > hi ? his[i] : hi;
+        }
+    }
+    for (; at < count; ++at) {
+        lo = texels[at] < lo ? texels[at] : lo;
+        hi = texels[at] > hi ? texels[at] : hi;
+    }
+    const uint32_t threshold = mask->alpha_cutoff * 255u;
+    return (mask->alpha_base * lo >= threshold ? 0u : 1u) | (mask->alpha_base * hi >= threshold ? 2u : 0u);
+}
+
+/* The unknown state that suits a triangle best: the verdict at its center. */
+static inline uint32_t malphas_omm_unknown(const MalphasOmmAlphaMask* mask, double p[3][2]) {
+    const double cx = (p[0][0] + p[1][0] + p[2][0]) / 3.0, cy = (p[0][1] + p[1][1] + p[2][1]) / 3.0;
+    const int64_t ix = malphas_omm_floor(cx), iy = malphas_omm_floor(cy);
+    const double fx = cx - (double)ix, fy = cy - (double)iy;
+    const uint8_t* row0 = mask->alpha_u8 + malphas_omm_wrap(iy, mask->height) * mask->width;
+    const uint8_t* row1 = mask->alpha_u8 + malphas_omm_wrap(iy + 1, mask->height) * mask->width;
+    const size_t x0 = malphas_omm_wrap(ix, mask->width), x1 = malphas_omm_wrap(ix + 1, mask->width);
+    const double center = (1.0 - fy) * ((1.0 - fx) * row0[x0] + fx * row0[x1]) + fy * ((1.0 - fx) * row1[x0] + fx * row1[x1]);
+    return center * mask->alpha_base >= (double)(mask->alpha_cutoff * 255u) ? MALPHAS_OMM_UNKNOWN_OPAQUE : MALPHAS_OMM_UNKNOWN_TRANSPARENT;
 }
 
 /* Classifies one triangle given in texel units with texel centers on integers. */
 static inline uint32_t malphas_omm_classify_micro(const MalphasOmmAlphaMask* mask, double p[3][2], double margin) {
-    const double cx = (p[0][0] + p[1][0] + p[2][0]) / 3.0, cy = (p[0][1] + p[1][1] + p[2][1]) / 3.0;
-    const int64_t ix = (int64_t)floor(cx), iy = (int64_t)floor(cy);
-    const double fx = cx - (double)ix, fy = cy - (double)iy;
-    const double center =
-        (1.0 - fy) * ((1.0 - fx) * malphas_omm_texel(mask, ix, iy) + fx * malphas_omm_texel(mask, ix + 1, iy)) +
-        fy * ((1.0 - fx) * malphas_omm_texel(mask, ix, iy + 1) + fx * malphas_omm_texel(mask, ix + 1, iy + 1));
-    const uint32_t threshold = mask->alpha_cutoff * 255u;
-    const uint32_t unknown = center * mask->alpha_base >= (double)threshold
-        ? MALPHAS_OMM_UNKNOWN_OPAQUE : MALPHAS_OMM_UNKNOWN_TRANSPARENT;
-
-    const int64_t x0 = (int64_t)floor(fmin(p[0][0], fmin(p[1][0], p[2][0])) - margin);
-    const int64_t x1 = (int64_t)floor(fmax(p[0][0], fmax(p[1][0], p[2][0])) + margin);
-    const int64_t y0 = (int64_t)floor(fmin(p[0][1], fmin(p[1][1], p[2][1])) - margin);
-    const int64_t y1 = (int64_t)floor(fmax(p[0][1], fmax(p[1][1], p[2][1])) + margin);
-    if ((x1 - x0 + 1) > MALPHAS_OMM_MAX_CELLS / (y1 - y0 + 1)) return unknown;
+    double lo[2], hi[2];
+    for (uint32_t k = 0u; k < 2u; ++k) {
+        const double a = p[0][k], b = p[1][k], c = p[2][k];
+        lo[k] = (a < b ? (a < c ? a : c) : (b < c ? b : c)) - margin;
+        hi[k] = (a > b ? (a > c ? a : c) : (b > c ? b : c)) + margin;
+    }
+    const int64_t x0 = malphas_omm_floor(lo[0]), x1 = malphas_omm_floor(hi[0]);
+    const int64_t y0 = malphas_omm_floor(lo[1]), y1 = malphas_omm_floor(hi[1]);
+    if ((x1 - x0 + 1) > MALPHAS_OMM_MAX_CELLS / (y1 - y0 + 1)) return malphas_omm_unknown(mask, p);
 
     /* Inward edge normals. bias reaches the cell corner farthest along each normal. */
     const double area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
@@ -309,27 +348,42 @@ static inline uint32_t malphas_omm_classify_micro(const MalphasOmmAlphaMask* mas
     double nx[3], ny[3], bias[3];
     for (uint32_t e = 0u; e < 3u; ++e) {
         const double* a = p[e];
-        const double* b = p[(e + 1u) % 3u];
+        const double* b = p[e < 2u ? e + 1u : 0u];
         nx[e]   = (a[1] - b[1]) * side;
         ny[e]   = (b[0] - a[0]) * side;
-        bias[e] = fmax(nx[e], 0.0) + fmax(ny[e], 0.0) + margin * (fabs(nx[e]) + fabs(ny[e])) -
+        bias[e] = (nx[e] > 0.0 ? nx[e] : 0.0) + (ny[e] > 0.0 ? ny[e] : 0.0) + margin * (fabs(nx[e]) + fabs(ny[e])) -
                   nx[e] * a[0] - ny[e] * a[1];
     }
 
-    /* Linear filtering stays between the four texels of a cell, so their verdicts bound every sample. */
-    uint32_t seen = 0u;
+    /* Linear filtering stays between the four texels of a cell, so their verdicts bound every sample. A cell only needs
+     * the edge tests if it can add a verdict. */
+    const uint32_t threshold = mask->alpha_cutoff * 255u, base = mask->alpha_base;
+    const size_t first = malphas_omm_wrap(x0, mask->width), texels = (size_t)(x1 - x0) + 2u;
+    const uint32_t flat = first + texels <= mask->width;
+    uint32_t seen = 0u, above = 0u;
     for (int64_t y = y0; y <= y1; ++y) {
+        const uint8_t* row0 = mask->alpha_u8 + malphas_omm_wrap(y, mask->height) * mask->width;
+        const uint8_t* row1 = mask->alpha_u8 + malphas_omm_wrap(y + 1, mask->height) * mask->width;
+        if (flat) {
+            const uint32_t here = y == y0 ? malphas_omm_verdicts(mask, row0 + first, texels) : above;
+            above = malphas_omm_verdicts(mask, row1 + first, texels);
+            if ((here | above | seen) == seen) continue;
+        }
+        size_t tx = first;
+        uint32_t left = (base * row0[tx] >= threshold ? 2u : 1u) | (base * row1[tx] >= threshold ? 2u : 1u);
         for (int64_t x = x0; x <= x1; ++x) {
+            tx = tx + 1u < mask->width ? tx + 1u : 0u;
+            const uint32_t right = (base * row0[tx] >= threshold ? 2u : 1u) | (base * row1[tx] >= threshold ? 2u : 1u);
+            const uint32_t cell = left | right;
+            left = right;
+            if ((cell | seen) == seen) continue;
             uint32_t outside = 0u;
             for (uint32_t e = 0u; e < 3u; ++e) {
                 outside |= nx[e] * (double)x + ny[e] * (double)y + bias[e] < 0.0 ? 1u : 0u;
             }
             if (outside) continue;
-            for (uint32_t c = 0u; c < 4u; ++c) {
-                const uint32_t a = malphas_omm_texel(mask, x + (int64_t)(c & 1u), y + (int64_t)(c >> 1u));
-                seen |= mask->alpha_base * a >= threshold ? 2u : 1u;
-            }
-            if (seen == 3u) return unknown;
+            seen |= cell;
+            if (seen == 3u) return malphas_omm_unknown(mask, p);
         }
     }
     return seen == 2u ? MALPHAS_OMM_OPAQUE : MALPHAS_OMM_TRANSPARENT;
@@ -357,22 +411,23 @@ static inline int32_t malphas_omm_classify_triangle(
     /* Covers the sampler's fixed point texel fraction and 8 ulp of float error in the shader's UV. */
     const double margin = 1.0 / 64.0 + reach * (1.0 / 1048576.0);
 
-    for (uint32_t iv = 0u; iv < n; ++iv) {
-        for (uint32_t iu = 0u; iu + iv < n; ++iu) {
-            for (uint32_t upper = 0u; upper < (iu + iv + 1u < n ? 2u : 1u); ++upper) {
-                const uint32_t corner[3][2] = {
-                    { iu + upper, iv + upper }, { iu + 1u, iv }, { iu, iv + 1u }
-                };
+    /* Corners of the micro-triangles between lines iv and iv + 1. */
+    double line[2][(1u << MALPHAS_OMM_MAX_LEVEL) + 1u][2];
+    for (uint32_t iv = 0u; iv <= n; ++iv) {
+        double (*below)[2] = line[(iv + 1u) & 1u], (*above)[2] = line[iv & 1u];
+        for (uint32_t iu = 0u; iu + iv <= n; ++iu) {
+            const double u = (double)iu / n, v = (double)iv / n;
+            for (uint32_t k = 0u; k < 2u; ++k) above[iu][k] = p[0][k] * (1.0 - u - v) + p[1][k] * u + p[2][k] * v;
+        }
+        for (uint32_t iu = 0u; iv > 0u && iu + iv <= n; ++iu) {
+            for (uint32_t upper = 0u; upper < (iu + iv < n ? 2u : 1u); ++upper) {
                 double q[3][2];
-                for (uint32_t c = 0u; c < 3u; ++c) {
-                    const double u = (double)corner[c][0] / n, v = (double)corner[c][1] / n;
-                    for (uint32_t k = 0u; k < 2u; ++k) {
-                        q[c][k] = p[0][k] * (1.0 - u - v) + p[1][k] * u + p[2][k] * v;
-                    }
-                }
+                memcpy(q[0], upper ? above[iu + 1u] : below[iu], sizeof(q[0]));
+                memcpy(q[1], below[iu + 1u], sizeof(q[1]));
+                memcpy(q[2], above[iu], sizeof(q[2]));
                 uint32_t s = finite ? malphas_omm_classify_micro(mask, q, margin) : MALPHAS_OMM_UNKNOWN_OPAQUE;
                 if (format == VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT && s > MALPHAS_OMM_OPAQUE) s = MALPHAS_OMM_OPAQUE;
-                states[malphas_omm_micro_tri_index(iu, iv, upper, level)] = (uint8_t)s;
+                states[malphas_omm_micro_tri_index(iu, iv - 1u, upper, level)] = (uint8_t)s;
             }
         }
     }
@@ -453,12 +508,21 @@ static inline void malphas_omm_bc7_alpha(const uint8_t b[16], uint8_t out[16]) {
         v <<= 8u - n;
         ends[e] = v | v >> n;
     }
+    uint8_t alpha[2][16];
+    for (uint32_t s = 0u; s < (second ? 2u : 1u); ++s) {
+        for (uint32_t i = 0u; i < 1u << index_bits; ++i) {
+            const uint32_t w = weights[index_bits - 2u][i];
+            alpha[s][i] = (uint8_t)((ends[2u * s] * (64u - w) + ends[2u * s + 1u] * w + 32u) >> 6u);
+        }
+    }
+    const uint32_t from = index_pos < 64u ? 6u : 8u;
+    uint64_t stream = 0u;
+    for (uint32_t i = 0u; i < 8u; ++i) stream |= (uint64_t)b[from + i] << (8u * i);
+    stream >>= index_pos - 8u * from;
     for (uint32_t i = 0u; i < 16u; ++i) {
         const uint32_t n = i == 0u || (second && i == second) ? index_bits - 1u : index_bits;
-        const uint32_t w = weights[index_bits - 2u][malphas_omm_bits(b, index_pos, n)];
-        const uint32_t* e = ends + 2u * (part >> i & 1u);
-        out[i] = (uint8_t)((e[0] * (64u - w) + e[1] * w + 32u) >> 6u);
-        index_pos += n;
+        out[i] = alpha[part >> i & 1u][stream & ((1u << n) - 1u)];
+        stream >>= n;
     }
 }
 

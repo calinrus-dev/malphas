@@ -4,6 +4,8 @@
 #include "vk_mesh.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
+#include "vk_alpha_sort.h"
 
 /* Preorder BVH over immutable MINST transforms. The escape index skips a subtree. */
 typedef struct GuideNode32 {
@@ -14,22 +16,10 @@ typedef struct GuideNode32 {
 } GuideNode32;
 MALPHAS_STATIC_ASSERT(sizeof(GuideNode32) == 32, "GuideNode32 layout");
 
-static inline int guide_compare_axis(const void* lhs, const void* rhs, unsigned k) {
-    const GuideNode32* a = (const GuideNode32*)lhs;
-    const GuideNode32* b = (const GuideNode32*)rhs;
-    const float x = a->lo[k] + a->hi[k], y = b->lo[k] + b->hi[k];
-    if (x != y) return (x > y) - (x < y);
-    return (a->slot > b->slot) - (a->slot < b->slot);
-}
-
-static int guide_compare_x(const void* a, const void* b) { return guide_compare_axis(a, b, 0); }
-static int guide_compare_y(const void* a, const void* b) { return guide_compare_axis(a, b, 1); }
-static int guide_compare_z(const void* a, const void* b) { return guide_compare_axis(a, b, 2); }
-
 static inline void guide_grow(GuideNode32* node, const GuideNode32* by) {
     for (unsigned k = 0; k < 3; ++k) {
-        node->lo[k] = fminf(node->lo[k], by->lo[k]);
-        node->hi[k] = fmaxf(node->hi[k], by->hi[k]);
+        node->lo[k] = by->lo[k] < node->lo[k] ? by->lo[k] : node->lo[k];
+        node->hi[k] = by->hi[k] > node->hi[k] ? by->hi[k] : node->hi[k];
     }
 }
 
@@ -38,38 +28,72 @@ static inline float guide_half_area(const GuideNode32* node) {
     return x * y + y * z + z * x;
 }
 
+typedef struct GuideBuild {
+    GuideNode32*   dst;
+    GuideNode32*   leaves;
+    AlphaSortItem* keys;     /* sorts one axis */
+    uint32_t*      order[3]; /* leaves from low to high center on each axis */
+    uint32_t*      spare;
+    float*         cost;
+    uint8_t*       right;    /* 1 for a leaf in the second half of a split */
+} GuideBuild;
+
+/* Leaves with equal centers keep their slot order. */
+static void guide_sort_axis(const GuideBuild* g, uint32_t n, unsigned k) {
+    for (uint32_t i = 0u; i < n; ++i) {
+        const float center = g->leaves[i].lo[k] + g->leaves[i].hi[k] + 0.0f; /* the sum turns -0 into 0 */
+        uint32_t bits;
+        memcpy(&bits, &center, sizeof(bits));
+        sort_key_store(&g->keys[i], (uint64_t)(bits ^ (bits >> 31u ? UINT32_MAX : 0x80000000u)) << 32u | i);
+    }
+    malphas_sort_keys(g->keys, n);
+    for (uint32_t i = 0u; i < n; ++i) g->order[k][i] = (uint32_t)sort_key_load(&g->keys[i]);
+}
+
 /* Splits where the surface area heuristic expects the fewest visits. An eighth of the leaves on each side bounds the depth.
- * `cost` holds n floats. */
-static void guide_partition(GuideNode32* dst, uint32_t at, GuideNode32* leaves, float* cost, uint32_t n) {
-    static int (*const compare[3])(const void*, const void*) = { guide_compare_x, guide_compare_y, guide_compare_z };
-    GuideNode32 node = leaves[0];
+ * The three orders hold the same n leaves from `first` on, and a split keeps each half in order. */
+static void guide_partition(const GuideBuild* g, uint32_t at, uint32_t first, uint32_t n) {
+    GuideNode32 node = g->leaves[g->order[2][first]];
     node.escape = at + n * 2u - 1u;
     if (n > 1u) {
-        node.slot = UINT32_MAX;
         unsigned axis = 2u;
         uint32_t left = n / 2u;
         float best = INFINITY;
         for (unsigned k = 0; k < 3; ++k) {
-            qsort(leaves, n, sizeof(*leaves), compare[k]);
-            node = (GuideNode32){ { leaves[n - 1u].lo[0], leaves[n - 1u].lo[1], leaves[n - 1u].lo[2] }, node.escape,
-                                  { leaves[n - 1u].hi[0], leaves[n - 1u].hi[1], leaves[n - 1u].hi[2] }, UINT32_MAX };
+            const uint32_t* order = g->order[k] + first;
+            node = g->leaves[order[n - 1u]];
             for (uint32_t i = n - 1u; i > 0u; --i) {
-                guide_grow(&node, leaves + i);
-                cost[i] = guide_half_area(&node) * (float)(n - i);
+                guide_grow(&node, g->leaves + order[i]);
+                g->cost[i] = guide_half_area(&node) * (float)(n - i);
             }
-            GuideNode32 low = leaves[0];
+            GuideNode32 low = g->leaves[order[0]];
             for (uint32_t i = 1u; i < n; ++i) {
-                const float c = guide_half_area(&low) * (float)i + cost[i];
+                const float c = guide_half_area(&low) * (float)i + g->cost[i];
                 if (i >= n / 8u && n - i >= n / 8u && c < best) { best = c; axis = k; left = i; }
-                guide_grow(&low, leaves + i);
+                guide_grow(&low, g->leaves + order[i]);
             }
+            guide_grow(&node, g->leaves + order[0]);
         }
-        guide_grow(&node, leaves);
-        if (axis != 2u) qsort(leaves, n, sizeof(*leaves), compare[axis]);
-        guide_partition(dst, at + 1u, leaves, cost, left);
-        guide_partition(dst, at + 2u * left, leaves + left, cost, n - left);
+        node.escape = at + n * 2u - 1u;
+        node.slot = UINT32_MAX;
+        for (uint32_t i = 0u; i < n; ++i) g->right[g->order[axis][first + i]] = i >= left;
+        for (unsigned k = 0; k < 3; ++k) {
+            uint32_t* order = g->order[k] + first;
+            uint32_t to = 0u, over = 0u;
+            if (k == axis) continue;
+            for (uint32_t i = 0u; i < n; ++i) {
+                const uint32_t leaf = order[i], r = g->right[leaf];
+                order[to] = leaf;
+                g->spare[over] = leaf;
+                to += 1u - r;
+                over += r;
+            }
+            memcpy(order + to, g->spare, over * sizeof(*order));
+        }
+        guide_partition(g, at + 1u, first, left);
+        guide_partition(g, at + 2u * left, first + left, n - left);
     }
-    dst[at] = node;
+    g->dst[at] = node;
 }
 
 /* Caller supplies 2*n - 1 nodes. `solid` marks the meshes to keep, all without it. Fall back to the full live list if
@@ -77,9 +101,9 @@ static void guide_partition(GuideNode32* dst, uint32_t at, GuideNode32* leaves, 
 static inline int malphas_guide_build(GuideNode32* dst, const MinstRecord64* instances, uint32_t n,
                                       const GpuMeshBounds32* meshes, uint32_t mesh_count, const uint8_t* solid) {
     if (!dst || !instances || !meshes || !mesh_count || !n || n > 65536u) return 0;
-    GuideNode32* leaves = (GuideNode32*)calloc(n, sizeof(*leaves));
-    float* cost = (float*)calloc(n, sizeof(*cost));
-    if (!leaves || !cost) { free(leaves); free(cost); return 0; }
+    /* One block, largest alignment first. */
+    GuideNode32* leaves = (GuideNode32*)malloc((size_t)n * (sizeof(*leaves) + sizeof(AlphaSortItem) + 4u * sizeof(uint32_t) + sizeof(float) + 1u));
+    if (!leaves) return 0;
     uint32_t kept = 0u;
     for (uint32_t i = 0; i < n; ++i) {
         const MinstRecord64* rec = instances + i;
@@ -94,21 +118,27 @@ static inline int malphas_guide_build(GuideNode32* dst, const MinstRecord64* ins
             for (unsigned j = 0; j < 3; ++j) {
                 float a = row[j] * (sphere ? -0.5f : b->min_p[j]);
                 float c = row[j] * (sphere ?  0.5f : b->max_p[j]);
-                if (!isfinite(a) || !isfinite(c)) { free(leaves); free(cost); return 0; }
+                if (!isfinite(a) || !isfinite(c)) { free(leaves); return 0; }
                 scale += fmaxf(fabsf(a), fabsf(c));
                 lo += fminf(a, c);
                 hi += fmaxf(a, c);
             }
             float margin = 1e-4f * (1.0f + scale);
-            if (!isfinite(lo - margin) || !isfinite(hi + margin)) { free(leaves); free(cost); return 0; }
+            if (!isfinite(lo - margin) || !isfinite(hi + margin)) { free(leaves); return 0; }
             leaves[kept].lo[k] = lo - margin;
             leaves[kept].hi[k] = hi + margin;
         }
         ++kept;
     }
-    if (kept) guide_partition(dst, 0u, leaves, cost, kept);
+    if (kept) {
+        AlphaSortItem* keys = (AlphaSortItem*)(leaves + n);
+        uint32_t* order = (uint32_t*)(keys + n);
+        float* cost = (float*)(order + 4u * (size_t)n);
+        const GuideBuild g = { dst, leaves, keys, { order, order + n, order + 2u * (size_t)n }, order + 3u * (size_t)n, cost, (uint8_t*)(cost + n) };
+        for (unsigned k = 0; k < 3; ++k) guide_sort_axis(&g, kept, k);
+        guide_partition(&g, 0u, 0u, kept);
+    }
     free(leaves);
-    free(cost);
     return kept != 0u;
 }
 #endif
