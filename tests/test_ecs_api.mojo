@@ -1005,6 +1005,42 @@ def test_changed_starts_over_in_another_world() raises:
     assert_equal(_Check.rows(q1, other) + _Check.rows(q2, other), 0)
 
 
+def test_query_resets_across_reused_world_address() raises:
+    for _ in range(32):
+        var home = _make_world()
+        _ = home.spawn(Pos(1.0, 2.0, 3.0), WorldPos(0.0, 0.0, 0.0))
+        var q1 = home.query[Read[WorldPos], Changed[WorldPos]]()
+        var q2 = home.query[Read[WorldPos], Changed[WorldPos]]()
+        var q_pos = home.query[Read[Pos]]()
+        for _ in range(4):
+            _ = home.advance_epoch()
+        assert_equal(_Check.rows(q1, home), 1)
+        assert_equal(_Check.rows(q2, home), 1)
+        assert_equal(_Check.rows(q_pos, home), 1)
+        home^.destroy()
+
+        var other = _make_world()
+        # Register a different first component so Pos gets a new cid at the same archetype_generation.
+        _ = other.spawn(Shield(9.0), Pos(4.0, 5.0, 6.0), WorldPos(1.0, 2.0, 3.0))
+        var root = other.spawn(Pos(1.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+        var child = other.spawn(Pos(1.0, 0.0, 0.0), WorldPos(0.0, 0.0, 0.0))
+        assert_true(other.reparent(child, root))
+        for _ in range(20):
+            _ = other.advance_epoch()
+        _ = other.propagate_hierarchy[Pos, WorldPos]()
+        assert_equal(_Check.rows(q1, other), 3)
+        assert_equal(_Check.rows(q2, other), 3)
+        assert_equal(_Check.rows(q1, other) + _Check.rows(q2, other), 0)
+        var pos_sum = Float32(0.0)
+        var pos_n = 0
+        for row in q_pos.read_iter(other):
+            pos_sum += row.get[Pos]().x
+            pos_n += 1
+        assert_equal(pos_n, 3)
+        assert_almost_equal(pos_sum, Float32(6.0), atol=1e-5)
+        other^.destroy()
+
+
 def test_changed_survives_the_end_of_the_epoch_counter() raises:
     var world = _make_world()
     var ents = List[Entity]()

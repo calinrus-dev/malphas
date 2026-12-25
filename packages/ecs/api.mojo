@@ -7,6 +7,7 @@ types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
 
 from std.benchmark import keep
 from std.sys import align_of, size_of
+from std.sys.intrinsics import llvm_intrinsic
 from ecs.access import (
     ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
     AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
@@ -153,7 +154,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
     def _sync(mut self, world: World):
         """Resolves component ids, matching archetypes and their slots for this world."""
         comptime N = len(Self.Ts)
-        self._synced_gen = world._raw.archetype_generation; self._synced_world = world._raw.archetypes_ptr
+        self._synced_gen = world._raw.archetype_generation; self._synced_world = world._id
         self._matches = 0
         var inc = CompMask256.zero(); var exc = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB)
         var no_match = False
@@ -192,7 +193,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
 
     @always_inline
     def _begin[o: Origin, //](mut self, ref [o] world: World) -> _QueryCursor[*Self.Ts]:
-        if self._synced_gen != world._raw.archetype_generation or self._synced_world != world._raw.archetypes_ptr:
+        if self._synced_gen != world._raw.archetype_generation or self._synced_world != world._id:
             self._sync(world)
         var since = self._last_epoch; var cur = world._raw.change_epoch
         comptime if _query_has_changed[*Self.Ts]():
@@ -201,8 +202,8 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
             if cur >= _EPOCH_LIMIT:
                 ecs_restart_epochs(live._raw); live._clock += 1
                 cur = live._raw.change_epoch
-            # Each read closes its epoch, so a tick that is not older than the clock comes from a world freed at this address.
-            var first_read = self._epoch_world != live._raw.archetypes_ptr or self._epoch_clock != live._clock or since >= cur
+            # A new world id or epoch restart opens a fresh window even if the allocator reuses a freed arena address.
+            var first_read = self._epoch_world != live._id or self._epoch_clock != live._clock or since >= cur
             comptime for i in range(len(Self.Ts)):
                 comptime if Self.Ts[i].ACCESS_KIND == ACCESS_CHANGED:
                     var cid = Int(self._comp_ids[i])
@@ -210,7 +211,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
                         first_read = True
                         live._watched = live._watched.with_bit(cid)
             if first_read:
-                since = 0; self._epoch_world = live._raw.archetypes_ptr; self._epoch_clock = live._clock
+                since = 0; self._epoch_world = live._id; self._epoch_clock = live._clock
             # A later write in this epoch would carry the stamp that this read has already consumed.
             live._raw.change_epoch = cur + 1
         self._last_epoch = cur
@@ -382,6 +383,18 @@ struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
 comptime _EPOCH_LIMIT: UInt32 = 0xF0000000   # leaves room for `advance_epoch` between two `Changed` reads
 
 
+@always_inline
+def _next_world_id(arch_ptr: UInt64, ent_ptr: UInt64, stack_addr: UInt64) -> UInt64:
+    # Mix cycle counter with pool and stack addresses so a world at a freed arena address gets a distinct id.
+    var x = llvm_intrinsic["llvm.readcyclecounter", UInt64]()
+    x ^= arch_ptr * UInt64(0x9E3779B97F4A7C15)
+    x ^= ent_ptr * UInt64(0xBF58476D1CE4E5B9)
+    x ^= stack_addr * UInt64(0x94D049BB133111EB)
+    x = (x ^ (x >> 30)) * UInt64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> 27)) * UInt64(0x94D049BB133111EB)
+    return (x ^ (x >> 31)) | UInt64(1)
+
+
 struct World(Movable):
     """Non-copyable owned Mojo 1.3 ECS World storing PAL allocator & job callbacks."""
 
@@ -389,11 +402,13 @@ struct World(Movable):
     var _dispatch: Optional[DispatchJobsFn]; var _alive: Bool
     var _watched: CompMask256   # components that a `Changed` query has read here
     var _clock: UInt32          # restarts of the epoch counter
+    var _id: UInt64             # non-zero identity that distinguishes reused arena addresses
 
     def __init__(out self, var raw: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, dispatch_jobs: Optional[DispatchJobsFn] = None):
         self._raw = raw^; self._alloc = alloc_fn; self._free = free_fn
         self._dispatch = dispatch_jobs; self._alive = True
         self._watched = CompMask256.zero(); self._clock = 0
+        self._id = _next_world_id(self._raw.archetypes_ptr, self._raw.entities_ptr, UInt64(Int(Pointer(to=self._raw))))
 
     @staticmethod
     def create(alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int = DEFAULT_MAX_ENTITIES, dispatch_jobs: Optional[DispatchJobsFn] = None) raises EcsError -> Self:
