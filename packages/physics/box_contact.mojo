@@ -150,10 +150,10 @@ struct _Polygon:
 
     @always_inline
     def __init__(out self):
-        self.x = Array[Float32, 16](fill=0.0)
-        self.y = Array[Float32, 16](fill=0.0)
-        self.depth = Array[Float32, 16](fill=0.0)
-        self.side = Array[UInt32, 8](fill=0)
+        self.x = Array[Float32, 16](uninitialized=True)
+        self.y = Array[Float32, 16](uninitialized=True)
+        self.depth = Array[Float32, 16](uninitialized=True)
+        self.side = Array[UInt32, 8](uninitialized=True)
         self.mask = 0
 
     @always_inline
@@ -330,33 +330,38 @@ def _collide_faces(
     if Int(pop_count(poly.mask)) > MAX_PATCH_POINTS:
         poly.keep_four(tie)
 
-    var left = poly.mask
-    var slot = Array[Int, 4](fill=0)
-    var n = 0
-    while left != 0:
-        slot[n] = Int(count_trailing_zeros(left))
-        left &= left - 1
-        n += 1
-    var ids = PatchU32(0)
-    for a in range(n):
-        var id: UInt32
-        var e = slot[a] & 3
-        var ring = (UInt32(1) if e == 1 or e == 2 else UInt32(0), UInt32(1) if e >= 2 else UInt32(0))
-        if slot[a] >= 8:
-            id = (ID_VERTEX_A if reference_is_a else ID_VERTEX_B) | face_bits | (ring[0] << UInt32(i1)) | (ring[1] << UInt32(i2))
-        else:
-            var corner = inc_bits | (ring[0] << UInt32(k1)) | (ring[1] << UInt32(k2))
-            var side = poly.side[slot[a]]
-            if side == _SIDE_VERTEX:
-                id = (ID_VERTEX_B if reference_is_a else ID_VERTEX_A) | corner
-            else:
-                var inc_edge = _edge_code(k1 if (e & 1) == 0 else k2, corner)
-                var ref_edge = _edge_code(i2, face_bits | ((side & 1) << UInt32(i1))) if side < 2 else _edge_code(
-                    i1, face_bits | ((side & 1) << UInt32(i2))
-                )
-                id = ID_CROSSING | ((ref_edge << 4) | inc_edge if reference_is_a else (inc_edge << 4) | ref_edge)
-        ids[a] = id
+    # The names of all slots, since which ones are left is hard to predict
+    var ring_x = PatchU32(0, 1, 1, 0)
+    var ring_y = PatchU32(0, 0, 1, 1)
+    var ref_kind = ID_VERTEX_A if reference_is_a else ID_VERTEX_B
+    var inc_kind = ID_VERTEX_B if reference_is_a else ID_VERTEX_A
+    var inc_corner = (ring_x << UInt32(k1)) | (ring_y << UInt32(k2)) | inc_bits
+    var inc_high = inc_bits >> UInt32(k)
+    var ref_high = face_bits >> UInt32(i)
+    var inc_edge = PatchU32(UInt32(k1), UInt32(k2), UInt32(k1), UInt32(k2)) | PatchU32(
+        inc_high << 3, (inc_high << 2) | 8, (inc_high << 3) | 4, inc_high << 2
+    )
+    var names = Array[UInt32, 12](uninitialized=True)
+    comptime for g in range(2):
+        var side = poly.side.unsafe_ptr().unsafe_load[width=4](4 * g)
+        var high = side & 1
+        var ref_edge = side.lt(PatchU32(2)).select(
+            (high << 3) | (UInt32(i2) | (ref_high << 2)), (high << 2) | (UInt32(i1) | (ref_high << 3))
+        )
+        var crossing = (ref_edge << 4) | inc_edge if reference_is_a else (inc_edge << 4) | ref_edge
+        names.unsafe_ptr().unsafe_store[width=4](
+            4 * g, side.eq(PatchU32(_SIDE_VERTEX)).select(inc_corner | inc_kind, crossing | ID_CROSSING)
+        )
+    names.unsafe_ptr().unsafe_store[width=4](8, (ring_x << UInt32(i1)) | (ring_y << UInt32(i2)) | (ref_kind | face_bits))
 
+    var left = poly.mask
+    var n = Int(pop_count(left))
+    var slot = Array[Int, 4](uninitialized=True)
+    var ids = PatchU32(0)
+    comptime for a in range(4):
+        slot[a] = Int(count_trailing_zeros(left)) if left != 0 else 0
+        ids[a] = names[slot[a]] if left != 0 else 0
+        left &= left - 1
     var fx = PatchF32(poly.x[slot[0]], poly.x[slot[1]], poly.x[slot[2]], poly.x[slot[3]])
     var fy = PatchF32(poly.y[slot[0]], poly.y[slot[1]], poly.y[slot[2]], poly.y[slot[3]])
     var fd = PatchF32(poly.depth[slot[0]], poly.depth[slot[1]], poly.depth[slot[2]], poly.depth[slot[3]])

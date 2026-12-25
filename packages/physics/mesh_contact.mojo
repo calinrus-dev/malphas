@@ -15,10 +15,10 @@ its face and is met only by bodies whose center is in front of it.
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
 from .box_contact import AXIS_BIAS, AXIS_NOISE, CLIP_SLACK, ShapeAxes, _vec3
 from .contact import MAX_PATCH_POINTS, ContactSet, PatchF32
-from .hull import HullEdge
+from .hull import HULL_FACES, HullEdge
 from .hull_bodies import body_hull
 from .hull_contact import (
-    CLIP_POINTS, ID_CORNER_A, ID_CORNER_B, ID_CROSS, ID_ROUND, BoxFaces, Faces, _at, _best_edges, _best_face,
+    CLIP_POINTS, ID_CORNER_A, ID_CORNER_B, ID_CROSS, ID_ROUND, BoxFaces, Faces, _at, _best_edges,
     _clip_on_face, _collide_on_edges, _Cut, _EdgeTiles, _eight, _Frame, _Placed, faces_of, spread_points,
 )
 from .mesh import (
@@ -28,137 +28,10 @@ from .mesh_bodies import body_mesh
 from .types import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE
 from .world import PhysicsWorld, body_quat, load_vec3
 
-comptime MESH_PATCHES: Int = 4              # Of a body with one mesh, each with a normal of its own
-comptime PARALLEL_COSINE: Float32 = 0.9986  # Faces within 3 degrees share a patch
-comptime SAME_PLACE2: Float32 = 1e-6        # Points closer than 1 mm are one
-comptime PATCH_ROOM: Int = 32               # Points gathered for a patch before the best four are chosen
-comptime SHALLOW: Float32 = 1e-2            # Overlap that can do no harm, as a share of half the solid's thickness
-comptime LATE_ROOM: Int = 32                # Triangles of a body that can wait for the others
-comptime NOT_FREED: Float32 = 3e38          # Whatever the others push
-comptime POINT_KIND: UInt32 = 7 << 24       # Bits of a name that tell what a point is
-
-
-struct _Patches:
-    """Contact points by normal, in the axes of the mesh. Once there is no room for another normal, the
-    patch with the least overlap gives way."""
-    var normal: Array[Vec3f, MESH_PATCHES]    # From the body to the mesh, of the deepest point
-    var deepest: Array[Float32, MESH_PATCHES]
-    var count: Array[Int, MESH_PATCHES]
-    var p: Array[Vec3f, MESH_PATCHES * PATCH_ROOM]  # Halfway between both surfaces
-    var sep: Array[Float32, MESH_PATCHES * PATCH_ROOM]
-    var id: Array[UInt32, MESH_PATCHES * PATCH_ROOM]
-    var used: Int
-
-    def __init__(out self):
-        self.normal = Array[Vec3f, MESH_PATCHES](fill=Vec3f(0.0, 0.0, 0.0))
-        self.deepest = Array[Float32, MESH_PATCHES](fill=0.0)
-        self.count = Array[Int, MESH_PATCHES](fill=0)
-        self.p = Array[Vec3f, MESH_PATCHES * PATCH_ROOM](uninitialized=True)
-        self.sep = Array[Float32, MESH_PATCHES * PATCH_ROOM](uninitialized=True)
-        self.id = Array[UInt32, MESH_PATCHES * PATCH_ROOM](uninitialized=True)
-        self.used = 0
-
-    def add(mut self, n: Vec3f, p: Vec3f, sep: Float32, id: UInt32):
-        var g = -1
-        var alike = PARALLEL_COSINE
-        var shallow = 0
-        for i in range(self.used):
-            var c = self.normal[i].dot(n)
-            if c > alike:
-                alike = c
-                g = i
-            if self.deepest[i] > self.deepest[shallow]:
-                shallow = i
-        if g < 0:
-            if self.used < MESH_PATCHES:
-                g = self.used
-                self.used += 1
-            elif sep < self.deepest[shallow]:
-                g = shallow
-            else:
-                return
-            self.count[g] = 0
-            self.deepest[g] = 3e38
-        var first = g * PATCH_ROOM
-        var at = first
-        # Two triangles that share an edge both give the points on it
-        while at < first + self.count[g] and (self.p[at] - p).length_sq() > SAME_PLACE2:
-            at += 1
-        if at == first + PATCH_ROOM:
-            self.keep_best(g)
-            at = first + self.count[g]
-        if sep < self.deepest[g]:
-            self.deepest[g] = sep
-            self.normal[g] = n
-        if at < first + self.count[g] and self.sep[at] <= sep:
-            return
-        self.count[g] = max(self.count[g], at - first + 1)
-        self.p[at] = p
-        self.sep[at] = sep
-        self.id[at] = id
-
-    def pushes_along(self, n: Vec3f) -> Bool:
-        """Whether a patch pushes along `n`."""
-        for g in range(self.used):
-            if self.normal[g].dot(n) < -PARALLEL_COSINE:
-                return True
-        return False
-
-    def way_out(self) -> Vec3f:
-        """A move of the body that ends the overlap of every patch, or nearly."""
-        var way = Vec3f(0.0, 0.0, 0.0)
-        for _ in range(2):
-            for g in range(self.used):
-                way = way - self.normal[g] * max(self.normal[g].dot(way) - self.deepest[g], Float32(0.0))
-        return way
-
-    def keep_best(mut self, g: Int, tie: Float32 = 0.0):
-        """Leaves the four points of a patch that hold a body best."""
-        if self.count[g] <= MAX_PATCH_POINTS:
-            return
-        var first = g * PATCH_ROOM
-        var all = _Cut()
-        var depth = Array[Float32, CLIP_POINTS](uninitialized=True)
-        for i in range(self.count[g]):
-            all.push(self.p[first + i], self.id[first + i], 0)
-            depth[i] = self.sep[first + i]
-        var chosen = Array[Int, MAX_PATCH_POINTS](fill=0)
-        self.count[g] = spread_points(all, depth, self.count[g], self.normal[g], tie, chosen)
-        for k in range(self.count[g]):
-            self.p[first + k] = all.p[chosen[k]]
-            self.id[first + k] = all.name[chosen[k]]
-            self.sep[first + k] = depth[chosen[k]]
-
-
-struct _LateTriangles:
-    """Triangles that wait for the others, those with the shallowest contact first. The deepest are the first to go
-    if there are too many."""
-    var place: Array[Int, LATE_ROOM]
-    var gap: Array[Float32, LATE_ROOM]  # Between the body and the triangle alone, or their overlap. Or NOT_FREED
-    var low: Array[Float32, LATE_ROOM]  # Of the contact it would give
-    var count: Int
-
-    def __init__(out self):
-        self.place = Array[Int, LATE_ROOM](uninitialized=True)
-        self.gap = Array[Float32, LATE_ROOM](uninitialized=True)
-        self.low = Array[Float32, LATE_ROOM](uninitialized=True)
-        self.count = 0
-
-    def add(mut self, place: Int, gap: Float32, low: Float32):
-        if self.count == LATE_ROOM:
-            if low <= self.low[LATE_ROOM - 1]:
-                return
-            self.count -= 1
-        var at = self.count
-        while at > 0 and self.low[at - 1] < low:
-            self.place[at] = self.place[at - 1]
-            self.gap[at] = self.gap[at - 1]
-            self.low[at] = self.low[at - 1]
-            at -= 1
-        self.place[at] = place
-        self.gap[at] = gap
-        self.low[at] = low
-        self.count += 1
+from .mesh_patches import (
+    LATE_ROOM, MESH_PATCHES, NOT_FREED, PARALLEL_COSINE, PATCH_ROOM, POINT_KIND, SAME_PLACE2, SHALLOW,
+    _LateTriangles, _Patches,
+)
 
 
 @always_inline
@@ -223,11 +96,11 @@ struct _Triangle:
         self.rises = Array[Bool, 3](fill=False)
         self.is_level = is_level(t)
         self.beyond = Array[Vec3f, 3](fill=Vec3f(0.0, 0.0, 0.0))
-        for k in range(8):  # The last corner fills the lanes left over
-            var p = t.corner(min(k, 2)) - center
-            self.x[k] = p.x
-            self.y[k] = p.y
-            self.z[k] = p.z
+        # The last corner fills the lanes left over
+        var a = t.a - center; var b = t.b - center; var c = t.c - center
+        self.x.unsafe_ptr().unsafe_store[width=TILE_WIDTH](0, TileF32(a.x, b.x, c.x, c.x, c.x, c.x, c.x, c.x))
+        self.y.unsafe_ptr().unsafe_store[width=TILE_WIDTH](0, TileF32(a.y, b.y, c.y, c.y, c.y, c.y, c.y, c.y))
+        self.z.unsafe_ptr().unsafe_store[width=TILE_WIDTH](0, TileF32(a.z, b.z, c.z, c.z, c.z, c.z, c.z, c.z))
         self.middle = (self.corner(0) + self.corner(1) + self.corner(2)) * Float32(1.0 / 3.0)
         self.first[1] = 3
         self.set_plane(0, t.normal)
@@ -364,16 +237,54 @@ struct _Solid:
         var r = to.x * c.x + to.y * c.y + to.z * c.z
         return max(min(p, min(q, r)) - self.half, -self.half - max(p, max(q, r))).reduce_max() > margin
 
-    def gap(self, mut t: _Triangle, margin: Float32) -> Float32:
-        """Distance to a triangle with nothing around it, or minus the shortest way out. Stops beyond the margin."""
+    def face_gaps(self, t: _Placed, mut gaps: Array[Float32, HULL_FACES + 4]) -> Tuple[Int, Float32]:
+        """Height of a triangle in the axes of the solid over each of its faces. Returns the face that separates most,
+        and by how much."""
+        ref f = self.faces
+        for i in range(0, f.face_count, TILE_WIDTH):
+            var n = Vec3Tile(
+                f.nx.unsafe_load[width=TILE_WIDTH](i), f.ny.unsafe_load[width=TILE_WIDTH](i), f.nz.unsafe_load[width=TILE_WIDTH](i)
+            )
+            var low = TileF32(3e38)
+            for k in range(3):
+                low = min(low, n.x * t.x[k] + n.y * t.y[k] + n.z * t.z[k])
+            gaps.unsafe_ptr().unsafe_store[width=TILE_WIDTH](i, low - f.offset.unsafe_load[width=TILE_WIDTH](i))
+        var best = 0
+        for i in range(1, f.face_count):
+            if gaps[i] > gaps[best]:
+                best = i
+        return best, gaps[best]
+
+    def gap(self, mut t: _Triangle, beside: Float32, margin: Float32) -> Float32:
+        """Distance to a triangle with nothing around it, or minus the shortest way out. `beside` is the most that a
+        face of the solid separates them. Stops beyond the margin."""
         var plate = t.alone(self.faces.thin)
         return max(
             self.placed.lowest(t.normal) - t.offset[0],
-            max(
-                _best_face(self.faces, _Placed(plate, self.to_body), margin)[1],
-                _best_edges[True](plate, t.middle, self.edges, self.noise, margin)[2],
-            ),
+            max(beside, _best_edges[True](plate, t.middle, self.edges, self.noise, margin)[2]),
         )
+
+    @always_inline
+    def corner_tile(self, i: Int) -> Vec3Tile:
+        return Vec3Tile(
+            self.placed.x.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
+            self.placed.y.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
+            self.placed.z.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
+        )
+
+    @always_inline
+    def heights(self, i: Int, n: Vec3f, base: Float32) -> TileF32:
+        """Of eight corners over the plane with normal `n` that lies at `base`."""
+        return self.corner_tile(i).dot(_eight(n)) - TileF32(base)
+
+    def hangs_over(self, t: MeshTriangle, center: Vec3f, margin: Float32) -> Bool:
+        """Whether a corner of the solid is over the plane of a triangle, up to the margin."""
+        var base = t.normal.dot(t.a - center)
+        for i in range(0, self.placed.count, TILE_WIDTH):
+            var height = self.heights(i, t.normal, base)
+            if (height.gt(TileF32(0.0)) & height.le(TileF32(margin))).reduce_or():
+                return True
+        return False
 
     def corners_over(
         self, mesh: PhysicsMesh, t: MeshTriangle, center: Vec3f, margin: Float32, mut cut: _Cut,
@@ -382,23 +293,25 @@ struct _Solid:
         """The corners of the solid over a triangle, or under it, up to the margin. Where the surface rises beyond an
         edge, also those in front of the triangle that can be over it before the step ends."""
         var n = t.normal
+        var base = n.dot(t.a - center)
         var slack = TileF32(CLIP_SLACK * self.faces.thin)
         for i in range(0, self.placed.count, TILE_WIDTH):
-            var p = Vec3Tile(
-                self.placed.x.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
-                self.placed.y.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
-                self.placed.z.unsafe_ptr().unsafe_load[width=TILE_WIDTH](i),
-            )
-            var height = p.dot(_eight(n)) - TileF32(n.dot(t.a - center))
+            var p = self.corner_tile(i)
+            var height = self.heights(i, n, base)
             var over = height.le(TileF32(margin))
             var ahead = height.gt(TileF32(0.0)).select(TileF32(margin), slack)
-            for k in range(3):
+            comptime for k in range(3):
                 var way = t.corner((k + 1) % 3) - t.corner(k)
                 var outward = way.cross(n)
-                var room = ahead if _rises(mesh, t, k, center) else slack
-                over = over & p.dot(_eight(outward)).le(
-                    TileF32(outward.dot(t.corner(k) - center)) + room * TileF32(way.length())
-                )
+                var side = p.dot(_eight(outward))
+                var limit = TileF32(outward.dot(t.corner(k) - center))
+                var inside = side.le(limit + slack * TileF32(way.length()))
+                var coming = side.le(limit + ahead * TileF32(way.length()))
+                if (over & (inside ^ coming)).reduce_or() and _rises(mesh, t, k, center):
+                    inside = coming
+                over = over & inside
+                if not over.reduce_or():
+                    break
             if not over.reduce_or():
                 continue
             for k in range(min(TILE_WIDTH, self.placed.count - i)):
@@ -412,7 +325,9 @@ struct _Solid:
         around it is level or rises, and no corner is so deep that there may be a shorter way out. Where it goes down
         somewhere, `meet` adds those that touch."""
         var level = is_level(t)
-        if not level and ((t.over[0] | t.over[1] | t.over[2]) & EDGE_RISES) == 0:
+        if not level and (
+            ((t.over[0] | t.over[1] | t.over[2]) & EDGE_RISES) == 0 or not self.hangs_over(t, center, margin)
+        ):
             return False
         var cut = _Cut()
         var depth = Array[Float32, CLIP_POINTS](uninitialized=True)
@@ -457,7 +372,8 @@ struct _Solid:
         does one that would push it aside at the height it stands at."""
         var tri = t.faces(self.faces.thin)
         var seen = _Placed(tri, self.to_body)
-        var f, best = _best_face(self.faces, seen, margin)
+        var gaps = Array[Float32, HULL_FACES + 4](uninitialized=True)
+        var f, best = self.face_gaps(seen, gaps)
         if best > margin:
             return
         var i = 0
@@ -476,8 +392,8 @@ struct _Solid:
             if on_solid:
                 apart = best
             for g in range(0 if on_solid else self.faces.face_count):
-                var s = seen.lowest(self.faces.normal(g)) - self.faces.offset[unsafe_offset=g]
-                if s > max(apart, sep + self.tie) and t.lets_push(mesh, -self.to_mesh.turn(self.faces.normal(g)), self.tie):
+                var s = gaps[g]
+                if g != f and s > max(apart, sep + self.tie) and t.lets_push(mesh, -self.to_mesh.turn(self.faces.normal(g)), self.tie):
                     apart = s
                     f = g
                     on_solid = True
@@ -527,7 +443,7 @@ struct _Solid:
             var low = Float32(3e38)
             for k in range(kept):
                 low = min(low, depth[k])
-            var gap = self.gap(t, margin)
+            var gap = self.gap(t, best, margin)
             if gap > margin:
                 return
             if gap > low + self.tie and gap > low * (Float32(0.9) if low < Float32(0.0) else Float32(1.1)):
@@ -652,8 +568,8 @@ def collide_mesh(
     var found = _Patches()
     var late = _LateTriangles()
     var near = NearTriangles(center - span, center + span, r + margin)
-    var box = BoxFaces(half)
     if is_solid:
+        var box = BoxFaces(half)
         var solid = _Solid(box.faces() if kind == SHAPE_BOX else faces_of(body_hull(world, a)[]), half, body, axes, center)
         while True:
             var place = near.next(mesh)
@@ -676,7 +592,9 @@ def collide_mesh(
                     continue
             else:
                 var moved = _Triangle(mesh, late.place[k], center + found.way_out())
-                if solid.gap(moved, margin) >= Float32(0.5) * late.gap[k]:
+                var gaps = Array[Float32, HULL_FACES + 4](uninitialized=True)
+                var beside = solid.face_gaps(_Placed(moved.faces(solid.faces.thin), solid.to_body), gaps)[1]
+                if solid.gap(moved, beside, margin) >= Float32(0.5) * late.gap[k]:
                     continue
             var seen = _Triangle(mesh, late.place[k], center)
             solid.meet(mesh, seen, sep, margin, True, found, late)

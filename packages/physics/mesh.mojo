@@ -5,8 +5,9 @@ Each one knows the triangle over every edge and whether the surface bends away t
 not, a body that slides along can only meet the faces, never the edge between them.
 """
 
+from std.bit import count_trailing_zeros
 from std.math import sqrt
-from std.memory import OpaquePointer, Pointer, bitcast
+from std.memory import OpaquePointer, Pointer, bitcast, pack_bits
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
 from math.xform import TileBool, TileU32
@@ -448,10 +449,12 @@ def mesh_ray(mesh: PhysicsMesh, origin: Vec3f, dir: Vec3f, max_t: Float32, mut h
         var z0 = (node.lo.z - origin.z - side) * iz; var z1 = (node.hi.z - origin.z + side) * iz
         var enter = max(max(min(x0, x1), min(y0, y1)), max(min(z0, z1), TileF32(0.0)))
         var leave = min(min(max(x0, x1), max(y0, y1)), max(z0, z1)) * TileF32(BOX_SLACK)
-        var met = enter.le(leave) & node.lo.x.le(node.hi.x)
+        var met = UInt32(pack_bits(enter.le(min(leave, TileF32(best))) & node.lo.x.le(node.hi.x)))
         var base = waiting
-        for k in range(TILE_WIDTH):
-            if not met[k] or enter[k] > best:
+        while met != 0:
+            var k = Int(count_trailing_zeros(met))
+            met &= met - 1
+            if enter[k] > best:
                 continue
             if (node.child[k] & MESH_LEAF) == 0:
                 # The nearest child goes on top
