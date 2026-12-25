@@ -9,6 +9,7 @@ SdfScene guide_scene() {
     s.instances   = spc.bda_instances;
     s.metas       = spc.bda_inst_meta;
     s.mesh_assets = spc.bda_mesh_assets;
+    s.count       = spc.scene_slots;
     return s;
 }
 
@@ -67,14 +68,14 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 #else
     SdfScene scene = guide_scene();
-    bool volumes = false;
+    bool volumes = false; // Needs the march. From then on, other volumes along the ray change nothing.
     float t;
     float3 n;
     GuideRay ray = guide_ray(rd, inst_cap);
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, 1e20f);
-        if (j >= inst_cap || !guide_reaches(j, ro, rd, 1e20f) || (spc.bda_inst_meta[j].flags & MESH_SKYLIGHT) != 0u) continue;
-        uint shape = instance_shape(scene, j, ro, rd, t, n);
+        if (j >= inst_cap || (volumes && instance_needs_volume(scene, j)) || !guide_reaches(j, ro, rd, 1e20f) || (spc.bda_inst_meta[j].flags & MESH_SKYLIGHT) != 0u) continue;
+        uint shape = exact_shape(scene, j, ro, rd, t, n);
         if (shape == SHAPE_MET && j != ignore_inst) return true;
         volumes = volumes || shape == SHAPE_VOLUME;
     }
@@ -143,8 +144,8 @@ bool trace_scene_ray(
     GuideRay ray = guide_ray(rd, inst_cap);
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, best_t);
-        if (j >= inst_cap || !guide_reaches(j, ro, rd, best_t)) continue;
-        uint shape = instance_shape(scene, j, ro, rd, t, n);
+        if (j >= inst_cap || (volumes && instance_needs_volume(scene, j)) || !guide_reaches(j, ro, rd, best_t)) continue;
+        uint shape = exact_shape(scene, j, ro, rd, t, n);
         volumes = volumes || shape == SHAPE_VOLUME;
         if (shape == SHAPE_MET && j != ignore_inst && (t < best_t || (t == best_t && j < out_hit_inst))) {
             best_t = t;

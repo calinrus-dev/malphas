@@ -1,4 +1,4 @@
-// SiriusSpecular: Half-Res Heitz (2018) GGX VNDF RT Reflections (Tier-1) / 24-Step Hi-Z SSR (Tier-0)
+// SiriusSpecular: Half-Res Heitz (2018) GGX VNDF RT Reflections (Tier-1) / Exact Boxes and SDF (Tier-0)
 // + Roughness <= 0.65 Gate + Motion-Reprojected Temporal EMA + Roughness-Adaptive 5x5 Bilateral Filter.
 
 #include "scene_common.slang"
@@ -214,43 +214,65 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
     return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
 #else
-float3 trace_specular_ssr(
-    float3 P, float3 N, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
-) {
-    if (spc.hiz_tex_slot < 4096u && ext != nullptr && ext[0].hdr_tex_slot < 4096u && spc.bda_camera != 0ULL) {
-        float4x4 vp = ((CameraData*)spc.bda_camera)[0].view_proj;
-        float t = 0.08f;
-        for (uint st = 0u; st < 24u; ++st) {
-            float3 q = P + rd * t;
-            float4 clip = mul(vp, float4(q, 1.0f));
-            if (clip.w <= 1e-4f) break;
-            float3 ndc = clip.xyz / clip.w;
-            if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f) break;
-            float2 suv = (float2(vp_x, vp_y) + (ndc.xy * 0.5f + 0.5f) * float2(vp_w, vp_h))
-                       / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
-            float sz = g_bindless_textures[NonUniformResourceIndex(spc.hiz_tex_slot)]
-                .SampleLevel(g_bindless_samplers[2], saturate(suv), 0.0f).r;
-            if (ndc.z > sz && (ndc.z - sz) < 0.012f) {
-                return g_bindless_textures[NonUniformResourceIndex(ext[0].hdr_tex_slot)]
-                    .SampleLevel(g_bindless_samplers[0], saturate(suv), 0.0f).rgb;
-            }
-            t += 0.12f * (1.0f + float(st) * 0.18f);
-        }
+// Light of a surface that the camera also sees, from the last frame.
+bool spec_on_screen(float3 p, float3 n, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h, out float3 light) {
+    light = float3(0.0f, 0.0f, 0.0f);
+    // Separate guards keep Lavapipe SIMD lanes from loading ext[0] when history is off.
+    if ((spc.flags & 4u) == 0u) return false;
+    if (ext == nullptr) return false;
+    if (ext[0].hdr_tex_slot >= 4096u || ext[0].bda_half_gbuf_curr == 0ULL || ext[0].bda_half_gbuf_prev == 0ULL) return false;
+    CameraData* cam = (CameraData*)spc.bda_camera;
+    float4 clip = mul(cam[0].view_proj, float4(p, 1.0f));
+    if (clip.w <= 1e-4f || clip.z < 0.0f || clip.z > clip.w || any(abs(clip.xy) >= clip.w)) return false;
+    float2 uv = clip.xy / clip.w * 0.5f + 0.5f;
+    uint hw = spc.half_wh_packed & 0xFFFFu, hh = spc.half_wh_packed >> 16u;
+    uint2 at = min(uint2(uv * float2(vp_w, vp_h) * 0.5f), uint2(hw, hh) - 1u);
+    float3 seen_n;
+    float seen_z, z = length(p - cam[0].cam_local_m);
+    if (!unpack_half_gbuf_u32(((uint*)ext[0].bda_half_gbuf_curr)[at.y * hw + at.x], seen_n, seen_z)) return false;
+    if (dot(seen_n, n) < 0.9f || abs(seen_z - z) > 0.03f * z) return false;
+    float2 fb_inv = 1.0f / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
+    float2 prev_uv = uv;
+    if (ext[0].motion_tex_slot < 4096u) {
+        float2 fb_uv = (float2(vp_x, vp_y) + uv * float2(vp_w, vp_h)) * fb_inv;
+        float2 vel = g_bindless_textures[NonUniformResourceIndex(ext[0].motion_tex_slot)]
+            .SampleLevel(g_bindless_samplers[2], saturate(fb_uv), 0.0f).rg;
+        prev_uv = uv - vel;
+        if (!(prev_uv.x >= 0.0f && prev_uv.x < 1.0f && prev_uv.y >= 0.0f && prev_uv.y < 1.0f)) return false;
     }
-    // Off the screen, the distance field says whether a wall is in the way and the World Cache how bright it is.
+    uint2 prev_at = min(uint2(prev_uv * float2(vp_w, vp_h) * 0.5f), uint2(hw, hh) - 1u);
+    float3 prev_n;
+    float prev_z;
+    if (!unpack_half_gbuf_u32(((uint*)ext[0].bda_half_gbuf_prev)[prev_at.y * hw + prev_at.x], prev_n, prev_z)) return false;
+    if (dot(prev_n, n) < 0.9f || abs(prev_z - z) > 0.10f * max(z, 0.1f)) return false;
+    float2 suv = (float2(vp_x, vp_y) + prev_uv * float2(vp_w, vp_h)) * fb_inv;
+    light = g_bindless_textures[NonUniformResourceIndex(ext[0].hdr_tex_slot)].SampleLevel(g_bindless_samplers[0], suv, 0.0f).rgb;
+    return true;
+}
+
+float3 trace_specular_sdf(
+    uint inst, float3 P, float3 N, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
+) {
+    // Light of the surface that the ray meets: as the camera sees it or, off the screen, as the World Cache holds it.
     if (spc.bda_sdf_clipmap != 0ULL) {
-        float3 ro = sdf_origin(spc.bda_sdf_clipmap, P, N);
-        float t = 0.0f;
         SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+        float3 ro = scene_origin(scene, inst, P, N);
+        float t = 0.0f;
         uint slot;
         float3 raw_n;
         if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u && scene_trace(scene, ro, rd, 64.0f, t, slot, raw_n)) {
             float3 p, n, light;
             SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, slot, spc.bda_sirius_globals, p, raw_n);
             if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, n)) return float3(0.0f, 0.0f, 0.0f);
+            if ((spc.flags & 4u) != 0u && ext != nullptr) {
+                if (ext[0].bda_half_gbuf_curr != 0ULL && ext[0].bda_half_gbuf_prev != 0ULL) {
+                    float3 seen;
+                    if (spec_on_screen(p, n, ext, vp_x, vp_y, vp_w, vp_h, seen)) return seen;
+                }
+            }
             spec_cached_light(p, n, light);
             float nds = max(dot(n, sun), 0.0f);
-            if (nds > 0.02f && scene_visible(scene, sdf_origin(spc.bda_sdf_clipmap, p, n), sun, 64.0f)) {
+            if (nds > 0.02f && scene_visible(scene, scene_origin(scene, slot, p, n), sun, 64.0f)) {
                 light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
             }
             return surface.emissive + surface.albedo * light;
@@ -353,7 +375,7 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     uint spec_tile = (tid.x >> 3u) * 1973u ^ (tid.y >> 3u) * 9277u ^ (spc.frame_index * 26699u);
     float3 refl = sanitize_spec(trace_specular_ray_rt(ro, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, spec_tile, spec_rng));
 #else
-    float3 refl = sanitize_spec(trace_specular_ssr(ro, N_geom, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
+    float3 refl = sanitize_spec(trace_specular_sdf(inst_idx, ro, N_geom, R, sun, lh.sun_intensity, outdoor, lh.sky_mode, ext, float(vp_x), float(vp_y), float(vp_w), float(vp_h)));
 #endif
 
     // Temporal EMA reprojection against spec_img[0] (prior frame denoised output)
