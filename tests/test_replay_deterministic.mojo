@@ -7,7 +7,7 @@ Verifies:
 2. Mid-run exact-handle ECS snapshot restore at tick 59 followed by replay of ticks
    60..119 yields bit-identical FNV-64 hashes at every subsequent checkpoint.
 3. Canonical binary `replay_encode` / `replay_decode` roundtrip plus typed `ReplayStatus`
-   error detection (`err_null`, `err_overflow`, `err_magic`, `err_version`, `err_corrupt`).
+   error detection (`err_overflow`, `err_magic`, `err_version`, `err_corrupt`).
 4. Perturbing a single input tick is immediately caught by `replay_verify_checkpoints`
    with `ReplayStatus.err_mismatch` and the exact diverging checkpoint tick.
 """
@@ -244,10 +244,8 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
 
     var mismatch_tick: UInt32 = 0
     var st = replay_verify_checkpoints(
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(cps_a.unsafe_ptr())),
-        len(cps_a),
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(cps_b.unsafe_ptr())),
-        len(cps_b),
+        Span(cps_a),
+        Span(cps_b),
         mismatch_tick,
     )
     assert_true(st == ReplayStatus.ok)
@@ -282,10 +280,8 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         expected_tail.append(cps_a[i])
     var tail_mismatch: UInt32 = 0
     var tail_st = replay_verify_checkpoints(
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(expected_tail.unsafe_ptr())),
-        len(expected_tail),
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(cps_tail.unsafe_ptr())),
-        len(cps_tail),
+        Span(expected_tail),
+        Span(cps_tail),
         tail_mismatch,
     )
     assert_true(tail_st == ReplayStatus.ok)
@@ -313,43 +309,33 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
     )
 
     var bin = List[UInt8](length=need, fill=0)
-    var ev_in = Pointer[ReplayTickEvent, ImmAnyOrigin](unsafe_from_address=Int(events.unsafe_ptr()))
-    var cp_in = Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(cps_a.unsafe_ptr()))
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(bin.unsafe_ptr()))
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bin.unsafe_ptr()))
     var written = 0
 
-    assert_true(replay_encode(hdr, ev_in, len(events), cp_in, len(cps_a), None, need, written) == ReplayStatus.err_null)
-    assert_true(replay_encode(hdr, None, len(events), cp_in, len(cps_a), dst, need, written) == ReplayStatus.err_null)
-    assert_true(replay_encode(hdr, ev_in, len(events), cp_in, len(cps_a), dst, need - 1, written) == ReplayStatus.err_overflow)
-    assert_true(replay_encode(hdr, ev_in, len(events), cp_in, len(cps_a), dst, need, written) == ReplayStatus.ok)
+    assert_true(replay_encode(hdr, Span(events), Span(cps_a), Span(bin)[: need - 1], written) == ReplayStatus.err_overflow)
+    assert_true(replay_encode(hdr, Span(events), Span(cps_a), Span(bin), written) == ReplayStatus.ok)
     assert_equal(written, need)
 
     var dec_hdr = ReplayHeader.empty()
     var dec_events = List[ReplayTickEvent](length=TOTAL_TICKS, fill=ReplayTickEvent.empty())
     var dec_cps = List[ReplayCheckpoint](length=len(cps_a), fill=ReplayCheckpoint.empty())
-    var dec_ev_p = Pointer[ReplayTickEvent, MutUntrackedOrigin](unsafe_from_address=Int(dec_events.unsafe_ptr()))
-    var dec_cp_p = Pointer[ReplayCheckpoint, MutUntrackedOrigin](unsafe_from_address=Int(dec_cps.unsafe_ptr()))
 
-    assert_true(replay_decode(None, need, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_null)
-    assert_true(replay_verify_checkpoints(None, 1, cp_in, 1, mismatch_tick) == ReplayStatus.err_null)
-    assert_true(replay_decode(src, REPLAY_HEADER_BYTES - 1, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_corrupt)
-    assert_true(replay_decode(src, need - 1, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_corrupt)
-    assert_true(replay_decode(src, need, dec_hdr, dec_ev_p, TOTAL_TICKS - 1, dec_cp_p, len(cps_a)) == ReplayStatus.err_overflow)
+    assert_true(replay_decode(Span(bin)[: REPLAY_HEADER_BYTES - 1], dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_corrupt)
+    assert_true(replay_decode(Span(bin)[: need - 1], dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_corrupt)
+    assert_true(replay_decode(Span(bin), dec_hdr, Span(dec_events)[: TOTAL_TICKS - 1], Span(dec_cps)) == ReplayStatus.err_overflow)
 
     bin[0] ^= 0xFF
-    assert_true(replay_decode(src, need, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_magic)
+    assert_true(replay_decode(Span(bin), dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_magic)
     bin[0] ^= 0xFF
 
     bin[8] = 99
-    assert_true(replay_decode(src, need, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_version)
+    assert_true(replay_decode(Span(bin), dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_version)
     bin[8] = UInt8(REPLAY_VERSION)
 
     bin[need - 1] ^= 0x01
-    assert_true(replay_decode(src, need, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.err_corrupt)
+    assert_true(replay_decode(Span(bin), dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_corrupt)
     bin[need - 1] ^= 0x01
 
-    assert_true(replay_decode(src, need, dec_hdr, dec_ev_p, TOTAL_TICKS, dec_cp_p, len(cps_a)) == ReplayStatus.ok)
+    assert_true(replay_decode(Span(bin), dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.ok)
     assert_equal(dec_hdr.seed, SESSION_SEED)
     assert_equal(dec_hdr.tick_count, UInt32(TOTAL_TICKS))
     assert_equal(dec_hdr.initial_hash, init_a)
@@ -367,10 +353,8 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
 
     var bad_tick: UInt32 = 0
     var bad_st = replay_verify_checkpoints(
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(dec_cps.unsafe_ptr())),
-        len(dec_cps),
-        Pointer[ReplayCheckpoint, ImmAnyOrigin](unsafe_from_address=Int(cps_perturbed.unsafe_ptr())),
-        len(cps_perturbed),
+        Span(dec_cps),
+        Span(cps_perturbed),
         bad_tick,
     )
     assert_true(bad_st == ReplayStatus.err_mismatch)

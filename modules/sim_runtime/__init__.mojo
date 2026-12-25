@@ -24,14 +24,16 @@ from .gameplay import (
     sanctum_demo_step,
     third_person_input_from_map,
 )
-from .project_runtime import (
+from .project_manifest import (
     ProjectIo,
     ProjectManifest,
-    SystemsTick,
-    make_gameplay_input_map,
     parse_project_manifest,
     project_first_scene_path,
     read_project_manifest,
+)
+from .project_runtime import (
+    SystemsTick,
+    make_gameplay_input_map,
     sim_bind_host_swarm_resource,
     sim_build_physics,
     sim_load_mscene,

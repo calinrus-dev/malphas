@@ -4,7 +4,6 @@ from std.benchmark import keep
 from std.math import atan2, ceil
 from std.memory import OpaquePointer
 from std.sys import size_of
-from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_reset_playback, audio_trigger_modal_impact
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
@@ -53,201 +52,6 @@ comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
 comptime MAX_FRAME_STEPS: Int = 5
 
 
-@fieldwise_init
-struct ProjectIo(TrivialRegisterPassable):
-    """136-byte ABI prefix matching pal/pal_project.h ProjectIo."""
-
-    var base: HostIoTable
-    var root: UInt64
-    var tick: UInt64
-    var generation: UInt32
-    var status: Int32
-    var message: StaticTuple[UInt8, 80]
-
-
-@fieldwise_init
-struct ProjectManifest(TrivialRegisterPassable):
-    """Parsed malphas.project manifest (freestanding, zero heap allocations)."""
-
-    var root: StaticTuple[UInt8, 256]
-    var length: Int32
-    var scenes: StaticTuple[UInt8, 256]
-    var width: UInt32
-    var height: UInt32
-
-    @staticmethod
-    def empty() -> Self:
-        return Self(
-            StaticTuple[UInt8, 256](fill=0), 0, StaticTuple[UInt8, 256](fill=0), 0, 0
-        )
-
-
-def _bytes_eq(ptr: Pointer[UInt8, ImmAnyOrigin], n: Int, lit: StaticString) -> Bool:
-    var b = lit.as_bytes()
-    if n != len(b):
-        return False
-    for i in range(n):
-        if ptr[unsafe_offset=i] != b[i]:
-            return False
-    return True
-
-
-def _valid_ident(ptr: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Bool:
-    if n < 1 or n > 31:
-        return False
-    for i in range(n):
-        var c = Int(ptr[unsafe_offset=i])
-        if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45):
-            return False
-    return True
-
-
-def _parse_dim(p: Pointer[UInt8, ImmAnyOrigin], n: Int) -> UInt32:
-    if n < 1 or n > 5:
-        return 0
-    var v = UInt32(0)
-    for i in range(n):
-        var c = p[unsafe_offset=i]
-        if c < 48 or c > 57:
-            return 0
-        v = v * 10 + UInt32(c - 48)
-    return v if v <= 16384 else 0
-
-
-def parse_project_manifest(mut spec: ProjectManifest, data: Pointer[UInt8, ImmAnyOrigin], size: Int) -> Bool:
-    var seen = 0
-    var i = 0
-    while i < size:
-        var k = i
-        while i < size and data[unsafe_offset=i] != 10:
-            i += 1
-        var end = i
-        i += 1
-        if end > k and data[unsafe_offset=end - 1] == 13:
-            end -= 1
-        if end == k or data[unsafe_offset=k] == 35:
-            continue
-        var eq = k
-        while eq < end and data[unsafe_offset=eq] != 61:
-            eq += 1
-        if eq == k or eq + 1 >= end:
-            return False
-        var key = data.unsafe_offset(k)
-        var klen = eq - k
-        var val = data.unsafe_offset(eq + 1)
-        var vlen = end - eq - 1
-        var flag = 0
-        if _bytes_eq(key, klen, "schema"):
-            if not _bytes_eq(val, vlen, "1"):
-                return False
-            flag = 1
-        elif _bytes_eq(key, klen, "scenes"):
-            if vlen > 255:
-                return False
-            var start = 0
-            for j in range(vlen + 1):
-                if j == vlen or val[unsafe_offset=j] == 44:
-                    if not _valid_ident(val.unsafe_offset(start), j - start):
-                        return False
-                    start = j + 1
-                if j < vlen:
-                    spec.scenes[j] = val[unsafe_offset=j]
-            flag = 2
-        elif _bytes_eq(key, klen, "assets"):
-            if not _valid_ident(val, vlen):
-                return False
-            flag = 4
-        elif _bytes_eq(key, klen, "systems"):
-            if not _valid_ident(val, vlen):
-                return False
-            flag = 8
-        elif _bytes_eq(key, klen, "pak"):
-            if not _valid_ident(val, vlen):
-                return False
-            flag = 64
-        elif _bytes_eq(key, klen, "width"):
-            spec.width = _parse_dim(val, vlen)
-            flag = 16
-        elif _bytes_eq(key, klen, "height"):
-            spec.height = _parse_dim(val, vlen)
-            flag = 32
-        if flag == 0 or (seen & flag) != 0:
-            return False
-        seen |= flag
-    return (seen & 63) == 63 and spec.width != 0 and spec.height != 0
-
-
-def _append_bytes(mut dst: Array[UInt8, 304], mut pos: Int, src: Pointer[UInt8, ImmAnyOrigin], n: Int):
-    for i in range(n):
-        if pos >= 303:
-            break
-        dst[pos] = src[unsafe_offset=i]
-        pos += 1
-
-
-def _append_lit(mut dst: Array[UInt8, 304], mut pos: Int, lit: StaticString):
-    var b = lit.as_bytes()
-    for i in range(len(b)):
-        if pos >= 303:
-            break
-        dst[pos] = b[i]
-        pos += 1
-
-
-def read_project_manifest(
-    mut spec: ProjectManifest, io_addr: UInt64, folder: Pointer[UInt8, ImmAnyOrigin], n: Int
-) -> Bool:
-    guard io_addr != 0 and n >= 1 and n <= 240 else:
-        return False
-    for i in range(n):
-        var c = folder[unsafe_offset=i]
-        if c < 32 or c == 127:
-            return False
-        spec.root[i] = c
-    spec.length = Int32(n)
-    var path = Array[UInt8, 304](fill=0)
-    var pos = 0
-    _append_bytes(path, pos, folder, n)
-    _append_lit(path, pos, "/malphas.project")
-    var bytes = Array[UInt8, 4096](fill=0)
-    var length = UInt64(0)
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
-    var rc = io.read_file_fn(
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.unsafe_ptr())),
-        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())),
-        4096,
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=length))),
-    )
-    var ok = rc == 0 and length <= 4096 and parse_project_manifest(
-        spec, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), Int(length)
-    )
-    keep(bytes)
-    keep(path)
-    return ok
-
-
-def project_first_scene_path(spec: ProjectManifest) -> Array[UInt8, 304]:
-    var out_buf = Array[UInt8, 304](fill=0)
-    var pos = 0
-    if spec.length > 0:
-        _append_bytes(
-            out_buf, pos,
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=spec.root))),
-            Int(spec.length),
-        )
-        _append_lit(out_buf, pos, "/")
-    var slen = 0
-    while slen < 31 and spec.scenes[slen] != 0 and spec.scenes[slen] != 44:
-        slen += 1
-    _append_bytes(
-        out_buf, pos,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=spec.scenes))),
-        slen,
-    )
-    _append_lit(out_buf, pos, ".mscene")
-    return out_buf^
-
-
 def make_gameplay_input_map() -> InputActionMap:
     """Authoritative project gameplay input map: axis 0 = D/A, axis 1 = W/S."""
     var m = InputActionMap.empty()
@@ -260,7 +64,7 @@ def _sim_parent(world: EcsWorld, eid: UInt64) -> UInt64:
     if world.childof_rel_id == 0 or not ecs_is_alive(world, eid):
         return INVALID_ENTITY
     var par_arr = Array[UInt64, 2](fill=INVALID_ENTITY)
-    var par_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(par_arr.unsafe_ptr()))
+    var par_ptr = par_arr.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var cnt = ecs_query_relation_targets(world, eid, world.childof_rel_id, par_ptr, 2)
     var out = par_arr[0] if cnt > 0 and ecs_is_alive(world, par_arr[0]) else INVALID_ENTITY
     keep(par_arr)
@@ -440,17 +244,16 @@ def sim_build_physics(
     return True
 
 
-def _sim_sync_bodies(mut ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: UInt64, scratch_cap: UInt64):
+def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWorld, has_body: Span[UInt8, o]):
     """Applies what the project did to its entities since the last step: removed, new, resized and moved ones.
 
-    A child with a velocity keeps the pose of its body, which its parent also moves. The scratch buffer
+    A child with a velocity keeps the pose of its body, which its parent also moves. `has_body`
     holds one bit per entity slot, and a slot beyond it gets no new body.
     """
     var ids = _BodyIds.of(ecs)
-    var slots = min(Int(ecs.next_entity_index), Int(scratch_cap) * 8)
-    var has_body = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
+    var slots = min(Int(ecs.next_entity_index), len(has_body) * 8)
     for i in range((slots + 7) // 8):
-        has_body[unsafe_offset=i] = 0
+        has_body[i] = 0
     var flags = physics.u32_col(physics.off_flags)
     var gen = physics.u32_col(physics.off_gen)
     var entities = physics.u64_col(physics.off_entity)
@@ -474,10 +277,10 @@ def _sim_sync_bodies(mut ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: 
                 physics_set_orientation(physics, resized, _sim_turn(ecs, idx, ids))
                 physics_set_angular_velocity(physics, resized, spin)
                 if idx < slots:
-                    has_body[unsafe_offset=idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+                    has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
             continue
         if idx < slots:
-            has_body[unsafe_offset=idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+            has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
         if dynamic and _sim_parent(ecs, eid) != INVALID_ENTITY:
             # The parent moved the entity and not the body, so a body that sleeps needs its pose written again.
             var drift = want.value().pos - load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, b)
@@ -494,7 +297,7 @@ def _sim_sync_bodies(mut ecs: EcsWorld, mut physics: PhysicsWorld, scratch_ptr: 
             if q.x != now.x or q.y != now.y or q.z != now.z or q.w != now.w:
                 physics_set_orientation(physics, body, turn)
     for idx in range(1, slots):
-        if (has_body[unsafe_offset=idx >> 3] >> UInt8(idx & 7)) & 1 == 0:
+        if (has_body[idx >> 3] >> UInt8(idx & 7)) & 1 == 0:
             _sim_spawn_body(physics, ecs, idx)
 
 
@@ -594,7 +397,8 @@ def sim_step_physics_with_audio(
     ECS. A body that falls asleep is written once more. See `_sim_sync_bodies` for the scratch buffer."""
     guard physics.storage_ptr != 0 else:
         return 0
-    _sim_sync_bodies(ecs, physics, scratch_ptr, scratch_cap)
+    var scratch = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
+    _sim_sync_bodies(ecs, physics, Span(unsafe_ptr=scratch, length=Int(scratch_cap)))
     # `physics_step` cuts longer steps, so a slow frame takes several. Time beyond the last one is dropped.
     var elapsed = min(dt_sec, Float32(MAX_FRAME_STEPS) * MAX_STEP)
     var steps = max(Int(ceil(elapsed / MAX_STEP - Float32(1e-3))), 1)
@@ -692,14 +496,14 @@ def sim_load_mscene(
     )
     guard rc == VFS_OK else:
         return rc
+    var file = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr))
     if view.payload_size > SIM_MAX_SNAP_BYTES or view.payload_size == 0:
-        if alloc_ptr != 0 and alloc_bytes > 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_fn(file, alloc_bytes)
         return VFS_ERR_OVERFLOW
 
     var incoming = EcsWorld.empty()
     if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_fn(file, alloc_bytes)
         return VFS_ERR_ALLOC
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
 
@@ -708,7 +512,7 @@ def sim_load_mscene(
         or ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
     ):
         ecs_world_destroy(incoming, free_fn)
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_fn(file, alloc_bytes)
         return VFS_ERR_CORRUPT
 
     # Retain exact authored snapshot copy for deterministic Stop/Restart.
@@ -716,10 +520,10 @@ def sim_load_mscene(
     var copy_mem = alloc_fn(copy_cap, 64)
     if not copy_mem:
         ecs_world_destroy(incoming, free_fn)
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_fn(file, alloc_bytes)
         return VFS_ERR_ALLOC
     var src_b = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
-    var dst_b = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy_mem.value()))
+    var dst_b = copy_mem.value().unsafe_bitcast[UInt8]()
     for i in range(Int(view.payload_size)):
         dst_b[unsafe_offset=i] = src_b[unsafe_offset=i]
 
@@ -746,7 +550,7 @@ def sim_load_mscene(
 
     ecs_world_destroy(ecs, free_fn)
     ecs = incoming^
-    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+    free_fn(file, alloc_bytes)
     return VFS_OK
 
 

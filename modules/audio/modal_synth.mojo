@@ -11,7 +11,7 @@ from std.math import cos, exp, isfinite, sin
 from std.memory import OpaquePointer, bitcast
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
-from .audio import MalphasAudioWorld
+from .audio import MalphasAudioWorld, arena_span
 from phx_audio.physics_synth import ModalSynthSimd
 
 comptime MODAL_MODES: Int = 16
@@ -46,10 +46,19 @@ comptime GEOM_HOLLOW_BOX: Int = 4
 comptime GEOM_DISK_GONG: Int = 5
 
 # Contact impact zones (surface mode-shape amplitudes ||Phi_k(x_zone)||)
-comptime ZONE_CENTER: Int = 0
-comptime ZONE_EDGE: Int = 1
-comptime ZONE_CORNER: Int = 2
-comptime ZONE_MID_SPAN: Int = 3
+enum ContactZone(TrivialRegisterPassable, Equatable):
+    """Part of a body that an impact hits."""
+
+    case center
+    case edge
+    case corner
+    case mid_span
+
+
+comptime ZONE_CENTER = ContactZone.center
+comptime ZONE_EDGE = ContactZone.edge
+comptime ZONE_CORNER = ContactZone.corner
+comptime ZONE_MID_SPAN = ContactZone.mid_span
 
 # 18 3D FDTD room indices (matching assets/acoustics/phoenix_early_reflections.bin)
 comptime ROOM_SMALL_BEDROOM: Int = 0
@@ -80,7 +89,7 @@ comptime ROOM_RT60_S = StaticTuple[Float32, ROOM_COUNT](
 
 
 @always_inline
-def _read_u32_le(data: List[UInt8], off: Int) -> UInt32:
+def _read_u32_le(data: Span[UInt8, _], off: Int) -> UInt32:
     return (
         UInt32(data[off])
         | (UInt32(data[off + 1]) << 8)
@@ -90,7 +99,7 @@ def _read_u32_le(data: List[UInt8], off: Int) -> UInt32:
 
 
 @always_inline
-def _read_f32_le(data: List[UInt8], off: Int) -> Float32:
+def _read_f32_le(data: Span[UInt8, _], off: Int) -> Float32:
     return bitcast[DType.float32, 1](_read_u32_le(data, off))
 
 
@@ -112,14 +121,12 @@ struct ModalObjectPreset(Copyable, Movable):
         self.gain_mid = SIMD[DType.float32, MODAL_MODES](0.0)
 
     @always_inline
-    def zone_vector(self, contact_zone: Int) -> SIMD[DType.float32, MODAL_MODES]:
-        if contact_zone == ZONE_EDGE:
-            return self.gain_edge
-        if contact_zone == ZONE_CORNER:
-            return self.gain_corner
-        if contact_zone == ZONE_MID_SPAN:
-            return self.gain_mid
-        return self.gain_center
+    def zone_vector(self, contact_zone: ContactZone) -> SIMD[DType.float32, MODAL_MODES]:
+        match contact_zone:
+            case ContactZone.center: return self.gain_center
+            case ContactZone.edge: return self.gain_edge
+            case ContactZone.corner: return self.gain_corner
+            case ContactZone.mid_span: return self.gain_mid
 
 
 struct ModalBank(Movable):
@@ -132,16 +139,16 @@ struct ModalBank(Movable):
         self.count = 0
 
     @staticmethod
-    def load_bytes(data: List[UInt8]) raises -> ModalBank:
-        var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
-        var obj_count = _modal_object_count(ptr, len(data))
+    def load_bytes(bytes: List[UInt8]) raises -> ModalBank:
+        var data = Span(bytes)
+        var obj_count = _modal_object_count(data)
         if obj_count < 0:
             raise Error("PHXM modal bank invalid header or truncated payload")
         var bank = ModalBank()
         bank.count = obj_count
         for i in range(obj_count):
             var p = ModalObjectPreset()
-            if not _decode_modal_preset(ptr, i, p):
+            if not _decode_modal_preset(data, i, p):
                 raise Error("PHXM modal bank non-finite or negative mode")
             bank.presets.append(p^)
         return bank^
@@ -173,7 +180,7 @@ struct ModalImpactVoice(Copyable, Movable):
         preset: ModalObjectPreset,
         impulse: Float32,
         size_scale: Float32,
-        contact_zone: Int,
+        contact_zone: ContactZone,
         sample_rate: Float32 = 48000.0,
     ):
         """Excite all 16 FEM modes from collision impulse, size scale, and contact zone."""
@@ -235,7 +242,8 @@ struct EarlyReflectionBank(Movable):
         self.count = 0
 
     @staticmethod
-    def load_bytes(data: List[UInt8]) raises -> EarlyReflectionBank:
+    def load_bytes(bytes: List[UInt8]) raises -> EarlyReflectionBank:
+        var data = Span(bytes)
         if len(data) < 12:
             raise Error("PHXR early-reflection bank truncated header")
         if _read_u32_le(data, 0) != ROOM_MAGIC:
@@ -264,28 +272,28 @@ struct EarlyReflectionBank(Movable):
 def apply_fem_preset_to_modal_synth(
     mut synth: ModalSynthSimd,
     preset: ModalObjectPreset,
-    contact_zone: Int = ZONE_EDGE,
+    contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
     """Replaces synthetic modal partials in `ModalSynthSimd` with solved 3D Hex8 FEM eigenmodes."""
     if synth.base_freq_addr == 0 or synth.base_tau_addr == 0 or synth.base_amp_addr == 0:
         return -1
-    var fp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=synth.base_freq_addr)
-    var tp = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=synth.base_tau_addr)
-    var ap = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=synth.base_amp_addr)
+    var fp = arena_span(synth, synth.base_freq_addr, synth.num_modes)
+    var tp = arena_span(synth, synth.base_tau_addr, synth.num_modes)
+    var ap = arena_span(synth, synth.base_amp_addr, synth.num_modes)
     var zg = preset.zone_vector(contact_zone)
     var n = synth.num_modes
     var copy_n = MODAL_MODES if n >= MODAL_MODES else n
     for k in range(copy_n):
-        fp[unsafe_offset=k] = preset.freqs_hz[k]
+        fp[k] = preset.freqs_hz[k]
         # Binary stores Rayleigh decay rate gamma (s^-1); ModalSynthSimd expects time constant tau = 1 / gamma.
         var gamma = preset.decays_s[k]
         var tau = Float32(1.0) / (gamma if gamma > Float32(0.05) else Float32(0.05))
-        tp[unsafe_offset=k] = tau
-        ap[unsafe_offset=k] = zg[k]
+        tp[k] = tau
+        ap[k] = zg[k]
     for k in range(copy_n, n):
-        fp[unsafe_offset=k] = Float32(0.0)
-        tp[unsafe_offset=k] = Float32(0.002)
-        ap[unsafe_offset=k] = Float32(0.0)
+        fp[k] = Float32(0.0)
+        tp[k] = Float32(0.002)
+        ap[k] = Float32(0.0)
     synth._rebuild_coeffs(1.0, 0.31)
     return 0
 
@@ -294,7 +302,7 @@ def audio_apply_fem_modal_bank(
     mut world: MalphasAudioWorld,
     bank: ModalBank,
     geom_id: Int = GEOM_BAR_BEAM,
-    contact_zone: Int = ZONE_EDGE,
+    contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
     """Loads solved 3D Hex8 FEM eigenmodes into all four `MalphasAudioWorld` modal material banks."""
     if world.arena_base == 0 or bank.count < 72:
@@ -311,60 +319,39 @@ def audio_apply_fem_modal_bank(
     return apply_fem_preset_to_modal_synth(world.modal_glass, bank.presets[bank.preset_index(geom_id, MAT_GLASS)], contact_zone)
 
 
-@always_inline
-def _rd_u32_ptr(ptr: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
-    return (
-        UInt32(ptr[unsafe_offset=off])
-        | (UInt32(ptr[unsafe_offset=off + 1]) << 8)
-        | (UInt32(ptr[unsafe_offset=off + 2]) << 16)
-        | (UInt32(ptr[unsafe_offset=off + 3]) << 24)
-    )
-
-
-@always_inline
-def _rd_f32_ptr(ptr: Pointer[UInt8, ImmAnyOrigin], off: Int) -> Float32:
-    return bitcast[DType.float32, 1](_rd_u32_ptr(ptr, off))
-
-
-def _modal_object_count(ptr: Pointer[UInt8, ImmAnyOrigin], byte_len: Int) -> Int:
+def _modal_object_count(data: Span[UInt8, _]) -> Int:
     """Object count of a PHXM bank, or -1 if its header or payload size is invalid."""
-    if byte_len < MODAL_HEADER_BYTES or _rd_u32_ptr(ptr, 0) != MODAL_MAGIC or Int(_rd_u32_ptr(ptr, 8)) != MODAL_MODES:
+    if len(data) < MODAL_HEADER_BYTES or _read_u32_le(data, 0) != MODAL_MAGIC or Int(_read_u32_le(data, 8)) != MODAL_MODES:
         return -1
-    var count = Int(_rd_u32_ptr(ptr, 4))
-    return count if count <= (byte_len - MODAL_HEADER_BYTES) // MODAL_OBJECT_BYTES else -1
+    var count = Int(_read_u32_le(data, 4))
+    return count if count <= (len(data) - MODAL_HEADER_BYTES) // MODAL_OBJECT_BYTES else -1
 
 
-def _decode_modal_preset(ptr: Pointer[UInt8, ImmAnyOrigin], index: Int, mut out_preset: ModalObjectPreset) -> Bool:
+def _decode_modal_preset(data: Span[UInt8, _], index: Int, mut out_preset: ModalObjectPreset) -> Bool:
     """Decodes object `index`, which must be below `_modal_object_count`."""
     var off = MODAL_HEADER_BYTES + index * MODAL_OBJECT_BYTES
     var inv_255 = Float32(1.0 / 255.0)
     for m in range(MODAL_MODES):
-        var freq = _rd_f32_ptr(ptr, off)
-        var decay = _rd_f32_ptr(ptr, off + 4)
+        var freq = _read_f32_le(data, off)
+        var decay = _read_f32_le(data, off + 4)
         if not (freq >= 0 and decay >= 0 and isfinite(freq) and isfinite(decay)):
             return False
         out_preset.freqs_hz[m] = freq
         out_preset.decays_s[m] = decay
-        out_preset.gain_center[m] = Float32(ptr[unsafe_offset=off + 8]) * inv_255
-        out_preset.gain_edge[m] = Float32(ptr[unsafe_offset=off + 9]) * inv_255
-        out_preset.gain_corner[m] = Float32(ptr[unsafe_offset=off + 10]) * inv_255
-        out_preset.gain_mid[m] = Float32(ptr[unsafe_offset=off + 11]) * inv_255
+        out_preset.gain_center[m] = Float32(data[off + 8]) * inv_255
+        out_preset.gain_edge[m] = Float32(data[off + 9]) * inv_255
+        out_preset.gain_corner[m] = Float32(data[off + 10]) * inv_255
+        out_preset.gain_mid[m] = Float32(data[off + 11]) * inv_255
         off += 12
     return True
 
 
-def _load_fem_preset_from_ptr(
-    ptr: Pointer[UInt8, ImmAnyOrigin],
-    byte_len: Int,
-    geom_id: Int,
-    mat_id: Int,
-    mut out_preset: ModalObjectPreset,
-) -> Bool:
-    var count = _modal_object_count(ptr, byte_len)
+def _load_fem_preset(data: Span[UInt8, _], geom_id: Int, mat_id: Int, mut out_preset: ModalObjectPreset) -> Bool:
+    var count = _modal_object_count(data)
     var idx = geom_id * 12 + mat_id
     if count < 72 or idx < 0 or idx >= count:
         return False
-    return _decode_modal_preset(ptr, idx, out_preset)
+    return _decode_modal_preset(data, idx, out_preset)
 
 
 def audio_apply_fem_modal_bytes(
@@ -372,25 +359,26 @@ def audio_apply_fem_modal_bytes(
     ptr: Pointer[UInt8, ImmAnyOrigin],
     byte_len: Int,
     geom_id: Int = GEOM_BAR_BEAM,
-    contact_zone: Int = ZONE_EDGE,
+    contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
     """Freestanding zero-alloc loader applying `phoenix_fem_modal_72.bin` directly to `MalphasAudioWorld`."""
     if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12:
         return -1
+    var data = Span(unsafe_ptr=ptr, length=byte_len)
     var preset = ModalObjectPreset()
-    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_STEEL, preset):
+    if not _load_fem_preset(data, geom_id, MAT_STEEL, preset):
         return -2
     if apply_fem_preset_to_modal_synth(world.modal_metal, preset, contact_zone) != 0:
         return -3
-    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_GRANITE_STONE, preset):
+    if not _load_fem_preset(data, geom_id, MAT_GRANITE_STONE, preset):
         return -2
     if apply_fem_preset_to_modal_synth(world.modal_stone, preset, contact_zone) != 0:
         return -3
-    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_OAK_WOOD, preset):
+    if not _load_fem_preset(data, geom_id, MAT_OAK_WOOD, preset):
         return -2
     if apply_fem_preset_to_modal_synth(world.modal_wood, preset, contact_zone) != 0:
         return -3
-    if not _load_fem_preset_from_ptr(ptr, byte_len, geom_id, MAT_GLASS, preset):
+    if not _load_fem_preset(data, geom_id, MAT_GLASS, preset):
         return -2
     return apply_fem_preset_to_modal_synth(world.modal_glass, preset, contact_zone)
 
@@ -402,10 +390,13 @@ def audio_apply_fdtd_room_bytes(
     room_id: Int = ROOM_SANCTUM_CHAMBER,
 ) -> Int32:
     """Freestanding zero-alloc loader applying `phoenix_early_reflections.bin` directly to `MalphasAudioWorld`."""
-    if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12 or _rd_u32_ptr(ptr, 0) != ROOM_MAGIC:
+    if world.arena_base == 0 or Int(ptr) == 0 or byte_len < 12:
         return -1
-    var room_count = Int(_rd_u32_ptr(ptr, 4))
-    var tap_count = Int(_rd_u32_ptr(ptr, 8))
+    var data = Span(unsafe_ptr=ptr, length=byte_len)
+    if _read_u32_le(data, 0) != ROOM_MAGIC:
+        return -1
+    var room_count = Int(_read_u32_le(data, 4))
+    var tap_count = Int(_read_u32_le(data, 8))
     if tap_count != ROOM_EARLY_TAPS or room_id < 0 or room_id >= min(room_count, ROOM_COUNT):
         return -2
     var stride = tap_count * 12
@@ -414,9 +405,9 @@ def audio_apply_fdtd_room_bytes(
     var off = 12 + room_id * stride
     var rm = RoomEarlyReflections()
     for t in range(ROOM_EARLY_TAPS):
-        rm.delay_ms[t] = _rd_f32_ptr(ptr, off)
-        rm.gain_l[t] = _rd_f32_ptr(ptr, off + 4)
-        rm.gain_r[t] = _rd_f32_ptr(ptr, off + 8)
+        rm.delay_ms[t] = _read_f32_le(data, off)
+        rm.gain_l[t] = _read_f32_le(data, off + 4)
+        rm.gain_r[t] = _read_f32_le(data, off + 8)
         off += 12
     var d0 = max(rm.delay_ms[1], Float32(1.0))
     var d1 = max(rm.delay_ms[2], d0 + Float32(0.5))
@@ -442,7 +433,7 @@ def audio_mount_default_acoustics(
     free_fn: FreePagesFn,
     room_id: Int = ROOM_SANCTUM_CHAMBER,
     geom_id: Int = GEOM_BAR_BEAM,
-    contact_zone: Int = ZONE_EDGE,
+    contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
     """Mounts `assets/acoustics/phoenix_fem_modal_72.bin` and `phoenix_early_reflections.bin` via HostIoTable.
 
@@ -460,20 +451,22 @@ def audio_mount_default_acoustics(
     if not mem:
         return 0
     var buf_ptr = mem.value()
-    var u8_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf_ptr))
+    var u8_ptr = buf_ptr.unsafe_bitcast[UInt8]().as_imm()
     var mounted: Int32 = 0
 
     var fem_path = StaticString("assets/acoustics/phoenix_fem_modal_72.bin\0")
     var out_sz: UInt64 = 0
-    var sz_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_sz)))
-    if read_fn(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(fem_path.unsafe_ptr())), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
+    # The any-origin path tells the compiler that `read_fn` may write `out_sz`. With a static origin the call
+    # becomes an LLVM `tail call`, which may not touch this stack frame, and -O3 drops the size.
+    var sz_ptr = Pointer(to=out_sz).unsafe_origin_cast[MutUntrackedOrigin]()
+    if read_fn(fem_path.unsafe_ptr().as_unsafe_any_origin(), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
         if out_sz >= 12 and out_sz <= SCRATCH_BYTES:
             if audio_apply_fem_modal_bytes(world, u8_ptr, Int(out_sz), geom_id, contact_zone) == 0:
                 mounted |= 1
 
     var er_path = StaticString("assets/acoustics/phoenix_early_reflections.bin\0")
     out_sz = 0
-    if read_fn(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(er_path.unsafe_ptr())), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
+    if read_fn(er_path.unsafe_ptr().as_unsafe_any_origin(), buf_ptr, SCRATCH_BYTES, sz_ptr) == 0:
         if out_sz >= 12 and out_sz <= SCRATCH_BYTES:
             if audio_apply_fdtd_room_bytes(world, u8_ptr, Int(out_sz), room_id) == 0:
                 mounted |= 2
