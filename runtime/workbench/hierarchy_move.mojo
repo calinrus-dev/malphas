@@ -5,20 +5,22 @@ from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
     EcsWorld, ecs_basis_component, ecs_frame, ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_parent_frame,
-    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent,
+    ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_reparent,
     ecs_set_local_pos,
 )
+from ecs.world_storage import _find_exclusive_target
 from math.vec import Vec3f
 from scene.scene_state import scene_root
+from workbench.command_types import CMD_REPARENT
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.undo import undo_push
 
 
 def tree_parent(world: EcsWorld, eid: UInt64) -> UInt64:
     # ChildOf is exclusive. A stale target or a prefab cannot act as a visible parent.
-    var parent = INVALID_ENTITY
-    var ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=parent)))
-    if world.childof_rel_id != 0 and ecs_query_relation_targets(world, eid, world.childof_rel_id, ptr, 1) != 0:
+    # Read it by value: Mojo 1.3 emits `tail call` for an untracked pointer to a local, and -O1 drops the result.
+    if world.childof_rel_id != 0:
+        var parent = _find_exclusive_target(world, eid, world.childof_rel_id)
         if ecs_is_alive(world, parent):
             var rec = world.entities()[unsafe_offset=Int(entity_index(parent))]
             if (world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) == 0:
@@ -26,14 +28,25 @@ def tree_parent(world: EcsWorld, eid: UInt64) -> UInt64:
     return INVALID_ENTITY
 
 
+def _relation_scratch(world: EcsWorld) -> Span[UInt64, MutUntrackedOrigin]:
+    """Borrow the RelationStore worklist, one word per entity, until the next ECS call that walks relations.
+
+    The queue is scratch memory behind a read-only world, so its origin cannot follow `world`.
+    """
+    if world.relations.worklist_ptr == 0:
+        return Span[UInt64, MutUntrackedOrigin]()
+    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+    return Span(unsafe_ptr=p, length=Int(world.relations.max_entities))
+
+
 def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
     # Count levels using the ECS scratch queue, before ecs_reparent reuses it.
     # The core saturates depth, which would otherwise let child and parent share a wave.
-    var cap = Int(world.relations.max_entities)
-    if world.relations.worklist_ptr == 0 or world.childof_rel_id == 0:
+    var queue = _relation_scratch(world)
+    var cap = len(queue)
+    if cap == 0 or world.childof_rel_id == 0:
         return False
-    var queue = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
-    queue[] = child
+    queue[0] = child
     var head = 0
     var tail = 1
     var depth = world.entities()[unsafe_offset=Int(entity_index(parent))].depth()
@@ -43,11 +56,11 @@ def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
             return False
         var end = tail
         while head < end:
-            var eid = queue[unsafe_offset=head]
+            var eid = queue[head]
             if eid == parent or not ecs_is_alive(world, eid) or world.wave_slot_of(Int(entity_index(eid))) == 0:
                 return False
             head += 1
-            tail += ecs_query_relation_sources(world, world.childof_rel_id, eid, queue.unsafe_offset(tail), cap - tail)
+            tail += ecs_query_relation_sources(world, world.childof_rel_id, eid, queue.unsafe_ptr().unsafe_offset(tail), cap - tail)
             if tail >= cap:
                 return False
     return True
@@ -106,7 +119,7 @@ def scene_reparent(
             ok = ecs_place_entity(state.ecs, alloc_fn, free_fn, child, f.at + f.turn.rotate_vec3(local), f.turn.mul(own))
         _ = ecs_propagate_waves(state.ecs, True)
     if ok:
-        ok = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, 42)
+        ok = undo_push(state.undo, state.ecs, child, alloc_fn, free_fn, 0, CMD_REPARENT)
     if not ok:
         # A failed wave allocation or history capture must not leave a partial edit.
         _ = ecs_reparent(state.ecs, alloc_fn, free_fn, child, old)

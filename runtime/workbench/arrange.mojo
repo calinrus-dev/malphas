@@ -4,6 +4,8 @@ from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import entity_index
 from ecs.slab import COMP_TRANSFORM
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
+from ecs.world_layout import EntityTelemetry
+from math.vec import Vec3f
 from scene.scene_state import scene_root
 from workbench.hierarchy_move import tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_status
@@ -12,6 +14,35 @@ from workbench.undo import undo_push
 
 comptime CMD_ALIGN: UInt16 = 45
 comptime CMD_DISTRIBUTE: UInt16 = 46
+
+
+enum ArrangeAction(TrivialRegisterPassable, Equatable):
+    """Decoded `CMD_ALIGN` or `CMD_DISTRIBUTE`."""
+
+    case align
+    case distribute
+
+
+enum Axis(TrivialRegisterPassable, Equatable):
+    """Decoded axis argument of an arrange command."""
+
+    case x
+    case y
+    case z
+
+    @staticmethod
+    def from_int(raw: Int) -> Optional[Self]:
+        match raw:
+            case 0: return Axis.x
+            case 1: return Axis.y
+            case 2: return Axis.z
+            case _: return None
+
+    def local(self, t: EntityTelemetry) -> Float32:
+        match self:
+            case Axis.x: return t.local_x
+            case Axis.y: return t.local_y
+            case Axis.z: return t.local_z
 
 
 @fieldwise_init
@@ -25,12 +56,19 @@ struct Arrangement(TrivialRegisterPassable):
     def spacing(self) -> Float32:
         return (self.high - self.low) / Float32(max(1, self.count - 1))
 
+    def goal(self, action: ArrangeAction, i: Int) -> Float32:
+        match action:
+            case ArrangeAction.align: return self.target
+            case ArrangeAction.distribute:
+                return self.high if i == self.count - 1 else self.low + Float32(i) * self.spacing()
+
 
 def arrangement(state: EditorWorldState, axis: Int) -> Arrangement:
     var primary = state.selected_entity_id
     var count = selection_count(state.tree_selection, state.ecs, primary)
     var result = Arrangement(False, count, 0, 0, 0)
-    if count < 2 or axis < 0 or axis > 2 or state.mode != EDITOR_MODE_EDIT:
+    var along = Axis.from_int(axis)
+    if count < 2 or not along or state.mode != EDITOR_MODE_EDIT:
         return result
     var parent = tree_parent(state.ecs, primary)
     var ids = state.tree_selection.ids()
@@ -42,7 +80,7 @@ def arrangement(state: EditorWorldState, axis: Int) -> Arrangement:
         var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
         if (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_TRANSFORM) == 0:
             return result
-        var value = t.local_x if axis == 0 else (t.local_y if axis == 1 else t.local_z)
+        var value = along.value().local(t)
         if not (value > -1e20 and value < 1e20):
             return result
         if eid == primary:
@@ -57,15 +95,16 @@ def arrange_selection(
     mut state: EditorWorldState, action: UInt16, axis: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     var plan = arrangement(state, axis)
-    var space = action == CMD_DISTRIBUTE
-    if not plan.valid or plan.low == plan.high or (space and plan.count < 3) or state.undo.cursor < 0:
+    var kind = ArrangeAction.distribute if action == CMD_DISTRIBUTE else ArrangeAction.align
+    if not plan.valid or plan.low == plan.high or (kind == ArrangeAction.distribute and plan.count < 3) or state.undo.cursor < 0:
         return False
     var bytes = (UInt64(plan.count * 4) + 4095) & ~UInt64(4095)
     var mem = alloc_fn(bytes, 64)
     if not mem:
         editor_set_status(state, "Not enough memory to arrange selection", LOG_ERR)
         return False
-    var old = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var old = Span(unsafe_ptr=mem.value().unsafe_bitcast[Float32](), length=plan.count)
+    var along = Axis.from_int(axis).value()
     var ids = state.tree_selection.ids()
     var applied = False
     for attempt in range(2):
@@ -73,18 +112,18 @@ def arrange_selection(
         for i in range(plan.count):
             var eid = ids[unsafe_offset=i]
             var t = ecs_get_telemetry(state.ecs, eid)
-            var current = t.local_x if axis == 0 else (t.local_y if axis == 1 else t.local_z)
-            var value = plan.target
+            var current = along.local(t)
             if attempt == 0:
-                old[unsafe_offset=i] = current
-                if space:
-                    value = plan.high if i == plan.count - 1 else plan.low + Float32(i) * plan.spacing()
-            else:
-                value = old[unsafe_offset=i]
+                old[i] = current
+            var value = plan.goal(kind, i) if attempt == 0 else old[i]
             if value != current:
                 changed = True
-                ecs_set_local_pos(state.ecs, eid, value if axis == 0 else t.local_x,
-                                  value if axis == 1 else t.local_y, value if axis == 2 else t.local_z)
+                var at = Vec3f(t.local_x, t.local_y, t.local_z)
+                match along:
+                    case Axis.x: at.x = value
+                    case Axis.y: at.y = value
+                    case Axis.z: at.z = value
+                ecs_set_local_pos(state.ecs, eid, at.x, at.y, at.z)
         if not changed:
             break
         state.ecs.waves_dirty = 1
@@ -97,5 +136,7 @@ def arrange_selection(
     free_fn(mem.value(), bytes)
     if applied:
         state.layout_dirty = 1
-        editor_set_status(state, "Spaced in selection order" if space else "Aligned to primary")
+        match kind:
+            case ArrangeAction.align: editor_set_status(state, "Aligned to primary")
+            case ArrangeAction.distribute: editor_set_status(state, "Spaced in selection order")
     return applied

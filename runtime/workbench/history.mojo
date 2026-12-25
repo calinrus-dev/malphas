@@ -12,6 +12,7 @@ from workbench.commands import (
     CMD_SET_ANIM,
 )
 from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
+from workbench.undo import EditSource
 
 
 def describe_edit(action: UInt16) -> StaticString:
@@ -72,7 +73,7 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
         var item = state.undo.entries[i]
         var row = ui_next_rect(state.ui_ctx, 0, th.scaled(23))
         var buf = Array[UInt8, 96](fill=0)
-        var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+        var p = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var n = 0
         var active = i == Int(state.undo.cursor) and not state.undo.failed
         if active:
@@ -83,7 +84,7 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             fmt_str(p, n, 96, "Initial scene")
         else:
             fmt_str(p, n, 96, describe_edit(item.action))
-            if item.source == 1:
+            if EditSource.from_u8(item.source) == EditSource.agent:
                 fmt_str(p, n, 96, "  [AI]")
             if item.selected_eid != INVALID_ENTITY:
                 fmt_str(p, n, 96, "    Selection #")
@@ -91,6 +92,5 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             if not state.document.untitled and item.revision == state.document.saved:
                 fmt_str(p, n, 96, "    Saved")
         var color = th.accent if active else (th.text_muted if i > Int(state.undo.cursor) else th.text_primary)
-        ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)
-        _ = buf.unsafe_ptr()
+        ui_label_bytes(state.ui_ctx, row, buf.unsafe_ptr().as_unsafe_any_origin(), n, color, th.font_sm)
     ui_scroll_end(state.ui_ctx, state.history_scroll)

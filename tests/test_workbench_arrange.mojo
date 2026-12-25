@@ -111,6 +111,15 @@ def main() raises:
     assert_equal(ecs_get_telemetry(state.ecs, a).local_x, Float32(-4))
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(ecs_get_telemetry(state.ecs, a).local_x, Float32(1))
+    select_three(state)
+    var along_y = EditorCommand.make(CMD_ALIGN)
+    along_y.arg0 = 1
+    assert_true(editor_dispatch_command(state, frame, along_y, _test_alloc_pages, _test_free_pages).ok)
+    for eid in [a, b, c]:
+        var t = ecs_get_telemetry(state.ecs, eid)
+        assert_true(t.local_x == 1 and t.local_y == 3 and t.local_z == 0)
+    for axis in [-1, 3]:
+        assert_true(not arrangement(state, axis).valid)
     check_delete_and_duplicate(state, frame)
     editor_world_destroy(state, _test_free_pages)
     assert_equal(tracker[], tracker[unsafe_offset=1])

@@ -15,7 +15,7 @@ from ui.ui import (
     UI_KEY_DOWN, UI_KEY_END, UI_KEY_ENTER, UI_KEY_HOME, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP,
 )
 from workbench.commands import CMD_FOCUS_SELECTED, CMD_GROUP, CMD_UNGROUP, CMD_SET_SELECTION, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
-from workbench.hierarchy_move import tree_parent
+from workbench.hierarchy_move import _relation_scratch, tree_parent
 from workbench.hierarchy_groups import can_group
 from workbench.tree_selection import selection_count
 from workbench.state import (
@@ -23,6 +23,24 @@ from workbench.state import (
     TREE_FILTER_LIGHT, TREE_FILTER_MESH, EditorWorldState, ascii_contains_ci,
     editor_set_expanded, editor_set_status, ui_label_bytes, fmt_str, fmt_u64, prefab_display_name,
 )
+
+
+enum TreeFilter(TrivialRegisterPassable, Equatable):
+    """Decoded `TREE_FILTER_*` chip. `EditorWorldState` keeps the integer."""
+
+    case all
+    case mesh
+    case light
+    case camera
+    case dynamic
+
+    @staticmethod
+    def from_u32(raw: UInt32) -> Self:
+        if raw == TREE_FILTER_MESH: return TreeFilter.mesh
+        if raw == TREE_FILTER_LIGHT: return TreeFilter.light
+        if raw == TREE_FILTER_CAM: return TreeFilter.camera
+        if raw == TREE_FILTER_DYN: return TreeFilter.dynamic
+        return TreeFilter.all
 
 
 @fieldwise_init
@@ -39,23 +57,20 @@ struct TreeRow(TrivialRegisterPassable):
         return Self(INVALID_ENTITY, 0, 0, 0)
 
 
-def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
-    if chip == TREE_FILTER_ALL:
+def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: TreeFilter) -> Bool:
+    if chip == TreeFilter.all:
         return True
     if not ecs_is_alive(world, eid):
         return False
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var m256 = arch.mask256()
-    if chip == TREE_FILTER_MESH:
-        return (arch.comp_mask & COMP_RENDER) != 0
-    if chip == TREE_FILTER_LIGHT:
-        return cids.light_cid >= 0 and m256.has(cids.light_cid)
-    if chip == TREE_FILTER_CAM:
-        return cids.camera_cid >= 0 and m256.has(cids.camera_cid)
-    if chip == TREE_FILTER_DYN:
-        return (arch.comp_mask & COMP_VELOCITY) != 0
-    return True
+    match chip:
+        case TreeFilter.all: return True
+        case TreeFilter.mesh: return (arch.comp_mask & COMP_RENDER) != 0
+        case TreeFilter.light: return cids.light_cid >= 0 and m256.has(cids.light_cid)
+        case TreeFilter.camera: return cids.camera_cid >= 0 and m256.has(cids.camera_cid)
+        case TreeFilter.dynamic: return (arch.comp_mask & COMP_VELOCITY) != 0
 
 
 def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources) -> Tuple[UInt32, StaticString]:
@@ -86,7 +101,7 @@ def _entity_matches_filter(
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var pair = arch.prefab_pair
     var buf = Array[UInt8, 72](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var p = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var n = 0
     fmt_str(p, n, 72, "#")
     fmt_u64(p, n, 72, UInt64(entity_index(eid)))
@@ -99,10 +114,7 @@ def _entity_matches_filter(
     fmt_str(p, n, 72, symbol_name(kind))
     if (arch.comp_mask & COMP_RENDER) != 0:
         fmt_str(p, n, 72, " Primitive Mesh")
-    var im_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p))
-    var matched = ascii_contains_ci(im_p, n, needle_ptr, needle_len)
-    _ = buf.unsafe_ptr()
-    return matched
+    return ascii_contains_ci(buf.unsafe_ptr().as_unsafe_any_origin(), n, needle_ptr, needle_len)
 
 
 def reveal_tree_ancestors(mut state: EditorWorldState):
@@ -131,6 +143,7 @@ def build_scene_tree_dfs(
     var archs = world.archetypes()
     var lim = min(Int(world.next_entity_index), Int(world.max_entities))
     var cids = rhi_lookup_scene_comp_ids(world)
+    var filter = TreeFilter.from_u32(chip)
     var filtering = search_len > 0 or chip != TREE_FILTER_ALL
     var out_n = 0
 
@@ -141,7 +154,7 @@ def build_scene_tree_dfs(
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
             var eid = make_entity_id(UInt32(i), world.generation_of(i))
-            if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
+            if _entity_matches_comp_chip(world, cids, eid, filter) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
                 if out_n == max_rows:
@@ -150,9 +163,8 @@ def build_scene_tree_dfs(
 
     # Borrow the RelationStore traversal worklist (one UInt64 per entity)
     # only until this synchronous walk ends. No commands run during traversal.
-    var scratch = Int(world.relations.worklist_ptr)
-    var first = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch)
-    var sibling = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch + lim * 4)
+    var first = _relation_scratch(world).unsafe_ptr().unsafe_bitcast[UInt32]()
+    var sibling = first.unsafe_offset(lim)
     for i in range(lim):
         first[unsafe_offset=i] = 0
     # Prepending in reverse index order yields sorted siblings in linear time.
@@ -172,7 +184,7 @@ def build_scene_tree_dfs(
         var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
         var child = Int(first[unsafe_offset=idx])
         var expanded = _is_expanded_bits(collapsed_bits, eid)
-        if _entity_matches_comp_chip(world, cids, eid, chip) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
+        if _entity_matches_comp_chip(world, cids, eid, filter) and _entity_matches_filter(world, cids, eid, search_ptr, search_len, meshes):
             out_rows[unsafe_offset=out_n] = TreeRow(
                 eid, UInt16(0 if filtering else depth), UInt8(child != 0 and not filtering), UInt8(expanded),
             )
@@ -325,12 +337,11 @@ def draw_selection_controls(
     var action = UiRect(r.x1() - th.scaled(82.0), r.y, th.scaled(82.0), r.h)
     var label = UiRect(r.x, r.y, max(action.x - r.x - th.pad_xs, Float32(0)), r.h)
     var buf = Array[UInt8, 32](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var p = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var length = 0
     fmt_u64(p, length, 32, UInt64(n))
     fmt_str(p, length, 32, " selected")
-    ui_label_bytes(state.ui_ctx, label, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), length, th.text_primary, th.font_sm)
-    _ = buf.unsafe_ptr()
+    ui_label_bytes(state.ui_ctx, label, buf.unsafe_ptr().as_unsafe_any_origin(), length, th.text_primary, th.font_sm)
     if state.mode == EDITOR_MODE_EDIT and (ungroup or group):
         var title = String("Ungroup") if ungroup else String("Group")
         if ui_button(state.ui_ctx, ui_id("tree_group"), action, title):

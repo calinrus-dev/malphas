@@ -1,4 +1,3 @@
-from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
@@ -28,6 +27,21 @@ from workbench.state import (
     UndoEntry,
     UndoStack,
 )
+
+
+enum EditSource(TrivialRegisterPassable, Equatable):
+    """Decoded `CMD_SRC_*` author of an edit. `UndoEntry` and `UndoStack` keep the integer."""
+
+    case human
+    case agent
+    case test
+
+    @staticmethod
+    def from_u8(raw: UInt8) -> Self:
+        match raw:
+            case 0: return EditSource.human
+            case 1: return EditSource.agent
+            case _: return EditSource.test
 
 
 def _find_restored_root(world: EcsWorld) -> UInt64:
@@ -138,6 +152,11 @@ def restore_history(
     return True
 
 
+def _free_snapshot(addr: UInt64, cap: UInt64, free_fn: FreePagesFn):
+    if addr != 0 and cap > 0:
+        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(addr)), cap)
+
+
 def _capture_snapshot_into(
     world: EcsWorld,
     alloc_fn: AllocPagesFn,
@@ -155,20 +174,18 @@ def _capture_snapshot_into(
         var new_ptr = UInt64(Int(mem.value()))
         var written = ecs_world_snapshot_save(world, new_ptr, cap, True)
         if written > 0:
-            if buf_ptr != 0 and buf_cap > 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(buf_ptr)), buf_cap)
+            _free_snapshot(buf_ptr, buf_cap, free_fn)
             buf_ptr = new_ptr
             buf_cap = cap
             out_len = written
             return True
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(new_ptr)), cap)
+        free_fn(mem.value(), cap)
         cap *= 2
     return False
 
 
 def _free_undo_entry(mut entry: UndoEntry, free_fn: FreePagesFn):
-    if entry.buf_ptr != 0 and entry.buf_cap > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(entry.buf_ptr)), entry.buf_cap)
+    _free_snapshot(entry.buf_ptr, entry.buf_cap, free_fn)
     entry = UndoEntry.empty()
 
 
@@ -195,8 +212,11 @@ def undo_can_redo(stack: UndoStack) -> Bool:
 
 @always_inline
 def undo_is_top_agent(stack: UndoStack) -> Bool:
-    """Returns True iff the active undo entry at cursor was authored by CMD_SRC_AGENT (1)."""
-    return stack.cursor > 0 and not stack.failed and stack.entries[Int(stack.cursor)].source == 1
+    """Returns True iff the active undo entry at cursor was authored by CMD_SRC_AGENT."""
+    return (
+        stack.cursor > 0 and not stack.failed
+        and EditSource.from_u8(stack.entries[Int(stack.cursor)].source) == EditSource.agent
+    )
 
 
 @always_inline
@@ -274,15 +294,15 @@ def undo_push(
                 stack.entries[j] = stack.entries[j + 1]
         else:
             i += 1
-    var src = stack.active_source
-    if src == 1:
-        stack.human_edit_after_agent = False
-    elif src == 0:
-        for k in range(1, i):
-            if stack.entries[k].source == 1:
-                stack.human_edit_after_agent = True
-                break
-    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, src, SceneDocument.empty(), MsceneCamera.default())
+    match EditSource.from_u8(stack.active_source):
+        case EditSource.agent: stack.human_edit_after_agent = False
+        case EditSource.human:
+            for k in range(1, i):
+                if EditSource.from_u8(stack.entries[k].source) == EditSource.agent:
+                    stack.human_edit_after_agent = True
+                    break
+        case EditSource.test: pass
+    stack.entries[i] = UndoEntry(ptr, cap, n, selected_eid, merge_key, stack.serial, action, stack.active_source, SceneDocument.empty(), MsceneCamera.default())
     stack.cursor = Int32(i)
     stack.count = stack.cursor + 1
     stack.failed = False
@@ -367,8 +387,7 @@ def undo_apply_redo(
 # Anchored 8-Slot RAM Checkpoint Bank (Slot 0 = Un-Evictable auto:pre-agent)
 # =========================================================================
 def _free_checkpoint(mut cp: CheckpointEntry, free_fn: FreePagesFn):
-    if cp.buf_ptr != 0 and cp.buf_cap > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(cp.buf_ptr)), cp.buf_cap)
+    _free_snapshot(cp.buf_ptr, cp.buf_cap, free_fn)
     cp = CheckpointEntry.empty()
 
 
@@ -431,13 +450,11 @@ def checkpoint_save_pre_agent(
 ) -> UInt32:
     """Captures un-evictable Slot 0 ('auto:pre-agent') before an AI/IPC agent mutates the scene."""
     var b = StaticString("auto:pre-agent").as_bytes()
-    var cid = checkpoint_save_slot(
+    return checkpoint_save_slot(
         bank, 0, world, selected_eid, view_mode, time_s,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
+        b.unsafe_ptr().as_unsafe_any_origin(), len(b),
         alloc_fn, free_fn,
     )
-    keep(b)
-    return cid
 
 
 def checkpoint_save_named(

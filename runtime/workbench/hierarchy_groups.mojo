@@ -1,5 +1,4 @@
 """Group sibling branches on an isolated candidate world, then publish one history step."""
-from std.memory import OpaquePointer
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -13,10 +12,10 @@ from ecs.world import (
 )
 from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_state import scene_root, scene_set_root
-from workbench.hierarchy_move import _branch_fits, tree_parent
+from workbench.hierarchy_move import _branch_fits, _relation_scratch, tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, TREE_FILTER_ALL, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.tree_selection import selection_at, selection_count
-from workbench.undo import _capture_snapshot_into, restore_draw_order, stage_snapshot, undo_push
+from workbench.undo import _capture_snapshot_into, _free_snapshot, restore_draw_order, stage_snapshot, undo_push
 
 comptime GROUP_MASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
 
@@ -37,12 +36,12 @@ def can_ungroup(world: EcsWorld, eid: UInt64) -> Bool:
     for i in range(Int(world.sparse_pool_count)):
         if sparse_pool_get(world.sparse_pools()[unsafe_offset=i], Int(entity_index(eid))) != 0:
             return False
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+    var queue = _relation_scratch(world)
+    var p = queue.unsafe_ptr()
     if ecs_query_relation_targets(world, eid, 0, p, 2) != 1:
         return False
-    var capacity = Int(world.relations.max_entities)
-    var children = ecs_query_relation_sources(world, world.childof_rel_id, eid, p, capacity)
-    return children > 0 and children == ecs_query_relation_sources(world, 0, eid, p, capacity)
+    var children = ecs_query_relation_sources(world, world.childof_rel_id, eid, p, len(queue))
+    return children > 0 and children == ecs_query_relation_sources(world, 0, eid, p, len(queue))
 
 
 def can_group(state: EditorWorldState) -> Bool:
@@ -87,15 +86,14 @@ def _edit_group(
     if ungroup:
         # The candidate owns a separate traversal queue. Keep the original child
         # list in the source queue while the candidate changes its own edges.
-        var capacity = Int(state.ecs.relations.max_entities)
-        var kids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(state.ecs.relations.worklist_ptr))
-        var n = ecs_query_relation_sources(world, world.childof_rel_id, primary, kids, capacity)
+        var kids = _relation_scratch(state.ecs)
+        var n = ecs_query_relation_sources(world, world.childof_rel_id, primary, kids.unsafe_ptr(), len(kids))
         for i in range(n):
-            if not _attach(world, kids[unsafe_offset=i], parent, alloc_fn, free_fn):
+            if not _attach(world, kids[i], parent, alloc_fn, free_fn):
                 return INVALID_ENTITY
         if n == 0 or not ecs_despawn(world, primary):
             return INVALID_ENTITY
-        return kids[]
+        return kids[0]
 
     var count = selection_count(state.tree_selection, state.ecs, primary)
     var x = Float32(0)
@@ -147,7 +145,7 @@ def scene_group(
         return False
     var candidate = EcsWorld.empty()
     var ready = stage_snapshot(state.ecs, candidate, alloc_fn, free_fn, ptr, length)
-    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), cap)
+    _free_snapshot(ptr, cap, free_fn)
     if not ready:
         editor_set_status(state, "Could not stage group edit", LOG_ERR)
         return False
