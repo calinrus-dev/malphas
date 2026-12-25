@@ -19,6 +19,7 @@ from input import (
     fnv1a_64_init,
     fnv1a_64_mix_f32,
     fnv1a_64_mix_u32,
+    fnv1a_64_mix_u8,
     verify_replay_layouts,
 )
 
@@ -225,6 +226,23 @@ def test_replay_keeps_a_modifier_change_without_events() raises:
     for tick in range(4):
         _ = stream.step_tick(replayed, UInt32(tick), Float32(0.016))
         assert_equal(replayed.action_down(ACT_JUMP), down[tick])
+
+
+def test_replay_payload_hash_matches_the_encoded_bytes() raises:
+    var stream = ReplayStream()
+    stream.start_recording(0x0123456789ABCDEF)
+    var edges: List[UInt32] = [0, 1, 0xFF, 0x100, 0xFFFF, 0x10000, 0xFFFFFFF0]
+    for v in edges:
+        assert_true(stream.record_event(v, v, RawInputEvent(v, v, 1.5, -2.25)) == ReplayStatus.ok)
+    stream.finish_recording()
+    var buf = List[UInt8](length=stream.encoded_size_bytes(), fill=0)
+    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    assert_equal(stream.encode_binary(dst, len(buf)), len(buf))
+    var h = fnv1a_64_init()
+    for i in range(8, len(buf)):
+        if i < 28 or i >= 40:  # skip the flags and the digest
+            h = fnv1a_64_mix_u8(h, buf[i])
+    assert_equal(stream.payload_fnv64, h)
 
 
 def main() raises:
