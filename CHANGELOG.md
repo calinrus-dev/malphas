@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Spatial audio:** `packages/audio_spatial` is a standalone library that synthesizes footsteps, jumps, landings, wall thuds and pickup chimes and places up to 64 of them around a listener.
 - **Behavior:** `packages/behavior` is a standalone library for game AI: behavior trees that many agents share, typed blackboards, and utility scores with response curves and hysteresis.
 - **Networking:** `packages/net` packs entity snapshots as deltas, selects the entities near a viewer and rolls back mispredicted inputs. It depends only on `math`, and the caller sends the packets.
+- **Procedural generation:** `packages/procgen` has seeded noise and fractals, terrain with height and normal queries, splines sampled by distance, and Poisson-disk scatter. It depends only on `math` and works in memory that the caller owns.
 
 ### Changed
 - **Physics:** `physics_step` solves contacts and joints together in substeps, with friction cones, persistent contacts and sleeping islands. Most scenes cost 2.3 to 4 times more than before and dense piles of small bodies a fifth. `cell_size` is gone from `physics_world_init*`, and `PhysicsEvent.pad0` is now `began`.
