@@ -1,57 +1,103 @@
-"""The player: WASD, sprint and jump drive a capsule through the physics world, and the camera follows it."""
+"""The player: WASD, sprint and jump drive a capsule through the physics world, and the camera follows it on a spring arm."""
 
-from std.math import ceil, sqrt
+from std.math import ceil, cos, sin, sqrt
 from std.sys import size_of
+from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
+from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    LocomotionState, ThirdPersonCameraRig, ThirdPersonController, ThirdPersonInput, sim_physics,
-    third_person_input_from_map,
+    LocomotionState, ThirdPersonController, ThirdPersonInput, sim_physics, third_person_input_from_map,
 )
+
+from .arena import SliceArena
+from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst
 
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
 comptime KEY_JUMP: UInt32 = 74  # J. The Player and Workbench pause on Space.
 comptime STEP: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower frame slows the game down.
+comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
+comptime LANDING_TRAUMA: Float32 = 0.1  # Per m/s of the impact.
+comptime BUMP_TRAUMA: Float32 = 0.35
+comptime HIDDEN_Y: Float32 = -10.0  # Where the avatar waits while the camera is inside it, as in a corner.
+comptime REPORT_ARM: Float32 = 0.15  # Print a line whenever the camera arm changes by this much.
 
 
 struct SlicePlayer(Copyable, Movable):
     """What the player keeps between frames. It is a resource of the world, so a restart clears it."""
 
     var controller: ThirdPersonController
-    var camera: ThirdPersonCameraRig
+    var camera: SpringArmCamera
+    var arena: SliceArena
     var jump_held: Bool
     var blocked: Bool
+    var reported_arm: Float32
 
-    def __init__(out self, position: Vec3f):
+    def __init__(out self, world: EcsWorld, position: Vec3f):
         self.controller = ThirdPersonController.spawn(position, grounded=False)
-        self.camera = ThirdPersonCameraRig.default()
+        self.camera = SpringArmCamera(position)
+        self.arena = SliceArena(world, position)
         self.jump_held = False
         self.blocked = False
+        self.reported_arm = self.camera.arm_length
 
-    def step(mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32):
-        """Advances one step and prints a line when the player lands a footstep, changes gait or meets a wall."""
+    def step(mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64):
+        """Advances one step, with its bursts and camera shake. Prints a line when something happens to the player."""
         var before = self.controller.body.position
         var gait = self.controller.locomotion.copy()
-        self.controller.step(physics, self.camera.forward_xz(), self.camera.right_xz(), inp, dt)
-        self.camera.add_orbit_input(inp.orbit_yaw, inp.orbit_pitch)
-        self.camera.update(physics, self.controller.body.position, dt)
+        self.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
+        var s = sin(self.camera.yaw)
+        var c = cos(self.camera.yaw)
+        self.controller.step(physics, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt)
+        var left_room = max(abs(self.controller.body.position.x), abs(self.controller.body.position.z)) > ROOM_HALF
+        if left_room:
+            var pose = self.arena.checkpoints.respawn()
+            self.controller = ThirdPersonController.spawn(pose.position, grounded=False)
+            self.camera.yaw = pose.yaw
+            self.camera.snap_to(pose.position)
+            emit_burst(swarm, CHECKPOINT, pose.position, 0.0)
 
         ref body = self.controller.body
+        ref shape = self.controller.cfg.char_cfg
+        var feet = body.position - Vec3f(0.0, shape.radius + shape.half_height, 0.0)
         var dx = body.position.x - before.x
         var dz = body.position.z - before.z
         var speed = sqrt(body.velocity.x * body.velocity.x + body.velocity.z * body.velocity.z)
         var was_blocked = self.blocked
         self.blocked = speed > 0.5 and sqrt(dx * dx + dz * dz) < 0.25 * speed * dt
-        if self.controller.last_step_emitted_footstep or self.blocked != was_blocked or gait != self.controller.locomotion:
+        if self.blocked and not was_blocked:
+            self.camera.add_trauma(BUMP_TRAUMA)
+        var changed_gait = gait != self.controller.locomotion
+        if self.controller.last_step_emitted_footstep:
+            emit_burst(swarm, FOOTSTEP, feet, feet.y)
+        elif self.controller.last_step_emitted_landing:
+            self.camera.add_trauma(LANDING_TRAUMA * self.controller.last_landing_speed)
+            emit_burst(swarm, LANDING, feet, feet.y)
+        elif changed_gait and self.controller.locomotion == LocomotionState.jump:
+            emit_burst(swarm, TAKEOFF, feet, feet.y)
+        var touched = self.arena.touch(body.position, shape.radius, swarm)
+
+        var shaking = self.camera.trauma > 0.0
+        self.camera.update(physics, body.position, dt)
+        var settled = shaking and self.camera.trauma == 0.0
+        var arm_moved = abs(self.camera.arm_length - self.reported_arm) >= REPORT_ARM
+        if (
+            self.controller.last_step_emitted_footstep or changed_gait or self.blocked != was_blocked
+            or left_room or touched or settled or arm_moved
+        ):
+            self.reported_arm = self.camera.arm_length
             print(
                 "PLAYER", _gait_name(self.controller.locomotion), body.position.x, body.position.y, body.position.z,
-                body.grounded, Int(self.blocked), self.camera.pivot.x, flush=True,
+                body.grounded, Int(self.blocked), self.camera.eye.x, self.camera.eye.y, self.camera.eye.z,
+                self.camera.yaw, self.camera.arm_length, self.camera.trauma, self.camera.view_yaw - self.camera.yaw,
+                self.arena.beacons.score, Int(Bool(self.arena.checkpoints.active)), flush=True,
             )
 
 
@@ -76,22 +122,29 @@ def tick_character(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
         var z: Float32 = 0
         _ = ecs_get_pos_checked(world, avatar, x, y, z)
         _ = ecs_register_resource(world, PLAYER_RESOURCE_HASH, size_of[SlicePlayer]())
-        scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(Vec3f(x, y, z))
+        scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(world, Vec3f(x, y, z))
 
     var player = scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
     var jump = keys.is_key_down(KEY_JUMP)
     inp.jump_pressed = jump and not player.jump_held
     player.jump_held = jump
+    var table = scene_resource[UInt64](world, RESOURCE_HOST_SWARM_HASH)
+    var swarm = table.value()[] if table else UInt64(0)
     var elapsed = min(dt, MAX_FRAME_TIME)
     var steps = Int(ceil(elapsed / STEP))
     for _ in range(steps):
-        player.step(physics.value()[], inp, elapsed / Float32(steps))
+        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm)
         inp.jump_pressed = False
         inp.orbit_yaw = 0
         inp.orbit_pitch = 0
 
     var at = player.controller.body.position
-    ecs_set_local_pos(world, avatar, at.x, at.y, at.z)
-    player.camera.sync_to_ecs_camera(world)
+    var eye = player.camera.eye - at
+    # The avatar is an ellipsoid 0.7 m wide and 1.8 m high. The margin covers the near plane.
+    var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
+    ecs_set_local_pos(world, avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
+    player.arena.show(world, elapsed)
+    var focus, distance = player.camera.orbit_view()
+    scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
     scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
