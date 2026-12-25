@@ -15,6 +15,7 @@ python3 -m unittest discover -s tests -p test_check_invariants.py
 python3 -m unittest discover -s tests -p test_new_project.py
 python3 -m unittest discover -s tests -p test_malphas_mcp.py
 python3 -m unittest discover -s tests -p test_win64_zip.py
+python3 -m unittest discover -s tests -p test_build_tools.py
 python3 -m unittest discover -s tests -p test_compare_traces.py
 python3 -m unittest discover -s tests -p test_native_core_launch.py
 python3 -m unittest discover -s tests -p test_malphas_cli.py

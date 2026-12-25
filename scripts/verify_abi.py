@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,6 +102,59 @@ def find_msvc_vcvars64() -> Path | None:
         return None
     vcvars = Path(inst) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     return vcvars if vcvars.exists() else None
+
+
+def capture(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def compiler_pool() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(getattr(os, "process_cpu_count", os.cpu_count)())
+
+
+def report(cmd: list[str], jobs: list[Future[subprocess.CompletedProcess[str] | None]]) -> None:
+    """Prints what the jobs that make up `cmd` wrote, in their order, and raises if one failed."""
+    results = [res for job in jobs if (res := job.result())]
+    for res in results:
+        print(res.stdout, end="", flush=True)
+        print(res.stderr, end="", file=sys.stderr)
+    for res in results:
+        if res.returncode:
+            raise subprocess.CalledProcessError(res.returncode, cmd)
+
+
+class GateQueue:
+    """Compiles in parallel. `finish` reports and runs each step alone, in the order queued."""
+
+    def __init__(self, obj_dir: Path) -> None:
+        self.obj_dir = obj_dir
+        self.pool = compiler_pool()
+        self.steps: list[Callable[[], object]] = []
+
+    def compile(self, cmd: list[str]) -> None:
+        """Splits a compile-and-link command (flags, sources, libraries, `-o` output) into one job per source."""
+        obj_dir = self.obj_dir / Path(cmd[-1]).name
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        objects = {arg: str(obj_dir / f"{Path(arg).stem}.o") for arg in cmd if arg.endswith(".c")}
+        flags = [arg for arg in cmd[:cmd.index(next(iter(objects)))] if not arg.startswith(("-Wl,", "-rdynamic", "-shared"))]
+        compiles = [self.pool.submit(capture, [*flags, "-c", src, "-o", obj]) for src, obj in objects.items()]
+        link = [objects.get(arg, arg) for arg in cmd]
+        # The pool starts jobs in order, so a link never waits for a source that has no thread.
+        linked = self.pool.submit(lambda: None if any(job.result().returncode for job in compiles) else capture(link))
+        self.then(report, cmd, [*compiles, linked])
+
+    def run(self, cmd: list[str], **kwargs: object) -> None:
+        self.then(subprocess.run, cmd, **kwargs)
+
+    def then(self, step: Callable[..., object], *args: object, **kwargs: object) -> None:
+        self.steps.append(functools.partial(step, *args, **kwargs))
+
+    def finish(self) -> None:
+        try:
+            for step in self.steps:
+                step()
+        finally:
+            self.pool.shutdown(cancel_futures=True)
 
 
 def compile_and_run_c_gates() -> bool:
@@ -391,6 +448,7 @@ def compile_and_run_c_gates() -> bool:
         return True
 
     if cc is not None and os.name != "nt":
+        gates = GateQueue(build_dir / "objects")
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
         exe_mesh = build_dir / "test_vk_mesh"
@@ -418,7 +476,7 @@ def compile_and_run_c_gates() -> bool:
             )
             darwin_pal_objs.append(str(macos_obj))
             darwin_link_flags.extend(["-framework", "Cocoa", "-framework", "QuartzCore"])
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
@@ -429,9 +487,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_test),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, *build_core.host_link_flags(cc), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 f"-I{ROOT / 'pal'}",
@@ -481,21 +538,20 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_pal),
             ],
-            check=True,
         )
         if platform.system() == "Linux":
             from build_android_pal import ANDROID_C_SOURCES
 
             exe_android = build_dir / "test_android_lifecycle"
-            subprocess.run([
+            gates.compile([
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-rdynamic",
                 "-Wl,--wrap=malphas_vk_probe,--wrap=pal_audio_attach",
                 f"-I{ROOT / 'pal'}", f"-I{stolas_pal}", f"-I{phoenix_pal}", f"-I{ROOT / 'tests'}",
                 str(ROOT / "tests" / "test_android_lifecycle.c"),
                 *[str(p) for p in ANDROID_C_SOURCES if p.name != "pal_android.c"],
                 *extra_libs, "-o", str(exe_android),
-            ], check=True)
-            subprocess.run([str(exe_android)], env=dict(os.environ, MALPHAS_MAX_THREADS="1"), check=True)
+            ])
+            gates.run([str(exe_android)], env=dict(os.environ, MALPHAS_MAX_THREADS="1"), check=True)
 
         stress_flags = (
             ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
@@ -503,21 +559,18 @@ def compile_and_run_c_gates() -> bool:
             else []
         )
         exe_macos_loop = build_dir / "test_macos_loop"
-        subprocess.run(
-            [
-                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                *stress_flags,
-                f"-I{ROOT / 'pal'}",
-                f"-I{stolas_pal}",
-                str(ROOT / "tests" / "test_macos_loop.c"),
-                str(ROOT / "pal" / "pal_bench.c"),
-                *extra_libs,
-                "-o", str(exe_macos_loop),
-            ],
-            check=True,
-        )
-        subprocess.run([str(exe_macos_loop)], check=True)
-        subprocess.run(
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            f"-I{stolas_pal}",
+            str(ROOT / "tests" / "test_macos_loop.c"),
+            str(ROOT / "pal" / "pal_bench.c"),
+            *extra_libs,
+            "-o", str(exe_macos_loop),
+        ])
+        gates.run([str(exe_macos_loop)], check=True)
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
                 *stress_flags,
@@ -532,9 +585,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_alloc),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -551,9 +603,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_audio),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -567,9 +618,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_stress),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
                 *stress_flags,
@@ -581,9 +631,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_stream),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -594,9 +643,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_mesh),
             ],
-            check=True,
         )
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -610,21 +658,17 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_render),
             ],
-            check=True,
         )
-        subprocess.run(
-            [
-                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                *stress_flags,
-                f"-I{ROOT / 'pal'}",
-                str(ROOT / "tests" / "test_pal_watcher.c"),
-                str(ROOT / "pal" / "pal_watcher.c"),
-                *extra_libs,
-                "-o", str(exe_watcher),
-            ],
-            check=True,
-        )
-        subprocess.run(
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            str(ROOT / "tests" / "test_pal_watcher.c"),
+            str(ROOT / "pal" / "pal_watcher.c"),
+            *extra_libs,
+            "-o", str(exe_watcher),
+        ])
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -635,32 +679,22 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_win32_gates),
             ],
-            check=True,
         )
-        subprocess.run([str(exe_test)], check=True)
-        subprocess.run([str(exe_alloc)], check=True)
-        subprocess.run([str(exe_mesh)], check=True)
-        subprocess.run([str(exe_render)], check=True)
-        subprocess.run([str(exe_watcher)], check=True)
         for fallback in ({}, {"MALPHAS_DISABLE_IO_URING": "1"}):
-            subprocess.run([str(exe_stream)], env={**os.environ, **fallback}, check=True)
-        subprocess.run([str(exe_win32_gates)], check=True)
+            gates.run([str(exe_stream)], env={**os.environ, **fallback}, check=True)
         if sys.platform == "linux":
             exe_xcb = build_dir / "test_pal_xcb"
-            subprocess.run(
-                [
-                    cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                    *stress_flags,
-                    f"-I{ROOT / 'pal'}",
-                    f"-I{stolas_pal}",
-                    str(ROOT / "tests" / "test_pal_xcb.c"),
-                    "-o", str(exe_xcb),
-                ],
-                check=True,
-            )
-            subprocess.run([str(exe_xcb)], check=True)
+            gates.compile([
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                *stress_flags,
+                f"-I{ROOT / 'pal'}",
+                f"-I{stolas_pal}",
+                str(ROOT / "tests" / "test_pal_xcb.c"),
+                "-o", str(exe_xcb),
+            ])
+            gates.run([str(exe_xcb)], check=True)
         exe_rt = build_dir / "test_vk_rt"
-        subprocess.run(
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
                 *stress_flags,
@@ -671,17 +705,13 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_rt),
             ],
-            check=True,
         )
-        subprocess.run([str(exe_rt)], check=True)
+        gates.run([str(exe_rt)], check=True)
         fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
         for version, fixture in zip((1, 2), fixtures):
-            subprocess.run(
-                [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
-                 str(ROOT / "tests" / "test_pal_sandbox.c"), "-o", str(fixture)],
-                check=True,
-            )
-        subprocess.run(
+            gates.compile([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
+                           str(ROOT / "tests" / "test_pal_sandbox.c"), "-o", str(fixture)])
+        gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-O2",
                 *stress_flags,
@@ -692,9 +722,8 @@ def compile_and_run_c_gates() -> bool:
                 *extra_libs,
                 "-o", str(exe_sandbox),
             ],
-            check=True,
         )
-        subprocess.run([str(exe_sandbox), *map(str, fixtures)], check=True)
+        gates.run([str(exe_sandbox), *map(str, fixtures)], check=True)
         audio_env = dict(os.environ)
         # System libdbus / PipeWire / Vulkan ICD drivers keep process-lifetime caches after dlclose()
         audio_env["ASAN_OPTIONS"] = (
@@ -702,11 +731,12 @@ def compile_and_run_c_gates() -> bool:
             if audio_env.get("ASAN_OPTIONS")
             else "detect_leaks=0"
         )
-        subprocess.run([str(exe_audio)], env=audio_env, check=True)
+        gates.run([str(exe_audio)], env=audio_env, check=True)
         if platform.system() == "Linux":
-            build_core.check_linux_linkage(exe_pal)
-        subprocess.run([str(exe_pal), "--headless-check"], check=True)
-        subprocess.run([str(exe_stress)], check=True)
+            gates.then(build_core.check_linux_linkage, exe_pal)
+        gates.run([str(exe_pal), "--headless-check"], check=True)
+        gates.run([str(exe_stress)], check=True)
+        gates.finish()
         return True
 
     return False
@@ -723,26 +753,22 @@ def check_win32_syntax() -> bool:
     if clang is None or headers is None:
         return False
     sources = [src for src in sorted((ROOT / "pal").glob("*.c")) if "_WIN32" in src.read_text(encoding="utf-8")]
-    subprocess.run(
-        [
-            clang, "-fsyntax-only", "--target=x86_64-w64-mingw32", "-std=c11",
-            "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
-            *(arg for path in headers for arg in ("-isystem", path)),
-            f"-I{ROOT / 'pal'}",
-            f"-I{ROOT / 'deps' / 'stolas' / 'pal'}",
-            f"-I{ROOT / 'deps' / 'phoenix' / 'pal'}",
-            *map(str, sources),
-        ],
-        check=True,
-    )
+    cmd = [
+        clang, "-fsyntax-only", "--target=x86_64-w64-mingw32", "-std=c11",
+        "-Werror=implicit-function-declaration", "-Werror=incompatible-pointer-types",
+        *(arg for path in headers for arg in ("-isystem", path)),
+        f"-I{ROOT / 'pal'}",
+        f"-I{ROOT / 'deps' / 'stolas' / 'pal'}",
+        f"-I{ROOT / 'deps' / 'phoenix' / 'pal'}",
+    ]
+    with compiler_pool() as pool:
+        jobs = [pool.submit(capture, [*cmd, str(src)]) for src in sources]
+    report([*cmd, *map(str, sources)], jobs)
     print(f"PASS WIN32 SYNTAX | {len(sources)} pal/*.c files parsed with {headers[0]}")
     return True
 
 
 def main() -> int:
-    import platform as _plat  # local import keeps top tidy
-    globals()["platform"] = _plat
-
     parser = argparse.ArgumentParser()
     parser.add_argument("--compile-pal", action="store_true", help="Fail if no native C11 compiler is found")
     parser.add_argument("--require-win32-headers", action="store_true", help="Fail if the Win32 syntax check cannot run")

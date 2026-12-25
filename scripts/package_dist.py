@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -31,6 +32,7 @@ from package_common import (  # noqa: E402
     _stage_acoustics,
     _write_tar_gz,
 )
+from package_dist_smoke import CONSUMER_SMOKE_MOJO  # noqa: E402
 from package_win64 import (  # noqa: E402
     _required_win64_shaders,
     _verify_ppm_image,
@@ -51,93 +53,6 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("animation", "packages", ("math",)),
 )
 
-CONSUMER_SMOKE_MOJO = """\"\"\"Out-of-tree consumer smoke test using ONLY precompiled .mojoc packages (zero repo access).\"\"\"
-
-from std.collections import List
-from std.ffi import external_call
-from std.memory import OpaquePointer
-from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
-from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
-from input import InputActionMap, verify_input_layouts
-from render_graph import RenderGraph, rg_reset, verify_render_graph_layouts
-from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
-from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
-from sirius import (
-    LightGuideCell,
-    SdfClipmapHeader,
-    SiriusReservoir,
-    make_spatial_guide_key,
-    verify_sirius_layouts,
-)
-from ecs import EcsWorld, AllocPagesFn, COMP_TRANSFORM, verify_ecs_layouts
-from physics import (
-    BodyDesc,
-    PhysicsWorld,
-    physics_spawn_body,
-    physics_step,
-    physics_world_init_in_buffer,
-    physics_world_required_bytes,
-    verify_physics_layouts,
-)
-from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
-
-
-def main() raises:
-    verify_xform_layouts()
-    verify_vfs_layouts()
-    verify_input_layouts()
-    verify_render_graph_layouts()
-    verify_all_ui_layouts()
-    verify_sirius_layouts()
-    verify_ecs_layouts()
-    verify_physics_layouts()
-    verify_anim_core_layouts()
-    var v = Vec3f(1.0, 2.0, 3.0) + Vec3f(0.5, 0.0, -0.5)
-    var imap = InputActionMap.empty()
-    var pbuf = List[UInt8](length=Int(physics_world_required_bytes(64)) + 64, fill=0)
-    var pworld = PhysicsWorld.empty()
-    if physics_world_init_in_buffer(pworld, Int(pbuf.unsafe_ptr()), UInt64(len(pbuf)), 64) != 0:
-        raise Error("physics_world_init_in_buffer failed")
-    _ = physics_spawn_body(pworld, BodyDesc.dynamic_sphere(Vec3f(0.0, 4.0, 0.0), 0.5, 1.0))
-    physics_step(pworld, Float32(1.0 / 60.0))
-    var rg = RenderGraph()
-    rg_reset(rg)
-    var fsm = AnimStateMachine()
-    var pose = PoseBuffer(4)
-    _ = fsm.state_count + pose.bone_count
-    var probe = AcousticEnvProbe.default_room()
-    _ = imap.axis(0)
-    _ = pworld.body_count
-    _ = probe.rt60_mid
-    comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512 and COMP_TRANSFORM > 0
-    var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
-    var res = SiriusReservoir.empty()
-    var sdf_hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.125))
-    _ = res.sample_count()
-    _ = sdf_hdr.dim
-    if (key & 1) == 0:
-        raise Error("invalid sirius spatial key")
-    var pak_path = String("__PAK_PATH__\0")
-    var mode = String("rb\0")
-    var fp = external_call["fopen", Int](pak_path.as_bytes().unsafe_ptr(), mode.as_bytes().unsafe_ptr())
-    if fp == 0:
-        raise Error("cannot open bundled showcase.mpak")
-    _ = external_call["fseek", Int32](fp, Int64(0), Int32(2))
-    var sz = external_call["ftell", Int64](fp)
-    _ = external_call["fseek", Int32](fp, Int64(0), Int32(0))
-    var buf = external_call["malloc", Int](Int(sz))
-    var rd = external_call["fread", Int](buf, Int(1), Int(sz), fp)
-    _ = external_call["fclose", Int32](fp)
-    var rdr = MpakReader.empty()
-    if mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
-        raise Error("mpak_open failed on bundled showcase.mpak")
-    var sl = MpakSlice.empty()
-    if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
-        raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
-    external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 10 .mojoc packages & verified bundled showcase.mpak")
-"""
-
 
 def build_standalone_packages(out_dir: Path) -> list[Path]:
     """Precompiles each standalone Mojo package in strict isolation into .mojoc archives."""
@@ -146,9 +61,11 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
         raise RuntimeError("'mojo' compiler not found in PATH (run via pixi)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    built: list[Path] = []
+    jobs: dict[str, Future[subprocess.CompletedProcess[str]]] = {}
 
-    for pkg_name, src_root, deps in STANDALONE_PACKAGES:
+    def precompile(pkg_name: str, src_root: str, deps: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        for dep in deps:
+            jobs[dep].result().check_returncode()
         src_pkg = ROOT / src_root / pkg_name
         if not (src_pkg / "__init__.mojo").is_file():
             raise RuntimeError(f"Missing {src_pkg.relative_to(ROOT)}/__init__.mojo")
@@ -158,21 +75,30 @@ def build_standalone_packages(out_dir: Path) -> list[Path]:
             # Only copy the target package + already-built dependency .mojoc files into isolated stage
             shutil.copytree(src_pkg, stage / pkg_name)
             for dep in deps:
-                dep_mojoc = out_dir / f"{dep}.mojoc"
-                if not dep_mojoc.is_file():
-                    raise RuntimeError(f"Dependency package missing: {dep_mojoc}")
-                shutil.copy2(dep_mojoc, stage / f"{dep}.mojoc")
+                shutil.copy2(out_dir / f"{dep}.mojoc", stage / f"{dep}.mojoc")
 
-            out_mojoc = out_dir / f"{pkg_name}.mojoc"
-            _run([
+            return subprocess.run([
                 mojo, "precompile",
                 "--Werror",
                 "-I", str(stage),
                 str(stage / pkg_name),
-                "-o", str(out_mojoc),
-            ])
-            built.append(out_mojoc)
+                "-o", str(out_dir / f"{pkg_name}.mojoc"),
+            ], capture_output=True, text=True)
 
+    with ThreadPoolExecutor(getattr(os, "process_cpu_count", os.cpu_count)()) as pool:
+        # Dependencies come first in the table, so a package never waits for one that has no thread.
+        for package in STANDALONE_PACKAGES:
+            jobs[package[0]] = pool.submit(precompile, *package)
+        try:
+            for job in jobs.values():
+                res = job.result()
+                print("+", " ".join(res.args))
+                print(res.stdout, end="", flush=True)
+                print(res.stderr, end="", file=sys.stderr)
+                res.check_returncode()
+        finally:
+            pool.shutdown(cancel_futures=True)
+    built = [out_dir / f"{pkg_name}.mojoc" for pkg_name in jobs]
     # Bundle the same packages as source for consumers using a different compiler build.
     src_tar = out_dir.parent / f"malphas-libs-src-{ENGINE_VERSION}.tar.gz"
     sources = [(ROOT / src_root / pkg_name, f"malphas-libs/{pkg_name}") for pkg_name, src_root, _ in STANDALONE_PACKAGES]

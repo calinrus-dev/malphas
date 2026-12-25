@@ -85,15 +85,17 @@ def _est_tokens(text_bytes: int) -> int:
     return (text_bytes + 3) // 4
 
 
-def _read_normalized(path: Path) -> tuple[int, bool, int]:
+def _read_normalized(path: str) -> tuple[int, bool, int]:
     """Return canonical (size_bytes, is_binary, loc) normalizing CRLF -> LF for text files."""
     try:
-        raw = path.read_bytes()
+        with open(path, "rb", buffering=0) as f:
+            head = f.read(4096)
+            if b"\x00" in head:
+                return os.fstat(f.fileno()).st_size, True, 0
+            raw = head + f.read()
     except OSError:
         return 0, True, 0
-    if b"\x00" in raw[:4096]:
-        return len(raw), True, 0
-    norm = raw.replace(b"\r\n", b"\n")
+    norm = raw.replace(b"\r\n", b"\n") if b"\r" in raw else raw
     loc = 0 if not norm else norm.count(b"\n") + (0 if norm.endswith(b"\n") else 1)
     return len(norm), False, loc
 
@@ -208,8 +210,8 @@ def _scan_git_repo(
     top_text: list[dict[str, Any]] = []
 
     for rel in files:
-        fpath = repo_dir / rel
-        if not fpath.is_file():
+        fpath = f"{repo_dir}/{rel}"
+        if not os.path.isfile(fpath):
             continue
         size, is_bin, loc = _read_normalized(fpath)
         cat = classify_file(rel, is_bin)
