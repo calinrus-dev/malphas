@@ -6,6 +6,7 @@ Clarberg equal-area 4x4 mapping, bin >= 1 floor, exact integer row sums,
 lossless invertible 64-bit spatial-normal keys, and detached rr_throughput.
 """
 
+from std.memory import bitcast
 from std.sys import size_of
 from math.vec import (
     Vec2f,
@@ -472,15 +473,11 @@ struct LightGuideCell(TrivialRegisterPassable):
             alpha = sirius_ema_alpha(next_n, UInt32(added_samples), warmup_samples, min_alpha)
         var inv_a = Float32(1.0) - alpha
 
-        var blended = SIMD[DType.uint8, 16](1)
-        for r in range(4):
-            for c in range(4):
-                var idx = r * 4 + c
-                var prev_w = Float32(self.bin_weight(r, c))
-                var new_w = Float32(max(target_bins[idx], UInt8(1)))
-                var mix_w = prev_w * inv_a + new_w * alpha
-                var q = min(max(Int(mix_w + Float32(0.5)), 1), 255)
-                blended[idx] = UInt8(q)
+        var prev_bins = bitcast[DType.uint8, 16](
+            SIMD[DType.uint32, 4](self.bins_r0, self.bins_r1, self.bins_r2, self.bins_r3)
+        )
+        var mix_w = prev_bins.cast[DType.float32]() * inv_a + max(target_bins, 1).cast[DType.float32]() * alpha
+        var blended = (mix_w + Float32(0.5)).cast[DType.int32]().clamp(1, 255).cast[DType.uint8]()
 
         var prev_rad = unpack_rgb9e5(self.radiance_rgb9e5)
         var mix_rad = Vec3f(

@@ -1,5 +1,5 @@
-#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
-  #define _POSIX_C_SOURCE 200809L
+#if !defined(_DEFAULT_SOURCE) && !defined(_WIN32)
+  #define _DEFAULT_SOURCE /* pread, posix_memalign and madvise */
 #endif
 
 #include "vk_mesh.h"
@@ -191,6 +191,12 @@ uint32_t malphas_default_pbr_materials(GpuMaterial32* out_mats, uint32_t max_cou
 
 #if !defined(MALPHAS_RG_STANDALONE)
 
+#if !defined(_WIN32)
+  #include <errno.h>
+  #include <stdatomic.h>
+  #include <sys/mman.h>
+  #include <unistd.h>
+#endif
 #include "vk_internal.h"
 #include "vk_guide_bvh.h"
 #include "vk_mesh_volume.h"
@@ -209,26 +215,63 @@ typedef struct TempMesh {
     uint32_t         icount;
     uint32_t         meshlet_count;
     uint32_t         mat_index;
+    uint32_t         v_offset; /* first vertex and index in the pool */
+    uint32_t         i_offset;
+    uint32_t         in_host;  /* copied for the emissive table */
     GpuMeshBounds32  bounds;
 } TempMesh;
 
 #include "vk_mesh_proc.h"
 
+static void mesh_dispatch(MalphasJobFn job, void* ctx, uint32_t count) {
+    void* fn = NULL;
+    memcpy(&fn, &job, sizeof(fn));
+    malphas_job_pool_dispatch(fn, ctx, count, 1u);
+}
+
+#if !defined(_WIN32)
+#define FILE_READ_CHUNK ((size_t)2u << 20u)
+
+typedef struct FileRead { uint8_t* dst; size_t size; int fd; atomic_int failed; } FileRead;
+
+static void file_read_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
+    FileRead* w = (FileRead*)ctx;
+    const size_t stop = end * FILE_READ_CHUNK < w->size ? end * FILE_READ_CHUNK : w->size;
+    (void)worker;
+    for (size_t at = begin * FILE_READ_CHUNK; at < stop;) {
+        const ssize_t got = pread(w->fd, w->dst + at, stop - at, (off_t)at);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) { atomic_store(&w->failed, 1); return; }
+        at += (size_t)got;
+    }
+}
+#endif
+
 static uint8_t* read_file_bounded(const char* path, size_t* out_size) {
-    if (!path || !out_size) return NULL;
-    *out_size = 0u;
     FILE* f = fopen(path, "rb");
     if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-    long sz = ftell(f);
-    if (sz <= 0L || (uint64_t)sz > (uint64_t)MALPHAS_MPAK_MAX_FILE_BYTES) { fclose(f); return NULL; }
-    rewind(f);
-    uint8_t* buf = (uint8_t*)malloc((size_t)sz);
-    if (!buf) { fclose(f); return NULL; }
-    if (fread(buf, 1u, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
+    void* buf = NULL;
+    const long sz = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0L;
+    if (sz > 0L && (uint64_t)sz <= (uint64_t)MALPHAS_MPAK_MAX_FILE_BYTES) {
+#if defined(_WIN32)
+        rewind(f);
+        buf = malloc((size_t)sz);
+        if (buf && fread(buf, 1u, (size_t)sz, f) != (size_t)sz) { free(buf); buf = NULL; }
+#else
+        FileRead w = { NULL, (size_t)sz, fileno(f), 0 };
+        if (posix_memalign(&buf, FILE_READ_CHUNK, w.size) != 0) buf = NULL;
+#if defined(MADV_HUGEPAGE)
+        if (buf) (void)madvise(buf, w.size, MADV_HUGEPAGE); /* page faults cost more than the copy */
+#endif
+        if ((w.dst = (uint8_t*)buf) != NULL) {
+            mesh_dispatch(file_read_job, &w, (uint32_t)((w.size + FILE_READ_CHUNK - 1u) / FILE_READ_CHUNK));
+            if (atomic_load(&w.failed)) { free(buf); buf = NULL; }
+        }
+#endif
+    }
     fclose(f);
-    *out_size = (size_t)sz;
-    return buf;
+    if (buf) *out_size = (size_t)sz;
+    return (uint8_t*)buf;
 }
 
 static int32_t build_mesh_blas(MalphasVkRenderer* r, const TempMesh* meshes, const GpuMaterialTexInfo16* infos, const MalphasMpakView* mpak) {
@@ -249,72 +292,51 @@ static int32_t build_mesh_blas(MalphasVkRenderer* r, const TempMesh* meshes, con
     return rc;
 }
 
-static int32_t upload_mesh_pool(
-    MalphasVkRenderer*     r,
-    const TempMesh*        meshes,
-    uint32_t               mesh_count,
-    const GpuMaterial32*   mats,
-    uint32_t               mat_count,
-    const MalphasMpakView* mpak
-) {
+static void mesh_copy_stream(void* pool, uint32_t offset, const void* src, uint32_t count, size_t stride) {
+    memcpy((uint8_t*)pool + offset * stride, src, count * stride);
+}
+
+static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t mesh_count,
+                                const GpuMaterial32* mats, uint32_t mat_count, const MalphasMpakView* mpak) {
     if (!r || !meshes || mesh_count == 0u || mesh_count > MAX_MESH_ASSETS || !r->mesh_vcounts) return -1;
 
-    uint32_t* v_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
-    uint32_t* i_offsets = (uint32_t*)calloc(mesh_count, sizeof(uint32_t));
-    if (!v_offsets || !i_offsets) { free(v_offsets); free(i_offsets); return -2; }
-    uint64_t total_verts = 0u;
-    uint64_t total_indices = 0u;
+    uint64_t total_verts = 0u, total_indices = 0u;
     for (uint32_t i = 0u; i < mesh_count; ++i) {
-        v_offsets[i] = (uint32_t)total_verts;
-        i_offsets[i] = (uint32_t)total_indices;
+        meshes[i].v_offset = (uint32_t)total_verts;
+        meshes[i].i_offset = (uint32_t)total_indices;
         /* Align per-mesh vertex & index starts to 16 elements (192B pos, 512B attr, 64B idx) */
         total_verts   += ((uint64_t)meshes[i].vcount + 15u) & ~15ULL;
         total_indices += ((uint64_t)meshes[i].icount + 15u) & ~15ULL;
     }
     /* Aliased .mpak entries can pass every per-mesh limit and still exceed the 32-bit offsets. */
-    if (total_verts > UINT32_MAX || total_indices > UINT32_MAX) {
-        free(v_offsets);
-        free(i_offsets);
-        return -5;
-    }
+    if (total_verts > UINT32_MAX || total_indices > UINT32_MAX) return -5;
 
-    const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    const VkFlags rt_in      = r->rt_enabled ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0u;
-    const VkFlags v_usage    = ssbo | rt_in;
-    const VkFlags idx_usage  = ssbo | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rt_in;
-    const VkFlags dev_local  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    const VkFlags host_vis   = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const VkFlags host_rebar = dev_local | host_vis;
+    const VkFlags ssbo      = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const VkFlags rt_in     = r->rt_enabled ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0u;
+    const VkFlags host_vis  = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkDeviceSize mat_stride = sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16) + sizeof(uint32_t);
 
-    int32_t rc = -2;
     BdaBuffer n_verts = {0}, n_attrs = {0}, n_indices = {0}, n_bounds = {0}, n_mats = {0};
-
-    const VkDeviceSize v_bytes = (VkDeviceSize)total_verts * 12ULL;
-    const VkDeviceSize a_bytes = (VkDeviceSize)total_verts * sizeof(GpuVertexAttr32);
-    const VkDeviceSize i_bytes = (VkDeviceSize)total_indices * sizeof(uint32_t);
-    const VkDeviceSize b_bytes = (VkDeviceSize)MAX_MESH_ASSETS * sizeof(GpuMeshBounds32);
-    const VkDeviceSize m_bytes = (VkDeviceSize)MALPHAS_MAX_GPU_MATERIALS * (sizeof(GpuMaterial32) + sizeof(GpuMaterialTexInfo16) + sizeof(uint32_t));
-
-    if (malphas_vk_create_bda_buffer_ex(r, v_bytes, v_usage, host_rebar, host_vis, 1u, &n_verts) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, a_bytes, ssbo, host_rebar, host_vis, 1u, &n_attrs) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, i_bytes, idx_usage, host_rebar, host_vis, 1u, &n_indices) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, b_bytes, ssbo, host_rebar, host_vis, 1u, &n_bounds) != 0 ||
-        malphas_vk_create_bda_buffer_ex(r, m_bytes, ssbo, host_rebar, host_vis, 1u, &n_mats) != 0) goto fail;
-
-    memset(n_verts.mapped, 0, (size_t)v_bytes);
-    memset(n_attrs.mapped, 0, (size_t)a_bytes);
-    memset(n_indices.mapped, 0, (size_t)i_bytes);
-    memset(n_bounds.mapped, 0, (size_t)b_bytes);
+    const struct { BdaBuffer* buf; VkDeviceSize bytes; VkFlags usage; } pool[] = {
+        { &n_verts,   total_verts * 12u,                             ssbo | rt_in },
+        { &n_attrs,   total_verts * sizeof(GpuVertexAttr32),         ssbo },
+        { &n_indices, total_indices * sizeof(uint32_t),              ssbo | rt_in | VK_BUFFER_USAGE_INDEX_BUFFER_BIT },
+        { &n_bounds,  MAX_MESH_ASSETS * sizeof(GpuMeshBounds32),     ssbo },
+        { &n_mats,    MALPHAS_MAX_GPU_MATERIALS * mat_stride,        ssbo },
+    };
+    int32_t rc = -2;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if (malphas_vk_create_bda_buffer_ex(r, pool[i].bytes, pool[i].usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host_vis,
+                                            host_vis, 1u, pool[i].buf) != 0) goto fail;
+    }
 
     GpuMeshBounds32* dst_bounds = (GpuMeshBounds32*)n_bounds.mapped;
     for (uint32_t i = 0u; i < mesh_count; ++i) {
-        memcpy((uint8_t*)n_verts.mapped + (size_t)v_offsets[i] * 12u,
-               meshes[i].pos, (size_t)meshes[i].vcount * 12u);
-        memcpy((uint8_t*)n_attrs.mapped + (size_t)v_offsets[i] * sizeof(GpuVertexAttr32),
-               meshes[i].attr, (size_t)meshes[i].vcount * sizeof(GpuVertexAttr32));
-        memcpy((uint8_t*)n_indices.mapped + (size_t)i_offsets[i] * sizeof(uint32_t),
-               meshes[i].idx, (size_t)meshes[i].icount * sizeof(uint32_t));
-        dst_bounds[i] = meshes[i].bounds;
+        const TempMesh* m = &meshes[i];
+        mesh_copy_stream(n_verts.mapped, m->v_offset, m->pos, m->vcount, 12u);
+        mesh_copy_stream(n_attrs.mapped, m->v_offset, m->attr, m->vcount, sizeof(GpuVertexAttr32));
+        mesh_copy_stream(n_indices.mapped, m->i_offset, m->idx, m->icount, sizeof(uint32_t));
+        dst_bounds[i] = m->bounds;
     }
 
     GpuMaterial32* dst_mats = (GpuMaterial32*)n_mats.mapped;
@@ -325,16 +347,12 @@ static int32_t upload_mesh_pool(
         memcpy(dst_mats, mats, (size_t)copy_n * sizeof(GpuMaterial32));
         final_mats = copy_n > def_n ? copy_n : def_n;
     }
-    for (uint32_t i = final_mats; i < MALPHAS_MAX_GPU_MATERIALS; ++i) {
-        dst_mats[i] = dst_mats[i % (final_mats > 0u ? final_mats : 1u)];
-    }
+    for (uint32_t i = final_mats; i < MALPHAS_MAX_GPU_MATERIALS; ++i) dst_mats[i] = dst_mats[i % final_mats];
 
     rc = -5;
     if (malphas_vk_tex_check_mpak(mpak, final_mats) != 0) goto fail;
 
-    if (r->device && r->device_wait_idle && r->buf_verts.buf) {
-        r->device_wait_idle(r->device);
-    }
+    if (r->device && r->device_wait_idle && r->buf_verts.buf) r->device_wait_idle(r->device);
     malphas_vk_mesh_pool_destroy(r);
 
     GpuMaterialTexInfo16* dst_tex = (GpuMaterialTexInfo16*)((uint8_t*)n_mats.mapped + (size_t)MALPHAS_MAX_GPU_MATERIALS * sizeof(GpuMaterial32));
@@ -355,9 +373,9 @@ static int32_t upload_mesh_pool(
     GpuMeshAsset* assets = (GpuMeshAsset*)r->buf_mesh_assets.mapped;
     for (uint32_t i = 0u; i < MAX_MESH_ASSETS; ++i) {
         const uint32_t src = (i < mesh_count) ? i : 0u;
-        assets[i].vertex_pos_bda     = r->buf_verts.bda + (VkDeviceAddress)v_offsets[src] * 12ULL;
-        assets[i].vertex_attr_bda    = r->buf_attrs.bda + (VkDeviceAddress)v_offsets[src] * (VkDeviceAddress)sizeof(GpuVertexAttr32);
-        assets[i].index_bda          = r->buf_indices.bda + (VkDeviceAddress)i_offsets[src] * 4ULL;
+        assets[i].vertex_pos_bda     = r->buf_verts.bda + (VkDeviceAddress)meshes[src].v_offset * 12ULL;
+        assets[i].vertex_attr_bda    = r->buf_attrs.bda + (VkDeviceAddress)meshes[src].v_offset * (VkDeviceAddress)sizeof(GpuVertexAttr32);
+        assets[i].index_bda          = r->buf_indices.bda + (VkDeviceAddress)meshes[src].i_offset * 4ULL;
         assets[i].volume_bda         = 0ULL;
         assets[i].meshlet_bounds_bda = r->buf_mesh_bounds.bda + (VkDeviceAddress)src * (VkDeviceAddress)sizeof(GpuMeshBounds32);
         assets[i].index_count        = meshes[src].icount;
@@ -367,26 +385,16 @@ static int32_t upload_mesh_pool(
         if (r->mesh_alpha_mask) {
             const uint32_t mi = meshes[src].mat_index;
             const uint32_t midx = (mi > 0u && final_mats > 0u) ? ((mi - 1u) % final_mats) : 0u;
-            uint8_t mf = 0u;
-            if ((dst_tex[midx].flags & MALPHAS_MAT_FLAG_ALPHA_MASK) != 0u)  mf |= 1u;
-            if ((dst_tex[midx].flags & MALPHAS_MAT_FORWARD) != 0u) mf |= 2u;
-            r->mesh_alpha_mask[i] = mf;
+            const uint32_t mf = dst_tex[midx].flags;
+            r->mesh_alpha_mask[i] = (uint8_t)((mf & MALPHAS_MAT_FLAG_ALPHA_MASK ? 1u : 0u) | (mf & MALPHAS_MAT_FORWARD ? 2u : 0u));
         }
     }
-    free(v_offsets);
-    free(i_offsets);
     if (r->rt_enabled && build_mesh_blas(r, meshes, dst_tex, mpak) != 0)
         fprintf(stderr, "error: BLAS build failed; ray queries see no mesh geometry\n");
     return 0;
 
 fail:
-    malphas_vk_destroy_bda_buffer(r, &n_verts);
-    malphas_vk_destroy_bda_buffer(r, &n_attrs);
-    malphas_vk_destroy_bda_buffer(r, &n_indices);
-    malphas_vk_destroy_bda_buffer(r, &n_bounds);
-    malphas_vk_destroy_bda_buffer(r, &n_mats);
-    free(v_offsets);
-    free(i_offsets);
+    for (uint32_t i = 0u; i < 5u; ++i) malphas_vk_destroy_bda_buffer(r, pool[i].buf);
     return rc;
 }
 
@@ -394,14 +402,9 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     if (!r) return;
     malphas_vk_tex_destroy_all(r);
     malphas_vk_skin_unload(r);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_verts);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_attrs);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_indices);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_bounds);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_guide_nodes);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_solid_nodes);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_volumes);
-    malphas_vk_destroy_bda_buffer(r, &r->buf_materials);
+    BdaBuffer* const pool[] = { &r->buf_verts, &r->buf_attrs, &r->buf_indices, &r->buf_mesh_bounds, &r->buf_guide_nodes,
+                                &r->buf_solid_nodes, &r->buf_mesh_volumes, &r->buf_materials };
+    for (uint32_t i = 0u; i < sizeof(pool) / sizeof(pool[0]); ++i) malphas_vk_destroy_bda_buffer(r, pool[i]);
     free(r->pak_lights);
     r->pak_lights = NULL;
     r->pak_light_count = 0u;
@@ -427,40 +430,39 @@ static void build_guide_index(MalphasVkRenderer* r, BdaBuffer* buf, const uint8_
 
 #define MESH_VOLUME_BUDGET (64ULL * 1024ULL * 1024ULL)
 
-typedef struct MeshVolumeWork {
-    const TempMesh*     meshes;
-    MeshVolumeHeader32* headers;  /* a cell size of 0 marks a mesh without a volume */
-    float             (*bounds)[6];
-    GpuMeshBounds32*    boxes;
-    uint64_t*           offsets;
-    uint8_t*            out;
-} MeshVolumeWork;
+typedef struct MeshVolume {
+    const TempMesh*    mesh;
+    uint32_t*          open_faces;
+    MeshVolumeHeader32 header; /* a cell size of 0 marks a mesh without a volume */
+    float              bounds[6];
+    float              scale;
+    uint32_t           stretched;
+    uint64_t           offset;
+    uint8_t*           out;
+} MeshVolume;
 
 static void mesh_volume_measure_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
-    const MeshVolumeWork* w = (const MeshVolumeWork*)ctx;
     (void)worker;
-    for (uint32_t i = begin; i < end; ++i) {
-        const TempMesh* m = &w->meshes[i];
-        float* b = w->bounds[i];
+    for (MeshVolume* v = (MeshVolume*)ctx + begin; v < (MeshVolume*)ctx + end; ++v) {
+        const TempMesh* m = v->mesh;
+        float* b = v->bounds;
         if ((m->bounds.proxy_flags & (MALPHAS_MESH_SPHERE_PROXY | MALPHAS_MESH_SKYLIGHT)) != 0u ||
             !mesh_volume_bounds(m->pos, m->idx, m->icount, b, b + 3) ||
-            mesh_volume_is_box(m->pos, m->idx, m->icount, b, b + 3, &w->boxes[i].open_faces)) memset(b, 0, sizeof(w->bounds[i]));
+            mesh_volume_is_box(m->pos, m->idx, m->icount, b, b + 3, v->open_faces)) memset(b, 0, sizeof(v->bounds));
     }
 }
 
 static void mesh_volume_fill_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
-    const MeshVolumeWork* w = (const MeshVolumeWork*)ctx;
     (void)worker;
-    for (uint32_t i = begin; i < end; ++i) {
-        const TempMesh* m = &w->meshes[i];
-        MeshVolumeHeader32* h = &w->headers[i];
+    for (MeshVolume* v = (MeshVolume*)ctx + begin; v < (MeshVolume*)ctx + end; ++v) {
+        MeshVolumeHeader32* h = &v->header;
         if (h->cell == 0.0f) continue;
         /* The cuts are read back while they are built, which mapped memory would make slow. */
         const size_t bytes = (size_t)h->dim[0] * h->dim[1] * h->dim[2] * (h->cuts ? 4u : 1u);
         uint8_t* cells = (uint8_t*)malloc(bytes);
-        if (cells && mesh_volume_fill(m->pos, m->idx, m->icount, h, cells)) {
-            memcpy(w->out + w->offsets[i], h, sizeof(*h));
-            memcpy(w->out + w->offsets[i] + sizeof(*h), cells, bytes);
+        if (cells && mesh_volume_fill(v->mesh->pos, v->mesh->idx, v->mesh->icount, h, cells)) {
+            memcpy(v->out + v->offset, h, sizeof(*h));
+            memcpy(v->out + v->offset + sizeof(*h), cells, bytes);
         } else {
             h->cell = 0.0f;
         }
@@ -468,31 +470,24 @@ static void mesh_volume_fill_job(void* ctx, uint32_t begin, uint32_t end, uint32
     }
 }
 
-static void mesh_volume_dispatch(MalphasJobFn job, MeshVolumeWork* w, uint32_t count) {
-    void* fn = NULL;
-    memcpy(&fn, &job, sizeof(fn));
-    malphas_job_pool_dispatch(fn, w, count, 1u);
-}
-
 /* Cells start at a voxel of the SDF clipmap and grow until all volumes fit the budget. A mesh that would need cells
  * above half a metre keeps its box. `scale` is the largest of its instances, 0 if only entities use the mesh. Those can
  * have any scale, now or later, so their volumes have cuts, as those of meshes with a stretched instance do. */
-static uint64_t mesh_volume_plan(MeshVolumeWork* w, const float* scale, const uint8_t* stretched, uint32_t count) {
+static uint64_t mesh_volume_plan(MeshVolume* volumes, uint32_t count) {
     uint64_t total = MESH_VOLUME_BUDGET + 1u;
     for (float cell = MALPHAS_SDF_BASE_VOXEL_M; total > MESH_VOLUME_BUDGET; cell *= 1.25f) {
         total = 0u;
-        for (uint32_t i = 0u; i < count; ++i) {
-            const float* b = w->bounds[i];
+        for (MeshVolume* v = volumes; v < volumes + count; ++v) {
+            const float* b = v->bounds;
             const float size = fmaxf(b[3] - b[0], fmaxf(b[4] - b[1], b[5] - b[2]));
-            const float metres = scale[i] > 0.0f ? scale[i] : 1.0f;
-            w->headers[i].cell = 0.0f;
+            const float metres = v->scale > 0.0f ? v->scale : 1.0f;
+            v->header.cell = 0.0f;
             if (!(size > 0.0f)) continue;
             /* Without an instance to tell its size, a small mesh still gets 48 cells across. */
-            const float local = scale[i] > 0.0f ? cell / metres : fminf(cell, size / 48.0f);
-            const uint32_t cuts = scale[i] == 0.0f || stretched[i];
-            const uint64_t bytes = mesh_volume_layout(b, b + 3, local, cuts, &w->headers[i]);
-            if (w->headers[i].cell * metres > 0.5f) { w->headers[i].cell = 0.0f; continue; }
-            w->offsets[i] = total;
+            const float local = v->scale > 0.0f ? cell / metres : fminf(cell, size / 48.0f);
+            const uint64_t bytes = mesh_volume_layout(b, b + 3, local, v->scale == 0.0f || v->stretched, &v->header);
+            if (v->header.cell * metres > 0.5f) { v->header.cell = 0.0f; continue; }
+            v->offset = total;
             total += bytes;
         }
     }
@@ -502,15 +497,14 @@ static uint64_t mesh_volume_plan(MeshVolumeWork* w, const float* scale, const ui
 /* Gives every mesh that is not a box a distance volume, for the tier without ray queries. */
 static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uint32_t count) {
     if (r->rt_enabled) return;
-    MeshVolumeWork w = { meshes, NULL, NULL, (GpuMeshBounds32*)r->buf_mesh_bounds.mapped, NULL, NULL };
-    float* scale = (float*)calloc(count, sizeof(*scale));
-    uint8_t* stretched = (uint8_t*)calloc(count, sizeof(*stretched));
+    MeshVolume* volumes = (MeshVolume*)calloc(count, sizeof(*volumes));
     uint8_t* solid = (uint8_t*)calloc(count, sizeof(*solid));
-    w.headers    = (MeshVolumeHeader32*)calloc(count, sizeof(*w.headers));
-    w.bounds     = (float(*)[6])calloc(count, sizeof(*w.bounds));
-    w.offsets    = (uint64_t*)calloc(count, sizeof(*w.offsets));
     uint64_t total = 0u;
-    if (scale && stretched && solid && w.headers && w.bounds && w.offsets) {
+    if (volumes && solid) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            volumes[i].mesh = &meshes[i];
+            volumes[i].open_faces = &((GpuMeshBounds32*)r->buf_mesh_bounds.mapped)[i].open_faces;
+        }
         for (uint32_t i = 0u; i < r->pak_inst_count; ++i) {
             const float* m = r->pak_insts[i].world;
             const uint32_t mid = r->pak_insts[i].mesh_id;
@@ -521,13 +515,13 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
                 lo = fminf(lo, s);
                 hi = fmaxf(hi, s);
             }
-            scale[mid] = fmaxf(scale[mid], hi);
-            stretched[mid] |= hi > 1.1f * lo;
+            volumes[mid].scale = fmaxf(volumes[mid].scale, hi);
+            volumes[mid].stretched |= hi > 1.1f * lo;
         }
-        mesh_volume_dispatch(mesh_volume_measure_job, &w, count);
-        total = mesh_volume_plan(&w, scale, stretched, count);
+        mesh_dispatch(mesh_volume_measure_job, volumes, count);
+        total = mesh_volume_plan(volumes, count);
         /* The measure clears the bounds of a mesh whose box or sphere is its shape. */
-        for (uint32_t i = 0u; i < count; ++i) solid[i] = memcmp(w.bounds[i], (const float[6]){ 0.0f }, sizeof(w.bounds[i])) == 0;
+        for (uint32_t i = 0u; i < count; ++i) solid[i] = memcmp(volumes[i].bounds, (const float[6]){ 0.0f }, sizeof(volumes[i].bounds)) == 0;
         build_guide_index(r, &r->buf_solid_nodes, solid);
     }
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -536,21 +530,45 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
                                                  host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host, 1u, buf) == 0) {
         GpuMeshAsset* assets = (GpuMeshAsset*)r->buf_mesh_assets.mapped;
         uint32_t built = 0u;
-        w.out = (uint8_t*)buf->mapped;
-        mesh_volume_dispatch(mesh_volume_fill_job, &w, count);
+        for (uint32_t i = 0u; i < count; ++i) volumes[i].out = (uint8_t*)buf->mapped;
+        mesh_dispatch(mesh_volume_fill_job, volumes, count);
         for (uint32_t i = 0u; i < count; ++i) {
-            if (w.headers[i].cell == 0.0f) continue;
-            assets[i].volume_bda = buf->bda + w.offsets[i];
+            if (volumes[i].header.cell == 0.0f) continue;
+            assets[i].volume_bda = buf->bda + volumes[i].offset;
             ++built;
         }
         fprintf(stderr, "SDF VOLUMES | meshes=%u bytes=%llu\n", built, (unsigned long long)total);
     }
-    free(w.offsets);
-    free(w.bounds);
-    free(w.headers);
     free(solid);
-    free(stretched);
-    free(scale);
+    free(volumes);
+}
+
+/* The table builder reads the pool through its mapping, which is uncached in device-local memory. Point it at host copies
+ * of the materials and of the meshes that may emit. */
+static void rebuild_emissive_table(MalphasVkRenderer* r, TempMesh* meshes) {
+    const BdaBuffer verts = r->buf_verts, indices = r->buf_indices, materials = r->buf_materials;
+    const size_t mat_bytes = r->material_count * sizeof(GpuMaterial32);
+    uint8_t* host = (uint8_t*)malloc(mat_bytes + (size_t)(verts.size + indices.size));
+    if (host) {
+        const GpuMaterial32* mats = (const GpuMaterial32*)memcpy(host, materials.mapped, mat_bytes);
+        r->buf_materials.mapped = host;
+        r->buf_verts.mapped     = host + mat_bytes;
+        r->buf_indices.mapped   = host + mat_bytes + verts.size;
+        for (uint32_t i = 0u; i < r->pak_inst_count; ++i) {
+            const MinstRecord64* rec = &r->pak_insts[i];
+            const float* e = mats[rec->material_id > 0u ? (rec->material_id - 1u) % r->material_count : 0u].emissive;
+            TempMesh* m = &meshes[rec->mesh_id < r->mesh_count ? rec->mesh_id : 0u];
+            if (m->in_host || (e[0] <= 0.0f && e[1] <= 0.0f && e[2] <= 0.0f)) continue;
+            mesh_copy_stream(r->buf_verts.mapped, m->v_offset, m->pos, m->vcount, 12u);
+            mesh_copy_stream(r->buf_indices.mapped, m->i_offset, m->idx, m->icount, sizeof(uint32_t));
+            m->in_host = 1u;
+        }
+    }
+    malphas_vk_sirius_rebuild_emissive_table(r);
+    r->buf_materials = materials;
+    r->buf_verts     = verts;
+    r->buf_indices   = indices;
+    free(host);
 }
 
 static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
@@ -559,10 +577,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
     if (!raw) return -1;
 
     MalphasMpakView mpak;
-    if (malphas_mpak_open_mem(raw, raw_sz, &mpak) != 0) {
-        free(raw);
-        return -2;
-    }
+    if (malphas_mpak_open_mem(raw, raw_sz, &mpak) != 0) { free(raw); return -2; }
 
     uint32_t want_meshes = MAX_MESH_ASSETS;
     MalphasMpakSlice man_sl;
@@ -584,9 +599,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
     const uint32_t loaded_cap = want_meshes > 6u ? want_meshes : 6u;
     TempMesh* loaded = (TempMesh*)calloc(loaded_cap, sizeof(TempMesh));
     if (!loaded) { free(raw); return -3; }
-    uint32_t count = 0u;
-    uint32_t total_verts = 0u;
-    uint32_t total_tris = 0u;
+    uint32_t count = 0u, total_verts = 0u, total_tris = 0u;
 
     for (uint32_t i = 0u; i < want_meshes; ++i) {
         char entry_path[64];
@@ -597,43 +610,29 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         MalphasMmeshView mv;
         if (malphas_mmesh_parse(msl.data, (size_t)msl.size, &mv) != 0) continue;
 
-        loaded[count].vcount        = mv.header.vertex_count;
-        loaded[count].icount        = mv.header.index_count;
-        loaded[count].meshlet_count = mv.header.meshlet_count;
-        loaded[count].mat_index     = mv.header.material_index;
-        loaded[count].pos           = (float*)malloc((size_t)mv.header.vertex_count * 12u);
-        loaded[count].attr          = (GpuVertexAttr32*)malloc((size_t)mv.header.vertex_count * sizeof(GpuVertexAttr32));
-        loaded[count].idx           = (uint32_t*)malloc((size_t)mv.header.index_count * sizeof(uint32_t));
-        if (!loaded[count].pos || !loaded[count].attr || !loaded[count].idx) {
-            free_temp_meshes(loaded, count + 1u);
-            free(loaded);
-            free(raw);
-            return -3;
-        }
-        memcpy(loaded[count].pos,  mv.positions, (size_t)mv.header.vertex_count * 12u);
-        memcpy(loaded[count].attr, mv.attrs,     (size_t)mv.header.vertex_count * sizeof(GpuVertexAttr32));
-        memcpy(loaded[count].idx,  mv.indices,   (size_t)mv.header.index_count * sizeof(uint32_t));
-        loaded[count].bounds.min_p[0] = mv.header.aabb_min[0];
-        loaded[count].bounds.min_p[1] = mv.header.aabb_min[1];
-        loaded[count].bounds.min_p[2] = mv.header.aabb_min[2];
-        loaded[count].bounds.proxy_flags = mv.header.flags & (MALPHAS_MESH_SPHERE_PROXY | MALPHAS_MESH_SKYLIGHT);
-        loaded[count].bounds.max_p[0] = mv.header.aabb_max[0];
-        loaded[count].bounds.max_p[1] = mv.header.aabb_max[1];
-        loaded[count].bounds.max_p[2] = mv.header.aabb_max[2];
-        loaded[count].bounds.open_faces = 0u;
+        /* The streams stay in the pack buffer, which outlives the upload. */
+        TempMesh* m = &loaded[count];
+        m->vcount        = mv.header.vertex_count;
+        m->icount        = mv.header.index_count;
+        m->meshlet_count = mv.header.meshlet_count;
+        m->mat_index     = mv.header.material_index;
+        m->pos           = (float*)mv.positions;
+        m->attr          = (GpuVertexAttr32*)mv.attrs;
+        m->idx           = (uint32_t*)mv.indices;
+        memcpy(m->bounds.min_p, mv.header.aabb_min, sizeof(m->bounds.min_p));
+        memcpy(m->bounds.max_p, mv.header.aabb_max, sizeof(m->bounds.max_p));
+        m->bounds.proxy_flags = mv.header.flags & (MALPHAS_MESH_SPHERE_PROXY | MALPHAS_MESH_SKYLIGHT);
         total_verts += mv.header.vertex_count;
         total_tris  += mv.header.index_count / 3u;
         count++;
     }
 
+    const uint32_t packed = count;
     /* Keep studio stage geometry in remaining slots when loading a single/few-mesh external .glb */
     if (count > 0u && count < 6u) {
         if (count <= 1u && build_proc_sphere(&loaded[1], 24u, 14u) == 0) count = 2u;
         if (count <= 2u && build_proc_torus(&loaded[2], 24u, 12u) == 0) count = 3u;
-        while (count < 6u) {
-            if (build_proc_cube(&loaded[count]) != 0) break;
-            count++;
-        }
+        while (count < 6u && build_proc_cube(&loaded[count]) == 0) count++;
     }
 
     GpuLight64* lights = NULL;
@@ -671,10 +670,10 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
         }
         build_guide_index(r, &r->buf_guide_nodes, NULL);
         build_mesh_volumes(r, loaded, count);
-        malphas_vk_sirius_rebuild_emissive_table(r);
+        rebuild_emissive_table(r, loaded);
         (void)malphas_vk_skin_load_from_mpak(r, &mpak);
     }
-    free_temp_meshes(loaded, count);
+    free_temp_meshes(loaded + packed, count - packed);
     free(loaded);
     free(raw);
     if (rc == 0) {
