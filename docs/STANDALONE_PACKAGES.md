@@ -24,7 +24,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | `malphas_nav` (`nav`) | [`packages/nav/`](../packages/nav/) | `math` | [README](../packages/nav/README.md) | Mojo, C11, Python, Rust | Walkable grid baked from AABBs and terrain heights, dynamic obstacles, integer A* with string pulling, caller-owned crowd avoidance |
 | `malphas_behavior` (`behavior`) | [`packages/behavior/`](../packages/behavior/) | `math` | [README](../packages/behavior/README.md) | Mojo | Shared flat behavior trees with per-agent runtime and halt notifications, typed blackboards, utility scoring |
 | `malphas_tween` (`tween`) | [`packages/tween/`](../packages/tween/) | `math` | [README](../packages/tween/README.md) | Mojo | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
-| `malphas_net` (`net`) | [`packages/net/`](../packages/net/) | `math` | [README](../packages/net/README.md) | Mojo | Bit reader/writer, quantized entity delta snapshots, interest areas, input rollback (no transport I/O) |
+| `malphas_net` (`net`) | [`packages/net/`](../packages/net/) | `math` | [README](../packages/net/README.md) | Mojo | Bit reader/writer, quantized entity delta snapshots, interest areas, input rollback, packet links with selective ACKs (no socket I/O) |
 | `malphas_procgen` (`procgen`) | [`packages/procgen/`](../packages/procgen/) | `math` | [README](../packages/procgen/README.md) | Mojo | Seeded PCG32, SIMD gradient/simplex/value/Worley noise, fractals, heightfields, Catmull-Rom splines, Poisson scatter |
 
 ### Audio, HUD and Rendering Foundations

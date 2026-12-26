@@ -23,7 +23,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
 | `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees & Utility AI** | *(type-led: `Bt*`, `Blackboard`, `UtilitySelector`)* | Shared behavior trees, per-agent state, typed blackboards, utility scoring. |
-| `malphas_net` | `packages/net/` | **Rollback and Snapshot Replication** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback (no transport I/O). |
+| `malphas_net` | `packages/net/` | **Rollback and Snapshot Replication** | *(type-led: `BitWriter`, `RollbackSession`, `NetLink`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback, packet links (no socket I/O). |
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone, 64 foley and 16 modal impact voices, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |

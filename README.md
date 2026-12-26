@@ -181,7 +181,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | Walkable grid baked from boxes and terrain heights, dynamic obstacles, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
 | `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, typed blackboards and utility AI |
 | `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
-| `net` | [`packages/net/`](packages/net/README.md) | `math` | Bit packing, quantized entity delta snapshots, interest areas and input rollback (no transport I/O) |
+| `net` | [`packages/net/`](packages/net/README.md) | `math` | Bit packing, quantized entity delta snapshots, interest areas, input rollback, and packet links with selective ACKs (no socket I/O) |
 | `procgen` | [`packages/procgen/`](packages/procgen/README.md) | `math` | Seeded PCG32, SIMD noise and fractals, terrain heightfields, Catmull-Rom splines and Poisson-disk scatter |
 
 ### Audio, HUD and Rendering Foundations

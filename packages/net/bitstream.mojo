@@ -12,13 +12,16 @@ from std.math import fma, sqrt
 comptime _QUAT_MID: Float64 = 511.0
 comptime _QUAT_SCALE: Float64 = 511.0 * 1.4142135623730951
 comptime PACKED_QUAT_IDENTITY: UInt32 = (3 << 30) | (511 << 20) | (511 << 10) | 511
+# A frame of the simulation. It counts from 0 and never wraps, so an older frame is always the lower number.
+# `FrameNumber.max` is no frame. At 60 Hz the numbers last 828 days.
+comptime FrameNumber = UInt32
 
 
 enum NetStatus(TrivialRegisterPassable, Equatable):
     case ok
     case overflow  # The destination has no room.
     case truncated  # The packet ended early.
-    case malformed  # No encoder writes these bits, or the ids of a snapshot to encode are out of order.
+    case malformed  # No encoder writes these bits, or the ids or frames of a snapshot to encode are out of order.
 
 
 struct BitWriter[o: MutOrigin](Movable):

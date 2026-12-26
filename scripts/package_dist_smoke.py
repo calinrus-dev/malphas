@@ -61,7 +61,7 @@ def main() raises:
     rg_reset(rg)
     var fsm = AnimStateMachine()
     var pose = PoseBuffer(4)
-    _ = fsm.state_count + pose.bone_count + RollbackSession[UInt32, 2, 16]().current_frame
+    _ = fsm.state_count + pose.bone_count + Int(RollbackSession[UInt32, 2, 16]().current_frame)
     var tweens = TweenPool[8]()
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     _ = FoleyBank(48000).active_voices()
