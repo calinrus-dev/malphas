@@ -38,27 +38,29 @@ No swarm allocation or `GpuSwarmStep` pass was reported at zero entities. A sepa
 
 ## Sirius reference scenes on NVIDIA GeForce RTX 3070 Ti Laptop GPU
 
-2026-12-26 UTC, commit `b4a43936`, driver 620.85.02, 960 x 540, 128 frames per scene without warmup. One run per tier against the 12 Mitsuba 3 references described [below](#sirius-reference-scenes-on-nvidia-rtx-pro-6000-blackwell-server-edition), with the same columns.
+2026-12-26 UTC, commit `dcb7fe74`, driver 620.85.02, 960 x 540, 128 frames per scene without warmup. One run per tier, each right after other GPU work, against the 12 Mitsuba 3 references described [below](#sirius-reference-scenes-on-nvidia-rtx-pro-6000-blackwell-server-edition), with the same columns.
 
 | Scene | T1 PSNR (dB) | T1 energy | T1 GPU (ms) | T0 PSNR (dB) | T0 energy | T0 GPU (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_cornell_classic` | 29.25 | 1.029 | 1.10 | 28.68 | 1.021 | 1.73 |
-| `02_cornell_glossy_boxes` | 27.41 | 1.034 | 1.10 | 27.07 | 1.026 | 1.78 |
-| `03_slit_aperture_indirect` | 24.16 | 1.181 | 1.18 | 23.95 | 1.192 | 1.75 |
-| `04_rough_metallic_gallery` | 23.23 | 1.141 | 1.31 | 23.58 | 1.116 | 2.37 |
-| `05_small_area_contact` | 33.97 | 0.998 | 1.21 | 29.98 | 0.970 | 1.83 |
-| `06_color_bleed_corridor` | 31.74 | 0.657 | 1.29 | 30.95 | 0.506 | 1.81 |
-| `07_thin_wall_leak_test` | 33.12 | 1.060 | 1.31 | 32.61 | 1.064 | 1.96 |
-| `08_emissive_grid_16` | 25.63 | 1.005 | 1.32 | 25.50 | 1.004 | 2.19 |
-| `09_grazing_floor_reflections` | 25.22 | 1.098 | 1.24 | 25.52 | 1.093 | 2.24 |
-| `10_double_sided_baffles` | 27.56 | 1.003 | 1.20 | 27.55 | 1.014 | 1.98 |
-| `11_white_furnace_room` | 37.55 | 0.998 | 1.18 | 36.70 | 0.992 | 1.86 |
-| `12_high_contrast_alcove` | 26.80 | 1.047 | 1.27 | 27.03 | 1.054 | 1.94 |
-| Mean | 28.80 | 1.021 | 1.23 | 28.26 | 1.004 | 1.95 |
+| `01_cornell_classic` | 29.25 | 1.029 | 1.22 | 28.71 | 1.022 | 1.70 |
+| `02_cornell_glossy_boxes` | 27.41 | 1.034 | 1.10 | 27.10 | 1.026 | 1.81 |
+| `03_slit_aperture_indirect` | 24.16 | 1.181 | 1.25 | 24.16 | 1.177 | 1.69 |
+| `04_rough_metallic_gallery` | 23.23 | 1.141 | 1.25 | 23.57 | 1.117 | 2.05 |
+| `05_small_area_contact` | 33.97 | 0.998 | 1.19 | 30.03 | 0.971 | 1.64 |
+| `06_color_bleed_corridor` | 31.74 | 0.657 | 1.15 | 30.95 | 0.506 | 1.70 |
+| `07_thin_wall_leak_test` | 33.12 | 1.060 | 1.18 | 32.61 | 1.064 | 1.75 |
+| `08_emissive_grid_16` | 25.63 | 1.005 | 1.24 | 25.51 | 1.004 | 2.12 |
+| `09_grazing_floor_reflections` | 25.22 | 1.098 | 1.29 | 25.52 | 1.093 | 2.19 |
+| `10_double_sided_baffles` | 27.56 | 1.003 | 1.19 | 27.55 | 1.014 | 1.90 |
+| `11_white_furnace_room` | 37.55 | 0.998 | 1.18 | 36.73 | 0.992 | 1.70 |
+| `12_high_contrast_alcove` | 26.80 | 1.047 | 1.20 | 27.02 | 1.055 | 1.76 |
+| Mean | 28.80 | 1.021 | 1.20 | 28.29 | 1.003 | 1.83 |
 
-The weakest energy is in `06_color_bleed_corridor`, 0.657 on T1 and 0.506 on T0. `03_slit_aperture_indirect` is too bright, at 1.181 and 1.192. FLIP was not installed, so the runner reported PSNR and energy only.
+The weakest energy is in `06_color_bleed_corridor`, 0.657 on T1 and 0.506 on T0. `03_slit_aperture_indirect` is too bright, at 1.181 and 1.177. FLIP was not installed, so the runner reported PSNR and energy only.
 
-The `v0.2.0` archives do not ship the sampling tables of `assets/luts/`. The same run without them averages 28.84 dB on T1 and 28.28 dB on T0, and no scene moves by more than 0.2 dB.
+Against the `v0.2.0` run of the same day (`b4a43936`), T1 repeats every PSNR and energy figure. The T0 mean rises from 28.26 to 28.29 dB, with `03_slit_aperture_indirect` up by 0.20 dB and no scene down by more than 0.02 dB, and its mean time drops from 1.95 to 1.83 ms.
+
+The `v0.2.0` archives do not ship the sampling tables of `assets/luts/`, and later ones do. At `b4a43936` the same run without them averages 28.84 dB on T1 and 28.28 dB on T0, and no scene moves by more than 0.2 dB.
 
 ## Sirius reference scenes on NVIDIA RTX PRO 6000 Blackwell Server Edition
 

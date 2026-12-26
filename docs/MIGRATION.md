@@ -104,7 +104,7 @@ var n = PlanarSchema[MyComp].emit_field_descs(
 
 ### Release archive
 
-The Linux engine archive is `malphas-0.2.0-linux-x86_64.tar.gz`, the name that `pixi run dist` writes. v0.1 published it as `malphas-engine-<version>-linux-x86_64.tar.gz`, so a script that downloads it needs the new name.
+The Linux engine archive is `malphas-<version>-linux-x86_64.tar.gz`, the name that `pixi run dist` writes. v0.1 published it as `malphas-engine-<version>-linux-x86_64.tar.gz`, so a script that downloads it needs the new name.
 
 ### New packages and C functions
 

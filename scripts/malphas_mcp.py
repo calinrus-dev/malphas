@@ -33,7 +33,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from malphas_ctl import _capture_path, _discover_ipc, _ipc_request, _parse_ppm_p6, _write_png_rgb  # noqa: E402
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "malphas-mcp", "version": "0.2.0"}
+SERVER_INFO = {"name": "malphas-mcp", "version": "0.2.1"}
 MAX_FRAME_BYTES = 1 << 20
 
 # Top-level arguments read by the Workbench command parser and the PAL read tools.

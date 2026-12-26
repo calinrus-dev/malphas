@@ -4,14 +4,16 @@ Get from download to a running Malphas project in two minutes — no Pixi requir
 
 ## 1. Two-Minute Zero-Pixi Install
 
+Every x86-64 build of the engine cores, prebuilt or from source, targets `x86-64-v3`, so the CPU needs AVX2, FMA and BMI2. `malphas doctor` does not check for them.
+
 ### Linux x86-64
 
-Download `malphas-0.2.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
+Download `malphas-0.2.1-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-mkdir malphas-0.2.0
-tar -xzf malphas-0.2.0-linux-x86_64.tar.gz -C malphas-0.2.0 --strip-components=1
-cd malphas-0.2.0
+mkdir malphas-0.2.1
+tar -xzf malphas-0.2.1-linux-x86_64.tar.gz -C malphas-0.2.1 --strip-components=1
+cd malphas-0.2.1
 ./install.sh
 ```
 
@@ -37,7 +39,7 @@ There is no prebuilt Windows download. From a source checkout, [build the Win64 
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -ZipPath .\dist\malphas-player-0.2.0-win64-x86_64.zip -AddToPath
+  -ZipPath .\dist\malphas-player-0.2.1-win64-x86_64.zip -AddToPath
 ```
 
 To uninstall:

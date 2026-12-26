@@ -1,6 +1,6 @@
 # Start Malphas Workbench on Linux
 
-Use a Linux x86-64 desktop with a Vulkan 1.3 driver and Wayland or X11. Have Git, Python 3.11 or later and [Pixi](https://pixi.sh/) on your `PATH`. The [setup script](../scripts/setup_workbench.py) uses the Python standard library. The first build needs network access to fetch the pinned submodules and the Pixi environment. It installs no global tools.
+Use a Linux x86-64 desktop with a CPU that has AVX2, FMA and BMI2 (`x86-64-v3`), a Vulkan 1.3 driver and Wayland or X11. Have Git, Python 3.11 or later and [Pixi](https://pixi.sh/) on your `PATH`. The [setup script](../scripts/setup_workbench.py) uses the Python standard library. The first build needs network access to fetch the pinned submodules and the Pixi environment. It installs no global tools.
 
 ## Start a project
 
