@@ -643,6 +643,15 @@ def compile_and_run_c_gates() -> bool:
             *extra_libs,
             "-o", str(exe_watcher),
         ])
+        exe_project_build = build_dir / "test_pal_project_build"
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            str(ROOT / "tests" / "test_pal_project_build.c"),
+            "-o", str(exe_project_build),
+        ])
+        gates.run([str(exe_project_build)], check=True)
         gates.compile(
             [
                 cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",

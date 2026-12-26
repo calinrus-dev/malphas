@@ -36,7 +36,7 @@ Usage: install.ps1 [-Prefix DIR] [-ZipPath FILE.zip] [-AddToPath] [-Uninstall] [
 Install or uninstall a Malphas Win64 ZIP bundle without Pixi.
 
 Examples:
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ZipPath .\malphas-player-0.1.0-win64-x86_64.zip -AddToPath
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ZipPath .\malphas-player-0.2.0-win64-x86_64.zip -AddToPath
   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Prefix C:\Tools\Malphas
   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 "@ | Write-Host

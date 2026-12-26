@@ -301,7 +301,7 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
         var io = current_project_io(state, frame)
         if not io:
             systems = String("Data only")
-        elif io.value().tick == 0:
+        elif io.value().tick == 0 or state.systems_refused:
             systems = String("Systems failed")
             color = th.danger
         elif io.value().status != 0:

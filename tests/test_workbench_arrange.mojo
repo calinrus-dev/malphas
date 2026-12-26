@@ -3,7 +3,11 @@
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import FrameState
 from ecs.archetype import INVALID_ENTITY, make_entity_id
-from ecs.world import ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos
+from ecs.world import (
+    STORAGE_SPARSE_SET, STORAGE_TABLE_COLD, ecs_get_dynamic_blob, ecs_get_sparse_component, ecs_get_telemetry,
+    ecs_is_alive, ecs_register_component, ecs_set_dynamic_blob, ecs_set_local_pos, ecs_set_sparse_component,
+    ecs_transition_comp_id,
+)
 from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
@@ -79,6 +83,37 @@ def check_delete_and_duplicate(mut s: EditorWorldState, mut f: FrameState) raise
     assert_true(ecs_is_alive(s.ecs, a) and not ecs_is_alive(s.ecs, b) and ecs_is_alive(s.ecs, c))
 
 
+def _stored(addr: UInt64) raises -> UInt64:
+    assert_true(addr != 0)
+    return Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+
+
+def check_duplicate_storage(mut s: EditorWorldState, mut f: FrameState) raises:
+    """A copy holds the components of a project in any storage. A cold one has no memory before the first write."""
+    var cold = ecs_register_component(s.ecs, _test_alloc_pages, 0x434F4C44, 8, 8, STORAGE_TABLE_COLD)
+    var hot = ecs_register_component(s.ecs, _test_alloc_pages, 0x484F54, 8, 8)
+    var sparse = ecs_register_component(
+        s.ecs, _test_alloc_pages, 0x535041525345, 8, 8, STORAGE_SPARSE_SET, free_fn=_test_free_pages
+    )
+    var src = make_entity_id(UInt32(2), s.ecs.generation_of(2))
+    var value = _test_alloc_pages(64, 64).value().unsafe_bitcast[UInt64]()
+    var at = UInt64(Int(value))
+    value[] = 75
+    assert_true(ecs_transition_comp_id(s.ecs, _test_alloc_pages, _test_free_pages, src, cold, 0))
+    assert_true(ecs_set_dynamic_blob(s.ecs, _test_alloc_pages, _test_free_pages, src, hot, at, 8))
+    assert_true(ecs_set_sparse_component(s.ecs, _test_alloc_pages, _test_free_pages, src, sparse, at))
+    assert_equal(ecs_get_dynamic_blob(s.ecs, src, cold), UInt64(0))
+    for note in [UInt64(0), UInt64(42)]:
+        if note != 0:
+            value[] = note
+            assert_true(ecs_set_dynamic_blob(s.ecs, _test_alloc_pages, _test_free_pages, src, cold, at, 8))
+        var copy = run(s, f, CMD_DUPLICATE, src).entity_id
+        assert_equal(_stored(ecs_get_dynamic_blob(s.ecs, copy, cold)), note)
+        assert_equal(_stored(ecs_get_dynamic_blob(s.ecs, copy, hot)), UInt64(75))
+        assert_equal(_stored(ecs_get_sparse_component(s.ecs, copy, sparse)), UInt64(75))
+    _test_free_pages(value.unsafe_bitcast[NoneType](), 64)
+
+
 def main() raises:
     var tracker = _trk_begin()
     var state = EditorWorldState()
@@ -112,6 +147,7 @@ def main() raises:
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(ecs_get_telemetry(state.ecs, a).local_x, Float32(1))
     check_delete_and_duplicate(state, frame)
+    check_duplicate_storage(state, frame)
     editor_world_destroy(state, _test_free_pages)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     assert_equal(tracker[unsafe_offset=2], tracker[unsafe_offset=3])

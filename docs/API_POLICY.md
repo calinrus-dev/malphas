@@ -4,7 +4,7 @@
 
 - **Stable (C ABI and host contracts):** the functions, structs, and constants in [`sdk/include/*.h`](../sdk/include/) (`malphas_ecs.h`, `malphas_physics.h`, `malphas_nav.h`) and [`pal/malphas_abi.h`](../pal/malphas_abi.h). Struct layout and `sizeof` assertions are enforced by [`scripts/verify_abi.py`](../scripts/verify_abi.py).
 - **Preliminary (Mojo 0.2 public surface):** the standalone packages under [`packages/`](../packages/) (including the seven added for 0.2: `nav`, `hud`, `tween`, `foley`, `behavior`, `net`, `procgen`), [`modules/gameplay/`](../modules/gameplay/), and the owned `World` API in `packages/ecs/`. Changes before `1.0.0` are allowed in minor releases with a migration note in `docs/migration.d/`.
-- **Internal:** raw `EcsWorld` and `MalphasAudioWorld`, submodules (`from ecs.slab import ...`), leading-`_` names, `modules/` (other than `modules/gameplay/`), `runtime/`, and `pal/`. The host and core are built together, and `MALPHAS_ABI_VERSION` plus `project_layout_hash()` / schema hashes reject mismatches.
+- **Internal:** raw `EcsWorld` and `MalphasAudioWorld`, submodules (`from ecs.slab import ...`), leading-`_` names, `modules/` (other than `modules/gameplay/`), `runtime/`, and `pal/` (other than `malphas_abi.h`). The host and core are built together, and `MALPHAS_ABI_VERSION` plus `project_layout_hash()` / schema hashes reject mismatches.
 
 ## What is public
 
@@ -16,7 +16,7 @@
 - Names that start with `_`, and methods and fields that do.
 - Submodules. `from ecs.slab import COL_YAW` works today and can break in any release. Import from the package.
 - Fields of a struct without `@fieldwise_init`, or with an `empty()` factory such as `EcsWorld` and `PhysicsWorld`. The library fills them. Use its functions.
-- Everything in `modules/` (outside the preliminary `modules/gameplay/` kit), `runtime/` and `pal/`. The host and the core are built together, and `MALPHAS_ABI_VERSION` and the schema hashes reject a mismatch.
+- Everything in `modules/` (outside the preliminary `modules/gameplay/` kit), `runtime/` and `pal/` (outside `malphas_abi.h`). The host and the core are built together, and `MALPHAS_ABI_VERSION` and the schema hashes reject a mismatch.
 
 ## Versions
 

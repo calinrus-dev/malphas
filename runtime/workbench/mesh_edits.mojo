@@ -14,6 +14,7 @@ from ecs.world import (
 from ecs.world_core import _copy_raw_bytes
 from ecs.world_mutate import ecs_get_dynamic_blob, ecs_set_dynamic_blob
 from ecs.world_rotation import _parent_of
+from ecs.world_storage import ecs_get_sparse_component, ecs_set_sparse_component
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
@@ -50,10 +51,17 @@ def _copy_registered_components(
     A scene has one Environment, so the copy gets none."""
     var env_cid = rhi_lookup_scene_comp_ids(world).env_cid
     for cid in range(64, Int(world.comp_count)):
+        var size = Int(world.comp_descs()[unsafe_offset=cid].size_bytes)
+        # Attach first: it moves the row of the copy, and a sparse pool that grows moves the source.
+        if ecs_get_sparse_component(world, src, cid) != 0:
+            if ecs_set_sparse_component(world, alloc_fn, free_fn, dst, cid, 0):
+                _copy_raw_bytes(
+                    ecs_get_sparse_component(world, dst, cid), ecs_get_sparse_component(world, src, cid), size
+                )
+            continue
         var arch = world.entities()[unsafe_offset=Int(entity_index(src))].archetype_idx
         if cid == env_cid or not world.archetypes()[unsafe_offset=Int(arch)].mask256().has(cid):
             continue
-        # Attach first: it moves the row of the copy.
         if not ecs_set_dynamic_blob(world, alloc_fn, free_fn, dst, cid, 0, 0):
             continue
         var layout = world.comp_planar_layouts()[unsafe_offset=cid]
@@ -64,10 +72,10 @@ def _copy_registered_components(
                     Int(layout.leaf_sizes[leaf]),
                 )
         else:
-            _copy_raw_bytes(
-                ecs_get_dynamic_blob(world, dst, cid), ecs_get_dynamic_blob(world, src, cid),
-                Int(world.comp_descs()[unsafe_offset=cid].size_bytes),
-            )
+            var stored = ecs_get_dynamic_blob(world, src, cid)
+            # A cold column has no memory before the first write to its slab. The copy already reads as zero.
+            if stored != 0:
+                _copy_raw_bytes(ecs_get_dynamic_blob(world, dst, cid), stored, size)
 
 
 def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt64:
