@@ -46,11 +46,15 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
     "gameplay": frozenset({"math", "physics", "gameplay"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
-    "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "hud", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
+    "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "hud", "foley", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
+    "hud_overlay": frozenset({"abi", "math", "hud", "ui", "hud_overlay"}),
     # runtime/player & runtime/workbench
-    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "hud", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "player"}),
-    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "phx_audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "workbench"}),
+    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "render_graph", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "player"}),
+    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "workbench"}),
 }
+
+# Host code that the systems of a project never import. They draw with `hud` and sound through `sim_runtime`.
+PROJECT_FORBIDDEN_DEPS = frozenset({"ui", "phx_audio", "player", "workbench"})
 
 # Tokens are split so this file never matches its own rules.
 LEGACY_GI_RE = re.compile("sol" + "ari|ser" + "ius", re.IGNORECASE)
@@ -330,6 +334,29 @@ def resolve_import_top(root: Path, file_path: Path, mod: str) -> str:
     return rel.parts[0]
 
 
+def _imports(path: Path) -> list[tuple[int, str]]:
+    """Line and module of each import in a Mojo file."""
+    found: list[tuple[int, str]] = []
+    cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+    for lineno, line in enumerate(cleaned.splitlines(), start=1):
+        if "import" not in line:
+            continue
+        if m_from := IMPORT_FROM_RE.match(line):
+            found.append((lineno, m_from.group(1)))
+        elif m_imp := IMPORT_PLAIN_RE.match(line):
+            found += ((lineno, part.split()[0]) for part in m_imp.group(1).split(",") if part.strip())
+    return found
+
+
+def check_project_imports(root: Path) -> list[str]:
+    """Keeps host code out of the projects in samples/ and examples/, as a project outside of the repository would be."""
+    return [
+        f"{path.relative_to(root).as_posix()}:{lineno}: a project cannot import '{mod}'"
+        for dname in SAFE_USER_MOJO_DIRS for path in sorted((root / dname).rglob("*.mojo"))
+        for lineno, mod in _imports(path) if mod.split(".")[0] in PROJECT_FORBIDDEN_DEPS
+    ]
+
+
 def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str], list[str]]:
     engine_pkgs = discover_engine_packages(root)
     warnings: list[str] = []
@@ -342,35 +369,19 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
         if allowed is None:
             failures.append(f"{rel}: unregistered Mojo layer '{layer}' (add to LAYER_ALLOWED_DEPS)")
 
-        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
-        for lineno, line in enumerate(cleaned.splitlines(), start=1):
-            if "import" not in line:
+        for lineno, mod in _imports(path):
+            top = resolve_import_top(root, path, mod)
+            if not top or top not in engine_pkgs:
                 continue
-            imported_mods: list[str] = []
-            m_from = IMPORT_FROM_RE.match(line)
-            if m_from:
-                imported_mods.append(m_from.group(1))
-            else:
-                m_imp = IMPORT_PLAIN_RE.match(line)
-                if m_imp:
-                    for part in m_imp.group(1).split(","):
-                        tok = part.strip().split()
-                        if tok:
-                            imported_mods.append(tok[0])
-
-            for mod in imported_mods:
-                top = resolve_import_top(root, path, mod)
-                if not top or top not in engine_pkgs:
-                    continue
-                if allowed is not None:
-                    if top not in allowed:
-                        failures.append(
-                            f"{rel}:{lineno}: layer '{layer}' forbids importing '{mod}' (package '{top}')"
-                        )
-                elif top in ("editor", "entry_editor", "entry_player"):
+            if allowed is not None:
+                if top not in allowed:
                     failures.append(
-                        f"{rel}:{lineno}: runtime layer '{layer}' forbids importing '{mod}'"
+                        f"{rel}:{lineno}: layer '{layer}' forbids importing '{mod}' (package '{top}')"
                     )
+            elif top in ("editor", "entry_editor", "entry_player"):
+                failures.append(
+                    f"{rel}:{lineno}: runtime layer '{layer}' forbids importing '{mod}'"
+                )
     return warnings, failures
 
 
@@ -691,6 +702,7 @@ def main() -> int:
         root, all_src_files, args.warn_lines, args.max_lines
     )
     layer_warns, layer_fails = check_import_layering(root, mojo_files)
+    layer_fails += check_project_imports(root)
     freestanding_fails = check_freestanding_core(root, mojo_files)
     boundary_checked, boundary_fails = check_safe_user_boundaries(root)
     boundary_fails += check_ecs_raw_addresses(root)

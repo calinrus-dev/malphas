@@ -5,6 +5,7 @@ from std.sys import size_of
 from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from foley import FoleyKind
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
@@ -13,12 +14,13 @@ from scene.gpu_slots import scene_resource
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    LocomotionState, ThirdPersonController, ThirdPersonInput, sim_physics, third_person_input_from_map,
+    CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, sim_cues, sim_physics,
+    third_person_input_from_map,
 )
 
 from .arena import SliceArena
 from .drone import tick_drone
-from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst
+from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst, emit_foley
 from .readout import Readout, draw_readout
 
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
@@ -28,6 +30,7 @@ comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower fram
 comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
 comptime LANDING_TRAUMA: Float32 = 0.1  # Per m/s of the impact.
 comptime BUMP_TRAUMA: Float32 = 0.35
+comptime LOUDEST_IMPACT: Float32 = 7.0  # Speed in m/s that sounds at full intensity.
 comptime SPRINT_TIME: Float32 = 2.5  # Seconds from full stamina to none.
 comptime RECOVERY_TIME: Float32 = 4.0
 comptime SECOND_WIND: Float32 = 0.3  # Stamina that a winded player needs to run again.
@@ -48,6 +51,7 @@ struct SlicePlayer(Copyable, Movable):
     var winded: Bool
     var respawned: Bool
     var seconds: Float32
+    var steps: UInt32  # They vary the pitch of the sounds.
 
     def __init__(out self, world: EcsWorld, position: Vec3f):
         self.controller = ThirdPersonController.spawn(position, grounded=False)
@@ -60,9 +64,13 @@ struct SlicePlayer(Copyable, Movable):
         self.winded = False
         self.respawned = False
         self.seconds = 0.0
+        self.steps = 0
 
-    def step(mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64):
-        """Advances one step, with its bursts and camera shake. Prints a line when something happens to the player."""
+    def step(
+        mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64, mut cues: CueQueue
+    ):
+        """Advances one step, with its bursts, sounds and camera shake. Prints a line when something happens to the player."""
+        self.steps += 1
         var before = self.controller.body.position
         var gait = self.controller.locomotion.copy()
         self.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
@@ -88,15 +96,19 @@ struct SlicePlayer(Copyable, Movable):
         self.blocked = speed > 0.5 and sqrt(dx * dx + dz * dz) < 0.25 * speed * dt
         if self.blocked and not was_blocked:
             self.camera.add_trauma(BUMP_TRAUMA)
+            emit_foley(cues, FoleyKind.wall_thud, body.position, speed / LOUDEST_IMPACT, self.steps)
         var changed_gait = gait != self.controller.locomotion
         if self.controller.last_step_emitted_footstep:
             emit_burst(swarm, FOOTSTEP, feet, feet.y)
+            emit_foley(cues, FoleyKind.footstep, feet, speed / LOUDEST_IMPACT, self.steps)
         elif self.controller.last_step_emitted_landing:
             self.camera.add_trauma(LANDING_TRAUMA * self.controller.last_landing_speed)
             emit_burst(swarm, LANDING, feet, feet.y)
+            emit_foley(cues, FoleyKind.land, feet, self.controller.last_landing_speed / LOUDEST_IMPACT, self.steps)
         elif changed_gait and self.controller.locomotion == LocomotionState.jump:
             emit_burst(swarm, TAKEOFF, feet, feet.y)
-        var touched = self.arena.touch(body.position, shape.radius, swarm)
+            emit_foley(cues, FoleyKind.jump, feet, 0.6, self.steps)
+        var touched = self.arena.touch(body.position, shape.radius, swarm, cues)
 
         var shaking = self.camera.trauma > 0.0
         self.camera.update(physics, body.position, dt)
@@ -128,7 +140,7 @@ def _gait_name(gait: LocomotionState) -> StaticString:
 def tick_character(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     var avatar = ecs_resolve_role(world, ROLE_MOVE)
     var physics = sim_physics(world)
-    guard avatar != INVALID_ENTITY and physics else:
+    guard avatar != INVALID_ENTITY and physics and sim_cues(world) else:
         return
     if not scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH):
         var x: Float32 = 0
@@ -155,7 +167,7 @@ def tick_character(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     player.seconds += elapsed
     player.respawned = False
     for _ in range(steps):
-        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm)
+        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm, sim_cues(world).value()[])
         inp.jump_pressed = False
         inp.orbit_yaw = 0
         inp.orbit_pitch = 0

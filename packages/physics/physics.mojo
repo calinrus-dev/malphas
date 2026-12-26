@@ -56,6 +56,7 @@ from .inertia import (
     world_inv_inertia_mul,
 )
 from .world import (
+    PHYSICS_WORLD_SCHEMA_HASH,
     PhysicsWorld,
     physics_world_required_bytes,
     physics_world_init_in_buffer,

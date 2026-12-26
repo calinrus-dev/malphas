@@ -92,7 +92,7 @@ def main() raises:
         keys.evaluate(DT)
         _ = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch)), SCRATCH_BYTES, DT)
         sim_bind_physics_resource(world, physics)
-        assert_equal(sim_tick_project_systems(world, keys, DT, UInt64(Int(tick))), Int32(0))
+        assert_equal(sim_tick_project_systems(world, audio, keys, DT, UInt64(Int(tick))), Int32(0))
         _ = scene_step_simulation(world, DT, UInt64(frame + 1), None, False)  # The body follows the new pose.
         var at = ecs_get_telemetry(world, AVATAR)
         farthest = max(farthest, at.local_x)

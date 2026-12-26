@@ -11,7 +11,7 @@ import sys
 import tempfile
 from threading import Thread
 
-from build_core import host_core_lib, host_cpu_flags
+from build_core import build_project_systems, host_core_lib
 from workbench_updates import serve
 
 
@@ -34,11 +34,8 @@ EDITOR = editor_command()
 
 
 def build(stage: Path, generation: int) -> None:
-    target = stage / f"systems-{generation}.so"
-    cmd = ["mojo", "build", *host_cpu_flags(), "-I", str(stage), "-I", "packages", "-I", "modules", "-I", "runtime",
-           "--emit", "shared-lib", "scripts/project_module.mojo", "-o", str(target)]
     try:
-        job = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")
+        job = build_project_systems(stage, stage / f"systems-{generation}.so")
         output = job.stderr or job.stdout
         if output:
             print(output, file=sys.stderr, flush=True)

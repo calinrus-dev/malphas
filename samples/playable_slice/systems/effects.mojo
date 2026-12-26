@@ -1,7 +1,9 @@
-"""Particle bursts of the slice, queued on the GPU emitter of the host."""
+"""Particle bursts and sounds of the slice, both queued for the host."""
 
 from abi.host import ParticleEmitter, host_emit_particles
+from foley import FoleyKind
 from math.vec import Vec3f
+from sim_runtime import CueQueue
 
 
 @fieldwise_init
@@ -33,3 +35,25 @@ def emit_burst(swarm: UInt64, burst: Burst, at: Vec3f, floor_y: Float32):
     )
     if host_emit_particles(swarm, emitter) == 0:
         print("BURST", burst.name, burst.count, at.x, at.y, at.z, flush=True)
+
+
+def emit_foley(mut cues: CueQueue, kind: FoleyKind, at: Vec3f, intensity: Float32, seed: UInt32 = 0):
+    """Queues a one-shot at up to full intensity, and prints a line once the queue takes it."""
+    var level = min(intensity, Float32(1.0))
+    if cues.play_foley(kind, at, level, seed):
+        print("CUE", _foley_name(kind), level, at.x, at.y, at.z, flush=True)
+
+
+def emit_strike(mut cues: CueQueue, name: StaticString, material: Int32, at: Vec3f, speed: Float32):
+    """Queues a strike on an `AUDIO_MAT_*` material, and prints a line once the queue takes it."""
+    if cues.strike(material, at, speed):
+        print("CUE", name, speed, at.x, at.y, at.z, flush=True)
+
+
+def _foley_name(kind: FoleyKind) -> StaticString:
+    match kind:
+        case FoleyKind.footstep: return "footstep"
+        case FoleyKind.jump: return "jump"
+        case FoleyKind.land: return "land"
+        case FoleyKind.wall_thud: return "wall_thud"
+        case FoleyKind.pickup_chime: return "pickup_chime"

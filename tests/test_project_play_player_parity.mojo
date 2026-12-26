@@ -19,12 +19,13 @@ from ecs.slab import (
     slab_col_f32,
 )
 from ecs.world import EcsWorld, ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
+from input import INPUT_KEY_SPACE
 from math.vec import Vec3f
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, SceneAnimator, rhi_register_scene_components
-from sim_runtime import ProjectIo
-from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
-from ui.ui import UIPrimitive
+from sim_runtime import ProjectIo, SystemsTick
+from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
+from ui.ui import UIPrimitive, rgba8
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
     CMD_NEW_SCENE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE,
@@ -89,8 +90,37 @@ def _dummy_reg_schema(ptr: OpaquePointer[ImmAnyOrigin], count: UInt32) abi("C") 
     return Int32(count)
 
 
-def _dummy_log(level: UInt32, msg: Pointer[UInt8, ImmAnyOrigin], length: UInt32) abi("C"):
-    pass
+def _logged() -> Pointer[UInt64, MutUntrackedOrigin]:
+    """Number of lines in the log. It sits where the tracker keeps a mock file, which this test does not use."""
+    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 64)
+
+
+def _count_log(level: UInt32, msg: Pointer[UInt8, ImmAnyOrigin], length: UInt32) abi("C"):
+    _logged()[] += 1
+
+
+def _refuse(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    return -1
+
+
+def _assert_hud(
+    prims: Pointer[UIPrimitive, MutUntrackedOrigin], count: UInt32, x: UInt32, y: UInt32, width: UInt32
+) raises:
+    """The two quads that scripts/test_project_player_parity.py adds to the project, from (x, y) and cut at `width`."""
+    var hud = _hud(prims, count)
+    assert_equal(len(hud), 2)
+    var left = Float32(x)
+    assert_equal((hud[0].x0 - left, hud[0].y0 - Float32(y), hud[0].x1 - left), (Float32(8.0), Float32(4.0), Float32(28.0)))
+    assert_equal(hud[1].x1 - left, Float32(width) + 44.0)
+    assert_equal(hud[1].clip_x1 - left, Float32(width))
+
+
+def _hud(prims: Pointer[UIPrimitive, MutUntrackedOrigin], count: UInt32) -> List[UIPrimitive]:
+    var found = List[UIPrimitive]()
+    for i in range(Int(count)):
+        if prims[unsafe_offset=i].bg_rgba8 == rgba8(10, 20, 30):
+            found.append(prims[unsafe_offset=i])
+    return found^
 
 
 def _yaw(world: EcsWorld, eid: UInt64) -> Float32:
@@ -114,6 +144,7 @@ def _assert_zero_pcm(mut world_audio: MalphasAudioWorld) raises:
 
 def main() raises:
     var tracker = _trk_begin()
+    _logged()[] = 0
     var proj_dir = String(argv()[1])
     var proj_cstr = proj_dir + String("\0")
     var scene_cstr = proj_dir + String("/main.mscene\0")
@@ -224,6 +255,19 @@ def main() raises:
 
     assert_true(wb_had_impact)
     assert_true(wb_modal[len(wb_modal) - 1] > 0)
+    # Nothing renders sound here, so each one-shot of the project still plays.
+    assert_equal(wb.audio.foley.value()[].bank.active_voices(), 30)
+    var glass = wb.audio.modal_rem_frames[3]
+    assert_true(glass > 0)
+    wf.input_count = 0
+    wb.shortcuts_open = 1  # A modal panel hides the HUD.
+    var shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(len(_hud(prims, shown)), 0)
+    wb.shortcuts_open = 0
+    assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
+    shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    _assert_hud(prims, shown, wf.vp_x, wf.vp_y, wf.vp_w)  # Paused
+    assert_true(wf.vp_x > 0)
     # Stop Workbench Play: exact authored state & zero retained voices
     assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(wb.mode, EDITOR_MODE_EDIT)
@@ -231,7 +275,8 @@ def main() raises:
     assert_almost_equal(ecs_get_telemetry(wb.ecs, sphere).local_x, Float32(1.5), atol=1e-6)
     assert_almost_equal(ecs_get_telemetry(wb.ecs, dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wb.audio)
-    _test_free_pages(ui_mem, 16384 * 64)
+    shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    assert_equal(len(_hud(prims, shown)), 0)
     editor_world_destroy(wb, _test_free_pages)
 
     # --- RUN B: Standalone Player ---
@@ -240,9 +285,10 @@ def main() raises:
     pf.dt_seconds = Float32(1.0 / 60.0)
     pf.io_table_ptr = UInt64(Int(Pointer(to=pio)))
     pf.frame_flags = FRAME_FLAG_PROJECT
+    pf.ui_primitives_ptr = UInt64(Int(ui_mem))
     var host = HostTable(
         MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages,
-        _dummy_dispatch, _dummy_reg_schema, _dummy_log,
+        _dummy_dispatch, _dummy_reg_schema, _count_log,
         Pointer[VkCaps, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=caps))),
         Pointer[FrameState, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=pf))),
     )
@@ -283,6 +329,19 @@ def main() raises:
             assert_equal(a_out.clip_index, wb_clip[sample_idx])
             sample_idx += 1
 
+    assert_equal(wp[].audio.foley.value()[].bank.active_voices(), 30)
+    assert_equal(wp[].audio.modal_rem_frames[3], glass)
+    assert_equal(pf.ui_primitive_count, UInt32(2))
+    _assert_hud(prims, pf.ui_primitive_count, 0, 0, 1280)
+    var space = List[InputEvent]()
+    space.append(InputEvent(EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0))
+    pf.input_count = 1
+    pf.input_events_ptr = UInt64(Int(space.unsafe_ptr()))
+    for _ in range(2):  # The HUD stays while the game is paused. Then it goes on.
+        assert_equal(malphas_tick(hptr), Int32(0))
+        assert_equal(pf.ui_primitive_count, UInt32(2))
+    keep(space)
+
     # Restart Player via R key (paused on restart tick with dt=0 -> original authored state + zero audio voices)
     var rev = List[InputEvent]()
     rev.append(InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0))
@@ -295,11 +354,24 @@ def main() raises:
     assert_almost_equal(ecs_get_telemetry(wp[].ecs, sphere).local_x, Float32(1.5), atol=1e-6)
     assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wp[].audio)
+    assert_equal(pf.ui_primitive_count, UInt32(0))
+
+    # A module that refuses the host leaves the game without systems, and the log says it once.
+    assert_equal(_logged()[], UInt64(0))
+    var refuse: SystemsTick = _refuse
+    pio.tick = Pointer(to=refuse).unsafe_bitcast[UInt64]()[]
+    pf.input_count = 0
+    pf.dt_seconds = Float32(1.0 / 60.0)
+    for _ in range(3):
+        assert_equal(malphas_tick(hptr), Int32(0))
+        keep(pio)
+    assert_equal(_logged()[], UInt64(1))
 
     malphas_shutdown(hptr)
     assert_equal(pf.world_state_ptr, UInt64(0))
+    _test_free_pages(ui_mem, 16384 * 64)
     keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
     _ = external_call["dlclose", Int32](dl_handle)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, modal audio & clean restart match 100%")
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, project HUD and sounds, modal audio & clean restart match 100%")

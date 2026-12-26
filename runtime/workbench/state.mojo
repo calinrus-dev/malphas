@@ -17,7 +17,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
-from sim_runtime import make_gameplay_input_map
+from sim_runtime import HudBuffer, make_gameplay_input_map
 from ui.ui import (
     ACCENT_COUNT,
     UiColorPickerState,
@@ -89,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617324
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617325
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -287,6 +287,7 @@ struct EditorWorldState(Copyable, Movable):
     var pie_authored: EcsWorld
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
+    var hud_buffer: HudBuffer
     var physics: PhysicsWorld
     var audio: MalphasAudioWorld
 
@@ -455,6 +456,7 @@ struct EditorWorldState(Copyable, Movable):
         self.pie_snapshot_ptr = 0
         self.pie_snapshot_cap = 0
         self.pie_authored = EcsWorld.empty()
+        self.hud_buffer = HudBuffer()
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
         self.physics = PhysicsWorld.empty()

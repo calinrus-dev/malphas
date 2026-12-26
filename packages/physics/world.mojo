@@ -16,6 +16,8 @@ from .types import (
     collider_shape_from_raw, physics_body_desc_valid,
 )
 
+# Bump it whenever the fields below or the meaning of a column change. The systems module of a project reads this world.
+comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0x706879735F776C01
 comptime MAX_PLANE_BODIES: Int = 32
 # Largest over smallest moment of inertia: a 1 m rod keeps its own down to 0.8 mm of half thickness.
 comptime MAX_INERTIA_RATIO: Float32 = 2e5

@@ -103,6 +103,7 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
         )
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
+    state.hud_buffer.release(free_fn)
     if state.pie_authored.entities_ptr != 0:
         ecs_world_destroy(state.pie_authored, free_fn)
         state.pie_authored = EcsWorld.empty()
@@ -222,6 +223,7 @@ def pie_enter(
         ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
+    state.hud_buffer.reserve(alloc_fn)
     scene_set_root(sandbox, scene_root(state.ecs))
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs.copy()

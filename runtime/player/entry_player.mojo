@@ -4,7 +4,7 @@ from std.math import sqrt
 from std.sys import size_of
 from std.utils.numerics import isfinite
 from abi.host import (
-    ComponentSchema, HostTable, InputEvent, MALPHAS_ABI_VERSION,
+    ComponentSchema, FrameState, HostTable, InputEvent, MALPHAS_ABI_VERSION,
     CURSOR_DEFAULT, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
     FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
 )
@@ -28,7 +28,7 @@ from audio import (
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
 from renderer.planner import rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
-from player.hud_overlay import player_draw_hud
+from hud_overlay import hud_draw_frame
 from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
@@ -36,9 +36,9 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    ProjectIo, ProjectManifest, make_gameplay_input_map, project_first_scene_path,
+    HudBuffer, ProjectIo, ProjectManifest, make_gameplay_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
-    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
+    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_hud,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sirius.light_guide import verify_sirius_layouts
@@ -47,6 +47,7 @@ from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layo
 # Standalone game runtime entrypoint (zero editor dependencies).
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
+comptime LOG_LEVEL_ERROR: UInt32 = 2
 comptime ACT_TOGGLE_SIM: Int = 0
 comptime ACT_TOGGLE_SIRIUS: Int = 1
 comptime ACT_TOGGLE_GUIDES: Int = 2
@@ -79,6 +80,8 @@ struct PlayerWorldState(Copyable, Movable):
     var contact_scratch_cap: UInt64
     var last_collision_triggers: UInt32
     var acoustics_mounted: UInt8
+    var systems_failed: UInt8
+    var hud_buffer: HudBuffer
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -140,10 +143,26 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
             return False
         wp.contact_scratch_ptr = UInt64(Int(smem.value()))
         wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
+    wp.hud_buffer.reserve(h[].alloc_pages_fn)
     _ = sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
     return True
+
+
+def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState, dt: Float32):
+    """Runs the systems of the project. The game goes on without them if they fail, so the log says it once."""
+    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    sim_bind_host_swarm_resource(wp.ecs, frame.gpu_telemetry_ptr)
+    sim_bind_physics_resource(wp.ecs, wp.physics)
+    sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
+    var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick)
+    if (rc != 0 or service.status != 0) and wp.systems_failed == 0:
+        wp.systems_failed = 1
+        var text: StaticString = "Incompatible project module" if rc != 0 else "Could not load project systems"
+        h[].log_msg_fn(
+            LOG_LEVEL_ERROR, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr())), UInt32(text.byte_length())
+        )
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
@@ -205,7 +224,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     world_ptr[] = PlayerWorldState(
         ecs^, _make_player_input_map(), make_gameplay_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
-        0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0,
+        0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, HudBuffer(),
     )
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
@@ -274,11 +293,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True, h[].dispatch_jobs_fn,
             )
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
-                sim_bind_host_swarm_resource(wp[].ecs, fp[].gpu_telemetry_ptr)
-                sim_bind_physics_resource(wp[].ecs, wp[].physics)
-                sim_bind_hud_resource(wp[].ecs, fp[].fb_width, fp[].fb_height)
-                var svc = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
-                _ = sim_tick_project_systems(wp[].ecs, wp[].play_keys, dt, svc.tick)
+                _tick_project(wp[], h, fp[], dt)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)
         var audio_active = (
             (not restarted and cur_running != 0)
@@ -348,7 +363,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
 
-    player_draw_hud(wp[].ecs, fp[])
+    fp[].ui_primitive_count = 0
+    var hud = sim_hud(wp[].ecs)
+    if hud:
+        hud_draw_frame(hud.value()[].view(), fp[])
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
@@ -404,6 +422,7 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
                 OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(wp[].contact_scratch_ptr)),
                 wp[].contact_scratch_cap,
             )
+        wp[].hud_buffer.release(h[].free_pages_fn)
         ecs_world_destroy(wp[].ecs, h[].free_pages_fn)
         h[].free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0

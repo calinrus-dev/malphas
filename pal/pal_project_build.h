@@ -50,7 +50,7 @@ typedef struct PalProjectManifest {
 
 typedef struct PalProjectBuildConfig {
     const char*        project_root; /* absolute folder that holds malphas.project */
-    const char*        engine_root;  /* absolute folder with packages/, modules/, runtime/ and scripts/ */
+    const char*        engine_root;  /* absolute folder with packages/, modules/, runtime/, deps/ and scripts/ */
     const char*        stage_dir;    /* absolute, existing and private to this build; the caller deletes it */
     const char* const* compiler;     /* leading argv, borrowed until close; NULL selects `mojo build` */
     uint32_t           compiler_count;
@@ -445,9 +445,10 @@ static inline int32_t pal_project_build_open(PalProjectBuild* b, const PalProjec
 
 /* Returns 0 when the compiler starts, 1 when a running build queues one follow-up, -1 on failure. */
 static inline int32_t pal_project_build_start(PalProjectBuild* b) {
-    static const char* const include_dirs[] = { "packages", "modules", "runtime" };
+    /* The command is that of build_project_systems in scripts/build_core.py. */
+    static const char* const include_dirs[] = { "packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src" };
     const char* argv[PAL_PROJECT_ARG_CAP] = { NULL };
-    char includes[3][PAL_PROJECT_PATH_CAP], module[PAL_PROJECT_PATH_CAP], output[PAL_PROJECT_PATH_CAP];
+    char includes[5][PAL_PROJECT_PATH_CAP], module[PAL_PROJECT_PATH_CAP], output[PAL_PROJECT_PATH_CAP];
     if (b->running) {
         b->queued = 1u;
         return 1;
@@ -459,18 +460,19 @@ static inline int32_t pal_project_build_start(PalProjectBuild* b) {
     b->diagnostic[0] = '\0';
 
     uint32_t n = 0u;
-    /* The arguments below take 15 slots and the terminating NULL one more. */
-    if (b->compiler_count == 0u || b->compiler_count > PAL_PROJECT_ARG_CAP - 16u) {
+    /* The arguments below take 20 slots and the terminating NULL one more. */
+    if (b->compiler_count == 0u || b->compiler_count > PAL_PROJECT_ARG_CAP - 21u) {
         return pal_project_build_fail(b, -1, "Invalid compiler command");
     }
     for (; n < b->compiler_count; ++n) argv[n] = b->compiler[n];
+    argv[n++] = "-O3";
 #if defined(__x86_64__) || defined(_M_X64)
-    argv[n++] = "--target-cpu"; /* SDK baseline, as host_cpu_flags in scripts/build_core.py */
+    argv[n++] = "--target-cpu"; /* SDK baseline */
     argv[n++] = "x86-64-v3";
 #endif
     argv[n++] = "-I";
     argv[n++] = b->stage;
-    for (uint32_t i = 0u; i < 3u; ++i) {
+    for (uint32_t i = 0u; i < 5u; ++i) {
         (void)pal_project_join(includes[i], b->engine, include_dirs[i]);
         argv[n++] = "-I";
         argv[n++] = includes[i];

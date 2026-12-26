@@ -155,6 +155,8 @@ class Player:
         self.log: list[str] = []
         self.samples: list[Sample] = []
         self.bursts: list[str] = []
+        self.cues: list[str] = []
+        self.guard: list[tuple[str, str]] = []
         self.drones: list[Drone] = []
         self.deadline = time.monotonic() + TIMEOUT
         self.unread: queue.Queue[str | None] = queue.Queue()
@@ -193,6 +195,10 @@ class Player:
         kind, *fields = line.split() or [""]
         if kind == "BURST":
             self.bursts.append(fields[0])
+        elif kind == "CUE":
+            self.cues.append(fields[0])
+        elif kind == "GUARD":
+            self.guard.append((fields[0], fields[1]))
         elif kind == "DRONE":
             self.drones.append(Drone(fields[0], float(fields[1]), float(fields[2]), int(fields[3]), int(fields[4])))
         elif kind == "PLAYER":
@@ -367,6 +373,7 @@ class PlayableSliceTest(unittest.TestCase):
             self.assertAlmostEqual(resting.shake, 0.0, delta=1e-4)
         self.assertEqual({"footstep", "takeoff", "landing", "pickup", "checkpoint"}, set(player.bursts))
         self.assertEqual((player.bursts.count("pickup"), player.bursts.count("checkpoint")), (1, 1))
+        self.assertLessEqual({"footstep", "jump", "land", "wall_thud", "pickup_chime", "pad"}, set(player.cues))
 
         # The HUD counts the beacon and names the pad once each of them is reached.
         pips = [amber(crop(image, SCORE)) for image in (idle, after, wall)]
@@ -520,6 +527,8 @@ class PlayableSliceTest(unittest.TestCase):
         print("drone columns", " ".join(f"{column:.0f}" for column in sightings))
         self.assertGreater(max(sightings) - min(sightings), 40)
 
+        self.assertLessEqual({("halts", "patrol"), ("starts", "chase"), ("starts", "evade"), ("halts", "evade")}, set(player.guard))
+        self.assertIn("alert", player.cues)
         print(f"chase {near} at {near_gap:.2f} m, evade {flee}, away {away} at {away_gap:.2f} m")
         self.assertGreater(near_gap, TOO_CLOSE)
         self.assertGreater(away_gap, FOLLOW_DISTANCE)

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from package_common import (ENGINE_VERSION, _assert_zero_editor_symbols, _clear_bundle_dir,  # noqa: E402
                             _make_executable, _sha256_file, _stage_acoustics)
-from project_editor import build as build_project_systems  # noqa: E402
+from build_core import build_project_systems  # noqa: E402
 from pack_project import _scene_pack, validate_project  # noqa: E402
 
 
@@ -49,11 +49,10 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="malphas_proj_sys_") as td:
         stage = Path(td)
         (stage / "game_systems").symlink_to(project_dir / fields["systems"], target_is_directory=True)
-        build_project_systems(stage, 1)
-        ready = (stage / "ready").read_text(encoding="ascii").splitlines()
-        if not ready or ready[0] != "1 0":
-            raise RuntimeError(f"Project systems build failed: {ready}")
-        built_sys = stage / "systems-1.so"
+        built_sys = stage / "systems.so"
+        job = build_project_systems(stage, built_sys)
+        if job.returncode != 0:
+            raise RuntimeError(f"Project systems build failed:\n{(job.stderr or job.stdout).strip()}")
         _assert_zero_editor_symbols(built_sys)
 
         # The earlier bundle is replaced only once the project compiles.

@@ -17,7 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - **Workbench:** a recovery copy beside each scene, offered in a banner after a crash.
 - **Projects:** `pak=` in `malphas.project` names a scene pack that `malphas pack` ships with the game.
 - **Navigation:** `packages/nav` bakes a walkable grid from boxes, finds paths and steers crowds around each other. It depends only on `math` and works in memory that the caller owns.
-- **HUD:** `packages/hud` builds bars, a minimap, world markers and bitmap text as a list of quads that any renderer can draw. It depends only on `math`. A project draws one through `sim_hud(world)`, and the Player shows it over the frame.
+- **HUD:** `packages/hud` builds bars, a minimap, world markers and bitmap text as a list of quads that any renderer can draw. It depends only on `math`. A project draws up to 512 quads through `sim_hud(world)`. The Player shows them over the frame and Workbench inside the viewport.
+- **Project sounds:** systems queue foley and strikes on metal, stone, wood or glass through `sim_cues(world)`, up to 32 per tick. Play and the Player place them in the spatial mix.
 - **Foley:** `packages/foley` is a standalone library that synthesizes footsteps, jumps, landings, wall thuds and pickup chimes, up to 64 at a time and with walls in between. `audio_play_foley` places them in the spatial mix of the engine.
 - **Behavior:** `packages/behavior` is a standalone library for game AI: behavior trees that many agents share and that report the actions they cancel, typed blackboards, and utility scores with response curves and hysteresis.
 - **Networking:** `packages/net` packs entity snapshots as deltas, selects the entities near a viewer and rolls back mispredicted inputs, also those that arrive while their frame runs. It depends only on `math`, and the caller sends the packets.
@@ -36,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Fixed
 - **Tier 0:** walls and floors made of boxes and spheres keep out the sky, the sun and lamps at any distance. Without ray tracing they stopped nothing beyond 30 m from the camera, and a thin wall close to a lamp let its light through. Imported meshes of other shapes and objects outside the scene pack still block nothing beyond 30 m.
+- **Projects:** a systems library built from other engine sources is refused when the physics world, the HUD or the sound queue differ. Only the sizes of the ECS world and the input map counted, so it read the wrong memory. The Player logs the refusal, where it went on without systems and said nothing.
 - **Play and player:** bodies tip over and roll on screen, and the parts of an object turn with it. They were drawn upright whatever the simulation did.
 - **Voxels:** edits far apart in one frame copy and update only what changed. Two in a world of a million took 0.7 ms of GPU time and a copy of 32 MiB.
 - **Physics:** long rays, rays at the shared edges of a mesh and capsule sweeps against turned boxes hit where they should. Spinning bodies stop at thin walls, a fast top stays up, and a crowd of impacts adds no energy. Joined bodies stay together when one of them hits the floor. A thrown body no longer falls asleep in the air under weak gravity, and the spin of a ball no longer depends on what an empty slot of its world holds.

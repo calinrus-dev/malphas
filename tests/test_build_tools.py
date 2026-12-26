@@ -5,6 +5,7 @@ import faulthandler
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,9 +13,12 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import build_core
 import build_shaders
 import check_standalone_packages
+import pack_project
 import package_dist
+import project_editor
 import verify_abi
 
 # Writes source + header as the module. MIDBUILD_EDIT replaces the header once it has been read.
@@ -102,6 +106,33 @@ class BuildToolsTest(unittest.TestCase):
             self.build()
         self.build()
         self.assertEqual(self.modules(), ["anew", "bnew", "cnew"])
+
+    def test_workbench_and_pack_compile_a_project_alike(self):
+        commands = []
+
+        def compiler(cmd, **_):
+            commands.append(cmd)
+            Path(cmd[-1]).touch()
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch.object(build_core.subprocess, "run", compiler),
+            mock.patch.object(pack_project.shutil, "which", lambda name: name),
+            mock.patch.object(pack_project, "_assert_zero_editor_symbols"),
+        ):
+            project_editor.build(self.root, 1)
+            for profile in pack_project.PROFILES:
+                pack_project._compile_project_systems(self.root, "systems", profile, self.root / "out.so")
+        flags = []
+        for cmd in commands:
+            stage = str(Path(cmd[-1]).parent)
+            flags.append([part.replace(stage, "STAGE") for part in cmd[3:-1]])
+        self.assertEqual([cmd[2] for cmd in commands], ["-O3", "-O1", "-O3"])  # Workbench, debug and release.
+        self.assertEqual(flags[0], flags[1])
+        self.assertEqual(flags[0], flags[2])
+        includes = [Path(b).relative_to(build_core.ROOT).as_posix() for a, b in zip(flags[0], flags[0][1:])
+                    if a == "-I" and b != "STAGE"]
+        self.assertEqual(includes, ["packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src"])
 
     def test_one_worker_finishes_every_pool(self):
         for name, src_root, _ in package_dist.STANDALONE_PACKAGES:

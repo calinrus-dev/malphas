@@ -1,9 +1,9 @@
 """C entry points for the trusted project's independent systems module."""
 
-from std.sys import size_of
 from abi.host import HostTable, MALPHAS_ABI_VERSION
 from ecs.world import EcsWorld
 from input import InputActionMap
+from sim_runtime.project_layout import project_layout_hash
 from game_systems import tick
 
 
@@ -16,7 +16,7 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
 
 @export("malphas_system_tick")
 def malphas_system_tick(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
-    if layout != (UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())):
+    if layout != project_layout_hash():
         return -1
     var ecs = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world))
     var actions = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))
