@@ -20,7 +20,7 @@
 | Tracked-file inventory (after adding, removing or resizing files: `pixi run update-footprint`) | `pixi run test-footprint` |
 | C and Mojo ABI, PAL build, C tests under ASan and UBSan | `python3 scripts/verify_abi.py --compile-pal` |
 | Package isolation (`17/17`) | `python3 scripts/check_standalone_packages.py` |
-| Radar and README charts | `python3 scripts/update_status_charts.py --check` |
+| README status table and evidence probes | `python3 scripts/update_status_charts.py --check` |
 | MCP server | `pixi run test-mcp` |
 | Shaders | `pixi run build-shaders` |
 | Aggregate suite | `pixi run --frozen test` |

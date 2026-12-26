@@ -1,719 +1,393 @@
 {
   "release": "0.2.0-dev",
-  "updated": "2026-12-25",
-  "scale": "0-100 verified maturity; each verified criterion requires an executable check (test_file, ci_gate, or pixi_task).",
-  "charts": [
+  "updated": "2026-12-26",
+  "statuses": [
+    "CI verified",
+    "Measured manually",
+    "Experimental"
+  ],
+  "subsystems": [
     {
-      "id": "engine",
-      "title": "Engine Maturity",
-      "subtitle": "Core runtime, renderer, physics, audio & SDK",
-      "output_svg": "docs/assets/radar_engine.svg",
-      "accent": "#10b981",
-      "accent_secondary": "#34d399",
-      "axes": [
-        {
-          "label": "ECS & Data Plane",
-          "short_lines": ["ECS & Data Plane"],
-          "next": "100% verified (Plugins/States/Schedules, external SDK soak and WASM target complete)",
-          "criteria": [
-            {
-              "id": "planar_soa_slabs",
-              "label": "Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/ecs/slab.mojo", "packages/ecs/query.mojo", "packages/ecs/planar_typed.mojo", "packages/ecs/typed_views.mojo"],
-                "symbol_regex": [
-                  {"path": "packages/ecs/registry.mojo", "pattern": "STORAGE_PLANAR_SOA"},
-                  {"path": "packages/ecs/typed_views.mojo", "pattern": "def planar_span_named"}
-                ],
-                "test_file": ["tests/test_ecs_standalone.mojo", "tests/test_ecs_stress.mojo"],
-                "pixi_task": ["test-mojo", "test-stress"]
-              }
-            },
-            {
-              "id": "access_dag_prefabs",
-              "label": "AccessSpec DAG, relations & prefabs",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/ecs/access.mojo", "packages/ecs/sparse_rel.mojo", "packages/ecs/world_prefab.mojo"],
-                "pixi_task": ["test-standalone"]
-              }
-            },
-            {
-              "id": "binary_snapshots",
-              "label": "Binary snapshots & validated roundtrip",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/ecs/world_snapshot.mojo", "packages/ecs/world_snapshot_val.mojo"],
-                "symbol_regex": [{"path": "packages/ecs/world_core.mojo", "pattern": "SNAPSHOT_MAGIC"}],
-                "test_file": ["tests/test_ecs_standalone.mojo"],
-                "bench_file": ["bench/RESULTS.md"]
-              }
-            },
-            {
-              "id": "deterministic_replay",
-              "label": "FNV-64 deterministic ReplayStream",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["modules/sim_runtime/replay.mojo"],
-                "test_file": ["tests/test_replay_deterministic.mojo", "tests/test_replay.mojo"],
-                "pixi_task": ["test-replay"]
-              }
-            },
-            {
-              "id": "wasm_and_ext_soak",
-              "label": "Standalone WASM target & external SDK soak",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/build_wasm.py", "sdk/tests/test_sdk_soak.c", "sdk/tests/test_sdk_soak.py"],
-                "test_file": ["tests/test_wasm_target.py"],
-                "pixi_task": ["test-sdk", "test-wasm"]
-              }
-            }
-          ]
-        },
-        {
-          "label": "Vulkan 1.3 & Sirius GI",
-          "short_lines": ["Vulkan 1.3 &", "Sirius GI"],
-          "next": "Finer SDF proxy fidelity on thin occluders and opacity micromaps",
-          "criteria": [
-            {
-              "id": "visbuf_hiz_cull",
-              "label": "Bindless Visibility Buffer & 2-phase Hi-Z culling",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/vk_graph.c", "pal/vk_hiz.c", "shaders/cull_hiz.slang", "shaders/visibility.slang"],
-                "test_file": ["tests/test_vk_render_gates.c"],
-                "pixi_task": ["build-shaders", "test-abi"]
-              }
-            },
-            {
-              "id": "gpu_swarm_abi",
-              "label": "GPU Swarm, MalphasSwarmTable, sub-range scatter & maxDrawIndirectCount clamp",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/vk_swarm.c", "shaders/gpu_swarm.slang", "docs/VOXEL_GPU_SWARM.md"],
-                "symbol_regex": [
-                  {"path": "pal/malphas_abi.h", "pattern": "typedef struct .* MalphasSwarmTable"},
-                  {"path": "pal/vk_swarm.h", "pattern": "dirty_first"},
-                  {"path": "pal/vk_internal.h", "pattern": "malphas_vk_effective_max_draws"},
-                  {"path": "runtime/abi/host.mojo", "pattern": "RESOURCE_HOST_SWARM_HASH"}
-                ],
-                "test_file": ["tests/test_vk_render_gates.c"],
-                "bench_file": ["bench/GPU_RESULTS.md"]
-              }
-            },
-            {
-              "id": "sirius_gi_rt",
-              "label": "Sirius ReSTIR/SDF clipmap & HW RT",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/vk_sirius.c", "pal/vk_rt.c", "packages/sirius/sdf_clipmap.mojo", "packages/sirius/restir.mojo"],
-                "test_file": ["tests/test_sdf_clipmap.c", "tests/test_sirius_standalone.mojo"],
-                "bench_file": ["bench/BISTRO_RESULTS.md", "bench/SPONZA2022_RESULTS.md"]
-              }
-            },
-            {
-              "id": "render_gates_visual",
-              "label": "C11 RenderGraph/barrier gates & visual diff",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/visual_diff.py"],
-                "test_file": ["tests/test_vk_render_gates.c", "tests/test_visual_regression.py"],
-                "ci_gate": ["verify-abi-and-gates"]
-              }
-            },
-            {
-              "id": "opacity_micromaps",
-              "label": "Opacity micromaps & thin-occluder SDF fidelity",
-              "weight": 10,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        },
-        {
-          "label": "Physics & Dynamics",
-          "short_lines": ["Physics &", "Dynamics"],
-          "next": "100% verified (static meshes, convex hulls, CCD and joints complete)",
-          "criteria": [
-            {
-              "id": "rigid_body_solver",
-              "label": "SoA rigid-body solver & 3D inertia tensors",
-              "weight": 30,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/world.mojo", "packages/physics/solver.mojo", "packages/physics/inertia.mojo"],
-                "test_file": ["tests/test_physics_standalone.mojo"],
-                "pixi_task": ["test-standalone", "test-subsystems"]
-              }
-            },
-            {
-              "id": "narrowphase_queries",
-              "label": "Exact OBB/capsule/sphere casts & overlaps",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/geometry.mojo", "packages/physics/narrowphase.mojo"],
-                "test_file": ["tests/test_physics_standalone.mojo"]
-              }
-            },
-            {
-              "id": "joints_and_character",
-              "label": "Joint constraints & capsule character controller",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/joints.mojo", "packages/physics/character.mojo"],
-                "test_file": ["tests/test_physics_joints.mojo", "tests/test_physics_standalone.mojo", "tests/test_subsystems.mojo"]
-              }
-            },
-            {
-              "id": "ccd",
-              "label": "Continuous collision detection (CCD)",
-              "weight": 10,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/ccd.mojo", "packages/physics/distance.mojo"],
-                "test_file": ["tests/test_physics_solver.mojo"]
-              }
-            },
-            {
-              "id": "convex_hulls",
-              "label": "Convex-hull colliders",
-              "weight": 10,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/hull.mojo", "packages/physics/hull_contact.mojo"],
-                "test_file": ["tests/test_physics_hull.mojo"]
-              }
-            },
-            {
-              "id": "static_meshes",
-              "label": "Static triangle-mesh colliders",
-              "weight": 10,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/physics/mesh.mojo", "packages/physics/mesh_bodies.mojo", "packages/physics/mesh_contact.mojo"],
-                "test_file": ["tests/test_physics_mesh.mojo"]
-              }
-            }
-          ]
-        },
-        {
-          "label": "Animation & Audio",
-          "short_lines": ["Animation & Audio"],
-          "next": "Timeline clip cue authoring and ragdoll/cloth pose blending",
-          "criteria": [
-            {
-              "id": "skeleton_skin_ik",
-              "label": "Skeleton/IBM, SIMD skinning, state machine & 2-bone IK",
-              "weight": 40,
-              "status": "verified",
-              "checks": {
-                "file_exists": [
-                  "packages/animation/skeleton.mojo",
-                  "packages/animation/state_machine.mojo",
-                  "packages/animation/ik.mojo",
-                  "modules/anim_runtime/skin_runtime.mojo"
-                ],
-                "test_file": ["tests/test_animation_standalone.mojo", "tests/test_skin_runtime.mojo"],
-                "pixi_task": ["test-skin-runtime"]
-              }
-            },
-            {
-              "id": "spatial_audio_bridge",
-              "label": "Phoenix spatial audio bridge & null-backend host test",
-              "weight": 40,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["modules/audio/audio.mojo", "pal/pal_audio.c"],
-                "test_file": ["tests/test_audio_host.mojo", "tests/test_audio_integration.mojo"],
-                "pixi_task": ["test-audio", "test-audio-host"],
-                "ci_gate": ["test-audio-host"]
-              }
-            },
-            {
-              "id": "cue_ragdoll_cloth",
-              "label": "Timeline cue authoring & ragdoll/cloth pose blending",
-              "weight": 20,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        },
-        {
-          "label": "Cross-Platform PAL & SDK",
-          "short_lines": ["Cross-Platform", "PAL & SDK"],
-          "next": "Physical hardware soak runs on Windows 11, macOS, and Android APK presentation",
-          "criteria": [
-            {
-              "id": "linux_pal_zero_rpath",
-              "label": "Linux Wayland/XCB + zero-RPATH bundles",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/pal_posix.c", "pal/pal_wayland.c", "pal/pal_xcb.h", "scripts/package_dist.py"],
-                "test_file": ["tests/test_linux_packaging.py"],
-                "ci_gate": ["verify-abi-and-gates", "verify-mojo-shaders-and-dist"]
-              }
-            },
-            {
-              "id": "win64_pal_zip",
-              "label": "Win64 MSVC /W4 /WX PAL & relocatable ZIP",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/pal_win32.c", "scripts/package_win64.py"],
-                "test_file": ["tests/test_win64_zip.py", "tests/test_win32_pal_gates.c"],
-                "ci_gate": ["verify-win64-pal"]
-              }
-            },
-            {
-              "id": "android_pal",
-              "label": "Android NDK ARM64 PAL",
-              "weight": 10,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/pal_android.c", "scripts/build_android_pal.py", "android/CMakeLists.txt"],
-                "test_file": ["tests/test_android_lifecycle.c"],
-                "ci_gate": ["build_android_pal.py"]
-              }
-            },
-            {
-              "id": "macos_pal",
-              "label": "macOS ARM64 MoltenVK PAL, built and tested",
-              "weight": 10,
-              "status": "planned",
-              "checks": {}
-            },
-            {
-              "id": "c_py_rust_sdk",
-              "label": "C11 / Python / Rust SDK verified outside checkout",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["sdk/README.md", "scripts/build_sdk.py"],
-                "pixi_task": ["test-sdk", "package-sdk"]
-              }
-            },
-            {
-              "id": "physical_soak_matrix",
-              "label": "Physical hardware soak on Win11, macOS & Android APK",
-              "weight": 15,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        },
-        {
-          "label": "Tooling, CLI & CI",
-          "short_lines": ["Tooling, CLI", "& CI"],
-          "next": "Signed release binaries",
-          "criteria": [
-            {
-              "id": "unified_cli_install",
-              "label": "Unified malphas CLI & cross-platform installers",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/malphas_cli.py", "scripts/install.sh", "scripts/install.ps1", "scripts/pack_project.py"],
-                "symbol_regex": [{"path": "scripts/malphas_cli.py", "pattern": "doctor|pack"}],
-                "test_file": ["tests/test_malphas_cli.py", "tests/test_pack_project.py"]
-              }
-            },
-            {
-              "id": "hygiene_and_charts",
-              "label": "Hygiene, naming, layers & status radar gates",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/check_hygiene.py", "scripts/update_status_charts.py"],
-                "test_file": ["tests/test_status_charts.py", "tests/test_hygiene_metrics.py"],
-                "ci_gate": ["check_hygiene.py", "update_status_charts.py --check"]
-              }
-            },
-            {
-              "id": "footprint_pipeline",
-              "label": "9-category disk/AI-token footprint auditor & CI gate",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/repo_footprint.py", "docs/REPO_FOOTPRINT.md", "docs/assets/repo_footprint.svg"],
-                "test_file": ["tests/test_repo_footprint.py"],
-                "pixi_task": ["footprint", "footprint-full", "test-footprint"],
-                "ci_gate": ["repo_footprint.py --check"]
-              }
-            },
-            {
-              "id": "bael_and_ci_isolation",
-              "label": "Bael rules/memory presets & 0-editor Player CI check",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": [".bael/config.toml", ".bael/rules.toml", "pal/pal_watcher.c"],
-                "ci_gate": ["Verify Zero Editor Symbols"]
-              }
-            },
-            {
-              "id": "signed_release_bins",
-              "label": "Signed release binaries & automated native glTF importer",
-              "weight": 10,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        }
-      ]
+      "id": "ecs_data_plane",
+      "subsystem": "Planar ECS and Data Plane",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "packages/ecs", "path": "packages/ecs/README.md" },
+        { "label": "test_ecs_api", "path": "tests/test_ecs_api.mojo" },
+        { "label": "test_ecs_rejects", "path": "tests/test_ecs_rejects.py" },
+        { "label": "test_wasm_target", "path": "tests/test_wasm_target.py" }
+      ],
+      "known_limit": "Raw EcsWorld remains internal and copyable until v0.3; 48 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET).",
+      "checks": {
+        "file_exists": [
+          "packages/ecs/slab.mojo",
+          "packages/ecs/query.mojo",
+          "packages/ecs/api.mojo",
+          "packages/ecs/world_snapshot.mojo",
+          "scripts/build_wasm.py"
+        ],
+        "symbol_regex": [
+          { "path": "packages/ecs/registry.mojo", "pattern": "STORAGE_PLANAR_SOA" },
+          { "path": "packages/ecs/typed_views.mojo", "pattern": "def planar_span_named" },
+          { "path": "packages/ecs/world_core.mojo", "pattern": "SNAPSHOT_MAGIC" }
+        ],
+        "test_file": [
+          "tests/test_ecs_standalone.mojo",
+          "tests/test_ecs_api.mojo",
+          "tests/test_ecs_differential.mojo",
+          "tests/test_ecs_rejects.py",
+          "tests/test_wasm_target.py"
+        ],
+        "pixi_task": [
+          "test-ecs-api",
+          "test-stress",
+          "test-sdk",
+          "test-wasm"
+        ]
+      }
     },
     {
-      "id": "workbench",
-      "title": "Workbench Maturity",
-      "subtitle": "Authoring, viewport, assets, Play parity & IPC",
-      "output_svg": "docs/assets/radar_workbench.svg",
-      "accent": "#f59e0b",
-      "accent_secondary": "#fbbf24",
-      "axes": [
-        {
-          "label": "Scene & Hierarchy",
-          "short_lines": ["Scene & Hierarchy"],
-          "next": "Metadata-reflected Inspector ranges and prefab diff authoring",
-          "criteria": [
-            {
-              "id": "mscene_lossless",
-              "label": "Lossless .mscene save/reopen & documents",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/vfs/scene_fmt.mojo", "runtime/workbench/documents.mojo"],
-                "test_file": ["tests/test_workbench_documents.mojo"]
-              }
-            },
-            {
-              "id": "hierarchy_ops",
-              "label": "DFS tree, multi-select, group/align/distribute",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/hierarchy.mojo", "runtime/workbench/hierarchy_move.mojo", "runtime/workbench/arrange.mojo"],
-                "test_file": ["tests/test_workbench_hierarchy.mojo", "tests/test_workbench_arrange.mojo"]
-              }
-            },
-            {
-              "id": "undo_redo_refs",
-              "label": "Undo/redo & authored refs history",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/undo.mojo", "runtime/workbench/history.mojo"],
-                "test_file": ["tests/test_workbench_revisions.mojo"]
-              }
-            },
-            {
-              "id": "origin_aware_undo",
-              "label": "Origin-aware human/agent undo & checkpoint guard",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "symbol_regex": [
-                  {"path": "runtime/workbench/undo.mojo", "pattern": "def undo_is_top_agent"},
-                  {"path": "runtime/workbench/commands.mojo", "pattern": "human_edit_after_agent"}
-                ],
-                "test_file": ["tests/test_workbench_revisions.mojo"]
-              }
-            },
-            {
-              "id": "nested_prefab_overrides",
-              "label": "Nested .mscene prefab overrides & stable EditorId",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["packages/vfs/scene_fmt.mojo", "runtime/workbench/play_session.mojo", "runtime/workbench/state.mojo", "runtime/workbench/editor_ids.mojo"],
-                "symbol_regex": [
-                  {"path": "packages/vfs/scene_fmt.mojo", "pattern": "mscene_load_overrides_span"},
-                  {"path": "runtime/workbench/play_session.mojo", "pattern": "mscene_load_overrides_span"},
-                  {"path": "runtime/workbench/state.mojo", "pattern": "def editor_overrides_set"},
-                  {"path": "runtime/workbench/editor_ids.mojo", "pattern": "struct EditorIdTable"}
-                ],
-                "test_file": ["tests/test_vfs_standalone.mojo", "tests/test_workbench_scene_safety.mojo", "tests/test_workbench_revisions.mojo"]
-              }
-            }
-          ]
-        },
-        {
-          "label": "Viewport & Gizmos",
-          "short_lines": ["Viewport &", "Gizmos"],
-          "next": "Spline/light-volume manipulators and split multi-viewport layouts",
-          "criteria": [
-            {
-              "id": "gizmos_and_drag",
-              "label": "3D translate/rotate/scale gizmos & spatial drag",
-              "weight": 35,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/gizmos.mojo", "runtime/workbench/spatial_drag.mojo"],
-                "test_file": ["tests/test_workbench_spatial.mojo"]
-              }
-            },
-            {
-              "id": "picking_and_icons",
-              "label": "Bit-31 GPU visibility picking & viewport icons",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/viewport_icons.mojo", "runtime/workbench/selection_bar.mojo"],
-                "test_file": ["tests/test_workbench_selection.mojo"]
-              }
-            },
-            {
-              "id": "materials_lights_preview",
-              "label": "Live Sirius PBR material & light inspection",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/material_preview.mojo", "runtime/workbench/light_properties.mojo"],
-                "test_file": ["tests/test_workbench_lights.mojo"]
-              }
-            },
-            {
-              "id": "splines_multi_viewport",
-              "label": "Spline/light-volume manipulators & split viewports",
-              "weight": 20,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        },
-        {
-          "label": "Assets & glTF/MPAK",
-          "short_lines": ["Assets &", "glTF / MPAK"],
-          "next": "Textures of dropped .glb files and .mscene scenes that keep imported meshes",
-          "criteria": [
-            {
-              "id": "gltf_mpak_baker",
-              "label": "glTF 2.0/GLB conformant MPAK baker",
-              "weight": 45,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/malphas_baker.py"],
-                "test_file": ["tests/test_gltf_import_bench.py"],
-                "pixi_task": ["test-baker"]
-              }
-            },
-            {
-              "id": "asset_browser_catalog",
-              "label": "Searchable Asset Browser & catalog",
-              "weight": 35,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/asset_browser.mojo", "runtime/workbench/asset_catalog.mojo"],
-                "test_file": ["tests/test_workbench_asset_catalog.mojo", "tests/test_workbench_asset_search.mojo"]
-              }
-            },
-            {
-              "id": "native_glb_drop",
-              "label": "Native in-engine drag-and-drop .glb importer",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/vk_mesh_import.c", "pal/pal_xcb_drop.h", "runtime/workbench/glb_import.mojo"],
-                "test_file": ["tests/test_vk_mesh.c", "tests/test_pal_xcb.c", "tests/test_workbench_glb_import.mojo"]
-              }
-            }
-          ]
-        },
-        {
-          "label": "PIE & Player Parity",
-          "short_lines": ["PIE & Player Parity"],
-          "next": "Live mid-Play ECS inspector scrubbing and multi-client preview",
-          "criteria": [
-            {
-              "id": "shared_sim_runtime",
-              "label": "Shared sim_runtime across Play & Player",
-              "weight": 30,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["modules/sim_runtime/project_runtime.mojo", "runtime/workbench/play_session.mojo", "runtime/player/entry_player.mojo"],
-                "test_file": ["tests/test_workbench_play_recovery.mojo"]
-              }
-            },
-            {
-              "id": "parity_and_systems",
-              "label": "PIE/Player parity & external systems tests",
-              "weight": 30,
-              "status": "verified",
-              "checks": {
-                "test_file": ["tests/test_project_play_player_parity.mojo", "tests/test_project_systems.mojo"],
-                "pixi_task": ["test-project-parity", "test-project-systems"]
-              }
-            },
-            {
-              "id": "swarm_resource_bridge",
-              "label": "Generic ECS host MalphasSwarmTable binding",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "symbol_regex": [
-                  {"path": "modules/sim_runtime/project_runtime.mojo", "pattern": "def sim_bind_host_swarm_resource"},
-                  {"path": "runtime/workbench/project_systems.mojo", "pattern": "sim_bind_host_swarm_resource"},
-                  {"path": "runtime/player/entry_player.mojo", "pattern": "sim_bind_host_swarm_resource"}
-                ],
-                "test_file": ["tests/test_vk_render_gates.c"]
-              }
-            },
-            {
-              "id": "player_lifecycle_isolation",
-              "label": "Player restart lifecycle & zero-editor check",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "test_file": ["tests/test_player_lifecycle.c"],
-                "ci_gate": ["test_player_lifecycle"]
-              }
-            },
-            {
-              "id": "mid_play_scrubbing",
-              "label": "Live mid-Play ECS scrubbing & multi-client preview",
-              "weight": 10,
-              "status": "planned",
-              "checks": {}
-            }
-          ]
-        },
-        {
-          "label": "Profiler & AI IPC",
-          "short_lines": ["Profiler &", "AI IPC"],
-          "next": "Win32 assistant IPC and viewport capture",
-          "criteria": [
-            {
-              "id": "profiler_hud_memory",
-              "label": "Per-subsystem memory HUD & profiler history",
-              "weight": 35,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/profiler_overlay.mojo", "runtime/workbench/profiler_history.mojo"],
-                "test_file": ["tests/test_profiler_memory.mojo", "tests/test_workbench_profiler.mojo"]
-              }
-            },
-            {
-              "id": "trace_comparator",
-              "label": "JSON trace comparator & tests",
-              "weight": 20,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/compare_traces.py"],
-                "test_file": ["tests/test_compare_traces.py"]
-              }
-            },
-            {
-              "id": "command_bus_ai_ipc",
-              "label": "Bilingual command bus, AI panel & malphas-ctl IPC",
-              "weight": 30,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["runtime/workbench/ai_bridge.mojo", "runtime/workbench/ai_panel.mojo", "pal/pal_ai.c", "scripts/malphas_ctl.py"],
-                "test_file": ["tests/test_core.mojo"]
-              }
-            },
-            {
-              "id": "native_mcp_capture",
-              "label": "Native MCP server with reduced-res viewport capture",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/malphas_mcp.py", "pal/vk_capture.c"],
-                "symbol_regex": [
-                  {"path": "scripts/malphas_mcp.py", "pattern": "def _capture\\("},
-                  {"path": "scripts/malphas_mcp.py", "pattern": "def _journal\\("},
-                  {"path": "pal/pal_posix.c", "pattern": "malphas_vk_renderer_request_capture\\("}
-                ],
-                "test_file": ["tests/test_malphas_mcp.py", "tests/test_viewport_capture.py"]
-              }
-            }
-          ]
-        },
-        {
-          "label": "UX, Setup & Hot-Reload",
-          "short_lines": ["UX, Setup &", "Hot-Reload"],
-          "next": "100% verified (Win32 ProjectIo hot-reload, AssetWatcher, and dock layout persistence complete)",
-          "criteria": [
-            {
-              "id": "shell_ux_shortcuts",
-              "label": "Welcome banner, console UX, command palette & docking",
-              "weight": 35,
-              "status": "verified",
-              "checks": {
-                "file_exists": [
-                  "runtime/workbench/welcome_banner.mojo",
-                  "runtime/workbench/console_ux.mojo",
-                  "runtime/workbench/command_palette.mojo",
-                  "runtime/workbench/docking.mojo"
-                ],
-                "test_file": ["tests/test_workbench_ux.mojo"]
-              }
-            },
-            {
-              "id": "project_templates_setup",
-              "label": "Project generator, setup & update flows",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["scripts/new_project.py", "scripts/setup_workbench.py"],
-                "test_file": ["tests/test_new_project.py", "tests/test_project_setup.py"]
-              }
-            },
-            {
-              "id": "native_asset_watcher",
-              "label": "Native C11 multi-dir AssetWatcher hot-reload",
-              "weight": 25,
-              "status": "verified",
-              "checks": {
-                "file_exists": ["pal/pal_watcher.c", "pal/pal_asset_reload.h"],
-                "test_file": ["tests/test_pal_watcher.c"]
-              }
-            },
-            {
-              "id": "win_hot_reload_dock_persist",
-              "label": "Windows zero-Python ProjectIo & dock layout persistence",
-              "weight": 15,
-              "status": "verified",
-              "checks": {
-                "file_exists": [
-                  "pal/pal_win32.c",
-                  "pal/pal_win32_project.h",
-                  "runtime/workbench/workspace_io.mojo"
-                ],
-                "symbol_regex": [
-                  {
-                    "path": "pal/pal_win32_project.h",
-                    "pattern": "win32_project_refresh_stage"
-                  },
-                  {
-                    "path": "runtime/workbench/workspace_io.mojo",
-                    "pattern": "workbench_layout_save"
-                  }
-                ],
-                "test_file": [
-                  "tests/test_win32_pal_gates.c",
-                  "tests/test_workbench_ux.mojo"
-                ],
-                "ci_gate": [
-                  "verify-win64-pal"
-                ]
-              }
-            }
-          ]
-        }
-      ]
+      "id": "vulkan_sirius_gi",
+      "subsystem": "Vulkan 1.3 and Sirius GI",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "vk_sirius.c", "path": "pal/vk_sirius.c" },
+        { "label": "test_vk_render_gates", "path": "tests/test_vk_render_gates.c" },
+        { "label": "visual-ci.yml", "path": ".github/workflows/visual-ci.yml" },
+        { "label": "SIRIUS_CALIBRATION", "path": "docs/SIRIUS_CALIBRATION.md" }
+      ],
+      "known_limit": "Thin-occluder SDF proxy fidelity and VK_KHR_opacity_micromap remain open; Tier-0 SDF lags hardware RT on narrow slits.",
+      "checks": {
+        "file_exists": [
+          "pal/vk_graph.c",
+          "pal/vk_hiz.c",
+          "pal/vk_swarm.c",
+          "pal/vk_sirius.c",
+          "pal/vk_rt.c",
+          "shaders/visibility.slang",
+          "shaders/gpu_swarm.slang",
+          "scripts/visual_diff.py"
+        ],
+        "symbol_regex": [
+          { "path": "pal/malphas_abi.h", "pattern": "typedef struct .* MalphasSwarmTable" },
+          { "path": "pal/vk_internal.h", "pattern": "malphas_vk_effective_max_draws" },
+          { "path": "runtime/abi/host.mojo", "pattern": "RESOURCE_HOST_SWARM_HASH" }
+        ],
+        "test_file": [
+          "tests/test_vk_render_gates.c",
+          "tests/test_sdf_clipmap.c",
+          "tests/test_sirius_standalone.mojo",
+          "tests/test_visual_regression.py"
+        ],
+        "ci_gate": [
+          "verify-abi-and-gates"
+        ],
+        "pixi_task": [
+          "build-shaders",
+          "test-abi"
+        ],
+        "bench_file": [
+          "bench/GPU_RESULTS.md",
+          "bench/BISTRO_RESULTS.md",
+          "bench/SPONZA2022_RESULTS.md"
+        ]
+      }
+    },
+    {
+      "id": "physics_batched_sim",
+      "subsystem": "3D Physics and Batched Sim",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "packages/physics", "path": "packages/physics/README.md" },
+        { "label": "test_physics_batch", "path": "tests/test_physics_batch.mojo" },
+        { "label": "examples/sim_batch", "path": "examples/sim_batch/README.md" },
+        { "label": "bench/PHYSICS", "path": "bench/PHYSICS.md" }
+      ],
+      "known_limit": "Unbraced 40-box columns still topple (12311 mm drift); 8T single-island 870-net (0.616 ms) does not scale linearly across threads.",
+      "checks": {
+        "file_exists": [
+          "packages/physics/world.mojo",
+          "packages/physics/solver.mojo",
+          "packages/physics/joints.mojo",
+          "packages/physics/ccd.mojo",
+          "packages/physics/hull.mojo",
+          "packages/physics/mesh.mojo",
+          "packages/physics/batch.mojo",
+          "examples/sim_batch/sim_batch.py"
+        ],
+        "test_file": [
+          "tests/test_physics_standalone.mojo",
+          "tests/test_physics_solver.mojo",
+          "tests/test_physics_joints.mojo",
+          "tests/test_physics_hull.mojo",
+          "tests/test_physics_mesh.mojo",
+          "tests/test_physics_batch.mojo"
+        ],
+        "pixi_task": [
+          "test-standalone",
+          "test-physics-batch",
+          "test-sim-batch"
+        ]
+      }
+    },
+    {
+      "id": "animation_spatial_audio",
+      "subsystem": "Animation and Spatial Audio",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "packages/animation", "path": "packages/animation/README.md" },
+        { "label": "packages/foley", "path": "packages/foley/README.md" },
+        { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
+        { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
+      ],
+      "known_limit": "Audio listener tracks camera target rather than eye; timeline cue authoring UI and per-material multi-bank voices wait for v0.3.",
+      "checks": {
+        "file_exists": [
+          "packages/animation/skeleton.mojo",
+          "packages/animation/blend_tree.mojo",
+          "packages/animation/ragdoll.mojo",
+          "packages/animation/cloth.mojo",
+          "packages/foley/bank.mojo",
+          "modules/audio/audio.mojo",
+          "pal/pal_audio.c"
+        ],
+        "test_file": [
+          "tests/test_animation_standalone.mojo",
+          "tests/test_animation_blend_tree.mojo",
+          "tests/test_animation_ragdoll_cloth.mojo",
+          "tests/test_skin_runtime.mojo",
+          "tests/test_foley_standalone.mojo",
+          "tests/test_audio_host.mojo",
+          "tests/test_audio_integration.mojo"
+        ],
+        "pixi_task": [
+          "test-skin-runtime",
+          "test-audio",
+          "test-audio-host"
+        ],
+        "ci_gate": [
+          "test-audio-host"
+        ]
+      }
+    },
+    {
+      "id": "standalone_packages_sdk",
+      "subsystem": "Standalone Packages (17) and SDK",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "STANDALONE_PACKAGES", "path": "docs/STANDALONE_PACKAGES.md" },
+        { "label": "sdk", "path": "sdk/README.md" },
+        { "label": "check_standalone_packages", "path": "scripts/check_standalone_packages.py" },
+        { "label": "sdk/wasm", "path": "sdk/wasm/README.md" }
+      ],
+      "known_limit": "net, procgen, NavCrowd, and AssetServer are verified standalone and via SDK tests without an engine-runtime consumer yet.",
+      "checks": {
+        "file_exists": [
+          "docs/STANDALONE_PACKAGES.md",
+          "scripts/check_standalone_packages.py",
+          "scripts/build_sdk.py",
+          "sdk/include/malphas_ecs.h",
+          "sdk/include/malphas_physics.h",
+          "sdk/include/malphas_nav.h"
+        ],
+        "test_file": [
+          "tests/test_nav_standalone.mojo",
+          "tests/test_hud_standalone.mojo",
+          "tests/test_tween_standalone.mojo",
+          "tests/test_foley_standalone.mojo",
+          "tests/test_behavior_standalone.mojo",
+          "tests/test_net_standalone.mojo",
+          "tests/test_procgen_standalone.mojo",
+          "tests/test_wasm_target.py"
+        ],
+        "pixi_task": [
+          "test-standalone",
+          "test-packages",
+          "test-sdk",
+          "package-sdk",
+          "test-wasm"
+        ]
+      }
+    },
+    {
+      "id": "playable_slice_gameplay",
+      "subsystem": "Playable Slice and Gameplay Kit",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "samples", "path": "samples/README.md" },
+        { "label": "test_playable_slice", "path": "tests/test_playable_slice.py" },
+        { "label": "test_project_parity", "path": "tests/test_project_play_player_parity.mojo" }
+      ],
+      "known_limit": "Two spring-arm camera rigs coexist (sim_runtime and gameplay) until v0.3; JumpAssist has no runtime consumer yet.",
+      "checks": {
+        "file_exists": [
+          "modules/gameplay/__init__.mojo",
+          "modules/hud_overlay/__init__.mojo",
+          "modules/sim_runtime/project_runtime.mojo",
+          "samples/playable_slice/systems/__init__.mojo"
+        ],
+        "test_file": [
+          "tests/test_playable_slice.py",
+          "tests/test_playable_slice_arena.mojo",
+          "tests/test_project_play_player_parity.mojo",
+          "tests/test_project_systems.mojo"
+        ],
+        "pixi_task": [
+          "play-slice",
+          "test-gameplay",
+          "test-project-parity",
+          "test-project-systems"
+        ]
+      }
+    },
+    {
+      "id": "workbench_player",
+      "subsystem": "Malphas Workbench and Player",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "WORKBENCH", "path": "docs/WORKBENCH.md" },
+        { "label": "test_player_lifecycle", "path": "tests/test_player_lifecycle.c" },
+        { "label": "test_malphas_mcp", "path": "tests/test_malphas_mcp.py" },
+        { "label": "test_pal_watcher", "path": "tests/test_pal_watcher.c" }
+      ],
+      "known_limit": "326 unsafe_from_address sites remain in Workbench; Win32 assistant IPC, mid-Play scrubbing, and dropped-.glb textures remain open.",
+      "checks": {
+        "file_exists": [
+          "runtime/workbench/documents.mojo",
+          "runtime/workbench/undo.mojo",
+          "runtime/workbench/gizmos.mojo",
+          "runtime/workbench/glb_import.mojo",
+          "runtime/player/entry_player.mojo",
+          "pal/pal_watcher.c",
+          "scripts/malphas_mcp.py"
+        ],
+        "symbol_regex": [
+          { "path": "runtime/workbench/undo.mojo", "pattern": "def undo_is_top_agent" },
+          { "path": "runtime/workbench/editor_ids.mojo", "pattern": "struct EditorIdTable" },
+          { "path": "scripts/malphas_mcp.py", "pattern": "def _capture\\(" }
+        ],
+        "test_file": [
+          "tests/test_workbench_documents.mojo",
+          "tests/test_workbench_revisions.mojo",
+          "tests/test_workbench_spatial.mojo",
+          "tests/test_workbench_glb_import.mojo",
+          "tests/test_player_lifecycle.c",
+          "tests/test_pal_watcher.c",
+          "tests/test_malphas_mcp.py"
+        ],
+        "ci_gate": [
+          "test_player_lifecycle",
+          "Verify Zero Editor Symbols"
+        ]
+      }
+    },
+    {
+      "id": "cli_hygiene_ci",
+      "subsystem": "CLI, Packaging and CI Gates",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "CONTRIBUTING", "path": "CONTRIBUTING.md" },
+        { "label": "test_malphas_cli", "path": "tests/test_malphas_cli.py" },
+        { "label": "check_hygiene", "path": "scripts/check_hygiene.py" },
+        { "label": "ci.yml", "path": ".github/workflows/ci.yml" }
+      ],
+      "known_limit": "Release binaries are not code-signed; extracted release bundles cannot run malphas pack without a source checkout.",
+      "checks": {
+        "file_exists": [
+          "scripts/malphas_cli.py",
+          "scripts/install.sh",
+          "scripts/install.ps1",
+          "scripts/check_hygiene.py",
+          "scripts/check_invariants.py",
+          "scripts/repo_footprint.py",
+          "scripts/update_status_charts.py"
+        ],
+        "test_file": [
+          "tests/test_malphas_cli.py",
+          "tests/test_pack_project.py",
+          "tests/test_status_charts.py",
+          "tests/test_repo_footprint.py"
+        ],
+        "ci_gate": [
+          "check_hygiene.py",
+          "update_status_charts.py --check",
+          "repo_footprint.py --check"
+        ]
+      }
+    },
+    {
+      "id": "platforms_linux_win64",
+      "subsystem": "Platforms: Linux x86-64 and Win64",
+      "status": "CI verified",
+      "evidence": [
+        { "label": "test_linux_packaging", "path": "tests/test_linux_packaging.py" },
+        { "label": "test_win64_zip", "path": "tests/test_win64_zip.py" },
+        { "label": "test_win32_pal_gates", "path": "tests/test_win32_pal_gates.c" }
+      ],
+      "known_limit": "Win64 CI verifies MSVC /W4 /WX PAL build and extracted ZIP layout; physical Windows 11 GPU soak remains manual.",
+      "checks": {
+        "file_exists": [
+          "pal/pal_posix.c",
+          "pal/pal_wayland.c",
+          "pal/pal_win32.c",
+          "pal/pal_win32_project.h",
+          "scripts/package_dist.py",
+          "scripts/package_win64.py"
+        ],
+        "test_file": [
+          "tests/test_linux_packaging.py",
+          "tests/test_win64_zip.py",
+          "tests/test_win32_pal_gates.c"
+        ],
+        "ci_gate": [
+          "verify-mojo-shaders-and-dist",
+          "verify-win64-pal"
+        ]
+      }
+    },
+    {
+      "id": "platform_android",
+      "subsystem": "Platform: Android ARM64",
+      "status": "Measured manually",
+      "evidence": [
+        { "label": "ANDROID", "path": "docs/ANDROID.md" },
+        { "label": "bench/ANDROID", "path": "bench/ANDROID.md" },
+        { "label": "test_android_lifecycle", "path": "tests/test_android_lifecycle.c" },
+        { "label": "build_android_pal", "path": "scripts/build_android_pal.py" }
+      ],
+      "known_limit": "CI links NDK API 31+ libmalphas_android_pal.so with 16 KiB pages; live APK surface, multitouch, and suspend/resume need device runs.",
+      "checks": {
+        "file_exists": [
+          "pal/pal_android.c",
+          "scripts/build_android_pal.py",
+          "android/CMakeLists.txt"
+        ],
+        "test_file": [
+          "tests/test_android_lifecycle.c"
+        ],
+        "bench_file": [
+          "bench/ANDROID.md"
+        ],
+        "ci_gate": [
+          "build_android_pal.py"
+        ]
+      }
+    },
+    {
+      "id": "platform_macos",
+      "subsystem": "Platform: macOS Apple Silicon",
+      "status": "Experimental",
+      "evidence": [
+        { "label": "pal_macos_win.c", "path": "pal/pal_macos_win.c" },
+        { "label": "CI", "path": "docs/CI.md" }
+      ],
+      "known_limit": "Not built or tested in CI; Cocoa/MoltenVK surface presentation and core loading require manual testing on Apple Silicon.",
+      "checks": {
+        "file_exists": [
+          "pal/pal_macos_win.c",
+          "pal/pal_macos_win.h"
+        ]
+      }
     }
   ]
 }
