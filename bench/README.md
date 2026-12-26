@@ -7,6 +7,7 @@ Player. A faster CPU staging loop alone says little about frame delivery.
 | Question | Run or read | Recorded results |
 | --- | --- | --- |
 | How long does an ECS operation take? | [CPU protocol](#cpu-comparison) · [24 cases](#cpu-workloads) | [CPU report](RESULTS.md) · [Linux x86-64 trial data](baseline_linux_x86_64.json) |
+| How close is Sirius GI to path-traced references? | `bench/run_golden_master.py` with a local reference cache | [12 scenes on RTX PRO 6000 Blackwell](GPU_RESULTS.md#sirius-reference-scenes-on-nvidia-rtx-pro-6000-blackwell-server-edition) |
 | What does a larger GPU swarm cost? | [Swarm and visibility](#swarm-and-visibility) | [GPU frame and pass timings](GPU_RESULTS.md) |
 | How do camera position and scene geometry affect frame time? | [Ten-camera suite](#ten-camera-scene-suite) · [Scene preparation and coverage](SCENES.md) | [Bistro](BISTRO_RESULTS.md) · [Sponza](SPONZA2022_RESULTS.md) · [Emissive hall](ZERODAY_RESULTS.md) |
 | What does the local light loop cost? | [Point lights](#point-lights) | [Light measurements and separate shadow checks](LIGHTS.md) |
@@ -134,7 +135,7 @@ use ordinary user-defined structs (`Pos`, `Vel`, `WorldPos`, `DataVal`,
 `Blob4..64`, `SparseTagData`, `RenderTransform`, `GpuRenderMeta`, etc.) through
 the safe public Mojo 1.3 `World`/`Query` API with automatic per-component
 change detection, zero `unsafe_*`/`MutUntrackedOrigin`, zero built-in `COMP_*`
-shortcuts, and zero `modules/renderer` imports — enforced by
+shortcuts, and zero `modules/renderer` imports, enforced by
 `tests/test_ecs_bench.py`.
 
 Interpret cases 01, 02 and 18 with their allocation and registration paths
@@ -253,7 +254,9 @@ last-slot pixel controls, shadow checks and the earlier live-exposure data.
 
 All paths below are relative to `bench/` unless specified. The cache and
 build directories are ignored by Git. Copy the evidence you want to keep
-before reusing an output path.
+before reusing an output path. The RTX PRO 6000 Blackwell sections in
+`RESULTS.md`, `GPU_RESULTS.md` and `BISTRO_RESULTS.md` are added by hand,
+so any command below that replaces one of those files drops its section.
 
 | Command from the repository root | Output and replacement behavior |
 | --- | --- |
