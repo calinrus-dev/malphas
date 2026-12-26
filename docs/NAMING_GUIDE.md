@@ -23,7 +23,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
 | `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees & Utility AI** | *(type-led: `Bt*`, `Blackboard`, `UtilitySelector`)* | Shared behavior trees, per-agent state, typed blackboards, utility scoring. |
-| `malphas_net` | `packages/net/` | **Rollback Networking** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback. |
+| `malphas_net` | `packages/net/` | **Rollback and Snapshot Replication** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback (no transport I/O). |
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone and 64 foley voices, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
@@ -44,7 +44,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_JOB_POOL_MAX_THREADS` |
 | Shader entry points | `vs_*`, `fs_*`, `cs_*` | `cs_sirius_update`, `vs_ui` |
 
-- Use `mecs_*` and `mphys_*` for the C11 SDK, and `malphas-ecs` and `malphas-physics` for pkg-config.
+- Use `mecs_*`, `mphys_*`, and `mnav_*` for the C11 SDK, and `malphas-ecs`, `malphas-physics`, and `malphas-nav` for pkg-config.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.
 - **Name the unit or layout when it matters.** Sizes and layouts are part of the name only when they are part of the contract: `FramePushConstants128`, `LightGuideBucket128`, `Aabb32`, `CompMask256`.
 - **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetRegistry`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.

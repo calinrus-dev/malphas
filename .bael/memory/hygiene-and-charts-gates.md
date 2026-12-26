@@ -17,4 +17,4 @@ created = "2026-12-21T18:31:38Z"
 updated = "2026-12-21T18:31:38Z"
 +++
 
-Keep engine source files `<= 800` lines (`check_hygiene.py` warns `> 800`, fails `> 850`), enforce canonical naming (`Sirius` GI, `Planar ECS`, `Malphas Workbench`, no internal version suffixes or devlog labels), keep radar charts synced (`python3 scripts/update_status_charts.py --check`), and run `gitleaks` before commits.
+Keep engine source files `<= 800` lines (`check_hygiene.py` warns `> 800`, fails `> 850`), enforce canonical naming (`Sirius` GI, `Planar ECS`, `Malphas Workbench`, no internal version suffixes or devlog labels), keep the README Status table synced (`python3 scripts/update_status_charts.py --check`), and run `gitleaks` before commits.

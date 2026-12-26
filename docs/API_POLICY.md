@@ -1,5 +1,11 @@
 # Public API policy
 
+## Stability tiers
+
+- **Stable (C ABI and host contracts):** the functions, structs, and constants in [`sdk/include/*.h`](../sdk/include/) (`malphas_ecs.h`, `malphas_physics.h`, `malphas_nav.h`) and [`pal/malphas_abi.h`](../pal/malphas_abi.h). Struct layout and `sizeof` assertions are enforced by [`scripts/verify_abi.py`](../scripts/verify_abi.py).
+- **Preliminary (Mojo 0.2 public surface):** the standalone packages under [`packages/`](../packages/) (including the seven added for 0.2: `nav`, `hud`, `tween`, `foley`, `behavior`, `net`, `procgen`), [`modules/gameplay/`](../modules/gameplay/), and the owned `World` API in `packages/ecs/`. Changes before `1.0.0` are allowed in minor releases with a migration note in `docs/migration.d/`.
+- **Internal:** raw `EcsWorld` and `MalphasAudioWorld`, submodules (`from ecs.slab import ...`), leading-`_` names, `modules/` (other than `modules/gameplay/`), `runtime/`, and `pal/`. The host and core are built together, and `MALPHAS_ABI_VERSION` plus `project_layout_hash()` / schema hashes reject mismatches.
+
 ## What is public
 
 - Mojo: every name without a leading `_` that a `packages/*/__init__.mojo` re-exports or defines. A signature is the parameter count, conventions and types, whether each parameter has a default, `raises` and the return type. For a struct it also covers the public methods, and the fields that callers pass to a `@fieldwise_init` constructor.
@@ -10,7 +16,7 @@
 - Names that start with `_`, and methods and fields that do.
 - Submodules. `from ecs.slab import COL_YAW` works today and can break in any release. Import from the package.
 - Fields of a struct without `@fieldwise_init`, or with an `empty()` factory such as `EcsWorld` and `PhysicsWorld`. The library fills them. Use its functions.
-- Everything in `modules/`, `runtime/` and `pal/`. The host and the core are built together, and `MALPHAS_ABI_VERSION` and the schema hashes reject a mismatch.
+- Everything in `modules/` (outside the preliminary `modules/gameplay/` kit), `runtime/` and `pal/`. The host and the core are built together, and `MALPHAS_ABI_VERSION` and the schema hashes reject a mismatch.
 
 ## Versions
 
@@ -20,7 +26,7 @@ These are compatible: a new export, overload, method, package, C function or C s
 
 To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and under `Changed` in the [changelog](../CHANGELOG.md). A symbol that returns wrong results or corrupts memory can go at once, with a note.
 
-A break in a C library also raises its `MECS_ABI_VERSION` or `MPHYS_ABI_VERSION`.
+A break in a C library also raises its `MECS_ABI_VERSION`, `MPHYS_ABI_VERSION`, or `MNAV_ABI_VERSION`.
 
 ## Add a migration note
 
