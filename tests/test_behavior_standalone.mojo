@@ -39,12 +39,17 @@ def _tree(spec: String) raises -> Tree:
         raise Error("rejected tree: ", spec)
 
 
-@fieldwise_init
 struct Script(BtHooks):
-    """Leaf `i` returns `results[i]`, and `log` collects the leaves that ran as decimal digits."""
+    """Leaf `i` returns `results[i]`. `log` collects the leaves that ran as decimal digits, and `halts` those halted."""
 
     var results: List[BtStatus]
     var log: Int
+    var halts: Int
+
+    def __init__(out self, var results: List[BtStatus]):
+        self.results = results^
+        self.log = 0
+        self.halts = 0
 
     def condition(mut self, agent: Int, hook: UInt32) -> Bool:
         return self.action(agent, hook) == S
@@ -53,11 +58,26 @@ struct Script(BtHooks):
         self.log = self.log * 10 + Int(hook)
         return self.results[Int(hook)]
 
+    def halted(mut self, agent: Int, hook: UInt32):
+        self.halts = self.halts * 10 + Int(hook)
 
-def _expect(tree: Tree, mut rt: Runtime, mut hooks: Script, now: UInt32, status: BtStatus, log: Int) raises:
+
+def _expect(
+    tree: Tree, mut rt: Runtime, mut hooks: Script, now: UInt32, status: BtStatus, log: Int, halts: Int = 0
+) raises:
     hooks.log = 0
+    hooks.halts = 0
     assert_true(tree.tick(rt, hooks, 0, now) == status)
     assert_equal(hooks.log, log)
+    assert_equal(hooks.halts, halts)
+
+
+def _halt(tree: Tree, mut rt: Runtime, mut hooks: Script, halts: Int) raises:
+    """Halts twice: the second time nothing runs any more."""
+    for expected in [halts, 0]:
+        hooks.halts = 0
+        tree.halt(rt, hooks, 0)
+        assert_equal(hooks.halts, expected)
 
 
 def test_blackboard_types_and_change_tracking() raises:
@@ -80,7 +100,7 @@ def test_blackboard_types_and_change_tracking() raises:
 def test_composites_resume_the_running_child() raises:
     var tree = _tree("F0 S0 C1 A2 A3 E0 A4 E0")
     var rt = Runtime()
-    var hooks = Script([F, S, R, S, S], 0)
+    var hooks = Script([F, S, R, S, S])
     _expect(tree, rt, hooks, 0, R, 12)
     hooks.results[1] = F  # Leaf 1 has finished, so its new result waits for the next run.
     _expect(tree, rt, hooks, 0, R, 2)
@@ -89,38 +109,41 @@ def test_composites_resume_the_running_child() raises:
     _expect(tree, rt, hooks, 0, S, 14)
     hooks.results = [F, S, R, S, F]
     _expect(tree, rt, hooks, 0, R, 12)
-    tree.halt(rt)
+    _halt(tree, rt, hooks, 2)
     _expect(tree, rt, hooks, 0, R, 12)
     hooks.results[2] = F
     _expect(tree, rt, hooks, 0, F, 24)
+    _halt(tree, rt, hooks, 0)  # Every action has finished.
 
 
 def test_parallel_thresholds_and_halt() raises:
     # Leaf 1 finishes on the first tick with `first`, leaf 3 on the second one, and leaf 2 keeps running.
+    # A decision halts the actions that still run. The last two columns are those of each tick.
     var cases = [
-        ("P1 A1 S0 A2 E0 A3 E0", S, S, S, 123), ("P2 A1 S0 A2 E0 A3 E0", S, R, S, 23),
-        ("P2 A1 S0 A2 E0 A3 E0", F, R, R, 23), ("P0 A1 S0 A2 E0 A3 E0", F, F, F, 123),
+        ("P1 A1 S0 A2 E0 A3 E0", S, S, S, 123, 23, 2), ("P2 A1 S0 A2 E0 A3 E0", S, R, S, 23, 0, 2),
+        ("P2 A1 S0 A2 E0 A3 E0", F, R, R, 23, 0, 0), ("P0 A1 S0 A2 E0 A3 E0", F, F, F, 123, 23, 2),
     ]
     for c in cases:
         var tree = _tree(c[0])
         var rt = Runtime()
-        var hooks = Script([F, c[1], R, R], 0)
-        _expect(tree, rt, hooks, 0, c[2], 123)
+        var hooks = Script([F, c[1], R, R])
+        _expect(tree, rt, hooks, 0, c[2], 123, c[5])
         hooks.results[3] = S
-        _expect(tree, rt, hooks, 0, c[3], c[4])
+        _expect(tree, rt, hooks, 0, c[3], c[4], c[6])
         assert_equal(rt.words[2] == 0, c[3] != R)  # The decision halts the sequence around leaf 2.
+        _halt(tree, rt, hooks, 2 if c[3] == R else 0)
 
 
 def test_decorators() raises:
     var tree = _tree("I0 R2 W5 A1 E0 E0 E0")
     var rt = Runtime()
-    var hooks = Script([F, R], 0)
+    var hooks = Script([F, R])
     _expect(tree, rt, hooks, 0, R, 1)
     hooks.results[1] = S
     _expect(tree, rt, hooks, 10, R, 1)  # First of two runs, ready again at 15
     _expect(tree, rt, hooks, 14, S, 0)  # The blocked child fails the repeater, and the inverter flips it.
     _expect(tree, rt, hooks, 15, R, 1)
-    tree.halt(rt)
+    _halt(tree, rt, hooks, 0)  # The leaf succeeded. The repeater around it runs, but it is not an action.
     _expect(tree, rt, hooks, 19, S, 0)  # Halting does not refresh a cooldown.
     _expect(tree, rt, hooks, 20, R, 1)
     _expect(tree, rt, hooks, 25, F, 1)
@@ -223,6 +246,9 @@ struct Swarm(BtHooks):
             return S if health > 80 else R
         return R if hook == CHASE and bb.get_f32(DISTANCE) > 3.0 else S
 
+    def halted(mut self, agent: Int, hook: UInt32):
+        pass
+
     def step(mut self, tree: Tree, ai: UtilitySelector[], mut runtime: Runtime, agent: Int, now: UInt32) -> BtStatus:
         ref bb = self.boards[agent]
         _ = bb.set_f32(DISTANCE, bb.get_vec3(POS).length())
@@ -230,7 +256,7 @@ struct Swarm(BtHooks):
         var picked = ai.select(bb, goal)
         if picked != goal:
             _ = bb.set_i32(GOAL, Int32(picked))
-            tree.halt(runtime)
+            tree.halt(runtime, self, agent)
         return tree.tick(runtime, self, agent, now)
 
 
@@ -268,6 +294,8 @@ struct CooldownHooks(BtHooks):
     def action(mut self, agent: Int, hook: UInt32) -> BtStatus:
         self.hits += 1
         return S
+    def halted(mut self, agent: Int, hook: UInt32):
+        pass
 
 
 def _cooldown_tree() raises -> BehaviorTree[8]:
@@ -326,7 +354,7 @@ def test_curve_power_extremes_consider_overflow_parallel_cap_and_halt_cooldown()
     var hooks = CooldownHooks()
     assert_true(ctree.tick(rt, hooks, 0, 10) == S)
     assert_equal(hooks.hits, 1)
-    ctree.halt(rt)
+    ctree.halt(rt, hooks, 0)
     assert_true(ctree.tick(rt, hooks, 0, 50) == F)
     assert_equal(hooks.hits, 1)
     assert_true(ctree.tick(rt, hooks, 0, 110) == S)

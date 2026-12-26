@@ -1,6 +1,6 @@
 """Entity snapshots coded as the difference from a baseline that the receiver already has.
 
-A snapshot is a span of `NetEntityState` in strictly ascending `id` order. States hold integers, so the decoder
+A snapshot is a span of `NetEntityState` in strictly ascending `net_id` order. States hold integers, so the decoder
 rebuilds exactly what the encoder saw. A packet has the frame, the frames since the baseline, and a record for each
 entity that spawned, changed or left: a set bit, the gap to the previous id, a removal bit, a field mask and the
 changed fields. A clear bit ends the list.
@@ -31,22 +31,27 @@ def _to_fixed(v: Vec3f, scale: Float64) -> SIMD[DType.int32, 4]:
 
 @fieldwise_init
 struct NetEntityState(Equatable, TrivialRegisterPassable):
-    """One replicated entity: position to 1/1024 m, rotation in 32 bits, velocity to 1/256 m/s and 32 user bits."""
+    """One replicated entity: position to 1/1024 m, rotation in 32 bits, velocity to 1/256 m/s and 32 user bits.
+
+    The game assigns `net_id` and never uses it for a second entity. An ECS slot does not serve: once reused, the new
+    entity would travel as a change of the old one.
+    """
 
     var fields: _Fields
-    var id: UInt32
+    var net_id: UInt32
 
     @staticmethod
-    def quantize(id: UInt32, position: Vec3f, rotation: Quat, velocity: Vec3f, data: UInt32) -> Self:
+    def quantize(net_id: UInt32, position: Vec3f, rotation: Quat, velocity: Vec3f, data: UInt32) -> Self:
         var p = _to_fixed(position, _POSITION_SCALE)
         var v = _to_fixed(velocity, _VELOCITY_SCALE)
-        return Self(_Fields(p[0], p[1], p[2], Int32(pack_quat(rotation)), v[0], v[1], v[2], Int32(data)), id)
+        return Self(_Fields(p[0], p[1], p[2], Int32(pack_quat(rotation)), v[0], v[1], v[2], Int32(data)), net_id)
 
     def position(self) -> Vec3f:
         return self._vec3(0, _POSITION_SCALE)
 
     def rotation(self) -> Quat:
-        return unpack_quat(UInt32(self.fields[_ROTATION])).value()
+        """The identity if the bits are no rotation, as in a state filled with zeros."""
+        return unpack_quat(UInt32(self.fields[_ROTATION])).or_else(Quat.identity())
 
     def velocity(self) -> Vec3f:
         return self._vec3(4, _VELOCITY_SCALE)
@@ -62,17 +67,25 @@ struct NetEntityState(Equatable, TrivialRegisterPassable):
 def encode_snapshot(
     mut w: BitWriter, frame: UInt32, baseline_frame: UInt32,
     baseline: Span[NetEntityState, _], current: Span[NetEntityState, _],
-):
-    """Writes what turns `baseline` into `current`. For a full snapshot pass `frame` twice and an empty baseline."""
+) -> NetStatus:
+    """Writes what turns `baseline` into `current`. For a full snapshot pass `frame` twice and an empty baseline.
+
+    Returns the status of `w`. It is `malformed` from the first id that repeats or breaks the order in either span.
+    """
     w.write_bits[32](frame)
     w.write_varuint(frame - baseline_frame)
     var b = 0
     var c = 0
     var next_id = UInt32(0)
+    var lowest = 0  # That the next id can be. Unlike `next_id`, it counts the entities that did not change.
     while b < len(baseline) or c < len(current):
-        var removed = c == len(current) or (b < len(baseline) and baseline[b].id < current[c].id)
-        var id = baseline[b].id if removed else current[c].id
-        var known = b < len(baseline) and baseline[b].id == id
+        var removed = c == len(current) or (b < len(baseline) and baseline[b].net_id < current[c].net_id)
+        var id = baseline[b].net_id if removed else current[c].net_id
+        if Int(id) < lowest:
+            w.fail(NetStatus.malformed)
+            return w.status
+        lowest = Int(id) + 1
+        var known = b < len(baseline) and baseline[b].net_id == id
         var base = baseline[b].fields if known else _SPAWN_FIELDS
         var fields = base if removed else current[c].fields
         b += Int(known)
@@ -95,6 +108,7 @@ def encode_snapshot(
             else:
                 w.write_varint(fields[i] - base[i])
     w.write_bool(False)
+    return w.status
 
 
 def read_snapshot_header(mut r: BitReader) -> Tuple[UInt32, UInt32]:
@@ -120,7 +134,7 @@ def decode_snapshot[od: MutOrigin](
                 r.fail(NetStatus.malformed)
         if r.status != NetStatus.ok:
             return None
-        while b < len(baseline) and UInt64(baseline[b].id) < id:
+        while b < len(baseline) and UInt64(baseline[b].net_id) < id:
             if count == len(dst):
                 r.fail(NetStatus.overflow)
                 return None
@@ -129,7 +143,7 @@ def decode_snapshot[od: MutOrigin](
             b += 1
         if not more:
             return count
-        var known = b < len(baseline) and UInt64(baseline[b].id) == id
+        var known = b < len(baseline) and UInt64(baseline[b].net_id) == id
         var fields = baseline[b].fields if known else _SPAWN_FIELDS
         b += Int(known)
         if r.read_bool():
@@ -185,11 +199,15 @@ struct InterestArea(TrivialRegisterPassable):
         return sum <= UInt64(self.radius * self.radius)
 
 
-def select_relevant[od: MutOrigin](area: InterestArea, states: Span[NetEntityState, _], dst: Span[NetEntityState, od]) -> Int:
-    """Copies the states inside `area` in order and returns how many. `dst` needs room for all of `states`."""
+def select_relevant[od: MutOrigin](
+    area: InterestArea, states: Span[NetEntityState, _], dst: Span[NetEntityState, od]
+) -> Optional[Int]:
+    """Copies the states inside `area` in order and returns how many, or None if `dst` has no room for all of them."""
     var count = 0
     for i in range(len(states)):
         if area.contains(states[i]):
+            if count == len(dst):
+                return None
             dst[count] = states[i]
             count += 1
     return count
@@ -199,7 +217,7 @@ def snapshot_checksum(states: Span[NetEntityState, _]) -> UInt64:
     """FNV-1a over 32-bit words, to compare a state between peers."""
     var h = UInt64(0xCBF29CE484222325)
     for i in range(len(states)):
-        h = (h ^ UInt64(states[i].id)) * 0x100000001B3
+        h = (h ^ UInt64(states[i].net_id)) * 0x100000001B3
         for j in range(8):
             h = (h ^ UInt64(UInt32(states[i].fields[j]))) * 0x100000001B3
     return h

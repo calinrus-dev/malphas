@@ -2,7 +2,7 @@
 from std.memory import OpaquePointer
 
 from std.ffi import external_call
-from std.testing import assert_equal, assert_true, TestSuite
+from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from audio import (
     AUDIO_BLOCK_FRAMES,
     AUDIO_MAT_GLASS,
@@ -13,13 +13,15 @@ from audio import (
     AUDIO_SAMPLE_RATE,
     MalphasAudioWorld,
     audio_bake_room_fdtd,
+    audio_play_foley,
     audio_render_block,
-    audio_spawn_voice_3d,
     audio_trigger_modal_impact,
     audio_world_destroy,
     audio_world_init,
     verify_audio_layouts,
 )
+from audio.audio import audio_spawn_voice_3d
+from foley import FOLEY_MAX_VOICES, FoleyKind
 from math.vec import Vec3f
 from phx_audio.limiter import measure_true_peak_dbtp
 
@@ -164,6 +166,97 @@ def test_sources_pan_to_the_side_the_camera_shows() raises:
         var lean = (right - left) / (right + left)
         assert_true(lean > 0.1 if sides[c] > 0 else (lean < -0.1 if sides[c] < 0 else abs(lean) < 0.01), String(c) + ": " + String(lean))
         audio_world_destroy(world, _test_free)
+
+
+def _dry_world() raises -> MalphasAudioWorld:
+    """Without reflections or reverb, so only the direct sound comes out."""
+    var world = MalphasAudioWorld.empty()
+    assert_equal(audio_world_init(world, _test_alloc, _test_free), Int32(0))
+    world.env_probe.early_gain = 0.0; world.env_probe.late_gain = 0.0
+    return world^
+
+
+def _ears(mut world: MalphasAudioWorld, blocks: Int) raises -> Tuple[Float64, Float64]:
+    """Energy of the next blocks at the left and the right ear."""
+    var out = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=0.0)
+    var energy = [Float64(0.0), Float64(0.0)]
+    for _ in range(blocks):
+        assert_equal(audio_render_block(world, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, Int(out.unsafe_ptr())), Int32(AUDIO_BLOCK_FRAMES))
+        for i in range(AUDIO_BLOCK_FRAMES * 2):
+            energy[i % 2] += Float64(out[i]) ** 2
+    return (energy[0], energy[1])
+
+
+def test_foley_sounds_where_it_happens_and_then_frees_its_voice() raises:
+    var world = _dry_world()
+    for side in [Float32(-3.0), Float32(3.0)]:
+        assert_equal(audio_play_foley(world, FoleyKind.jump, Vec3f(side, 0.0, 0.0), 0.8, 5), Int32(0))
+        # Before any block, or a host with nothing else to play would never open its stream.
+        assert_equal(world.active_voice_count, UInt32(1))
+        var ears = _ears(world, 263)  # 0.7 s
+        var lean = (ears[1] - ears[0]) / (ears[1] + ears[0])
+        assert_true(lean * Float64(side) > 1.5, String(lean))
+        assert_equal(world.active_voice_count, UInt32(1))
+        # The limiter holds back the last 3 ms.
+        var after = _ears(world, 8)
+        assert_true(after[0] + after[1] < 1e-6 * (ears[0] + ears[1]), String(after[0] + after[1]))
+        assert_equal(world.active_voice_count, UInt32(0))
+    audio_world_destroy(world, _test_free)
+
+
+def test_every_source_fades_with_one_distance_law() raises:
+    # From 1 m to 5 m the amplitude falls by (0.6 + 5) / (0.6 + 1) = 3.5.
+    for source in range(3):
+        var energy = [Float64(0.0), Float64(0.0)]
+        for i in range(2):
+            var world = _dry_world()
+            var pos = Vec3f(0.0, 0.0, Float32(-1.0) if i == 0 else Float32(-5.0))
+            if source == 0:
+                _ = audio_spawn_voice_3d(world, 1, pos, 600.0, 0.1, 0.0, True)
+            elif source == 1:
+                _ = audio_play_foley(world, FoleyKind.wall_thud, pos, 0.5)
+            else:
+                _ = audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, pos, 0.5)
+            var ears = _ears(world, 32)
+            energy[i] = ears[0] + ears[1]
+            audio_world_destroy(world, _test_free)
+        assert_almost_equal(energy[0] / energy[1], 3.5 * 3.5, rtol=1e-3)
+
+
+def test_a_full_foley_bank_drops_the_least_audible_voice() raises:
+    var world = _dry_world()
+    for i in range(FOLEY_MAX_VOICES):
+        var pos = Vec3f(0.0, 0.0, Float32(-400.0) if i == 40 else Float32(-1.0))
+        var intensity = Float32(0.05) if i == 20 else Float32(1.0)
+        assert_equal(audio_play_foley(world, FoleyKind.land, pos, intensity, 0, Float32(1.0) if i == 10 else Float32(0.0)), Int32(i))
+    var nan = Float32(0.0) / Float32(0.0)
+    var ahead = Vec3f(0.0, 0.0, -1.0)
+    assert_equal(audio_play_foley(world, FoleyKind.jump, Vec3f(0.0, nan, 0.0)), Int32(-1))
+    for bad in [nan, Float32(-0.1), Float32(1.1)]:
+        assert_equal(audio_play_foley(world, FoleyKind.jump, ahead, bad), Int32(-1))
+        assert_equal(audio_play_foley(world, FoleyKind.jump, ahead, 1.0, 0, bad), Int32(-1))
+    # Far away, then soft, then behind a wall. The rejected calls above stopped none of them.
+    for slot in [40, 20, 10]:
+        assert_equal(audio_play_foley(world, FoleyKind.land, ahead), Int32(slot))
+    _ = _ears(world, 1)
+    assert_equal(world.active_voice_count, UInt32(FOLEY_MAX_VOICES))
+    audio_world_destroy(world, _test_free)
+    assert_equal(audio_play_foley(world, FoleyKind.land, ahead), Int32(-1))
+
+
+def test_blocks_hold_whole_foley_control_steps() raises:
+    var world = MalphasAudioWorld.empty()
+    for frames in [48, 100, 1000]:
+        assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, frames), Int32(-1))
+    assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, 96), Int32(0))
+    var out = List[Float32](length=192, fill=1.0)
+    var at = Vec3f(0.0, 0.0, 0.0)
+    for frames in [(40, 0), (64, 64)]:  # Asked for, and then written
+        var rendered = audio_render_block(world, at, 0.0, 0.0, Int(out.unsafe_ptr()), frames[0])
+        assert_equal(rendered, Int32(frames[1]) if frames[1] > 0 else Int32(-1))
+        for i in range(192):
+            assert_equal(out[i], Float32(0.0) if i < 2 * frames[1] else Float32(1.0))
+    audio_world_destroy(world, _test_free)
 
 
 def main() raises:

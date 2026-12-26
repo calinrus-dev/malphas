@@ -1,10 +1,15 @@
 """Check Play's modal sources against solved contacts."""
 
 from std.testing import assert_equal, assert_true, assert_almost_equal
-from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE
+from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_world_destroy, audio_world_init
+from ecs.archetype import INVALID_ENTITY
+from ecs.planar_typed import ecs_set_typed
 from ecs.slab import COMP_RENDER, COMP_WORLD, COMP_TRANSFORM, COMP_HIERARCHY, COMP_VELOCITY
-from ecs.world import ecs_spawn_archetype
+from ecs.world import EcsWorld, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init
+from physics import PhysicsWorld, physics_world_destroy
+from scene.scene_components import COLLIDER_BOX, Collider, rhi_register_scene_components
 from scene.scene_state import scene_root
+from sim_runtime import sim_build_physics, sim_step_physics_with_audio
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_play_recovery import play_command
 from workbench.app import editor_world_destroy, editor_world_init
@@ -13,8 +18,37 @@ from workbench.play_session import pie_step_physics
 from workbench.state import EditorWorldState
 
 
+def _strike_velocity(mass: Float32) raises -> Float32:
+    """Strikes the stone bank with a box of `mass` that falls 5 cm onto the ground."""
+    var world = EcsWorld.empty()
+    assert_equal(ecs_world_init(world, _test_alloc_pages, 64, _test_free_pages), Int32(0))
+    var ids = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
+    var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY
+    var box = ecs_spawn_archetype(world, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 0, 0.55, 0, material_id=4)
+    var collider = Collider(COLLIDER_BOX, 1, 1, 1, 0.6, 0.0, mass)
+    assert_true(ecs_set_typed(world, _test_alloc_pages, _test_free_pages, box, ids.collider_cid, collider))
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, world, _test_alloc_pages, _test_free_pages))
+    var audio = MalphasAudioWorld.empty()
+    assert_equal(audio_world_init(audio, _test_alloc_pages, _test_free_pages), Int32(0))
+    var scratch = _test_alloc_pages(64, 64).value()
+    var strikes = UInt32(0)
+    while strikes == 0:
+        strikes = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch)), 64, 1.0 / 60.0)
+    var velocity = audio.modal_stone.exc_vel
+    _test_free_pages(scratch, 64)
+    audio_world_destroy(audio, _test_free_pages)
+    physics_world_destroy(physics, _test_free_pages)
+    ecs_world_destroy(world, _test_free_pages)
+    return velocity
+
+
 def main() raises:
     var track = _trk_begin()
+    # Both fall at 1 m/s and lose the same speed in the step that they land, with 20 times the impulse for the heavy one.
+    var light = _strike_velocity(1.0)
+    assert_true(0.3 < light and light < 1.1)
+    assert_almost_equal(_strike_velocity(20.0), light, atol=1e-3)
     for scene in range(3):
         var state = EditorWorldState()
         assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))

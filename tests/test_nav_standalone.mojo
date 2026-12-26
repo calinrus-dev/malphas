@@ -175,11 +175,17 @@ def test_crowd_validation_extreme_coords_checkerboard_and_stacked() raises:
     for k in range(3):
         assert_true(isfinite(far.pos[k].x) and isfinite(far.pos[k].y))
 
-    # 16 agents stacked at exact (0, 0) spread deterministically with zero NaN and -O0 == -O3 parity.
+    # 16 agents stacked at exact (0, 0) spread deterministically with zero NaN and -O0 == -O3 parity. This hash changed
+    # when separation took the speed limit of the agents: they part at 2 m/s, and parted at up to 40 m/s without it.
     for i in range(N):
         assert_equal(crowd.add(Vec3f(0.0, 0.0, 0.0), 0.3, 2.0), i)
     for _ in range(60):
         nav_crowd_step(crowd, grid, 1.0 / 60.0)
+        for i in range(N):
+            assert_true(crowd.vel[i].length() < 2.001)
+    for i in range(N):
+        for j in range(i):
+            assert_true(crowd.pos[i].distance(crowd.pos[j]) > 0.599)
     var stack_hash = UInt64(0xCBF29CE484222325)
     var moved = 0
     for i in range(N):
@@ -190,7 +196,7 @@ def test_crowd_validation_extreme_coords_checkerboard_and_stacked() raises:
         for v in [crowd.pos[i].x, crowd.pos[i].y, crowd.vel[i].x, crowd.vel[i].y]:
             stack_hash = (stack_hash ^ UInt64(bitcast[DType.uint32](v))) * 0x100000001B3
     assert_true(moved == N)
-    assert_equal(stack_hash, UInt64(11640376185184180408))
+    assert_equal(stack_hash, UInt64(7279232799056390388))
 
     # Diagonal checkerboard blocks corner-cutting; empty waypoints span truncates cleanly.
     var cb_cells = List[UInt32](length=4 * 4, fill=0)
@@ -207,6 +213,33 @@ def test_crowd_validation_extreme_coords_checkerboard_and_stacked() raises:
     assert_false(cb.line_open(Vec3f(0.5, 0.0, 0.5), Vec3f(1.5, 0.0, 1.5)))
     var empty_p = nav_find_path(grid, scratch, Vec3f(-4.0, 0.0, 0.0), Vec3f(4.0, 0.0, 0.0), Span(turns)[0:0])
     assert_true(empty_p.status == NavPathStatus.truncated and empty_p.count == 0)
+
+
+def test_crowd_bounds_paths_and_time_steps() raises:
+    comptime POINTS: Int = 4
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var pairs = List[Vec2f](length=nav_crowd_storage(2)[0], fill=Vec2f(0.0, 0.0))
+    var ints = List[Int32](length=nav_crowd_storage(2)[1], fill=0)
+    var waypoints = List[Vec3f](length=2 * POINTS, fill=Vec3f(9.0, 0.0, 9.0))
+    var grid = _grid(Span(cells))
+    grid.build()
+    var crowd = NavCrowd(Span(pairs), Span(ints), Span(waypoints), 2, neighbor_range=2.5)
+    assert_equal(crowd.add(Vec3f(-8.0, 0.0, 0.0), 0.3, 2.0), 0)
+    assert_equal(crowd.add(Vec3f(99.0, 0.0, 99.0), 0.3, 2.0), 1)  # Outside the grid, where no wall stops a bad step
+    for k in range(POINTS):
+        crowd.path_storage(0)[k] = Vec3f(Float32(k) - 7.0, 0.0, Float32(k % 2))
+    # More points than an agent stores: it stops at its last one, not at the first of the next agent.
+    crowd.follow(0, 2 * POINTS)
+    for _ in range(600):
+        nav_crowd_step(crowd, grid, 1.0 / 60.0)
+    assert_true(not crowd.is_moving(0) and crowd.pos[0].distance(Vec2f(-4.0, 1.0)) < 0.05)
+
+    crowd.follow(0, 1)
+    var before = [crowd.pos[0], crowd.pos[1]]
+    for bad in [inf[DType.float32](), nan[DType.float32](), Float32(0.0), Float32(-1.0)]:
+        nav_crowd_step(crowd, grid, bad)
+        for i in range(2):
+            assert_true(crowd.pos[i].x == before[i].x and crowd.pos[i].y == before[i].y)
 
 
 def main() raises:

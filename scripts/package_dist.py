@@ -54,7 +54,7 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("nav", "packages", ("math",)),
     ("hud", "packages", ("math",)),
     ("tween", "packages", ("math",)),
-    ("audio_spatial", "packages", ("math",)),
+    ("foley", "packages", ("math",)),
     ("behavior", "packages", ("math",)),
     ("net", "packages", ("math",)),
     ("procgen", "packages", ("math",)),

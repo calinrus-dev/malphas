@@ -27,7 +27,7 @@ SCHEMA_GUARDS = {
 
 CORE_PACKAGES = frozenset({
     "math", "ecs", "physics", "animation", "input", "render_graph", "sirius", "vfs",
-    "nav", "net", "procgen", "behavior", "audio_spatial", "tween", "hud",
+    "nav", "net", "procgen", "behavior", "foley", "tween", "hud",
 })
 
 # Enclosing function of each raw CPU count that predates the affinity rule.

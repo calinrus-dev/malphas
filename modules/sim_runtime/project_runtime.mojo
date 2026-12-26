@@ -324,6 +324,7 @@ def _sim_strike_new_contacts(
 ) -> UInt32:
     """Plays one impact per pair of bodies that began to touch in the last step."""
     var entities = physics.u64_col(physics.off_entity)
+    var inv_mass = physics.f32_col(physics.off_inv_mass)
     var contacts = physics.contacts_ptr()
     var total = Int(physics.stats.contact_count)
     var triggered = UInt32(0)
@@ -347,7 +348,9 @@ def _sim_strike_new_contacts(
             ecs, entities[unsafe_offset=Int(first.body_a)], entities[unsafe_offset=Int(first.body_b)],
             materials_published, builtin_pool,
         )
-        if audio_trigger_modal_impact(audio, mat, center * (Float32(1.0) / Float32(hits)), impulse) >= 0:
+        # The change of speed of the lighter body. The impulse alone would make every heavy body strike at full volume.
+        var velocity = impulse * max(inv_mass[unsafe_offset=Int(first.body_a)], inv_mass[unsafe_offset=Int(first.body_b)])
+        if audio_trigger_modal_impact(audio, mat, center * (Float32(1.0) / Float32(hits)), velocity) >= 0:
             triggered += 1
     return triggered
 

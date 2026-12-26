@@ -30,13 +30,15 @@ from audio import (
     audio_apply_fem_modal_bank,
     audio_apply_fem_modal_bytes,
     audio_mount_default_acoustics,
+    audio_play_foley,
     audio_render_block,
     audio_reset_playback,
-    audio_spawn_voice_3d,
     audio_trigger_modal_impact,
     audio_world_destroy,
     audio_world_init,
 )
+from audio.audio import audio_spawn_voice_3d
+from foley import FoleyKind
 from math.vec import Vec3f
 from phx_audio.physics_synth import ModalSynthSimd
 
@@ -139,6 +141,7 @@ def _test_reset_keeps_banks() raises:
     for mat in range(4):
         _ = audio_trigger_modal_impact(used, Int32(mat), Vec3f(1.0, 0.0, 0.0), 1.8, 1.0)
     _ = audio_spawn_voice_3d(used, 1, Vec3f(0.0, 1.0, 0.0), 440.0, 0.5, 0.0, True)
+    _ = audio_play_foley(used, FoleyKind.pickup_chime, Vec3f(0.0, 1.0, 0.0))
     _ = _render(used, 4096, AUDIO_BLOCK_FRAMES)
     audio_reset_playback(used)
     _ = audio_trigger_modal_impact(used, AUDIO_MAT_METAL, Vec3f(1.0, 0.0, 0.0), 0.9, 1.0)
@@ -155,8 +158,8 @@ def _test_ring_out() raises:
     _ = audio_trigger_modal_impact(a, AUDIO_MAT_STONE, Vec3f(1.0, 0.0, 0.0), 1.0, 1.0)
     _ = audio_trigger_modal_impact(b, AUDIO_MAT_STONE, Vec3f(1.0, 0.0, 0.0), 1.0, 1.0)
     assert_almost_equal(Float64(a.modal_rem_frames[Int(AUDIO_MAT_STONE)]), 52723.0, atol=100.0)
-    # The cut falls on the same frame for any block size.
-    _assert_same_audio(_render(a, 57600, AUDIO_BLOCK_FRAMES), _render(b, 57600, 37))
+    # The cut falls on the same frame for blocks of any number of control steps.
+    _assert_same_audio(_render(a, 57600, AUDIO_BLOCK_FRAMES), _render(b, 57600, 96))
     var y1 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=a.modal_stone.y1_addr)
     for k in range(a.modal_stone.num_modes):
         assert_equal(y1[unsafe_offset=k], Float32(0.0))

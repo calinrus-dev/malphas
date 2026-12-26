@@ -4,10 +4,8 @@ from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.testing import assert_equal, assert_true
 from abi.host import AudioTable, AudioTelemetry, HostIoTable
-from audio import (
-    AUDIO_BACKEND_NULL, MalphasAudioWorld, audio_spawn_voice_3d, audio_tick_host,
-    audio_world_destroy, audio_world_init,
-)
+from audio import AUDIO_BACKEND_NULL, MalphasAudioWorld, audio_tick_host, audio_world_destroy, audio_world_init
+from audio.audio import audio_spawn_voice_3d
 from math.vec import Vec3f
 from test_audio_integration import _test_alloc, _test_free
 from test_core import _make_empty_frame, _mock_read_file, _mock_write_file

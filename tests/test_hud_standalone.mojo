@@ -242,6 +242,10 @@ def test_text_quads() raises:
     assert_equal(String(label.view()), "FPS 0 -42 007 -9223372036854775808")
     var short = HudText[4]("12345")
     assert_equal(String(short.view()), "1234")
+    # Two, three and four bytes of UTF-8 take one `?` each, also in the last place.
+    for text in ["abc\u00e9", "abc\u20ac", "abc\U0001F600!"]:
+        assert_equal(String(HudText[4](text).view()), "abc?")
+    assert_equal(String(HudText("a\n\u00e9\u00e8z").view()), "a\n??z")
 
 
 def build_widgets(mut list: HudDrawList, blips: Span[HudBlip, _]):

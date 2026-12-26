@@ -1,4 +1,4 @@
-"""Filters, soft clipping and exponentials shared by the synthesizer and the spatializer.
+"""Filters and exponentials of the synthesizer.
 
 LLVM fuses `a * b + c` at -O3 but not at -O0. Every product that reaches a sum in this package
 therefore goes through `fma`, so that both levels give the same bits.
@@ -7,57 +7,20 @@ therefore goes through `fma`, so that both levels give the same bits.
 from std.memory import bitcast
 from math import TileF32, sincos_tile_fast
 
-comptime SOFT_CLIP_CEILING: Float32 = 0.999
 comptime _INV_LN2: Float32 = 1.4426950408889634
-comptime _SQRT_HALF_BITS: Int32 = 0x3F3504F3
-
-
-@always_inline
-def clamp_lanes[W: SIMDLength](
-    x: SIMD[DType.float32, W], lo: Float32, hi: Float32
-) -> SIMD[DType.float32, W]:
-    return min(max(x, SIMD[DType.float32, W](lo)), SIMD[DType.float32, W](hi))
 
 
 @always_inline
 def exp2_lanes[W: SIMDLength](x_in: SIMD[DType.float32, W]) -> SIMD[DType.float32, W]:
     """2^x with a relative error near 2e-7, for `x` clamped to [-126, 126]."""
     comptime F = SIMD[DType.float32, W]
-    var x = clamp_lanes(x_in, -126.0, 126.0)
+    var x = min(max(x_in, F(-126.0)), F(126.0))
     var k = round(x)
     var f = x - k
     var p = f.fma(F(1.5403530393381608e-4), F(1.3333558146428443e-3))
     p = p.fma(f, F(9.618129107628477e-3)).fma(f, F(5.550410866482158e-2)).fma(f, F(0.2402265069591007))
     p = p.fma(f, F(0.6931471805599453)).fma(f, F(1.0))
     return p * bitcast[DType.float32, W]((k.cast[DType.int32]() + 127) << 23)
-
-
-@always_inline
-def log2_lanes[W: SIMDLength](x: SIMD[DType.float32, W]) -> SIMD[DType.float32, W]:
-    """Base-2 logarithm of a positive normal `x`."""
-    comptime F = SIMD[DType.float32, W]
-    var bits = bitcast[DType.int32, W](x)
-    var exponent = (bits - _SQRT_HALF_BITS) >> 23
-    var m = bitcast[DType.float32, W](bits - (exponent << 23))  # [sqrt(1/2), sqrt(2))
-    var s = (m - 1.0) / (m + 1.0)
-    var s2 = s * s
-    var p = s2.fma(F(1.0 / 7.0), F(1.0 / 5.0)).fma(s2, F(1.0 / 3.0)).fma(s2, F(1.0))
-    return p.fma(s * (2.0 * _INV_LN2), exponent.cast[DType.float32]())
-
-
-@always_inline
-def soft_clip[W: SIMDLength](x_in: SIMD[DType.float32, W]) -> SIMD[DType.float32, W]:
-    """Pade approximation of `tanh`, bounded by `SOFT_CLIP_CEILING`."""
-    comptime F = SIMD[DType.float32, W]
-    var x = x_in.eq(x_in).select(clamp_lanes(x_in, -3.0, 3.0), F(0.0))
-    var x2 = x * x
-    return x * x.fma(x, F(27.0)) / x2.fma(F(9.0), F(27.0)) * SOFT_CLIP_CEILING
-
-
-@always_inline
-def smooth_toward(value: TileF32, target: TileF32, rate: Float32) -> TileF32:
-    """Moves `value` toward `target` by the fraction `rate`."""
-    return target.fma(TileF32(rate), value * (1.0 - rate))
 
 
 struct OnePoleTile(TrivialRegisterPassable):

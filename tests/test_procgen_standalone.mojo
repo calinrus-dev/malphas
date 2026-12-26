@@ -117,6 +117,15 @@ def test_fractal_sums_and_warp() raises:
         assert_true(abs(warped[0] - p.x).reduce_max() <= 0.5001 and abs(warped[1] - p.y).reduce_max() <= 0.5001)
         for values in [smooth, volume, ridges, warped[0], warped[1]]:
             sums.add(values)
+    # Two octaves of opposite sign: the total amplitude is 2, not 0.
+    var flipped = FractalParams(2, 2.0, -1.0)
+    for _ in range(500):
+        var p = _random_points(rng, 100.0)
+        for values in [
+            fbm[SimplexNoise](4, p.x, p.y, flipped), fbm[SimplexNoise](4, p.x, p.y, p.z, flipped),
+            ridged_fbm[SimplexNoise](4, p.x, p.y, flipped),
+        ]:
+            assert_true(abs(values).le(1.0).reduce_and())
     # Gradient noise alone is zero on the lattice; the octave shift keeps the sum alive there.
     assert_true(fbm[GradientNoise](4, Float32(8.0), Float32(-3.0), params) != 0.0)
     assert_equal(sums.state, 0xCD28945DC3A0C234)
@@ -218,7 +227,8 @@ def test_spline_degenerate_input() raises:
         assert_equal(spline.length(), 0.0)
         assert_equal(spline.position_at(5.0).y, 2.0)
         assert_equal(spline.position(Float32(0.0) / Float32(0.0)).z, 3.0)
-        assert_equal(spline.tangent_at(0.0).z, 1.0)
+        assert_equal(spline.tangent_at(0.0).z, -1.0)
+        assert_equal(spline.tangent(0.5).z, -1.0)
     assert_false(Spline3D.over(Span(still)[:1], Span(table), False))
     still[1].x = Float32(0.0) / Float32(0.0)
     assert_false(Spline3D.over(Span(still), Span(table), False))

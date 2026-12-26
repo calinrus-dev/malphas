@@ -35,10 +35,10 @@ struct HudBarStyle(TrivialRegisterPassable):
         self = Self(fill, rgba8(255, 236, 160), rgba8(12, 14, 20, 176), rgba8(0, 0, 0, 220), border_px, low_threshold, 2.0)
 
 
-def ease_bar_fill(shown: Float32, target: Float32, rate: Float32, dt: Float32) -> Float32:
+def ease_bar_fill(shown: Float32, target: Float32, rate: Float32, dt_s: Float32) -> Float32:
     """Moves the shown fraction toward the real one without overshoot. `rate` is the inverse of the time constant."""
-    var step = rate * dt
-    return fma(target - shown, step / fma(rate, dt, 1.0), shown)
+    var step = rate * dt_s
+    return fma(target - shown, step / fma(rate, dt_s, 1.0), shown)
 
 
 def draw_bar(mut list: HudDrawList, rect: HudRect, fraction: Float32, style: HudBarStyle, time_s: Float32 = 0.0):

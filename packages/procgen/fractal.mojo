@@ -13,7 +13,10 @@ comptime OCTAVE_SEED_STEP: UInt32 = 0x9E3779B9
 
 @fieldwise_init
 struct FractalParams(TrivialRegisterPassable):
-    """Octave count (at least 1), and the frequency and amplitude ratio between octaves."""
+    """Octave count (at least 1), and the frequency and amplitude ratio between octaves.
+
+    A negative `gain` flips the sign of every other octave, which can take `ridged_fbm` below 0.
+    """
 
     var octaves: Int
     var lacunarity: Float32
@@ -36,7 +39,7 @@ def fbm[N: NoiseBasis, W: SIMDLength](
     var total = Float32(0.0)
     for octave in range(params.octaves):
         sum = N.eval(seed + OCTAVE_SEED_STEP * UInt32(octave), px, py).fma(amplitude, sum)
-        total = total.fma(params.gain, 1.0)
+        total = total.fma(abs(params.gain), 1.0)
         amplitude *= params.gain
         px = px.fma(params.lacunarity, OCTAVE_SHIFT_X)
         py = py.fma(params.lacunarity, OCTAVE_SHIFT_Y)
@@ -56,7 +59,7 @@ def fbm[N: NoiseBasis, W: SIMDLength](
     var total = Float32(0.0)
     for octave in range(params.octaves):
         sum = N.eval(seed + OCTAVE_SEED_STEP * UInt32(octave), px, py, pz).fma(amplitude, sum)
-        total = total.fma(params.gain, 1.0)
+        total = total.fma(abs(params.gain), 1.0)
         amplitude *= params.gain
         px = px.fma(params.lacunarity, OCTAVE_SHIFT_X)
         py = py.fma(params.lacunarity, OCTAVE_SHIFT_Y)
@@ -80,7 +83,7 @@ def ridged_fbm[N: NoiseBasis, W: SIMDLength](
         var signal = crest * crest * weight
         sum = signal.fma(amplitude, sum)
         weight = min(signal * 2.0, F32Lanes[W](1.0))
-        total = total.fma(params.gain, 1.0)
+        total = total.fma(abs(params.gain), 1.0)
         amplitude *= params.gain
         px = px.fma(params.lacunarity, OCTAVE_SHIFT_X)
         py = py.fma(params.lacunarity, OCTAVE_SHIFT_Y)

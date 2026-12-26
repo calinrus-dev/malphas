@@ -135,7 +135,7 @@ struct UtilitySelector[max_actions: Int = 16, max_considerations: Int = 64](Copy
         self.actions[self.action_count - 1].count += 1
 
     @always_inline
-    def score[n: Int](self, action: Int, board: Blackboard[n], bonus: Float32 = 0.0) -> Float32:
+    def score[capacity: Int](self, action: Int, board: Blackboard[capacity], bonus: Float32 = 0.0) -> Float32:
         """Score of `action` in [0, weight] plus `bonus`, or 0 when any consideration vetoes it."""
         var a = self.actions[action]
         var product = Float32(1.0)
@@ -152,7 +152,7 @@ struct UtilitySelector[max_actions: Int = 16, max_considerations: Int = 64](Copy
         product = recovered.fma(product, product)
         return product.fma(a.weight, bonus)
 
-    def select[n: Int](ref self, board: Blackboard[n], current: Int = -1) -> Int:
+    def select[capacity: Int](ref self, board: Blackboard[capacity], current: Int = -1) -> Int:
         """Index of the best action, or -1 when all score 0. Ties go to the lower index."""
         var best = -1
         var best_score = Float32(0.0)

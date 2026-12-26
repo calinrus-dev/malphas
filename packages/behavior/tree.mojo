@@ -39,12 +39,17 @@ trait BtHooks:
 
     def action(mut self, agent: Int, hook: UInt32) -> BtStatus: ...
 
+    def halted(mut self, agent: Int, hook: UInt32):
+        """The tree gave up on the action `hook` after it returned `running`. Stop its path, sound or animation here."""
+        ...
+
 
 struct BtRuntime[capacity: Int = 32](Copyable, Movable):
     """State of one agent in one tree. Do not share a runtime between trees.
 
     `words[i]` belongs to node `i`: the running child of a sequence or selector, the finished (low half) and
-    succeeded (high half) children of a parallel, the completed runs of a repeater, or the time a cooldown ends.
+    succeeded (high half) children of a parallel, the completed runs of a repeater, the time a cooldown ends, or 1 for
+    an action that returned `running`.
     """
 
     var words: Array[UInt32, Self.capacity]
@@ -62,11 +67,20 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
 
     var nodes: Array[BtNode, Self.capacity]
 
-    def halt(self, mut runtime: BtRuntime[Self.capacity], node: Int = 0):
-        """Abandon what runs under `node`, so its next tick starts from the beginning. Cooldowns keep their time."""
+    def halt[H: BtHooks](
+        self, mut runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, node: Int = 0
+    ):
+        """Abandon what runs under `node`, so its next tick starts from the beginning. Cooldowns keep their time.
+
+        Calls `halted` once for each action that was running.
+        """
         for i in range(node, Int(self.nodes[node].end)):
-            if self.nodes[i].kind != BtNodeKind.cooldown:
-                runtime.words[i] = 0
+            var n = self.nodes[i]
+            if n.kind == BtNodeKind.cooldown:
+                continue
+            if n.kind == BtNodeKind.action and runtime.words[i] != 0:
+                hooks.halted(agent, n.param)
+            runtime.words[i] = 0
 
     def tick[H: BtHooks](
         ref self, mut runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, now_ms: UInt32
@@ -80,14 +94,14 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
                     return status
                 var child = node
                 node = Int(self.nodes[child].parent)
-                var sibling = self._complete_child(runtime, node, child, now_ms, status)
+                var sibling = self._complete_child(runtime, hooks, agent, node, child, now_ms, status)
                 if sibling != 0:
                     node = sibling
                     break
 
     @always_inline
     def _descend[H: BtHooks](
-        self, runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, now_ms: UInt32, mut node: Int
+        self, mut runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, now_ms: UInt32, mut node: Int
     ) -> BtStatus:
         """Walk from `node` to the leaf to run, or to a cooldown that blocks the way, and return its status."""
         while True:
@@ -96,7 +110,10 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
             match n.kind:
                 case BtNodeKind.condition:
                     return BtStatus.success if hooks.condition(agent, n.param) else BtStatus.failure
-                case BtNodeKind.action: return hooks.action(agent, n.param)
+                case BtNodeKind.action:
+                    var status = hooks.action(agent, n.param)
+                    runtime.words[node] = UInt32(status == BtStatus.running)
+                    return status
                 case BtNodeKind.sequence: node = max(Int(word), node + 1)
                 case BtNodeKind.selector: node = max(Int(word), node + 1)
                 case BtNodeKind.parallel: node = self._unfinished_child(word, node + 1, Int(n.end))
@@ -107,8 +124,9 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
                 case _: node += 1
 
     @always_inline
-    def _complete_child(
-        self, mut runtime: BtRuntime[Self.capacity], node: Int, child: Int, now_ms: UInt32, mut status: BtStatus
+    def _complete_child[H: BtHooks](
+        self, mut runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, node: Int, child: Int, now_ms: UInt32,
+        mut status: BtStatus,
     ) -> Int:
         """Apply the status of `child` to `node`. Returns the sibling to run next, or 0 with the status of `node`."""
         var n = self.nodes[node]
@@ -119,7 +137,7 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
                 return next
             runtime.words[node] = UInt32(child) if status == BtStatus.running else 0
         match n.kind:
-            case BtNodeKind.parallel: return self._complete_parallel_child(runtime, node, child, status)
+            case BtNodeKind.parallel: return self._complete_parallel_child(runtime, hooks, agent, node, child, status)
             case BtNodeKind.inverter:
                 if status != BtStatus.running:
                     status = BtStatus.failure if status == BtStatus.success else BtStatus.success
@@ -138,8 +156,9 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
         return 0
 
     @always_inline
-    def _complete_parallel_child(
-        self, mut runtime: BtRuntime[Self.capacity], node: Int, child: Int, mut status: BtStatus
+    def _complete_parallel_child[H: BtHooks](
+        self, mut runtime: BtRuntime[Self.capacity], mut hooks: H, agent: Int, node: Int, child: Int,
+        mut status: BtStatus,
     ) -> Int:
         var n = self.nodes[node]
         var finished_bit = UInt32(status != BtStatus.running) << UInt32(self.nodes[child].ordinal)
@@ -158,7 +177,7 @@ struct BehaviorTree[capacity: Int = 32](Copyable, Movable):
         else:
             status = BtStatus.running
             return 0
-        self.halt(runtime, node)
+        self.halt(runtime, hooks, agent, node)
         return 0
 
     @always_inline

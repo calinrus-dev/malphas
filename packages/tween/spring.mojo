@@ -1,7 +1,7 @@
 """Damped springs advanced by the closed-form solution of `x'' = -w^2 x - 2 z w x'`.
 
-A step has no truncation error, so one step of 1 s and 1000 steps of 1 ms differ only by rounding, and no `dt` makes a spring diverge.
-The target is held constant during a step. Rounding stops a value about `ulp(target) / (2 w dt)` short of its target.
+A step has no truncation error, so one step of 1 s and 1000 steps of 1 ms differ only by rounding, and no `dt_s` makes a spring diverge.
+The target is held constant during a step. Rounding stops a value about `ulp(target) / (2 w dt_s)` short of its target.
 """
 
 from std.math import atan2, exp, sqrt

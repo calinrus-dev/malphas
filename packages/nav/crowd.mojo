@@ -21,13 +21,17 @@ def _length(x: Float32, z: Float32) -> Float32:
     return sqrt(x.fma(x, z * z))
 
 
-def nav_crowd_storage(max_agents: Int) -> Tuple[Int, Int]:
-    """Lengths of the `pairs` and `ints` spans that `NavCrowd` needs."""
-    return (max_agents * 5, max_agents * 3 + _BINS + 1)
+def nav_crowd_storage(capacity: Int) -> Tuple[Int, Int]:
+    """Lengths of the `pairs` and `ints` spans that a `NavCrowd` of `capacity` agents needs."""
+    return (capacity * 5, capacity * 3 + _BINS + 1)
 
 
 struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: MutOrigin](Movable):
-    """Agents in caller-owned columns, addressed by the index that `add` returns. `limits` is (radius, top speed)."""
+    """Agents in caller-owned columns, addressed by the index that `add` returns. `limits` is (radius, top speed).
+
+    Each agent avoids its `NAV_MAX_NEIGHBORS` nearest neighbors. One that touches that many stands still until some of
+    them leave, because there may be more that it does not see.
+    """
     var pos: Span[Vec2f, Self.pairs_origin]
     var vel: Span[Vec2f, Self.pairs_origin]
     var next_pos: Span[Vec2f, Self.pairs_origin]
@@ -45,10 +49,10 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
 
     def __init__(
         out self, pairs: Span[Vec2f, Self.pairs_origin], ints: Span[Int32, Self.ints_origin],
-        waypoints: Span[Vec3f, Self.path_origin], max_agents: Int, neighbor_range: Float32, horizon: Float32 = 2.0,
+        waypoints: Span[Vec3f, Self.path_origin], capacity: Int, neighbor_range: Float32, horizon: Float32 = 2.0,
     ) raises NavError:
-        """Splits `waypoints` evenly: each agent stores paths of up to `len(waypoints) // max_agents` points."""
-        var n = max_agents
+        """Splits `waypoints` evenly: each agent stores paths of up to `len(waypoints) // capacity` points."""
+        var n = capacity
         var need = nav_crowd_storage(n)
         if n < 1 or len(pairs) < need[0] or len(ints) < need[1] or len(waypoints) < n:
             raise NavError.storage_too_small
@@ -90,12 +94,15 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
 
     def path_storage(self, agent: Int) -> Span[Vec3f, Self.path_origin]:
         """Where `nav_find_path` writes the path of `agent` before `follow`."""
-        var capacity = len(self.waypoints) // len(self.pos)
-        return self.waypoints[agent * capacity : (agent + 1) * capacity]
+        var points = len(self.waypoints) // len(self.pos)
+        return self.waypoints[agent * points : (agent + 1) * points]
 
     def follow(mut self, agent: Int, count: Int):
-        """Starts the first `count` waypoints of `path_storage(agent)`. With 0 the agent idles but still steps aside."""
-        self.path_count[agent] = Int32(count)
+        """Starts the first `count` waypoints of `path_storage(agent)`, or all of them if `count` is larger.
+
+        With 0 the agent idles but still steps aside.
+        """
+        self.path_count[agent] = Int32(min(count, len(self.path_storage(agent))))
         self.path_cursor[agent] = 0
 
     def is_moving(self, agent: Int) -> Bool:
@@ -153,7 +160,7 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
                     nearest[at] = j
         return found
 
-    def _wanted_velocity(mut self, grid: NavGrid, i: Int, dt: Float32) -> Vec2f:
+    def _wanted_velocity(mut self, grid: NavGrid, i: Int, dt_s: Float32) -> Vec2f:
         """Velocity toward the current waypoint, skipping to the next one as soon as it is in sight."""
         if not self.is_moving(i):
             return Vec2f(0.0, 0.0)
@@ -169,12 +176,12 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
         if dist <= self.limits[i].x * (Float32(0.5) if cursor < last else Float32(0.1)):
             cursor += 1
         self.path_cursor[i] = Int32(cursor)
-        var scale = min(self.limits[i].y, dist / max(dt, Float32(0.1))) / max(dist, Float32(1e-6))
+        var scale = min(self.limits[i].y, dist / max(dt_s, Float32(0.1))) / max(dist, Float32(1e-6))
         return Vec2f(to.x * scale, to.z * scale)
 
-    def _plan(mut self, grid: NavGrid, i: Int, dt: Float32):
+    def _plan(mut self, grid: NavGrid, i: Int, dt_s: Float32):
         """Chooses the next state of agent `i`, reading only the current state of the others."""
-        var wanted = self._wanted_velocity(grid, i, dt)
+        var wanted = self._wanted_velocity(grid, i, dt_s)
         var here = self.pos[i]
         var vel = self.vel[i]
         var nearest = Array[Int, NAV_MAX_NEIGHBORS](fill=0)
@@ -242,10 +249,15 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
                 ring = limit if round == 0 else ring * Float32(0.5)
 
         # Two agents that each use at most half of the room between them cannot overlap. Negative room backs out.
-        var move = Vec2f(best.x * dt, best.y * dt)
+        var move = Vec2f(best.x * dt_s, best.y * dt_s)
+        var longest = max(_length(move.x, move.y), self.limits[i].y * dt_s)  # A step at top speed can round above it.
         for k in range(found - 1, -1, -1):
             var over = max(move.x.fma(axis[k].x, move.y.fma(axis[k].y, -room[k])), Float32(0.0))
             move = Vec2f(axis[k].x.fma(-over, move.x), axis[k].y.fma(-over, move.y))
+        # Backing out is no faster than walking, so a deep overlap takes several steps.
+        var length = _length(move.x, move.y)
+        if length > longest:
+            move = Vec2f(move.x * (longest / length), move.y * (longest / length))
         move = _slide(grid, here, move)
         # The passes above can undo each other. Shortening the move satisfies every neighbor not yet overlapped.
         var scale = Float32(1.0)
@@ -257,7 +269,7 @@ struct NavCrowd[pairs_origin: MutOrigin, ints_origin: MutOrigin, path_origin: Mu
             if room[k] > -1e-4 and closing > max(room[k], Float32(0.0)):
                 scale = min(scale, max(room[k], Float32(0.0)) / closing)
         self.next_pos[i] = Vec2f(move.x.fma(scale, here.x), move.y.fma(scale, here.y))
-        self.next_vel[i] = Vec2f(move.x * scale / dt, move.y * scale / dt)
+        self.next_vel[i] = Vec2f(move.x * scale / dt_s, move.y * scale / dt_s)
 
 
 @no_inline
@@ -273,13 +285,16 @@ def _slide(grid: NavGrid, here: Vec2f, move: Vec2f) -> Vec2f:
     return Vec2f(0.0, move.y if grid.line_open(at, Vec3f(here.x, 0.0, here.y + move.y)) else Float32(0.0))
 
 
-def nav_crowd_step(mut crowd: NavCrowd, grid: NavGrid, dt: Float32):
-    """Advances every agent by `dt` seconds. Plans read only the state before the step."""
-    if not dt > 0.0:
+def nav_crowd_step(mut crowd: NavCrowd, grid: NavGrid, dt_s: Float32):
+    """Advances every agent by `dt_s` seconds, or does nothing if it is not finite and positive.
+
+    Plans read only the state before the step.
+    """
+    if not (dt_s > 0.0 and isfinite(dt_s)):
         return
     crowd._sort_into_bins()
     for i in range(crowd.count):
-        crowd._plan(grid, i, dt)
+        crowd._plan(grid, i, dt_s)
     for i in range(crowd.count):
         crowd.pos[i] = crowd.next_pos[i]
         crowd.vel[i] = crowd.next_vel[i]

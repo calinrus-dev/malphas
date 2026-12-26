@@ -37,24 +37,24 @@ def _clip(border: Float32, side: Int) -> Int:
 struct NavGrid[origin: MutOrigin](Copyable, Movable):
     """Grid over caller-owned cells, one word each: links to open neighbors in the low 8 bits, region in the high 24."""
     var cells: Span[UInt32, Self.origin]
-    var cols: Int
+    var columns: Int
     var rows: Int
     var min_corner: Vec3f
     var cell_size: Float32
 
     def __init__(
-        out self, cells: Span[UInt32, Self.origin], cols: Int, rows: Int, min_corner: Vec3f, cell_size: Float32
+        out self, cells: Span[UInt32, Self.origin], columns: Int, rows: Int, min_corner: Vec3f, cell_size: Float32
     ) raises NavError:
         """Starts with every cell open. The ground lies at `min_corner.y`."""
         if (
-            cols < 1 or rows < 1 or cols > NAV_MAX_SIDE or rows > NAV_MAX_SIDE
+            columns < 1 or rows < 1 or columns > NAV_MAX_SIDE or rows > NAV_MAX_SIDE
             or not (cell_size > 0.0 and isfinite(cell_size + min_corner.x + min_corner.y + min_corner.z))
         ):
             raise NavError.bad_grid
-        if len(cells) < cols * rows:
+        if len(cells) < columns * rows:
             raise NavError.storage_too_small
-        self.cells = cells[0 : cols * rows]
-        self.cols = cols
+        self.cells = cells[0 : columns * rows]
+        self.columns = columns
         self.rows = rows
         self.min_corner = min_corner
         self.cell_size = cell_size
@@ -67,18 +67,18 @@ struct NavGrid[origin: MutOrigin](Copyable, Movable):
         # Written so that NaN bounds return before the integer conversion.
         if not (lo.x <= hi.x and lo.z <= hi.z and lo.y < ground + agent.height and hi.y > ground + agent.step_height):
             return
-        var x0 = _clip(floor((lo.x - agent.radius - self.min_corner.x) / self.cell_size), self.cols)
-        var x1 = _clip(ceil((hi.x + agent.radius - self.min_corner.x) / self.cell_size), self.cols)
+        var x0 = _clip(floor((lo.x - agent.radius - self.min_corner.x) / self.cell_size), self.columns)
+        var x1 = _clip(ceil((hi.x + agent.radius - self.min_corner.x) / self.cell_size), self.columns)
         var z0 = _clip(floor((lo.z - agent.radius - self.min_corner.z) / self.cell_size), self.rows)
         var z1 = _clip(ceil((hi.z + agent.radius - self.min_corner.z) / self.cell_size), self.rows)
         for z in range(z0, z1):
-            self.cells[z * self.cols + x0 : z * self.cols + x1].fill(_BLOCKED)
+            self.cells[z * self.columns + x0 : z * self.columns + x1].fill(_BLOCKED)
 
     def build(mut self):
         """Links open neighbors and labels each connected region with its lowest cell index."""
         for z in range(self.rows):
-            for x in range(self.cols):
-                var c = z * self.cols + x
+            for x in range(self.columns):
+                var c = z * self.columns + x
                 if not self.is_open(c):
                     continue
                 var links = UInt32(0)
@@ -94,7 +94,7 @@ struct NavGrid[origin: MutOrigin](Copyable, Movable):
                     self._set_region(c, self._root(c - 1))
                 if self._open_at(x, z - 1):
                     var a = self._root(c)
-                    var b = self._root(c - self.cols)
+                    var b = self._root(c - self.columns)
                     self._set_region(max(a, b), min(a, b))
         for c in range(len(self.cells)):
             if self.is_open(c):
@@ -107,7 +107,7 @@ struct NavGrid[origin: MutOrigin](Copyable, Movable):
         return Int(self.cells[cell] >> 8)
 
     def _open_at(self, x: Int, z: Int) -> Bool:
-        return x >= 0 and z >= 0 and x < self.cols and z < self.rows and self.is_open(z * self.cols + x)
+        return x >= 0 and z >= 0 and x < self.columns and z < self.rows and self.is_open(z * self.columns + x)
 
     def _set_region(mut self, cell: Int, region: Int):
         self.cells[cell] = UInt32(region) << 8 | (self.cells[cell] & 0xFF)
@@ -125,18 +125,18 @@ struct NavGrid[origin: MutOrigin](Copyable, Movable):
         var scale = Float32(1 << _SUBCELL_BITS) / self.cell_size
         var x = (p.x - self.min_corner.x) * scale
         var z = (p.z - self.min_corner.z) * scale
-        if not (x >= 0.0 and z >= 0.0 and x < Float32(self.cols << _SUBCELL_BITS) and z < Float32(self.rows << _SUBCELL_BITS)):
+        if not (x >= 0.0 and z >= 0.0 and x < Float32(self.columns << _SUBCELL_BITS) and z < Float32(self.rows << _SUBCELL_BITS)):
             return (-1, -1)
         return (Int(x), Int(z))
 
     def cell_at(self, p: Vec3f) -> Int:
         """Cell that contains `p`, or -1 outside the grid."""
         var at = self._locate(p)
-        return -1 if at[0] < 0 else (at[1] >> _SUBCELL_BITS) * self.cols + (at[0] >> _SUBCELL_BITS)
+        return -1 if at[0] < 0 else (at[1] >> _SUBCELL_BITS) * self.columns + (at[0] >> _SUBCELL_BITS)
 
     def center(self, cell: Int) -> Vec3f:
-        var x = Float32(cell % self.cols) + Float32(0.5)
-        var z = Float32(cell // self.cols) + Float32(0.5)
+        var x = Float32(cell % self.columns) + Float32(0.5)
+        var z = Float32(cell // self.columns) + Float32(0.5)
         return Vec3f(x.fma(self.cell_size, self.min_corner.x), self.min_corner.y, z.fma(self.cell_size, self.min_corner.z))
 
     def line_open(self, a: Vec3f, b: Vec3f) -> Bool:
@@ -150,13 +150,13 @@ struct NavGrid[origin: MutOrigin](Copyable, Movable):
         var left_x = abs((bx >> _SUBCELL_BITS) - x)
         var left_z = abs((bz >> _SUBCELL_BITS) - z)
         var step_x = 1 if bx >= ax else -1
-        var step_z = self.cols if bz >= az else -self.cols
+        var step_z = self.columns if bz >= az else -self.columns
         var dx = abs(bx - ax)
         var dz = abs(bz - az)
         # Distance to the next border on each axis times the length of the other axis: exact, without a division.
         var at_x = (((x + 1) << _SUBCELL_BITS) - ax if step_x > 0 else ax - (x << _SUBCELL_BITS)) * dz
         var at_z = (((z + 1) << _SUBCELL_BITS) - az if step_z > 0 else az - (z << _SUBCELL_BITS)) * dx
-        var c = z * self.cols + x
+        var c = z * self.columns + x
         while self.is_open(c):
             if left_x == 0 and left_z == 0:
                 return True

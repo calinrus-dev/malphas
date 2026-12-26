@@ -6,6 +6,9 @@ It also keeps the local inputs that a peer has not acknowledged, which can be ol
     take_rollback() -> n: if n > 0, restore the state of `current_frame`. Run n frames and then the new one
     begin_frame() -> None: wait for the peers. Otherwise save the state and simulate with these inputs
     end_frame(checksum of the new state)
+
+`add_input` can run at any point, also between `begin_frame` and `end_frame`. An input that contradicts the prediction
+in use makes the next `take_rollback` run that frame again.
 """
 
 
@@ -28,6 +31,7 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
     """Inline ring of `capacity` frames from the newest confirmed one, so any input that can roll back has a slot."""
 
     var current_frame: Int  # The next frame to simulate.
+    var _simulating: Bool  # From `begin_frame` to `end_frame`, while the inputs of `current_frame` are in use.
     var _inputs: Array[Self.Input, Self.players * Self.capacity]
     var _received: Array[Int, Self.players * Self.capacity]  # The frame whose input arrived in this slot.
     var _received_through: Array[Int, Self.players]
@@ -38,6 +42,7 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
     def __init__(out self):
         comptime assert Self.capacity > 1 and Self.capacity & (Self.capacity - 1) == 0, "capacity must be a power of two"
         self.current_frame = 0
+        self._simulating = False
         self._inputs = Array[Self.Input, Self.players * Self.capacity](fill=Self.Input())
         self._received = Array[Int, Self.players * Self.capacity](fill=-1)
         self._received_through = Array[Int, Self.players](fill=-1)
@@ -75,7 +80,7 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
         var differs = self._inputs[slot] != input
         if self._received[slot] == frame:
             return InputResult.conflict if differs else InputResult.duplicate
-        if differs and frame < self.current_frame:
+        if differs and frame < self.current_frame + Int(self._simulating):
             self._rollback_frame = min(self._rollback_frame, frame)
         self._inputs[slot] = input
         self._received[slot] = frame
@@ -87,9 +92,12 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
 
     def take_rollback(mut self) -> Int:
         """Rewinds `current_frame` to the first mispredicted frame and returns how many to simulate again, or 0."""
-        var replay_count = max(self.current_frame - self._rollback_frame, 0)
+        var replay_count = self.current_frame - self._rollback_frame
+        if replay_count <= 0:  # The frame in progress is not over yet, so its misprediction stays noted.
+            return 0
         self.current_frame -= replay_count
         self._rollback_frame = Int.max
+        self._simulating = False
         return replay_count
 
     def begin_frame(mut self) -> Optional[Array[Self.Input, Self.players]]:
@@ -103,6 +111,7 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
             if self._received[slot] != frame:
                 self._inputs[slot] = self._inputs[Self._slot(p, frame - 1)] if frame > 0 else Self.Input()
             inputs[p] = self._inputs[slot]
+        self._simulating = True
         return inputs^
 
     def end_frame(mut self, checksum: UInt64):
@@ -111,6 +120,7 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
         self._checksums[slot] = checksum
         self._checksum_frames[slot] = self.current_frame
         self.current_frame += 1
+        self._simulating = False
 
     def compare_checksum(self, frame: Int, checksum: UInt64) -> ChecksumResult:
         """Compares the state after a confirmed frame with the checksum that a peer sent for it."""
