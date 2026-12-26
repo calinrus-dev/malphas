@@ -273,7 +273,8 @@ class TestMalphasCLI(unittest.TestCase):
                 manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["profile"], profile)
                 self.assertEqual(manifest["editor_bytes"], 0)
-                self.assertTrue((out_dir / "SHA256SUMS").is_file())
+                sums = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
+                self.assertIn("  share/malphas/assets/luts/sampling_energy_manifest.json\n", sums)
 
     @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
     def test_install_sh_install_and_uninstall_roundtrip(self) -> None:

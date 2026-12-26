@@ -47,6 +47,10 @@ class Win64ZipPackagingTest(unittest.TestCase):
                 self.assertIn(f"{prefix}/assets/showcase.mpak", names)
                 self.assertIn(f"{prefix}/assets/acoustics/phoenix_fem_modal_72.bin", names)
                 self.assertIn(f"{prefix}/assets/acoustics/phoenix_early_reflections.bin", names)
+                sums = zf.read(f"{prefix}/SHA256SUMS").decode("utf-8").splitlines()
+                tables = json.loads(zf.read(f"{prefix}/assets/luts/sampling_energy_manifest.json"))["assets"]
+                for name, table in tables.items():
+                    self.assertIn(f"{table['sha256']}  assets/luts/{name}", sums)
                 self.assertIn(f"{prefix}/shaders/visibility_resolve.frag.spv", names)
                 self.assertIn(f"{prefix}/SHA256SUMS", names)
 

@@ -166,6 +166,7 @@ def test_223_headless_render_and_failures(player_tar: Path) -> None:
         )
         assert ok.returncode == 0, f"Expected exit 0\nstdout={ok.stdout}\nstderr={ok.stderr}"
         assert "rendered_frames=4" in ok.stdout, f"Expected 4 draws in stdout:\n{ok.stdout}"
+        assert "lookup table" not in ok.stderr, f"Player did not find assets/luts/:\n{ok.stderr}"
         _verify_ppm(ok_ppm, 960, 540)
 
         # 2a. Inject draw failure on frame 2 -> nonzero exit, diagnostic, clean shutdown, no capture
@@ -297,6 +298,7 @@ def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | Non
             )
             assert res.returncode == 0, f"{label} failed (rc={res.returncode})\n{res.stdout}\n{res.stderr}"
             assert "rendered_frames=8" in res.stdout, f"{label} did not draw 8 frames:\n{res.stdout}"
+            assert "lookup table" not in res.stderr, f"{label} did not find assets/luts/:\n{res.stderr}"
             _verify_ppm(ppm_p, 1280, 720)
 
         # 2. Separate-process document roundtrip in plain path and path with spaces

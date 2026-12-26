@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from package_common import (ENGINE_VERSION, _assert_zero_editor_symbols, _clear_bundle_dir,  # noqa: E402
-                            _make_executable, _sha256_file, _stage_acoustics)
+                            _make_executable, _sha256_file, _stage_engine_assets)
 from build_core import build_project_systems  # noqa: E402
 from pack_project import _scene_pack, validate_project  # noqa: E402
 
@@ -59,7 +59,7 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
         _clear_bundle_dir(out_dir, project_dir)
         for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/project"):
             (out_dir / sub).mkdir(parents=True, exist_ok=True)
-        _stage_acoustics(out_dir / "share" / "malphas")
+        _stage_engine_assets(out_dir / "share" / "malphas")
         shutil.copy2(built_sys, out_dir / "lib" / f"libmalphas_project_systems{lib_ext}")
 
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")

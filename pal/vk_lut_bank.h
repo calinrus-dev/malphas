@@ -71,7 +71,13 @@ static FILE* lut_open_asset(const char* shader_dir, const char* filename) {
         }
     }
     if (shader_dir && shader_dir[0]) {
-        int n = snprintf(path, sizeof(path), "%s/../../assets/luts/%s", shader_dir, filename);
+        /* A bundle keeps shaders/ beside assets/, a checkout builds them into build/shaders/. */
+        int n = snprintf(path, sizeof(path), "%s/../assets/luts/%s", shader_dir, filename);
+        if (n > 0 && (size_t)n < sizeof(path)) {
+            FILE* f = fopen(path, "rb");
+            if (f) return f;
+        }
+        n = snprintf(path, sizeof(path), "%s/../../assets/luts/%s", shader_dir, filename);
         if (n > 0 && (size_t)n < sizeof(path)) {
             FILE* f = fopen(path, "rb");
             if (f) return f;

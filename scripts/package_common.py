@@ -63,12 +63,13 @@ def _write_tar_gz(tar_path: Path, entries: list[tuple[Path, str]]) -> None:
             tf.add(path, arcname=name, filter=_anonymous)
 
 
-def _stage_acoustics(share_dir: Path) -> None:
-    """Copies the banks the Player mounts from `assets/acoustics/` at startup."""
+def _stage_engine_assets(share_dir: Path) -> None:
+    """Copies the acoustic banks and sampling tables that the host reads from `assets/` at startup."""
     dst = share_dir / "assets" / "acoustics"
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
         shutil.copy2(ROOT / "assets" / "acoustics" / name, dst / name)
+    shutil.copytree(ROOT / "assets" / "luts", share_dir / "assets" / "luts")
 
 
 def _make_executable(path: Path) -> None:

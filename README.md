@@ -209,7 +209,6 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 Key current limits disclosed up front:
 - `packages/net`, `packages/procgen`, `NavCrowd` (inside `packages/nav`), and `AssetServer` (inside `packages/vfs`) are verified by standalone tests (and `libmalphas_nav.so` SDK tests) but do not yet have an engine-runtime consumer.
 - Release binaries are not code-signed, and extracted release archives cannot compile project Mojo systems or run `malphas pack` without a source checkout.
-- Packaged builds do not ship the sampling tables of `assets/luts/`. They log six warnings at startup and use procedural noise instead, which moves the Golden Master mean by less than `0.1 dB`.
 - The audio listener currently tracks the camera target rather than the camera eye; Workbench keeps `326` `unsafe_from_address` sites and Win32 assistant IPC remains open for `v0.3`.
 
 ---
