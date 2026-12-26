@@ -178,7 +178,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | --- | --- | --- | --- |
 | `physics` | [`packages/physics/`](packages/physics/README.md) | `math` | 3D rigid bodies, hulls, triangle meshes, CCD, joints, character controller, `VectorizedWorld`, C11 & WASM SDK |
 | `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, IK, ragdoll blending and XPBD cloth |
-| `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | AABB-baked walkable grid, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
+| `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | Walkable grid baked from boxes and terrain heights, dynamic obstacles, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
 | `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, typed blackboards and utility AI |
 | `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
 | `net` | [`packages/net/`](packages/net/README.md) | `math` | Bit packing, quantized entity delta snapshots, interest areas and input rollback (no transport I/O) |

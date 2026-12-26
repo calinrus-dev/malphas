@@ -18,7 +18,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_sirius` | `packages/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
 | `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | SoA rigid bodies, sleeping islands, sub-stepped soft contacts, raycasts. |
 | `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
-| `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, A* paths, crowd steering. |
+| `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, terrain heights, dynamic obstacles, A* paths, crowd steering. |
 | `malphas_hud` | `packages/hud/` | **Game HUD** | `draw_*`, `hud_*` / type-led | Anchored 2D layout, bars, minimap, world markers, 5x7 ASCII text. |
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
 | `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
