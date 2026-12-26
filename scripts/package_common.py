@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
-ENGINE_VERSION = "0.2.0"
+ENGINE_VERSION = "0.2.1"
 
 # Start of every POSIX launcher. `$0` may be a link, like the ones install.sh creates. A relative link can sit in a
 # directory that is a link too, so `cd` needs -P to resolve its `..`.

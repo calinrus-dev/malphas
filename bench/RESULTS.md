@@ -1,6 +1,6 @@
 # Malphas Planar ECS Benchmark Results
 
-Generated `2026-12-26T11:54:23Z` at `b4a4393681bf403adfcb4740e799f0f566d602b7` (modified working tree). No benchmarked source differs from the commit.
+Generated `2026-12-26T17:21:46Z` at `dcb7fe74b9b19cdc3a6f86164832d5c0422ce1af` (modified working tree). No benchmarked source differs from the commit.
 Each engine ran 18 rounds with seed `0` and verified CPU list `0,2,4,6,8,10`. Build mode was build from source.
 
 ## Test Environment
@@ -16,32 +16,36 @@ Lower median latency wins. Ratios divide each competitor's median by the Malphas
 
 | # | Benchmark | Malphas (µs) | Flecs v4.2.0 (µs) | Bevy ECS 0.20.1 (µs) | vs Flecs | vs Bevy | Wins vs Flecs | Wins vs Bevy | Checksum |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01 | `01_simple_insert_10k` | 186.91550 | 243.32100 | 609.16350 | **1.30x** | **3.26x** | 18/18 | 18/18 | `499950.0` (PASS) |
-| 02 | `02_batch_insert_10k` | 85.61900 | 38.43050 | 258.03300 | 0.45x | **3.01x** | 0/18 | 18/18 | `499950.0` (PASS) |
-| 03 | `03_simple_iter_10k` | 2.29600 | 2.25755 | 3.41235 | 0.98x | **1.49x** | 3/18 | 18/18 | `827932.1` (PASS) |
-| 04 | `04_frag_iter_26x64` | 0.17250 | 0.25615 | 0.19135 | **1.48x** | **1.11x** | 18/18 | 17/18 | `3626.0` (PASS) |
-| 05 | `05_heavy_math_10k` | 9.02500 | 22.37050 | 27.01690 | **2.48x** | **2.99x** | 18/18 | 18/18 | `13888.0` (PASS) |
-| 06 | `06_sparse_changed_2rdrs` | 0.33900 | 10.76515 | 8.08770 | **31.76x** | **23.86x** | 18/18 | 18/18 | `500900.5` (PASS) |
-| 07 | `07_hierarchy_4lvl_10k` | 7.23150 | 16.62445 | 121.03355 | **2.30x** | **16.74x** | 18/18 | 18/18 | `16099.6` (PASS) |
-| 08 | `08_add_remove_10k` | 352.49250 | 479.57850 | 802.48550 | **1.36x** | **2.28x** | 18/18 | 18/18 | `499950.0` (PASS) |
-| 09 | `09_random_lookup_10k` | 49.35400 | 41.05160 | 64.37385 | 0.83x | **1.30x** | 0/18 | 18/18 | `264597219.5` (PASS) |
-| 10 | `10_parallel_iter_64k` | 3.37350 | 4.26220 | 23.07990 | **1.26x** | **6.84x** | 17/18 | 18/18 | `21914792.1` (PASS) |
-| 11 | `11_dynamic_blobs_10k` | 0.99400 | 4.31885 | 5.23695 | **4.34x** | **5.27x** | 18/18 | 18/18 | `2659995.0` (PASS) |
-| 12 | `12_sparse_dontfrag_10k` | 165.59700 | 875.75100 | 623.11550 | **5.29x** | **3.76x** | 18/18 | 18/18 | `8280.0` (PASS) |
-| 13 | `13_mn_relations_10k` | 248.89950 | 5416.10300 | 422.59650 | **21.76x** | **1.70x** | 18/18 | 18/18 | `19290.0` (PASS) |
-| 14 | `14_deep_12lvl_dfs_10k` | 7.51700 | 31.40385 | 150.04900 | **4.18x** | **19.96x** | 18/18 | 18/18 | `62578.0` (PASS) |
-| 15 | `15_scale_iter_100k` | 60.84950 | 57.13775 | 71.49910 | 0.94x | **1.18x** | 0/18 | 18/18 | `50511312.2` (PASS) |
-| 16 | `16_scale_parallel_250k` | 17.79300 | 18.83945 | 52.77520 | **1.06x** | **2.97x** | 14/18 | 18/18 | `313139324.2` (PASS) |
-| 17 | `17_sparse_changed_uniform_1pct` | 1.83350 | 10.78630 | 9.34230 | **5.88x** | **5.10x** | 18/18 | 18/18 | `496000.0` (PASS) |
-| 18 | `18_churn_spawn_despawn_50k` | 1314.90350 | 1796.33500 | 3681.28700 | **1.37x** | **2.80x** | 18/18 | 18/18 | `21874874.5` (PASS) |
-| 19 | `19_mixed_frame_sim_50k` | 87.32950 | 125.43380 | 205.44695 | **1.44x** | **2.35x** | 18/18 | 18/18 | `4572323.0` (PASS) |
-| 21 | `21_complex_entity_24comp_hot_cold_50k` | 77.63300 | 91.21455 | 125.67890 | **1.17x** | **1.62x** | 18/18 | 18/18 | `18852815.6` (PASS) |
-| 22 | `22_dirty_tile_broadphase_spatial_50k` | 398.87500 | 1388.46655 | 1444.54575 | **3.48x** | **3.62x** | 18/18 | 18/18 | `3256555432.0` (PASS) |
-| 24 | `24_ecs_to_gpu_scene_mirror_100k` | 45.40850 (164.06 KiB/f) | 57.33370 (164.06 KiB/f) | 134.66145 (164.06 KiB/f) | **1.26x** | **2.97x** | 18/18 | 18/18 | `600864.5` (PASS) |
+| 01 | `01_simple_insert_10k` | 104.85100 | 245.71650 | 626.69900 | **2.34x** | **5.98x** | 18/18 | 18/18 | `499950.0` (PASS) |
+| 02 | `02_batch_insert_10k` | 19.20700 | 38.39650 | 265.50300 | **2.00x** | **13.82x** | 18/18 | 18/18 | `499950.0` (PASS) |
+| 03 | `03_simple_iter_10k` | 2.33750 | 2.26110 | 3.37160 | 0.97x | **1.44x** | 1/18 | 18/18 | `827932.1` (PASS) |
+| 04 | `04_frag_iter_26x64` | 0.17450 | 0.25345 | 0.19960 | **1.45x** | **1.14x** | 18/18 | 14/18 | `3626.0` (PASS) |
+| 05 | `05_heavy_math_10k` | 8.96300 | 22.37675 | 26.96985 | **2.50x** | **3.01x** | 18/18 | 18/18 | `13888.0` (PASS) |
+| 06 | `06_sparse_changed_2rdrs` | 0.34300 | 10.76370 | 8.08740 | **31.38x** | **23.58x** | 18/18 | 18/18 | `500900.5` (PASS) |
+| 07 | `07_hierarchy_4lvl_10k` | 7.25950 | 16.65150 | 121.40420 | **2.29x** | **16.72x** | 18/18 | 18/18 | `16099.6` (PASS) |
+| 08 | `08_add_remove_10k` | 351.67550 | 478.11700 | 801.62850 | **1.36x** | **2.28x** | 18/18 | 18/18 | `499950.0` (PASS) |
+| 09 | `09_random_lookup_10k` | 49.35500 | 41.01570 | 64.15060 | 0.83x | **1.30x** | 0/18 | 18/18 | `264597219.5` (PASS) |
+| 10 | `10_parallel_iter_64k` | 3.29350 | 4.00930 | 22.74435 | **1.22x** | **6.91x** | 17/18 | 18/18 | `21914792.1` (PASS) |
+| 11 | `11_dynamic_blobs_10k` | 0.99600 | 4.36040 | 4.99895 | **4.38x** | **5.02x** | 18/18 | 18/18 | `2659995.0` (PASS) |
+| 12 | `12_sparse_dontfrag_10k` | 164.29050 | 876.11200 | 626.35950 | **5.33x** | **3.81x** | 18/18 | 18/18 | `8280.0` (PASS) |
+| 13 | `13_mn_relations_10k` | 250.52450 | 5414.10700 | 420.26050 | **21.61x** | **1.68x** | 18/18 | 18/18 | `19290.0` (PASS) |
+| 14 | `14_deep_12lvl_dfs_10k` | 7.53950 | 31.40575 | 149.90205 | **4.17x** | **19.88x** | 18/18 | 18/18 | `62578.0` (PASS) |
+| 15 | `15_scale_iter_100k` | 60.83550 | 57.33425 | 71.83995 | 0.94x | **1.18x** | 1/18 | 18/18 | `50511312.2` (PASS) |
+| 16 | `16_scale_parallel_250k` | 18.79300 | 18.89895 | 52.83680 | **1.01x** | **2.81x** | 10/18 | 18/18 | `313139324.2` (PASS) |
+| 17 | `17_sparse_changed_uniform_1pct` | 1.83750 | 10.78245 | 9.35830 | **5.87x** | **5.09x** | 18/18 | 18/18 | `496000.0` (PASS) |
+| 18 | `18_churn_spawn_despawn_50k` | 1238.47000 | 1791.53700 | 3705.17400 | **1.45x** | **2.99x** | 18/18 | 18/18 | `21874874.5` (PASS) |
+| 19 | `19_mixed_frame_sim_50k` | 87.82800 | 125.44680 | 205.50160 | **1.43x** | **2.34x** | 18/18 | 18/18 | `4572323.0` (PASS) |
+| 21 | `21_complex_entity_24comp_hot_cold_50k` | 77.82500 | 90.86485 | 125.94315 | **1.17x** | **1.62x** | 18/18 | 18/18 | `18852815.6` (PASS) |
+| 22 | `22_dirty_tile_broadphase_spatial_50k` | 400.58100 | 1386.93540 | 1444.67760 | **3.46x** | **3.61x** | 18/18 | 18/18 | `3256555432.0` (PASS) |
+| 24 | `24_ecs_to_gpu_scene_mirror_100k` | 43.76700 (164.06 KiB/f) | 57.31680 (164.06 KiB/f) | 135.32755 (164.06 KiB/f) | **1.31x** | **3.09x** | 18/18 | 18/18 | `600864.5` (PASS) |
 
-Malphas recorded a lower median on **18/22** cases against Flecs and **22/22** against Bevy ECS.
+Malphas recorded a lower median on **19/22** cases against Flecs and **22/22** against Bevy ECS.
 
-Compared with the run of 22 December on the same laptop (`3e5f705`), Malphas is slower in four cases. `01` goes from 98.8 to 186.9 us, `02` from 19.7 to 85.6 us, `09` from 46.4 to 49.4 us and `18` from 1214 to 1315 us. A bisection puts the cost of `02` and most of that of `01` at `8af48b5`, which widened entity generations from 16 to 31 bits. The largest gains are in `14` (29.98 to 7.52 us), `22` (1136 to 399 us) and `23` (403.6 to 174.4 us). Flecs and Bevy stay within 11% of that run in every case.
+Compared with the `v0.2.0` run of the same day (`b4a43936`), `02` goes from 85.6 to 19.2 us, `01` from 186.9 to 104.9 us and `18` from 1315 to 1238 us. Most of the extra time was page faults. Destroying a world returned its memory to the system, so the next world faulted its pages in again while the clock ran. [#527](https://github.com/calinrus-dev/malphas/pull/527) puts the tables of a world in one allocation and stops copying the spawner on each insert. Entity generations keep their 31 bits. The benchmark reuses heap memory. The engine maps new pages for a world, and there #527 measured 183 to 170 us for `01`. No other median moves by more than 6%, those of Flecs and Bevy included.
+
+Compared with the run of 22 December (`3e5f705`), Malphas is slower in four cases: `01` (98.8 to 104.9 us), `09` (46.4 to 49.4 us), `16` (17.7 to 18.8 us) and `18` (1214 to 1238 us). The largest gains are in `14` (29.98 to 7.54 us), `22` (1136 to 401 us) and `23` (403.6 to 174.8 us). Flecs and Bevy stay within 8% of that run in every case.
+
+`16` is a draw with Flecs: the medians differ by 0.6% and Malphas wins 10 of 18 rounds.
 
 ## Engine Subsystems Excluded from the ECS Count
 
@@ -49,37 +53,37 @@ Case 20 uses a native Malphas snapshot. Case 23 compares the Malphas SIMD animat
 
 | # | Benchmark | Malphas (µs) | Flecs v4.2.0 (µs) | Bevy ECS 0.20.1 (µs) | vs Flecs | vs Bevy | Wins vs Flecs | Wins vs Bevy | Checksum |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 20 | `20_snapshot_roundtrip_50k` | 622.57050 (3534.1 MB/s) | N/A* | N/A* | n/a | n/a | n/a | n/a | `25049499.4` (PASS) |
-| 23 | `23_skeletal_hierarchy_skinning_2k_rigs` | 174.39750 | 1436.33705 | 1522.69180 | **8.24x** | **8.73x** | 18/18 | 18/18 | `60793.0` (PASS) |
+| 20 | `20_snapshot_roundtrip_50k` | 626.31700 (3512.9 MB/s) | N/A* | N/A* | n/a | n/a | n/a | n/a | `25049499.4` (PASS) |
+| 23 | `23_skeletal_hierarchy_skinning_2k_rigs` | 174.77950 | 1431.69155 | 1523.58365 | **8.19x** | **8.72x** | 18/18 | 18/18 | `60793.0` (PASS) |
 
 ## Trial Spread (Min / Median / P95 in Microseconds)
 
 | Benchmark | Malphas (min / med / p95) | Flecs (min / med / p95) | Bevy (min / med / p95) |
 |---|---:|---:|---:|
-| `01_simple_insert_10k` | 180.8160 / 186.91550 / 209.8278 | 226.6460 / 243.32100 / 272.9818 | 582.6670 / 609.16350 / 643.8703 |
-| `02_batch_insert_10k` | 80.6600 / 85.61900 / 97.5132 | 37.8160 / 38.43050 / 41.0055 | 249.8020 / 258.03300 / 286.7724 |
-| `03_simple_iter_10k` | 2.2490 / 2.29600 / 2.5949 | 2.2496 / 2.25755 / 2.3023 | 3.3604 / 3.41235 / 3.5908 |
-| `04_frag_iter_26x64` | 0.1690 / 0.17250 / 0.1991 | 0.2419 / 0.25615 / 0.3113 | 0.1719 / 0.19135 / 0.2542 |
-| `05_heavy_math_10k` | 8.7130 / 9.02500 / 9.8805 | 22.3132 / 22.37050 / 23.4409 | 26.8667 / 27.01690 / 28.3652 |
-| `06_sparse_changed_2rdrs` | 0.3260 / 0.33900 / 0.3864 | 10.7443 / 10.76515 / 10.8713 | 8.0415 / 8.08770 / 8.1755 |
-| `07_hierarchy_4lvl_10k` | 7.0880 / 7.23150 / 9.4466 | 16.5947 / 16.62445 / 16.7545 | 118.6003 / 121.03355 / 123.4543 |
-| `08_add_remove_10k` | 350.5580 / 352.49250 / 363.2333 | 474.2710 / 479.57850 / 483.8963 | 790.3260 / 802.48550 / 816.5602 |
-| `09_random_lookup_10k` | 49.1740 / 49.35400 / 49.7507 | 40.7365 / 41.05160 / 42.6060 | 63.9571 / 64.37385 / 65.4488 |
-| `10_parallel_iter_64k` | 3.1810 / 3.37350 / 5.7101 | 3.9570 / 4.26220 / 5.5530 | 22.1731 / 23.07990 / 24.9216 |
-| `11_dynamic_blobs_10k` | 0.9590 / 0.99400 / 1.0156 | 4.3002 / 4.31885 / 4.5876 | 4.7941 / 5.23695 / 6.0931 |
-| `12_sparse_dontfrag_10k` | 163.1230 / 165.59700 / 169.1654 | 869.2040 / 875.75100 / 881.2946 | 616.7340 / 623.11550 / 628.0982 |
-| `13_mn_relations_10k` | 247.8320 / 248.89950 / 254.3380 | 5314.3710 / 5416.10300 / 5531.4865 | 417.9330 / 422.59650 / 426.9846 |
-| `14_deep_12lvl_dfs_10k` | 7.4060 / 7.51700 / 7.8578 | 31.2690 / 31.40385 / 31.6784 | 148.6361 / 150.04900 / 153.2312 |
-| `15_scale_iter_100k` | 59.7340 / 60.84950 / 65.7919 | 56.1994 / 57.13775 / 58.3618 | 66.9388 / 71.49910 / 73.1396 |
-| `16_scale_parallel_250k` | 16.1590 / 17.79300 / 23.4328 | 17.5019 / 18.83945 / 20.6682 | 47.9710 / 52.77520 / 61.2002 |
-| `17_sparse_changed_uniform_1pct` | 1.7910 / 1.83350 / 1.8937 | 10.7606 / 10.78630 / 11.0525 | 9.2075 / 9.34230 / 9.5112 |
-| `18_churn_spawn_despawn_50k` | 1307.1590 / 1314.90350 / 1323.0609 | 1760.0980 / 1796.33500 / 1820.5685 | 3633.2680 / 3681.28700 / 3753.0984 |
-| `19_mixed_frame_sim_50k` | 86.0710 / 87.32950 / 88.6370 | 123.3587 / 125.43380 / 127.3856 | 202.9601 / 205.44695 / 214.8856 |
-| `20_snapshot_roundtrip_50k` | 595.4380 / 622.57050 / 645.2801 | N/A | N/A |
-| `21_complex_entity_24comp_hot_cold_50k` | 77.2030 / 77.63300 / 80.1458 | 86.8392 / 91.21455 / 94.7458 | 118.3652 / 125.67890 / 133.5428 |
-| `22_dirty_tile_broadphase_spatial_50k` | 391.9670 / 398.87500 / 435.0400 | 1372.0142 / 1388.46655 / 1407.3135 | 1427.3260 / 1444.54575 / 1479.4749 |
-| `23_skeletal_hierarchy_skinning_2k_rigs` | 172.5130 / 174.39750 / 192.2236 | 1430.0640 / 1436.33705 / 1483.3935 | 1520.8358 / 1522.69180 / 1548.8641 |
-| `24_ecs_to_gpu_scene_mirror_100k` | 45.2250 / 45.40850 / 46.8885 | 56.8349 / 57.33370 / 64.4413 | 133.5140 / 134.66145 / 137.0763 |
+| `01_simple_insert_10k` | 101.9170 / 104.85100 / 117.5667 | 228.9380 / 245.71650 / 259.3596 | 581.9520 / 626.69900 / 660.8753 |
+| `02_batch_insert_10k` | 16.9210 / 19.20700 / 22.8603 | 37.7590 / 38.39650 / 42.4453 | 252.8640 / 265.50300 / 296.2691 |
+| `03_simple_iter_10k` | 2.2640 / 2.33750 / 2.5652 | 2.2503 / 2.26110 / 2.2948 | 3.2204 / 3.37160 / 3.5654 |
+| `04_frag_iter_26x64` | 0.1690 / 0.17450 / 0.2013 | 0.2439 / 0.25345 / 0.3132 | 0.1679 / 0.19960 / 0.2661 |
+| `05_heavy_math_10k` | 8.6950 / 8.96300 / 9.4581 | 22.2945 / 22.37675 / 23.1832 | 26.8274 / 26.96985 / 27.5272 |
+| `06_sparse_changed_2rdrs` | 0.3330 / 0.34300 / 0.3601 | 10.7362 / 10.76370 / 11.5729 | 8.0497 / 8.08740 / 8.2108 |
+| `07_hierarchy_4lvl_10k` | 7.1620 / 7.25950 / 8.0543 | 16.6038 / 16.65150 / 16.7246 | 118.6560 / 121.40420 / 123.9466 |
+| `08_add_remove_10k` | 346.4420 / 351.67550 / 368.6622 | 473.8690 / 478.11700 / 484.6136 | 790.0550 / 801.62850 / 815.9438 |
+| `09_random_lookup_10k` | 49.1180 / 49.35500 / 50.8950 | 40.8506 / 41.01570 / 41.2562 | 63.9721 / 64.15060 / 65.3280 |
+| `10_parallel_iter_64k` | 3.1440 / 3.29350 / 3.9121 | 3.8668 / 4.00930 / 4.4020 | 22.2515 / 22.74435 / 23.4782 |
+| `11_dynamic_blobs_10k` | 0.9590 / 0.99600 / 1.0132 | 4.2991 / 4.36040 / 5.1315 | 4.6460 / 4.99895 / 6.2782 |
+| `12_sparse_dontfrag_10k` | 163.0970 / 164.29050 / 168.1037 | 869.7960 / 876.11200 / 910.7953 | 617.2160 / 626.35950 / 631.5785 |
+| `13_mn_relations_10k` | 249.6290 / 250.52450 / 252.3849 | 5306.1440 / 5414.10700 / 5526.7221 | 414.0470 / 420.26050 / 425.1322 |
+| `14_deep_12lvl_dfs_10k` | 7.5030 / 7.53950 / 7.8148 | 31.2164 / 31.40575 / 32.1992 | 147.9554 / 149.90205 / 154.2150 |
+| `15_scale_iter_100k` | 59.5280 / 60.83550 / 61.3419 | 54.6654 / 57.33425 / 59.5381 | 66.7786 / 71.83995 / 86.4116 |
+| `16_scale_parallel_250k` | 15.6560 / 18.79300 / 25.4617 | 16.5898 / 18.89895 / 23.8507 | 49.4613 / 52.83680 / 78.6555 |
+| `17_sparse_changed_uniform_1pct` | 1.7800 / 1.83750 / 1.8767 | 10.7560 / 10.78245 / 11.2206 | 9.2474 / 9.35830 / 9.6611 |
+| `18_churn_spawn_despawn_50k` | 1223.4840 / 1238.47000 / 1245.0408 | 1764.2100 / 1791.53700 / 1821.4364 | 3641.2040 / 3705.17400 / 3981.0641 |
+| `19_mixed_frame_sim_50k` | 86.0930 / 87.82800 / 91.6771 | 123.4156 / 125.44680 / 131.6190 | 203.1943 / 205.50160 / 211.0174 |
+| `20_snapshot_roundtrip_50k` | 602.1130 / 626.31700 / 704.4629 | N/A | N/A |
+| `21_complex_entity_24comp_hot_cold_50k` | 77.0170 / 77.82500 / 78.1216 | 87.2957 / 90.86485 / 91.7658 | 118.6537 / 125.94315 / 128.3402 |
+| `22_dirty_tile_broadphase_spatial_50k` | 391.3390 / 400.58100 / 543.7966 | 1369.0560 / 1386.93540 / 1417.4271 | 1429.2822 / 1444.67760 / 1481.8234 |
+| `23_skeletal_hierarchy_skinning_2k_rigs` | 173.1900 / 174.77950 / 187.4258 | 1429.5581 / 1431.69155 / 1453.5128 | 1520.4050 / 1523.58365 / 1542.0876 |
+| `24_ecs_to_gpu_scene_mirror_100k` | 43.2800 / 43.76700 / 44.4820 | 57.1213 / 57.31680 / 59.9694 | 133.5634 / 135.32755 / 143.3584 |
 
 ## Measurement Scope
 
@@ -94,18 +98,20 @@ Case 20 uses a native Malphas snapshot. Case 23 compares the Malphas SIMD animat
 
 ## Startup and asset bake on the RTX 3070 Ti Laptop
 
-2026-12-26, commit `b4a43936`, driver 620.85.02, same laptop as above. Process wall time in milliseconds, from launch to exit. The files were already in the page cache, so these are new processes, not first reads from disk. The Player and editor rows render one 1920 x 1080 headless frame with `showcase.mpak` and include Vulkan setup and teardown. `--check-player` runs init, tick and shutdown without rendering.
+2026-12-26, commit `dcb7fe74`, driver 620.85.02, same laptop as above. The operations ran in turns, with the Vulkan loader limited to the NVIDIA driver through `VK_DRIVER_FILES`. Process wall time in milliseconds, from launch to exit. The files were already in the page cache, so these are new processes, not first reads from disk. The Player and editor rows render one 1920 x 1080 headless frame with `showcase.mpak` and include Vulkan setup and teardown. `--check-player` runs init, tick and shutdown without rendering.
 
 | Operation | Runs | First | Min | Median | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `malphas_baker.py --generate-showcase` | 5 | 525.6 | 500.1 | 525.6 | 540.4 |
-| Player, `--check-player` | 5 | 280.6 | 217.0 | 223.6 | 280.6 |
-| Player, one headless frame | 5 | 674.3 | 667.0 | 693.5 | 706.1 |
-| Editor, one headless frame | 5 | 883.0 | 858.9 | 874.9 | 883.7 |
-| Player, empty driver shader cache | 3 | 3559.8 | 3489.8 | 3548.9 | 3559.8 |
-| Editor, empty driver shader cache | 3 | 3738.0 | 3637.8 | 3738.0 | 3772.0 |
+| `malphas_baker.py --generate-showcase` | 9 | 557.1 | 351.5 | 559.9 | 598.0 |
+| Player, `--check-player` | 9 | 139.9 | 73.9 | 115.6 | 171.6 |
+| Player, one headless frame | 9 | 644.0 | 424.5 | 589.9 | 702.1 |
+| Editor, one headless frame | 9 | 582.1 | 582.1 | 757.0 | 769.3 |
+| Player, empty driver shader cache | 5 | 2077.9 | 2077.9 | 2106.3 | 2214.2 |
+| Editor, empty driver shader cache | 5 | 2279.5 | 2276.6 | 2279.5 | 3678.7 |
 
 The last two rows start with an empty `__GL_SHADER_DISK_CACHE_PATH`, as the first launch after an install or a driver update does. The commands are the ones listed for the [EPYC host](#startup-and-asset-bake).
+
+No process was pinned, so each run depends on the core where Linux places it. In five more runs of each kind, the medians on P-cores are 356 ms for the bake, 500 ms for the Player frame and 595 ms for the editor frame. On E-cores they are 615, 568 and 750 ms.
 
 ## AMD EPYC 9B45 (RTX PRO 6000 Blackwell host)
 

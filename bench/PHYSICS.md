@@ -52,21 +52,23 @@ Box3D is the fastest on most scenes, by 3.8 times on the pyramid and 1.9 in the 
 
 ## Results on an i7-12700H
 
-Recorded on 26 December 2026 with Malphas at `b4a43936` and the same revisions of Box3D, Jolt and Rapier. PhysX and MuJoCo were not built there. Laptop on AC power, Linux 7.4.0-3-cachyos, `Mojo 1.3.0`, GCC 16.2.1. A time is the best of six rounds, taken in turns.
+Recorded on 26 December 2026 with Malphas at `dcb7fe74` and the same revisions of Box3D, Jolt and Rapier. PhysX and MuJoCo were not built there. Laptop on AC power, Linux 7.4.0-3-cachyos, `Mojo 1.3.0`, GCC 16.2.1. A time is the best of six rounds, taken in turns.
 
 The processor mixes P-cores and E-cores, and Linux started the unpinned process on an E-core, where the pyramid takes 3.03 ms instead of 1.06 ms. The single thread is therefore pinned to a P-core, and the eight threads share the twelve hardware threads of the six P-cores.
 
 | | Malphas 1T | Box3D 1T | Jolt 1T | Rapier 1T | Malphas 8T | Box3D 8T | Jolt 8T | Rapier 8T |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Block of 1000 boxes, ms | 2.875 | 5.094 | 3.827 | 6.548 | 1.267 | 3.659 | 1.451 | 1.970 |
-| Pyramid of 465 boxes, ms | 1.062 | 0.370 | 1.232 | 0.758 | 0.566 | 0.223 | 0.704 | 0.640 |
-| Pile of 4096 balls, ms | 6.715 | 5.112 | 12.0 | 11.6 | 3.737 | 1.606 | 4.168 | 3.771 |
-| 2000 mixed bodies in a pit, ms | 3.765 | 2.246 | 7.028 | 4.619 | 2.597 | 1.146 | 3.777 | 1.916 |
-| Their worst step as they fall in, ms | 4.272 | 5.230 | 9.530 | 8.890 | 2.975 | 2.202 | 4.446 | 4.485 |
-| Net of 870 balls and 1711 joints, ms | 0.769 | 0.993 | 0.844 | 1.050 | 1.107 | 0.431 | 0.608 | 0.519 |
-| 4096 boxes that touch nothing, ms | 0.550 | 0.501 | 1.064 | 1.496 | 0.312 | 0.185 | 0.677 | 1.575 |
+| Block of 1000 boxes, ms | 2.877 | 5.110 | 3.802 | 6.569 | 1.217 | 3.729 | 1.459 | 2.039 |
+| Pyramid of 465 boxes, ms | 1.059 | 0.369 | 1.229 | 0.759 | 0.564 | 0.209 | 0.697 | 0.638 |
+| Pile of 4096 balls, ms | 6.572 | 5.211 | 11.9 | 11.6 | 3.780 | 1.638 | 4.161 | 3.796 |
+| 2000 mixed bodies in a pit, ms | 3.778 | 2.248 | 6.969 | 4.498 | 2.141 | 0.899 | 2.954 | 1.490 |
+| Their worst step as they fall in, ms | 4.207 | 5.204 | 9.945 | 8.943 | 2.935 | 2.320 | 4.521 | 4.529 |
+| Net of 870 balls and 1711 joints, ms | 0.771 | 0.996 | 0.841 | 1.051 | 0.872 | 0.395 | 0.576 | 0.489 |
+| 4096 boxes that touch nothing, ms | 0.550 | 0.499 | 1.064 | 1.495 | 0.319 | 0.182 | 0.689 | 1.636 |
 
-With one thread Malphas is the fastest of the four on the block, the net and the worst step of the pit. Box3D is 2.9 times faster on the pyramid, 1.7 in the pit, 1.3 on the pile and 1.1 on the free boxes, and Rapier also beats Malphas on the pyramid. With eight threads Malphas leads only on the block, and it is the slowest on the net, which takes longer than with one thread.
+With one thread Malphas is the fastest of the four on the block, the net and the worst step of the pit. Box3D is 2.9 times faster on the pyramid, 1.7 in the pit, 1.3 on the pile and 1.1 on the free boxes, and Rapier also beats Malphas on the pyramid. With eight threads Malphas leads only on the block and is the slowest on the net.
+
+The net takes as long with eight threads as with one, because one thread solves the joints that close loops. Measured alone, both take 0.77 ms, except in one of 16 launches with eight threads, 0.921 ms. The table has 0.872 ms for eight threads, and another run of the same sequence gave 1.006 ms. After half a minute of load the processor reaches its power limit, and the clock of the P-cores falls from about 3.3 to 2.6 GHz. Under that load the best of eight rounds is 0.853 ms with one thread and 0.862 ms with eight. At `b4a43936` the row had 1.107 ms, because the joints of the net also woke threads that had nothing to solve. [#533](https://github.com/calinrus-dev/malphas/pull/533) fixed that.
 
 The accuracy rows of the other three engines repeat the table above, except for the energy of the elastic boxes in Jolt, 0.897. In Malphas the worst joint of the net is now off by 0.028 mm, the chain stretches by less than 0.001 mm with 100 and with 1000 times its weight, and the top sinks 0.29 mm. The column of 40 boxes still falls, with a drift of 12,311 mm against 434 mm in Box3D and Rapier. The pit gives the same bits with one and eight threads.
 

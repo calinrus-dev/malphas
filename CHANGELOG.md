@@ -5,6 +5,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-26
+
+### Changed
+- Projects: `malphas play` and packed games open at the `width` and `height` of `malphas.project`, where they opened at 1280x720. `--width` and `--height` on the command line still win.
+- Workbench: `WORKBENCH_SCHEMA_HASH` goes from `0x6D616C7068617326` to `0x6D616C7068617327`, so a running `v0.2.0` Workbench cannot hot reload a core of this version. Save the scene and restart it.
+- Updates: Workbench `v0.2.0` keeps its layout and theme in `.malphas/`, which that version does not ignore in Git. In a checkout that has the folder, `pixi run --frozen update --apply` stops with `MANUAL`. Remove the folder, or move it out to keep those settings, and run the update again. Git ignores it from this version on.
+- ECS: on an i7-12700H, inserting 10,000 entities into a new world takes 105 us one by one and 19 us in a batch, where 0.2.0 took 187 and 86 us. The 0.2.0 notes blamed the 31-bit generations, which stay. Most of the cost was page faults in worlds created again on freed memory. On the new pages that the engine maps for a world the gain is smaller, from 183 to 170 us one by one.
+- Tier 0: without ray tracing, at 1080p on an RTX 3070 Ti Laptop GPU, mean GPU time drops by 13 to 16% in Bistro Exterior, 12 to 13% in Intel Sponza and 6 to 7% in the emissive hall. Sponza takes 7.3 to 8.5 ms, where it took 8.4 to 9.7 ms. The SDF clipmap is refilled only after a change.
+- Exposure: automatic exposure counts pixels down to a luminance of 2^-12, where it dropped those below 2^-8, so dark scenes come out brighter. The mean level of the Sponza atrium capture goes from 41 to 49 of 255.
+- macOS: a separate workflow builds the PAL and runs its C tests on pushes to `main`, every night and on demand. Pull requests do not wait for it.
+- CI: Visual CI runs the guide BVH and SDF clipmap probes on Lavapipe, and `verify_abi.py` runs eight C test programs that no job executed on Linux.
+- Documentation: the README and the setup guides name the CPU that the engine cores need, `x86-64-v3` with AVX2, FMA and BMI2. The requirement is the same as in 0.2.0.
+
+### Fixed
+- Packaging: every bundle ships the sampling tables of `assets/luts/`. Without them `v0.2.0` logged six warnings at startup and used procedural noise.
+- Packed games: a `release` bundle starts without the `zstd` command or Python 3.14. Its launcher unpacked an archive without meshes, which the renderer then rejected. The launchers of all bundles work through symbolic links.
+- CLI: `malphas play --max-frames 60` no longer takes `60` for the project folder, and `malphas pack` works from a checkout while `MALPHAS_HOME` points to an installed bundle. `malphas dev`, `malphas play` and `pixi run project-editor` load the scene pack that `pak=` names, as packed games do.
+- Hosts: when Vulkan, the window or the project cannot start, the Linux and Windows hosts print the reason and exit with code 3. Linux exited with 0 and no message, Windows left an empty window, and the Player showed the demo scene instead of a project that failed to load. `--help` lists the options, and an unknown option exits with code 2, where it was taken for a core library. The window title is `Malphas Player` or `Malphas Workbench`.
+- Tier 0: sun shadows have the penumbra of the sun disc. Its size counted twice, so their edges were too soft.
+- Physics: Play and the Player grow a full physics world up to the entity limit. Play reserved room for 256 bodies, or for 64 more than the scene had entities, and dropped the rest without a message.
+- Physics: joints that close loops no longer wake threads that have nothing to solve. Measured alone, a net of 870 balls and 1,711 joints takes 0.77 ms with one thread and with eight.
+- Workbench: an idle or headless window no longer alternates between the interface before and after a change.
+
 ## [0.2.0] - 2026-12-26
 
 The [migration guide](docs/MIGRATION.md#v01-to-v02) lists what a project, a tool or a C client has to change.
