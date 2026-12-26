@@ -53,7 +53,7 @@ def _make_fake_build_dir(base: Path, *, player_symbol: str = "malphas_player_tic
     (build_dir / "shaders").mkdir(parents=True, exist_ok=True)
 
     pal = build_dir / "verify" / "pal_posix"
-    pal.write_text("#!/usr/bin/env sh\necho 'PASS PLAYER | init tick shutdown'\n", encoding="utf-8")
+    pal.write_text("#!/usr/bin/env sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
     pal.chmod(0o755)
 
     player_lib = build_dir / "host-player" / f"libmalphas_core{_lib_ext()}"
@@ -84,6 +84,25 @@ class TestPackProject(unittest.TestCase):
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         cmd = [sys.executable, str(SCRIPTS_DIR / "pack_project.py"), *args]
         return subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+
+    def _launch(self, launcher: Path, *args: str, path: str | None = None) -> dict[str, str]:
+        """Runs a launcher through a relative link in a linked directory and returns the options the host stub got.
+
+        By default PATH only has what a project launcher may use. The host keeps the last value of a repeated option.
+        """
+        base = Path(tempfile.mkdtemp(prefix="my links ", dir=self.tmp))
+        links = base / "dot files" / "bin"
+        links.mkdir(parents=True)
+        (base / "bin").symlink_to(links)
+        (links / "game").symlink_to(os.path.relpath(launcher, links))
+        (base / "tools").mkdir()
+        for tool in ("sh", "dirname", "readlink"):
+            (base / "tools" / tool).symlink_to(shutil.which(tool))
+        env = {"PATH": path or str(base / "tools"), "HOME": str(base)}
+        res = subprocess.run([str(base / "bin" / "game"), *args], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        words = res.stdout.splitlines()
+        return dict(zip(words[::2], words[1::2], strict=True))
 
     def _assert_sha256sums_valid(self, out_dir: Path) -> dict[str, str]:
         sums_path = out_dir / "SHA256SUMS"
@@ -188,6 +207,20 @@ class TestPackProject(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
             pack_project.verify_packed_bundle(out_dir)
 
+    def test_packed_game_starts_without_zstd_or_python(self) -> None:
+        project = self.tmp / "my template"  # no assets and no `pak=`
+        new_project.create_project(project)
+        manifest = project / "malphas.project"
+        manifest.write_bytes(manifest.read_bytes().replace(b"width=1280", b"width=1920"))
+        for profile in pack_project.PROFILES:
+            with self.subTest(profile=profile):
+                out_dir = self.tmp / f"my {profile} game"
+                pack_project.pack_project(project, profile, out_dir, build_dir=self.build_dir, skip_systems_build=True)
+                self.assertEqual(list(out_dir.rglob("*.mpak*")), [])
+                options = self._launch(out_dir / "bin" / "malphas-project-player", "--height", "600")
+                self.assertEqual(options["--pak"], "@builtin")
+                self.assertEqual((options["--width"], options["--height"]), ("1920", "600"))
+
     def _assert_engine_assets(self, bundle: Path) -> None:
         sums = self._assert_sha256sums_valid(bundle)
         names = ["acoustics/phoenix_fem_modal_72.bin", "acoustics/phoenix_early_reflections.bin"]
@@ -203,13 +236,12 @@ class TestPackProject(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "level.mpak"):
             pack_project.validate_project(self.project_dir)
         (self.project_dir / "content" / "level.mpak").write_bytes(b"MPAK0001 level")
-        launch = '--pak "$ROOT/share/malphas/project/content/level.mpak"'
 
         def check(bundle: Path) -> None:
             self._assert_engine_assets(bundle)
-            packed = bundle / "share" / "malphas" / "project" / "content" / "level.mpak"
+            packed = Path(self._launch(bundle / "bin" / "malphas-project-player")["--pak"])
+            self.assertEqual(packed, bundle.resolve() / "share" / "malphas" / "project" / "content" / "level.mpak")
             self.assertEqual(packed.read_bytes(), b"MPAK0001 level")
-            self.assertIn(launch, (bundle / "bin" / "malphas-project-player").read_text(encoding="utf-8"))
 
         for profile in pack_project.PROFILES:
             with self.subTest(profile=profile):
@@ -244,7 +276,10 @@ class TestPackProject(unittest.TestCase):
                 patch.object(package_dist, "DIST_DIR", self.tmp / "dist"):
             (self.build_dir / "assets").mkdir()
             (self.build_dir / "assets" / "showcase.mpak").write_bytes(b"MPAK0001 showcase")
-            self._assert_engine_assets(package_dist.build_player_shipping_bundle()[0])
+            bundle = package_dist.build_player_shipping_bundle()[0]
+            self._assert_engine_assets(bundle)
+            options = self._launch(bundle / "bin" / "malphas-player", path=os.environ["PATH"])
+            self.assertEqual(Path(options["--pak"]).read_bytes(), b"MPAK0001 showcase")
 
     def test_missing_inputs_fail_cleanly(self) -> None:
         # 1. Missing project directory.

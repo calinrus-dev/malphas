@@ -23,6 +23,7 @@ if _SCRIPTS_DIR not in sys.path:
 from package_common import (  # noqa: E402
     DIST_DIR,
     ENGINE_VERSION,
+    LAUNCHER_PROLOGUE,
     ROOT,
     _assert_zero_editor_symbols,
     _capture,
@@ -290,21 +291,11 @@ def build_release_bundle() -> tuple[Path, Path]:
             shutil.copy2(src_c, stage / "share" / "malphas" / "cross" / dst_name)
             cross_included.append(dst_name)
 
-    # Relocatable POSIX launchers (resolve symlinks so install.sh symlinks work and preserve caller CWD)
+    # Relocatable POSIX launchers (preserve caller CWD)
     for mode, lib_name in (("editor", f"libmalphas_editor{lib_ext}"), ("player", f"libmalphas_player{lib_ext}")):
         launcher = stage / "bin" / f"malphas-{mode}"
         launcher.write_text(
-            "#!/usr/bin/env sh\n"
-            "set -eu\n"
-            'SCRIPT="$0"\n'
-            'while [ -L "$SCRIPT" ]; do\n'
-            '  LINK="$(readlink "$SCRIPT")"\n'
-            '  case "$LINK" in\n'
-            '    /*) SCRIPT="$LINK" ;;\n'
-            '    *) SCRIPT="$(dirname -- "$SCRIPT")/$LINK" ;;\n'
-            '  esac\n'
-            'done\n'
-            'ROOT="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")/.." && pwd)"\n'
+            LAUNCHER_PROLOGUE +
             'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
             f'exec "$ROOT/libexec/malphas_pal" \\\n'
             f'  --core "$ROOT/lib/{lib_name}" \\\n'
@@ -328,12 +319,13 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(ROOT / "scripts" / "install.sh", installer_dst)
     _make_executable(installer_dst)
 
-    # Stage project generator & blank starter template so `malphas new` works in installed bundles.
+    # Stage project generator, manifest reader & blank starter template so the CLI works in installed bundles.
     tpl_dst = stage / "share" / "malphas" / "templates" / "blank"
     shutil.copytree(ROOT / "examples" / "project", tpl_dst)
     scripts_stage = stage / "share" / "malphas" / "scripts"
     scripts_stage.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "scripts" / "new_project.py", scripts_stage / "new_project.py")
+    for script in ("new_project.py", "project_update.py"):
+        shutil.copy2(ROOT / "scripts" / script, scripts_stage / script)
     shutil.copytree(
         ROOT / "scripts" / "baker",
         scripts_stage / "baker",
@@ -447,9 +439,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     needs = "zstd or Python with compression.zstd" if codec == "zstd" else "Python with zlib"
     launcher = stage / "bin" / "malphas-player"
     launcher.write_text(
-        "#!/usr/bin/env sh\n"
-        "set -eu\n"
-        'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
+        LAUNCHER_PROLOGUE +
         'ZST="$ROOT/share/malphas/assets/showcase.mpak.zst"\n'
         f'CACHE_DIR="${{XDG_CACHE_HOME:-${{HOME:?}}/.cache}}/malphas-player-{raw_sha256[:12]}"\n'
         'PAK="$CACHE_DIR/showcase.mpak"\n'

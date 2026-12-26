@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,14 @@ ENGINE_VERSION = "0.2.0"
 MIN_SHADERS = 22
 TEMPLATES = ("blank", "third-person", "voxel")
 PROFILES = ("debug", "release")
+
+# Options of `dev` and `play` without a value, first those of this parser and then those of the host. Any other option
+# takes the next word, which is then not the project directory.
+LAUNCH_SWITCHES = frozenset({
+    "--dry-run", "-h", "--help",
+    "--ai-open", "--check-player", "--guides-overlay", "--headless-check", "--headless-render",
+    "--hide-ui", "--no-local-lights", "--no-sun", "--outdoor-sky",
+})
 
 SOFTWARE_ICD_TOKENS = ("lvp", "lavapipe", "llvmpipe", "swiftshader", "softpipe", "cpu")
 
@@ -63,13 +72,15 @@ def discover_engine_root(override: Path | None = None) -> tuple[Path, str]:
     return script_path.parents[1], "unknown"
 
 
-def _resolve_scripts_dir(root: Path, mode: str) -> Path | None:
+def _resolve_scripts_dir(root: Path, mod_name: str) -> Path | None:
+    own = Path(__file__).resolve()
     for cand in (
         root / "scripts",
         root / "share" / "malphas" / "scripts",
-        Path(__file__).resolve().parent,
+        own.parent,
+        own.parents[1] / "share" / "malphas" / "scripts",
     ):
-        if cand.is_dir() and (cand / "new_project.py").is_file():
+        if (cand / f"{mod_name}.py").is_file():
             return cand
     return None
 
@@ -514,9 +525,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
-def _import_script_module(root: Path, mode: str, mod_name: str):
-    scripts_dir = _resolve_scripts_dir(root, mode)
-    if scripts_dir is None or not (scripts_dir / f"{mod_name}.py").is_file():
+def _import_script_module(root: Path, mod_name: str):
+    scripts_dir = _resolve_scripts_dir(root, mod_name)
+    if scripts_dir is None:
         return None
     sdir = str(scripts_dir)
     if sdir not in sys.path:
@@ -525,8 +536,8 @@ def _import_script_module(root: Path, mode: str, mod_name: str):
 
 
 def cmd_new(args: argparse.Namespace) -> int:
-    root, mode = discover_engine_root(args.engine_root)
-    mod = _import_script_module(root, mode, "new_project")
+    root, _ = discover_engine_root(args.engine_root)
+    mod = _import_script_module(root, "new_project")
     if mod is None:
         print(
             "error: could not locate project generator (scripts/new_project.py). "
@@ -592,11 +603,17 @@ def build_launch_command(
     has_pak_arg = "--pak" in forwarded
     if project_dir is not None:
         resolved_proj = project_dir.expanduser().resolve()
-        if not (resolved_proj / "malphas.project").is_file():
+        manifest = resolved_proj / "malphas.project"
+        if not manifest.is_file():
             raise FileNotFoundError(f"Missing malphas.project in {resolved_proj}")
+        project_update = _import_script_module(root, "project_update")
+        fields = project_update.read_manifest(manifest)
         cmd.extend(["--project", str(resolved_proj)])
+        if not is_editor:
+            cmd.extend(["--width", fields["width"], "--height", fields["height"]])
         if not has_pak_arg:
-            cmd.extend(["--pak", "@builtin"])
+            scene_pack = project_update._scene_pack(fields)
+            cmd.extend(["--pak", str(resolved_proj / scene_pack) if scene_pack else "@builtin"])
     elif not has_pak_arg:
         showcase = paths["showcase_pak"]
         cmd.extend(["--pak", str(showcase) if showcase is not None else "@builtin"])
@@ -612,8 +629,6 @@ def build_launch_command(
 def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) -> int:
     project_dir = args.project_dir
     forwarded = list(extra_args)
-    # If the user passed flags directly without a project dir (e.g. `malphas play --headless-check`),
-    # parse_known_args keeps project_dir=None and forwards all flags cleanly.
     try:
         cmd, env = build_launch_command(
             action,
@@ -621,7 +636,7 @@ def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) ->
             forwarded,
             engine_root=args.engine_root,
         )
-    except FileNotFoundError as exc:
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -638,8 +653,8 @@ def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) ->
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
-    root, mode = discover_engine_root(args.engine_root)
-    mod = _import_script_module(root, mode, "pack_project")
+    root, _ = discover_engine_root(args.engine_root)
+    mod = _import_script_module(root, "pack_project")
     if mod is None:
         print(
             "error: `malphas pack` requires scripts/pack_project.py from a Malphas source checkout "
@@ -721,6 +736,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _split_host_options(words: list[str]) -> tuple[list[str], list[str]]:
+    """Takes out the host options with a value. Argparse would read that value as the project directory."""
+    own: list[str] = []
+    host: list[str] = []
+    rest = iter(words)
+    for word in rest:
+        if word.startswith("-") and word not in LAUNCH_SWITCHES:
+            host += [word, *islice(rest, 1)]
+        else:
+            own.append(word)
+    return own, host
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw = list(sys.argv[1:] if argv is None else argv)
@@ -734,10 +762,12 @@ def main(argv: list[str] | None = None) -> int:
         head, passthrough = raw, []
 
     # For `dev` and `play`, forward unknown flags and `--` tail cleanly to `malphas_pal`.
-    if any(tok in ("dev", "play") for tok in head):
-        args, extra = parser.parse_known_args(head)
+    launch = next((i for i, tok in enumerate(head, 1) if tok in ("dev", "play")), 0)
+    if launch:
+        own, host = _split_host_options(head[launch:])
+        args, extra = parser.parse_known_args([*head[:launch], *own])
         if args.command in ("dev", "play"):
-            return _run_launch(args.command, args, [*extra, *passthrough])
+            return _run_launch(args.command, args, [*host, *extra, *passthrough])
         # Another subcommand happened to have a positional arg named 'dev'/'play' (e.g. `malphas new dev`).
         args = parser.parse_args(raw)
     else:

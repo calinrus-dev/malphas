@@ -15,6 +15,22 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 ENGINE_VERSION = "0.2.0"
 
+# Start of every POSIX launcher. `$0` may be a link, like the ones install.sh creates. A relative link can sit in a
+# directory that is a link too, so `cd` needs -P to resolve its `..`.
+LAUNCHER_PROLOGUE = """\
+#!/usr/bin/env sh
+set -eu
+SCRIPT="$0"
+while [ -L "$SCRIPT" ]; do
+  LINK="$(readlink "$SCRIPT")"
+  case "$LINK" in
+    /*) SCRIPT="$LINK" ;;
+    *) SCRIPT="$(dirname -- "$SCRIPT")/$LINK" ;;
+  esac
+done
+ROOT="$(CDPATH= cd -P -- "$(dirname -- "$SCRIPT")/.." && pwd)"
+"""
+
 
 def _run(cmd: list[str], cwd: Path | None = None) -> None:
     print("+", " ".join(cmd))

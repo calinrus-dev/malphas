@@ -124,12 +124,21 @@ def _has_vulkan_gpu(pal_bin: Path, env: dict[str, str], cwd: Path) -> bool:
     return res.returncode == 0 and "VK_RC=0" in res.stdout
 
 
-def test_223_headless_render_and_failures(player_tar: Path) -> None:
+def _link_commands(broot: Path, links: Path) -> Path:
+    """Links every command of a bundle from another directory, as install.sh does."""
+    links.mkdir()
+    for command in (broot / "bin").iterdir():
+        (links / command.name).symlink_to(command)
+    return links
+
+
+# Each of these returns whether its checks that need a GPU ran.
+def test_223_headless_render_and_failures(player_tar: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="malphas_223_") as td:
         tmp = Path(td)
         broot = _extract_tarball(player_tar, tmp / "install")
         env = _isolated_env(tmp / "home")
-        launcher = broot / "bin" / "malphas-player"
+        launcher = _link_commands(broot, tmp / "user bin") / "malphas-player"
         pal_bin = broot / "libexec" / "malphas_pal"
 
         # --headless-check and --check-player without display must pass
@@ -153,7 +162,7 @@ def test_223_headless_render_and_failures(player_tar: Path) -> None:
 
         if not _has_vulkan_gpu(pal_bin, env, tmp):
             print("SKIP GPU-ONLY #223 checks (no Vulkan GPU detected)")
-            return
+            return False
 
         # 1. Request 4 frames at 960x540 with shipped Player
         ok_ppm = tmp / "player_960x540.ppm"
@@ -203,6 +212,7 @@ def test_223_headless_render_and_failures(player_tar: Path) -> None:
         subprocess.run([str(launcher), "--headless-check"], cwd=tmp, env=env, check=True, timeout=30)
         subprocess.run([str(launcher), "--check-player"], cwd=tmp, env=env, check=True, timeout=30)
         print("PASS #223 | Player 960x540x4 capture, missing-shaders, injected draw/write failures, and no-display checks OK")
+        return True
 
 
 def _run_document_roundtrip(editor_bin: Path, work_dir: Path, env: dict[str, str], doc_name: str) -> None:
@@ -263,7 +273,7 @@ def _run_document_roundtrip(editor_bin: Path, work_dir: Path, env: dict[str, str
         p2.wait(timeout=10)
 
 
-def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | None) -> None:
+def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | None) -> bool:
     with tempfile.TemporaryDirectory(prefix="malphas_224_") as td:
         tmp = Path(td)
         # Extract into a path containing spaces
@@ -279,11 +289,21 @@ def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | Non
             for lib in sorted((sdk_root / "lib").glob("*.so")):
                 check_linux_linkage(lib)
 
-        editor_bin = broot / "bin" / "malphas-editor"
-        player_bin = broot / "bin" / "malphas-player"
+        links = _link_commands(broot, tmp / "user bin")
+        editor_bin = links / "malphas-editor"
+        player_bin = links / "malphas-player"
+        for command in (editor_bin, player_bin):
+            subprocess.run([str(command), "--headless-check"], cwd=tmp, env=env, check=True, timeout=30)
+        blank = broot / "share" / "malphas" / "templates" / "blank"
+        plan = subprocess.run(
+            [sys.executable, str(links / "malphas"), "play", str(blank), "--dry-run"],
+            cwd=tmp, env=env, text=True, capture_output=True, check=True, timeout=30,
+        )
+        assert '"--width", "1280", "--height", "720"' in plan.stdout, f"Manifest not applied:\n{plan.stdout}"
+
         if not _has_vulkan_gpu(broot / "libexec" / "malphas_pal", env, tmp):
             print("SKIP GPU-ONLY #224 checks (no Vulkan GPU detected)")
-            return
+            return False
 
         # Run packaged editor & player for 8 1280x720 frames in stripped environment
         ed_ppm = tmp / "editor_1280x720.ppm"
@@ -305,16 +325,17 @@ def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | Non
         _run_document_roundtrip(editor_bin, tmp / "work_plain", env, "doc_plain")
         _run_document_roundtrip(editor_bin, tmp / "work with spaces", env, "doc_spaces")
         print("PASS #224 | Zero-RPATH/NEEDED, 1280x720x8 editor+player captures, spaces & cross-process roundtrip OK")
+        return True
 
 
-def test_230_readonly_install_and_document_saves(engine_tar: Path) -> None:
+def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
     with tempfile.TemporaryDirectory(prefix="malphas_230_") as td:
         tmp = Path(td)
         env = _isolated_env(tmp / "home")
         install_first = _extract_tarball(engine_tar, tmp / "app_first")
         if not _has_vulkan_gpu(install_first / "libexec" / "malphas_pal", env, tmp):
             print("SKIP GPU-ONLY #230 checks (no Vulkan GPU detected)")
-            return
+            return False
 
         shipped = set(install_first.rglob("*.mscene"))
         _chmod_tree_ro(install_first)
@@ -427,6 +448,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> None:
 
         assert not (ro_dest / "blocked.mscene").exists()
         print("PASS #230 | Read-only install save outside app dir, app replacement byte-for-byte roundtrip, project & unwritable checks OK")
+        return True
 
 
 def main() -> int:
@@ -435,10 +457,16 @@ def main() -> int:
     sdk_tars = sorted(DIST_DIR.glob("malphas-sdk-*-linux-*.tar.gz"))
     if not engine_tars or not player_tars:
         raise RuntimeError(f"Missing Linux dist tarballs in {DIST_DIR}; run package_dist.py --bundle --player-bundle first")
-    test_223_headless_render_and_failures(player_tars[-1])
-    test_224_relocatable_editor_and_spaces(engine_tars[-1], sdk_tars[-1] if sdk_tars else None)
-    test_230_readonly_install_and_document_saves(engine_tars[-1])
-    print("PASS ALL LINUX PAL & PACKAGING GATES (#223, #224, #230)")
+    gpu_ran = {
+        "#223": test_223_headless_render_and_failures(player_tars[-1]),
+        "#224": test_224_relocatable_editor_and_spaces(engine_tars[-1], sdk_tars[-1] if sdk_tars else None),
+        "#230": test_230_readonly_install_and_document_saves(engine_tars[-1]),
+    }
+    skipped = [issue for issue, ran in gpu_ran.items() if not ran]
+    if skipped:
+        print(f"PASS CPU CHECKS ONLY | GPU checks skipped for {', '.join(skipped)} (no Vulkan GPU detected)")
+    else:
+        print("PASS ALL LINUX PAL & PACKAGING GATES (#223, #224, #230)")
     return 0
 
 

@@ -135,13 +135,13 @@ pixi run --frozen build-player
 # Fast debug bundle (loose assets, O1 systems)
 pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
 
-# Shipping release bundle (compressed MPAK archive, O3 systems, SHA256SUMS)
+# Shipping release bundle (assets in a compressed MPAK archive, O3 systems, SHA256SUMS)
 pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
 ```
 
 `--out` must be a new or empty directory, or an earlier bundle, which is replaced.
 
-`malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)).
+`malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player loads that pack as it is and never unpacks the archive with the other assets.
 
 ---
 

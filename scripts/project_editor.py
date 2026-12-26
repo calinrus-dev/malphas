@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
 import socket
 import subprocess
 import sys
@@ -12,6 +11,7 @@ import tempfile
 from threading import Thread
 
 from build_core import build_project_systems, host_core_lib
+from project_update import _scene_pack, read_manifest
 from workbench_updates import serve
 
 
@@ -61,12 +61,14 @@ def fingerprint(source: Path) -> bytes | None:
     return digest.digest()
 
 
-def run_editor(folder: Path, stage: Path) -> int:
+def run_editor(folder: Path, stage: Path, scene_pack: str | None) -> int:
     source = stage / "game_systems"
     current = fingerprint(source)
     generation = 1
     build(stage, generation)
     cmd = [*EDITOR, "--project", str(folder), "--systems-stage", str(stage)]
+    if scene_pack:
+        cmd += ["--pak", str(folder / scene_pack)]  # The host keeps the last one.
     launcher, native = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     cmd += ["--updates-fd", str(native.fileno())]
     with launcher, native, subprocess.Popen(cmd, cwd=ROOT, pass_fds=(native.fileno(),)) as editor:
@@ -98,14 +100,14 @@ def main() -> int:
     folder = args.project.resolve()
     if len(os.fsencode(folder)) > 240:
         parser.error("project path exceeds 240 bytes")
-    manifest = (folder / "malphas.project").read_text().splitlines()
-    modules = [line[8:] for line in manifest if line.startswith("systems=")]
-    if len(modules) != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,31}", modules[0]):
-        parser.error("expected a systems folder name in malphas.project")
+    try:
+        fields = read_manifest(folder / "malphas.project")
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     with tempfile.TemporaryDirectory(prefix="malphas-") as directory:
         stage = Path(directory)
-        (stage / "game_systems").symlink_to(folder / modules[0], target_is_directory=True)
-        return run_editor(folder, stage)
+        (stage / "game_systems").symlink_to(folder / fields["systems"], target_is_directory=True)
+        return run_editor(folder, stage, _scene_pack(fields))
 
 
 if __name__ == "__main__":

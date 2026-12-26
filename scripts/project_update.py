@@ -51,6 +51,19 @@ def _manifest(path: Path) -> dict[str, str]:
     return fields
 
 
+def read_manifest(path: Path) -> dict[str, str]:
+    """Fields of a project that this engine can open. `_manifest` does not check those of another schema."""
+    fields = _manifest(path)
+    if fields["schema"] != "1":
+        raise ValueError(f"Unsupported schema in {path}")
+    return fields
+
+
+def _scene_pack(fields: dict[str, str]) -> str | None:
+    """Project-relative path of the scene pack named by `pak=`."""
+    return f"{fields['assets']}/{fields['pak']}.mpak" if "pak" in fields else None
+
+
 def _linked_directory(path: Path) -> bool:
     info = path.lstat()
     attributes = getattr(info, "st_file_attributes", 0)
