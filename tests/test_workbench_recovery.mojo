@@ -13,10 +13,12 @@ from workbench.documents import (
 )
 from workbench.play_session import pie_enter, scene_load_default
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
-from workbench.recovery import CloseChoice, RecoverySession, resolve_close
-from workbench.state import EditorWorldState, editor_cycle_accent, editor_set_custom_accent
+from workbench.recovery import (
+    CloseChoice, recovery_due, recovery_open, recovery_save_if_due, recovery_tick, resolve_close,
+)
+from workbench.state import EditorWorldState, RecoverySession, editor_cycle_accent, editor_set_custom_accent
+from workbench.state_fmt import text_ptr
 from workbench.undo import undo_push
-from workbench.recovery import recovery_tick
 from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project
 from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE
 from workbench.workspace_io import (
@@ -140,7 +142,7 @@ def check_crash_copy() raises:
     tick(next, frame, 100, True)
     assert_true(disk_read(copy) == crashed)
     var offer = next.recovery.copy()
-    assert_true(offer.recover(next, frame, io, offer.path_ptr(), _test_alloc_pages, _test_free_pages))
+    assert_true(recovery_open(offer, next, frame, io, text_ptr(offer.path), _test_alloc_pages, _test_free_pages))
     next.recovery = offer^
     assert_equal(ecs_get_telemetry(next.ecs, moved).local_x, Float32(32))
     assert_true(document_dirty(next))
@@ -172,25 +174,25 @@ def main() raises:
     var path = String("test-recovery.mscene\0")
     var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
     var session = RecoverySession()
-    assert_true(not session.due(state, 1))
+    assert_true(not recovery_due(session, state, 1))
     var eid = state.selected_entity_id
     ecs_set_local_pos(state.ecs, eid, -8, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     state.ui_ctx.input.active_id = 1
-    assert_true(not session.due(state, 1))
+    assert_true(not recovery_due(session, state, 1))
     state.ui_ctx.input.active_id = 0
-    assert_true(session.save_if_due(state, frame, 1, io, ptr, _test_alloc_pages, _test_free_pages))
+    assert_true(recovery_save_if_due(session, state, frame, 1, io, ptr, _test_alloc_pages, _test_free_pages))
     assert_true(document_dirty(state))
-    assert_true(not session.due(state, 80))
+    assert_true(not recovery_due(session, state, 80))
     ecs_set_local_pos(state.ecs, eid, 2, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
-    assert_true(not session.due(state, 30))
+    assert_true(not recovery_due(session, state, 30))
     tracker[unsafe_offset=5] = 1
-    assert_true(not session.save_if_due(state, frame, 80, io, ptr, _test_alloc_pages, _test_free_pages))
+    assert_true(not recovery_save_if_due(session, state, frame, 80, io, ptr, _test_alloc_pages, _test_free_pages))
     tracker[unsafe_offset=5] = 0
-    assert_true(not session.due(state, 81))
-    assert_true(session.due(state, 85))
-    assert_true(session.recover(state, frame, io, ptr, _test_alloc_pages, _test_free_pages))
+    assert_true(not recovery_due(session, state, 81))
+    assert_true(recovery_due(session, state, 85))
+    assert_true(recovery_open(session, state, frame, io, ptr, _test_alloc_pages, _test_free_pages))
     assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-8))
     assert_true(document_dirty(state))
     assert_true(not resolve_close(state, frame, CloseChoice.cancel, _test_alloc_pages, _test_free_pages))

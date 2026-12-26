@@ -48,6 +48,7 @@ from vfs.vfs import (
     mscene_required_size,
     mscene_save_io,
 )
+from workbench.command_types import CMD_LOAD_SCENE
 from workbench.mesh_sources import rebind_scene_meshes
 from workbench.project import ProjectSpec, read_project
 from workbench.state import (
@@ -68,9 +69,6 @@ from workbench.state import (
 from workbench.hierarchy_move import tree_parent
 from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import LabelText, text_ptr, text_span
-
-
-comptime OPEN_SCENE_ACTION: UInt16 = 23
 
 
 def _in_use(world: EcsWorld, cid: Int) -> Bool:
@@ -553,7 +551,7 @@ def scene_load_mscene_path(
         )
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
-        ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, OPEN_SCENE_ACTION)
+        ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
         if not ok:
             ecs_world_destroy(incoming, free_fn)
     if ok:

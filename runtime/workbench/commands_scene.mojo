@@ -46,12 +46,14 @@ from scene.scene_components import (
 from scene.scene_prefabs import scene_spawn_from_prefab
 from scene.scene_refs import ecs_bind_role, ecs_set_authored_mesh
 from scene.scene_state import scene_root
-from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE, arrange_selection
+from workbench.arrange import arrange_selection
 from workbench.command_types import (
+    CMD_ALIGN,
     CMD_ATTACH_SCENE_COMP,
     CMD_BIND_ROLE,
     CMD_CYCLE_MATERIAL,
     CMD_DELETE,
+    CMD_DISTRIBUTE,
     CMD_DUPLICATE,
     CMD_ERR_FAILED,
     CMD_ERR_HISTORY,
@@ -65,6 +67,7 @@ from workbench.command_types import (
     CMD_FLAG_NON_UNIFORM_SCALE,
     CMD_GROUP,
     CMD_REPARENT,
+    CMD_REPLACE_MESH,
     CMD_RESET_PROPERTIES,
     CMD_SET_COLOR,
     CMD_SET_FIELD_F32,
@@ -98,7 +101,7 @@ from workbench.inspector_values import (
     write_light_flag,
     field_value,
 )
-from workbench.mesh_edits import CMD_REPLACE_MESH, _cmd_duplicate_entity, replace_mesh
+from workbench.mesh_edits import _cmd_duplicate_entity, replace_mesh
 from workbench.mesh_sources import change_mesh
 from workbench.rotation import turn_object, write_angle
 from workbench.scene_color import _rgb_location, write_scene_color

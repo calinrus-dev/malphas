@@ -1,15 +1,14 @@
 """Recovery copies beside each scene file, and the editor side of close negotiation."""
 
-from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from ui.ui import UiRect, ui_id, ui_label, ui_panel, ui_toggle_pill
-from vfs.vfs import MsceneCamera, VFS_OK
+from vfs.vfs import VFS_OK
 from workbench.documents import document_dirty, document_can_close
 from workbench.play_session import (
     build_mscene_camera, camera_changed, content_dirty, read_file_hash, scene_file, scene_load_mscene_path,
     scene_save_default, scene_save_mscene_path,
 )
-from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
+from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, RecoverySession, editor_set_status
 from workbench.state_fmt import LabelText, text_ptr
 from workbench.undo import current_revision
 
@@ -23,118 +22,102 @@ enum CloseChoice(TrivialRegisterPassable, Equatable):
     case discard
 
 
-struct RecoverySession(Copyable, Movable):
-    """One copy per project and scene. A copy left by an earlier run is kept until the user decides."""
-    var captured: UInt64
-    var captured_flags: UInt32
-    var captured_camera: MsceneCamera
-    var next_attempt_s: Float64
-    var retry_s: Float64
-    var path: StaticTuple[UInt8, 304]
-    var owns: Bool  # This session wrote or opened the copy at `path`.
-    var pending: Bool  # A copy from an earlier run awaits Recover or Discard.
+def recovery_due(session: RecoverySession, state: EditorWorldState, now_s: Float64, idle: Bool = False) -> Bool:
+    """`idle` skips the interval: the host may now sleep until the next input."""
+    return (
+        (idle or now_s >= session.next_attempt_s) and now_s >= session.retry_s
+        and not session.pending and state.mode == EDITOR_MODE_EDIT and content_dirty(state)
+        and (current_revision(state.undo) != session.captured or state.document.flags() != session.captured_flags
+             or camera_changed(state, session.captured_camera))
+        and state.file_mode == 0 and state.gizmo_drag_axis == 0 and state.asset_drag_active == 0
+        and state.ui_ctx.input.active_id == 0 and not state.ui_ctx.input.text_edit.active
+    )
 
-    def __init__(out self):
-        self.captured = 0
-        self.captured_flags = 0xFFFFFFFF
-        self.captured_camera = MsceneCamera.default()
-        self.next_attempt_s = 0
-        self.retry_s = 0
-        self.path = StaticTuple[UInt8, 304](fill=0)
-        self.owns = False
-        self.pending = False
 
-    def due(self, state: EditorWorldState, now_s: Float64, idle: Bool = False) -> Bool:
-        """`idle` skips the interval: the host may now sleep until the next input."""
-        return (
-            (idle or now_s >= self.next_attempt_s) and now_s >= self.retry_s
-            and not self.pending and state.mode == EDITOR_MODE_EDIT and content_dirty(state)
-            and (current_revision(state.undo) != self.captured or state.document.flags() != self.captured_flags
-                 or camera_changed(state, self.captured_camera))
-            and state.file_mode == 0 and state.gizmo_drag_axis == 0 and state.asset_drag_active == 0
-            and state.ui_ctx.input.active_id == 0 and not state.ui_ctx.input.text_edit.active
-        )
+def recovery_save_if_due(
+    mut session: RecoverySession, mut state: EditorWorldState, frame: FrameState, now_s: Float64,
+    recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, idle: Bool = False,
+) -> Bool:
+    if not recovery_due(session, state, now_s, idle):
+        return False
+    var io = recovery_io
+    var local = frame
+    local.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var success = scene_save_mscene_path(state, local, alloc_fn, free_fn, path, recovery=True) == VFS_OK
+    _ = io.audio_table_ptr
+    if not success:
+        session.retry_s = now_s + 5
+        editor_set_status(state, "Recovery copy failed. Retrying", LOG_WARN)
+        return False
+    _capture(session, state)
+    session.next_attempt_s = now_s + 60
+    editor_set_status(state, "Recovery copy saved. Scene still modified")
+    return True
 
-    def save_if_due(
-        mut self, mut state: EditorWorldState, frame: FrameState, now_s: Float64,
-        recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
-        alloc_fn: AllocPagesFn, free_fn: FreePagesFn, idle: Bool = False,
-    ) -> Bool:
-        if not self.due(state, now_s, idle):
-            return False
-        var io = recovery_io
-        var local = frame
-        local.io_table_ptr = UInt64(Int(Pointer(to=io)))
-        var success = scene_save_mscene_path(state, local, alloc_fn, free_fn, path, recovery=True) == VFS_OK
-        _ = io.audio_table_ptr
-        if not success:
-            self.retry_s = now_s + 5
-            editor_set_status(state, "Recovery copy failed. Retrying", LOG_WARN)
-            return False
-        self._capture(state)
-        self.next_attempt_s = now_s + 60
-        editor_set_status(state, "Recovery copy saved. Scene still modified")
-        return True
 
-    def recover(
-        mut self, mut state: EditorWorldState, mut frame: FrameState,
-        recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
-        alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    ) -> Bool:
-        if state.mode != EDITOR_MODE_EDIT or state.file_mode != 0:
-            return False
-        var io = recovery_io
-        var local = frame
-        local.io_table_ptr = UInt64(Int(Pointer(to=io)))
-        var success = scene_load_mscene_path(state, local, alloc_fn, free_fn, path, recovery=True) == VFS_OK
-        _ = io.audio_table_ptr
-        if not success:
-            return False
-        frame.sirius_guiding_enabled = local.sirius_guiding_enabled
-        self._capture(state)
-        self.pending = False
-        editor_set_status(state, "Recovery opened. Save to keep these edits")
-        return True
+def recovery_open(
+    mut session: RecoverySession, mut state: EditorWorldState, mut frame: FrameState,
+    recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    if state.mode != EDITOR_MODE_EDIT or state.file_mode != 0:
+        return False
+    var io = recovery_io
+    var local = frame
+    local.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var success = scene_load_mscene_path(state, local, alloc_fn, free_fn, path, recovery=True) == VFS_OK
+    _ = io.audio_table_ptr
+    if not success:
+        return False
+    frame.sirius_guiding_enabled = local.sirius_guiding_enabled
+    _capture(session, state)
+    session.pending = False
+    editor_set_status(state, "Recovery opened. Save to keep these edits")
+    return True
 
-    def _capture(mut self, state: EditorWorldState):
-        self.captured = current_revision(state.undo)
-        self.captured_flags = state.document.flags()
-        self.captured_camera = build_mscene_camera(state)
-        self.owns = True
 
-    def path_ptr(self) -> Pointer[UInt8, ImmAnyOrigin]:
-        return text_ptr(self.path)
+def _capture(mut session: RecoverySession, state: EditorWorldState):
+    session.captured = current_revision(state.undo)
+    session.captured_flags = state.document.flags()
+    session.captured_camera = build_mscene_camera(state)
+    session.owns = True
 
-    def retire(mut self, io_addr: UInt64):
-        """Empty the copy. The host table has no delete."""
-        var io = HostIoTable.at(io_addr)
-        if io:
-            _ = io.value().write_file(self.path_ptr(), StaticString("\0").as_bytes()[:0])
-        self.owns = False
-        self.pending = False
-        self.captured = 0
-        self.captured_flags = 0xFFFFFFFF
-        self.next_attempt_s = 0
 
-    def track(mut self, mut state: EditorWorldState, io_addr: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
-        """Follow the open document. Retire this session's copy once it holds nothing unsaved."""
-        var path = _recovery_path(state)
-        var same = True
+def recovery_retire(mut session: RecoverySession, io_addr: UInt64):
+    """Empty the copy. The host table has no delete."""
+    var io = HostIoTable.at(io_addr)
+    if io:
+        _ = io.value().write_file(text_ptr(session.path), StaticString("\0").as_bytes()[:0])
+    session.owns = False
+    session.pending = False
+    session.captured = 0
+    session.captured_flags = 0xFFFFFFFF
+    session.next_attempt_s = 0
+
+
+def _track(
+    mut session: RecoverySession, mut state: EditorWorldState, io_addr: UInt64,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    """Follow the open document. Retire this session's copy once it holds nothing unsaved."""
+    var path = _recovery_path(state)
+    var same = True
+    for i in range(304):
+        same &= path[i] == session.path[i]
+    if not same:
+        # Documents only change from a clean state, so an owned copy of the previous one is spent.
+        if session.owns:
+            recovery_retire(session, io_addr)
+        session = RecoverySession()
         for i in range(304):
-            same &= path[i] == self.path[i]
-        if not same:
-            # Documents only change from a clean state, so an owned copy of the previous one is spent.
-            if self.owns:
-                self.retire(io_addr)
-            self = Self()
-            for i in range(304):
-                self.path[i] = path[i]
-            self.pending = read_file_hash(io_addr, self.path_ptr(), alloc_fn, free_fn) != 0
-            if self.pending:
-                editor_set_status(state, "Unsaved edits from an earlier session found for this scene", LOG_WARN)
-                state.layout_dirty = 1
-        elif self.owns and not content_dirty(state):
-            self.retire(io_addr)
+            session.path[i] = path[i]
+        session.pending = read_file_hash(io_addr, text_ptr(session.path), alloc_fn, free_fn) != 0
+        if session.pending:
+            editor_set_status(state, "Unsaved edits from an earlier session found for this scene", LOG_WARN)
+            state.layout_dirty = 1
+    elif session.owns and not content_dirty(state):
+        recovery_retire(session, io_addr)
 
 
 def _recovery_path(state: EditorWorldState) -> Array[UInt8, 304]:
@@ -159,9 +142,9 @@ def recovery_tick(
     if not io or state.mode != EDITOR_MODE_EDIT:
         return False
     var session = state.recovery.copy()
-    session.track(state, frame.io_table_ptr, alloc_fn, free_fn)
-    var saved = session.save_if_due(
-        state, frame, Float64(frame.time_seconds), io.value(), session.path_ptr(), alloc_fn, free_fn, idle,
+    _track(session, state, frame.io_table_ptr, alloc_fn, free_fn)
+    var saved = recovery_save_if_due(
+        session, state, frame, Float64(frame.time_seconds), io.value(), text_ptr(session.path), alloc_fn, free_fn, idle,
     )
     state.recovery = session^
     return saved
@@ -191,13 +174,13 @@ def draw_recovery_banner(
     y += 2 * row
     var session = state.recovery.copy()
     if ui_toggle_pill(state.ui_ctx, ui_id("recovery_open"), UiRect(x, y, bw, row), String("Recover"), True):
-        if session.recover(state, frame, io.value(), session.path_ptr(), alloc_fn, free_fn):
+        if recovery_open(session, state, frame, io.value(), text_ptr(session.path), alloc_fn, free_fn):
             state.tree_selection.clear()
             state.editor_ids.reconcile(state.ecs)
         state.recovery = session^
         state.layout_dirty = 1
     elif ui_toggle_pill(state.ui_ctx, ui_id("recovery_discard"), UiRect(x + bw + th.pad_sm, y, bw, row), String("Discard copy"), False):
-        session.retire(frame.io_table_ptr)
+        recovery_retire(session, frame.io_table_ptr)
         state.recovery = session^
         editor_set_status(state, "Recovery copy discarded")
         state.layout_dirty = 1

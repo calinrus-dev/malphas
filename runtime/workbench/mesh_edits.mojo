@@ -17,11 +17,10 @@ from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_get_sparse_component, ecs_set_sparse_component
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
+from workbench.command_types import CMD_REPLACE_MESH
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 from workbench.mesh_sources import change_mesh, object_mesh
 from workbench.undo import undo_push
-
-comptime CMD_REPLACE_MESH: UInt16 = 47
 
 
 def replace_mesh(
