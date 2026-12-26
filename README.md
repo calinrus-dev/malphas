@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/calinrus-dev/malphas/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/calinrus-dev/malphas/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0b0e13" alt="CI status on main" /></a>
-  <a href="https://github.com/calinrus-dev/malphas/releases"><img src="https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square&labelColor=0b0e13" alt="Latest release v0.1.0" /></a>
+  <a href="https://github.com/calinrus-dev/malphas/releases"><img src="https://img.shields.io/github/v/release/calinrus-dev/malphas?style=flat-square&label=release&color=10b981&labelColor=0b0e13" alt="Latest release" /></a>
   <a href="docs/MOJO_1_3_MIGRATION.md"><img src="https://img.shields.io/badge/Mojo-1.3.0-f59e0b?style=flat-square&labelColor=0b0e13" alt="Mojo 1.3.0" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-475569?style=flat-square&labelColor=0b0e13" alt="Dual MIT / Apache-2.0" /></a>
 </p>
@@ -54,7 +54,7 @@
 Prebuilt Linux x86-64 release archive ([releases](https://github.com/calinrus-dev/malphas/releases), [Getting Started](docs/GETTING_STARTED.md), Windows [`scripts/install.ps1`](scripts/install.ps1)):
 
 ```bash
-mkdir malphas-0.1.0 && tar -xzf malphas-engine-0.1.0-linux-x86_64.tar.gz -C malphas-0.1.0 --strip-components=1 && cd malphas-0.1.0
+mkdir malphas-0.2.0 && tar -xzf malphas-0.2.0-linux-x86_64.tar.gz -C malphas-0.2.0 --strip-components=1 && cd malphas-0.2.0
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL and cores
 malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
@@ -213,8 +213,8 @@ Key current limits disclosed up front:
 
 See [Verifying a contribution](docs/CI.md) for CI scope selection and revision checks.
 
-- Linux host and archives (`pixi run dist`): `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.1.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.1.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Archive checks verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
-- Standalone Mojo packages: `pixi run build-packages` emits `.mojoc` artifacts (matching Mojo `1.3.0`) and `dist/malphas-libs-src-0.1.0.tar.gz`.
+- Linux host and archives (`pixi run dist`): `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.2.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.2.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Archive checks verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
+- Standalone Mojo packages: `pixi run build-packages` emits `.mojoc` artifacts (matching Mojo `1.3.0`) and `dist/malphas-libs-src-0.2.0.tar.gz`.
 - Windows x64: `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores. On Windows, `python3 scripts/verify_abi.py --compile-pal` builds `build/verify/pal_win32.exe`; stage it with `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
 - Android ARM64: run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
 - macOS Apple Silicon (experimental, untested in CI): `python3 scripts/verify_abi.py --compile-pal` compiles `pal/pal_macos_win.c` + Stolas.

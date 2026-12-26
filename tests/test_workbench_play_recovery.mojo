@@ -2,7 +2,8 @@
 
 from std.benchmark import keep
 from std.testing import assert_almost_equal, assert_equal, assert_true
-from abi.host import FrameState, VkCaps, VK_CAP_REBAR
+from std.utils import StaticTuple
+from abi.host import FRAME_FLAG_PROJECT, FrameState, VkCaps, VK_CAP_REBAR
 from audio import audio_render_block, audio_trigger_modal_impact, AUDIO_MAT_METAL
 from ecs.archetype import entity_index
 from ecs.slab import (
@@ -13,6 +14,8 @@ from math.vec import Vec3f
 from renderer.planner import DirtyXformPacket
 from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
 from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
+from scene_fixtures import disk_io, use_project
+from sim_runtime import ProjectIo, SystemsTick
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.ai_bridge import ai_execute_tool_json
@@ -22,6 +25,7 @@ from workbench.commands import (
     CMD_ERR_PIE_ACTIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.hierarchy_move import tree_parent
+from workbench.project_systems import sync_project, tick_project
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
@@ -196,9 +200,43 @@ def check_issue_211_and_218() raises:
     editor_world_destroy(state, _test_free_pages)
 
 
+def _refuse(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    return -1
+
+
+def check_refused_module() raises:
+    """A module from other engine sources refuses every tick. The console says it once per build and per Play."""
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    use_project(state, "/game")
+    var root = String("/game\0")
+    var refuse: SystemsTick = _refuse
+    var service = ProjectIo(
+        disk_io(), UInt64(Int(root.as_bytes().unsafe_ptr())), Pointer(to=refuse).unsafe_bitcast[UInt64]()[],
+        0, 0, StaticTuple[UInt8, 80](fill=0),
+    )
+    var frame = _make_empty_frame()
+    frame.frame_index = 1
+    frame.frame_flags = FRAME_FLAG_PROJECT
+    frame.io_table_ptr = UInt64(Int(Pointer(to=service)))
+    assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
+    for build in [1, 2, 2]:
+        if Int(service.generation) == build:
+            assert_true(play_command(state, frame, CMD_PLAY_STOP) and play_command(state, frame, CMD_PLAY_TOGGLE))
+        service.generation = UInt32(build)
+        sync_project(state, frame, _test_alloc_pages, _test_free_pages)
+        var lines = state.log_total
+        for _ in range(3):
+            tick_project(state, frame)
+        assert_equal(state.log_total, lines + 1)
+    keep(root); keep(service)
+    editor_world_destroy(state, _test_free_pages)
+
+
 def main() raises:
     var track = _trk_begin()
     check_play_motion()
+    check_refused_module()
     check_issue_211_and_218()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 8), Int32(0))

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from build_core import check_linux_linkage, check_symbol_whitelist, host_link_flags, require_llvm, strip_freestanding_abort_io  # noqa: E402
 
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.2.0"
 
 SDK_LIBS: tuple[tuple[str, str, str], ...] = (
     ("malphas_ecs", "sdk/capi/malphas_ecs_capi.mojo", "malphas_ecs.h"),

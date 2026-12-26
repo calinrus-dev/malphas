@@ -89,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617325
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617326
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -277,6 +277,7 @@ struct EditorWorldState(Copyable, Movable):
     var vp_drag_last_x: Float32
     var vp_drag_last_y: Float32
     var systems_generation: UInt32
+    var systems_refused: Bool
     var play_keys: InputActionMap
     var keys_held_mask: UInt32
     var pending_pick_click: UInt32
@@ -449,6 +450,7 @@ struct EditorWorldState(Copyable, Movable):
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
         self.systems_generation = 0
+        self.systems_refused = False
         self.play_keys = make_gameplay_input_map()
         self.keys_held_mask = 0
         self.pending_pick_click = 0

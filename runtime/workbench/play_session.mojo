@@ -229,6 +229,7 @@ def pie_enter(
     state.pie_authored = state.ecs.copy()
     state.ecs = sandbox^
     state.pie_step_once = False
+    state.systems_refused = False
     state.mode = EDITOR_MODE_PLAY
     scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1

@@ -29,6 +29,7 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
     if state.systems_generation == service.generation:
         return
     state.systems_generation = service.generation
+    state.systems_refused = False
     state.layout_dirty = 1
     if service.status == 0:
         editor_set_status(state, "Project systems loaded")
@@ -78,7 +79,10 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(state.ecs, state.physics)
     sim_bind_hud_resource(state.ecs, state.hud_buffer, frame.vp_w, frame.vp_h)
-    if sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick) != 0:
+    var rc = sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick)
+    # It refuses every tick. One line per tick would push all others out of the console.
+    if rc != 0 and not state.systems_refused:
+        state.systems_refused = True
         editor_set_status(state, "Incompatible project module", LOG_ERR)
 
 

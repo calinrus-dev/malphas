@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject unversioned layout edits, undocumented API breaks, test suites that nothing runs, and unsafe or unapproved code."""
+"""Reject unversioned layouts, undocumented API breaks, suites that nothing runs, stale versions, and unsafe or unapproved code."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
@@ -31,6 +32,19 @@ CORE_PACKAGES = frozenset({
     "math", "ecs", "physics", "animation", "input", "render_graph", "sirius", "vfs",
     "nav", "net", "procgen", "behavior", "foley", "tween", "hud",
 })
+
+# Copies of the version in pixi.toml. Tools hold a literal because an installed bundle does not ship that file.
+VERSION_SITES = {
+    "scripts/package_common.py": r'^ENGINE_VERSION = "([^"]*)"',
+    "scripts/build_sdk.py": r'^ENGINE_VERSION = "([^"]*)"',
+    "scripts/malphas_cli.py": r'^ENGINE_VERSION = "([^"]*)"',
+    "scripts/malphas_mcp.py": r'^SERVER_INFO = .*"version": "([^"]*)"',
+    "docs/maturity.json": r'^  "release": "([^"]*)"',
+}
+# Text that names release archives, and the families that scripts/package_dist.py and package_win64.py write.
+ARCHIVE_TEXT = ("README.md", "docs/*.md", "sdk/README.md", "scripts/install.*")
+ARCHIVE_FAMILIES = frozenset({"", "player-", "libs-src-", "sdk-"})
+ARCHIVE_RE = re.compile(r"\bmalphas-((?:[a-z]+-)*)(\d+\.\d+\.\d+)")
 
 # Enclosing function of each raw CPU count that predates the affinity rule.
 CPU_COUNT_ALLOWED: set[tuple[str, str]] = set()
@@ -331,6 +345,25 @@ def check_test_suites(root: Path) -> list[str]:
     ]
 
 
+def check_versions(root: Path, sites: dict[str, str] = VERSION_SITES) -> list[str]:
+    """Requires every copy of the engine version, and every archive that a guide names, to match pixi.toml."""
+    version = tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"]
+    errors = []
+    for rel, pattern in sites.items():
+        found = re.search(pattern, (root / rel).read_text(encoding="utf-8"), re.MULTILINE)
+        if not found or found[1] != version:
+            errors.append(f"VER-001 {rel}: {found[1] if found else 'no version'} where pixi.toml has {version}.")
+    written = ", ".join(f"malphas-{family}{version}" for family in sorted(ARCHIVE_FAMILIES))
+    for path in sorted({p for pattern in ARCHIVE_TEXT for p in root.glob(pattern)}):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            errors += (
+                f"VER-001 {path.relative_to(root).as_posix()}:{number}: `{name[0]}` is no release archive. "
+                f"The packaging scripts write {written}."
+                for name in ARCHIVE_RE.finditer(line) if name[1] not in ARCHIVE_FAMILIES or name[2] != version
+            )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
@@ -342,6 +375,7 @@ def main() -> int:
     cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
     errors = [
         *out_params, *cpu_counts, *check_packages(root), *check_test_suites(root),
+        *check_versions(root, VERSION_SITES),
         *(f"MOJO-001 {site}: needs no exception. Remove it from OUT_PARAM_ALLOWED." for site in stale_params),
         *(f"PAL-001 {site}: needs no exception. Remove it from CPU_COUNT_ALLOWED." for site in stale_counts),
     ]

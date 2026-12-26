@@ -64,7 +64,7 @@ def _make_fake_build_dir(base: Path) -> Path:
 
 
 def _make_fake_release_bundle(base: Path) -> Path:
-    bundle = base / "malphas-0.1.0-linux-x86_64"
+    bundle = base / "malphas-0.2.0-linux-x86_64"
     for sub in (
         "bin",
         "libexec",
@@ -120,7 +120,7 @@ def _make_fake_release_bundle(base: Path) -> Path:
 
     shutil.copy2(INSTALL_SH, bundle / "install.sh")
     (bundle / "install.sh").chmod(0o755)
-    (bundle / "manifest.json").write_text(json.dumps({"name": "malphas", "version": "0.1.0"}) + "\n", encoding="utf-8")
+    (bundle / "manifest.json").write_text(json.dumps({"name": "malphas", "version": "0.2.0"}) + "\n", encoding="utf-8")
     return bundle
 
 

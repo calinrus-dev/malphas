@@ -1,5 +1,5 @@
 {
-  "release": "0.2.0-dev",
+  "release": "0.2.0",
   "updated": "2026-12-26",
   "statuses": [
     "CI verified",
@@ -227,6 +227,7 @@
           "samples/playable_slice/systems/__init__.mojo"
         ],
         "test_file": [
+          "tests/test_gameplay_kit.mojo",
           "tests/test_playable_slice.py",
           "tests/test_playable_slice_arena.mojo",
           "tests/test_project_play_player_parity.mojo",
@@ -272,8 +273,12 @@
           "tests/test_workbench_spatial.mojo",
           "tests/test_workbench_glb_import.mojo",
           "tests/test_player_lifecycle.c",
+          "tests/test_pal_project_build.c",
           "tests/test_pal_watcher.c",
           "tests/test_malphas_mcp.py"
+        ],
+        "pixi_task": [
+          "test-workbench"
         ],
         "ci_gate": [
           "test_player_lifecycle",

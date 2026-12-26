@@ -136,12 +136,13 @@ class InvariantTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        write(self.root, {"pixi.toml": '[workspace]\nversion = "0.2.0"\n'})
 
     def run_gate(self, base: str, out_params: dict = {}, cpu_counts: set = frozenset()) -> tuple[int, str]:
         """Runs the command with these allowlists and returns its exit code and output."""
         output = io.StringIO()
         with (
-            mock.patch.multiple(gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts),
+            mock.patch.multiple(gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts, VERSION_SITES={}),
             mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
         ):
@@ -432,9 +433,35 @@ class InvariantTest(unittest.TestCase):
                 write(Path(directory), files | edits)
                 self.assertEqual(len(gate.check_test_suites(Path(directory))), count)
 
+    def test_every_version_matches_the_workspace(self):
+        tool = 'ENGINE_VERSION = "0.2.0"\n'
+        aligned = {
+            "scripts/package_common.py": tool, "scripts/build_sdk.py": tool, "scripts/malphas_cli.py": tool,
+            "scripts/malphas_mcp.py": 'SERVER_INFO = {"name": "malphas-mcp", "version": "0.2.0"}\n',
+            "docs/maturity.json": '{\n  "release": "0.2.0",\n  "subsystems": []\n}\n',
+            "README.md": "tar -xzf malphas-0.2.0-linux-x86_64.tar.gz\n",
+        }
+        cases = [
+            ("aligned", {}, []),
+            ("stale tool", {"scripts/malphas_cli.py": tool.replace("0.2", "0.1")}, ["scripts/malphas_cli.py"]),
+            ("stale server", {"scripts/malphas_mcp.py": 'SERVER_INFO = {"version": "0.1.0"}\n'}, ["scripts/malphas_mcp.py"]),
+            ("suffix", {"docs/maturity.json": '{\n  "release": "0.2.0-dev"\n}\n'}, ["docs/maturity.json"]),
+            ("no constant", {"scripts/build_sdk.py": "import package_common\n"}, ["scripts/build_sdk.py"]),
+            ("new release", {"pixi.toml": '[workspace]\nversion = "0.3.0"\n'}, [*list(aligned)[:5], "README.md:1"]),
+            ("stale archive", {"docs/GUIDE.md": "\nmalphas-player-0.1.0-win64-x86_64.zip\n"}, ["docs/GUIDE.md:2"]),
+            ("archive that no script writes", {"README.md": "malphas-engine-0.2.0-linux-x86_64.tar.gz\n"}, ["README.md:1"]),
+            ("other archives", {"README.md": "malphas-libs-src-0.2.0.tar.gz malphas-sdk-0.2.0-alpha-linux-x86_64-v3.tar.gz\n"}, []),
+            ("history", {"CHANGELOG.md": "malphas-0.1.0-linux-x86_64.tar.gz\n"}, []),
+        ]
+        for name, edits, sites in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                write(Path(directory), {"pixi.toml": '[workspace]\nversion = "0.2.0"\n'} | aligned | edits)
+                errors = gate.check_versions(Path(directory))
+                self.assertEqual([error.split()[1].rstrip(":") for error in errors], sites)
+
     def test_repository_is_clean(self):
         out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
-        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT)], [])
+        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT), *gate.check_versions(ROOT)], [])
         self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
 
 

@@ -27,6 +27,11 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone and 64 foley voices, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
+| `scene` | `modules/scene/` | Scene Module | `scene_*`, `rhi_*` (component registration), `ecs_*` (role and mesh references) | Lights, materials, cameras, environment and prefabs on the ECS. |
+| `anim_runtime` | `modules/anim_runtime/` | Anim Runtime Module | `skin_*` | Skin slots, animation graph, `SceneAnimator` sync. |
+| `sim_runtime` | `modules/sim_runtime/` | Sim Runtime Module | `sim_*`, `replay_*` | Project lifecycle of Play and the Player, HUD and sound queues, replay. |
+| `hud_overlay` | `modules/hud_overlay/` | HUD Overlay Module | `hud_draw_*` | `HudQuad` lists drawn with the UI pass. |
+| `gameplay` | `modules/gameplay/` | Gameplay Module | *(type-led: `SpringArm*`, `Trigger*`, `JumpAssist`)* | Camera rig, trigger volumes, checkpoints, collectibles, jump timing. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
 | — | `runtime/workbench/` | **Malphas Workbench** | `editor_*`, `undo_*`, `pie_*` | Editor shell; never linked into player builds. |
 

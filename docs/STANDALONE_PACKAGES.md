@@ -1,6 +1,6 @@
 # Standalone Mojo Packages and SDK
 
-Malphas ships 17 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror` for the new gameplay and systems libraries) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
+Malphas ships 17 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror`) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
 
 Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared libraries (`libmalphas_ecs.so`, `libmalphas_physics.so`, and `libmalphas_nav.so`) with C11, Python (NumPy/ctypes/DLPack), and Rust bindings in [`sdk/`](../sdk/README.md). The ECS and physics C ABI also builds to standalone WebAssembly (`wasm32`) via [`sdk/wasm/`](../sdk/wasm/README.md).
 
@@ -53,7 +53,7 @@ Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `render_graph`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). Three libraries (`net`, `procgen`, and `NavCrowd` inside `nav`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `render_graph`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet.
 
 ## Consuming Packages
 
