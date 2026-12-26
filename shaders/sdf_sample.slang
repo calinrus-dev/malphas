@@ -102,6 +102,12 @@ float3 sdf_origin(uint64_t clipmap, float3 p, float3 n) {
     return p + n * ((sdf_cascade(hdr, p) < 3u) ? 1.5f * sdf_voxel_size(hdr, p) : 0.02f);
 }
 
+// One step of a march at distance d. Half a voxel at least: the field is constant within a voxel, and no surface in it is
+// thinner than one.
+float sdf_step(float d, float voxel) {
+    return max(d * 0.90f, 0.5f * voxel);
+}
+
 // Where a ray meets the distance field from t on. One that skims a wall runs out of steps beside it and ends there: past
 // the loop it would see the sky. False if it leaves the clipmap or gets to t_end.
 bool sdf_trace(uint64_t clipmap, float3 ro, float3 rd, float t_end, inout float t) {
@@ -121,7 +127,7 @@ bool sdf_trace(uint64_t clipmap, float3 ro, float3 rd, float t_end, inout float 
             t += 0.5f * voxel;
         } else {
             beside = false;
-            t += max(d * 0.90f, eps * 0.75f);
+            t += sdf_step(d, voxel);
         }
     }
     return t < t_end;

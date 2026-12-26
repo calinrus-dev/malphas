@@ -32,6 +32,7 @@ struct MalphasVkSirius {
     BdaBuffer        buf_sdf_clipmap;
     uint32_t         sdf_initialized;
     uint32_t         sdf_slice_cursor;
+    uint32_t         sdf_stale_slices; /* left to refresh since the last change */
     float            origin[3];
 
     BdaBuffer        buf_emissive_tris;
@@ -78,9 +79,9 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
         (void)malphas_vk_create_bda_buffer_ex(
             r, MALPHAS_SDF_CLIPMAP_BYTES, ssbo_clr, dev_local, dev_local, 0u, &s->buf_sdf_clipmap
         );
-        s->sdf_initialized  = 0u;
         s->sdf_slice_cursor = 0u;
     }
+    s->sdf_initialized = 0u; /* A reloaded shader fills the clipmap again. */
 
     VkPushConstantRange pcr64  = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 64u };
     VkPushConstantRange pcr128 = { VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u };
@@ -275,6 +276,25 @@ static int32_t sirius_follow_camera(struct MalphasVkSirius* s, const float cam[3
     return moved;
 }
 
+/* Slab of the clipmap to fill this frame: the one that a move exposes, or the next 16 slices until a change has reached
+ * all of them. Returns its slices, 0 at rest. */
+static uint32_t sirius_clipmap_slab(struct MalphasVkSirius* s, int32_t moved, uint32_t changed, uint32_t* out_start) {
+    const uint32_t dim = MALPHAS_SDF_CLIPMAP_DIM;
+    /* A move shifts the window under the cursor, so an unfinished sweep starts again. */
+    if (changed || (moved != 0 && s->sdf_stale_slices > 0u)) s->sdf_stale_slices = dim;
+    if (moved != 0) {
+        const uint32_t slices = (uint32_t)abs(moved);
+        *out_start = moved > 0 ? dim - slices : 0u;
+        if (slices == dim) s->sdf_stale_slices = 0u;
+        return slices;
+    }
+    if (s->sdf_stale_slices == 0u) return 0u;
+    *out_start = s->sdf_slice_cursor;
+    s->sdf_slice_cursor = (s->sdf_slice_cursor + 16u) % dim;
+    s->sdf_stale_slices -= 16u;
+    return 16u;
+}
+
 void malphas_vk_sirius_record_passes(
     MalphasVkRenderer*       r,
     void*                    cb_ptr,
@@ -307,18 +327,20 @@ void malphas_vk_sirius_record_passes(
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, pc);
         r->cmd_dispatch(cb, (GUIDE_BUFFER_CAP + 63u) / 64u, 1u, 1u);
     }
+    const uint32_t dim = MALPHAS_SDF_CLIPMAP_DIM;
+    uint32_t slices = 0u, start = 0u;
     if (s && s->sdf_pipe && s->buf_sdf_clipmap.bda != 0ULL) {
-        /* Fill the slab that a move exposes, or refresh the next 16 slices. Another batch of packed geometry rebuilds
-         * the whole clipmap. */
-        const uint32_t dim = MALPHAS_SDF_CLIPMAP_DIM;
-        if (!s->sdf_initialized || (r->pak_inst_count && r->sdf_instances != scene_instances)) moved = (int32_t)dim;
-        uint32_t slices = 16u, start = s->sdf_slice_cursor;
-        if (moved != 0) {
-            slices = (uint32_t)abs(moved);
-            start  = moved > 0 ? dim - slices : 0u;
-        } else {
-            s->sdf_slice_cursor = (start + slices) % dim;
-        }
+        /* Only the scatter and the swarm write the instance tables, but the core frees the last slot without a packet.
+         * Another batch of packed geometry rebuilds the whole clipmap. */
+        const uint32_t resized = r->sdf_instances != scene_instances;
+        const uint32_t changed = resized || dirty_count > 0u || (r->swarm_count > 0u && r->swarm_base_slot < scene_instances);
+        if (!s->sdf_initialized || (r->pak_inst_count && resized)) moved = (int32_t)dim;
+        slices = sirius_clipmap_slab(s, moved, changed, &start);
+        r->sdf_instances = scene_instances;
+    } else {
+        r->sdf_instances = 0u;
+    }
+    if (slices > 0u) {
         uint32_t groups[3] = { dim / 4u, dim / 8u, dim / 8u };
         groups[axis] = groups[axis] * slices / dim;
         SdfUpdatePush64GPU sp;
@@ -336,11 +358,8 @@ void malphas_vk_sirius_record_passes(
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->sdf_pipe);
         r->cmd_push_constants(cb, s->sdf_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(sp), &sp);
         r->cmd_dispatch(cb, groups[0], groups[1], groups[2] * 3u);
-        s->sdf_initialized  = 1u;
-        r->sdf_instances = sp.active_instances;
+        s->sdf_initialized = 1u;
         emit_compute_mem_barrier(r, cb);
-    } else {
-        r->sdf_instances = 0u;
     }
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_end, 1u);
 
@@ -422,7 +441,8 @@ void malphas_vk_sirius_record_passes(
     if (restir) {
         const uint32_t wg_x = (s->half_w + 7u) / 8u;
         const uint32_t wg_y = (s->half_h + 7u) / 8u;
-        const uint32_t use_spatial = s->spatial_pipe != 0 ? 1u : 0u;
+        /* Without ray queries the pass only copies its input. */
+        const uint32_t use_spatial = r->rt_enabled && s->spatial_pipe != 0 ? 1u : 0u;
         const uint32_t curr_slot   = use_spatial ? 0u : (uint32_t)(frame->frame_index & 1ULL);
         const uint32_t prev_slot   = use_spatial ? 1u : (curr_slot ^ 1u);
 

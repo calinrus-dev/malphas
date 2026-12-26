@@ -410,21 +410,22 @@ void malphas_vk_mesh_pool_destroy(MalphasVkRenderer* r) {
     malphas_vk_sirius_rebuild_emissive_table(r);
 }
 
-/* `solid` marks the meshes to keep, all without it. */
-static void build_guide_index(MalphasVkRenderer* r, BdaBuffer* buf, const uint8_t* solid) {
+/* See malphas_guide_build for `group`. */
+static void build_guide_index(MalphasVkRenderer* r, BdaBuffer* buf, const uint8_t* group) {
     if (!r->pak_inst_count || r->rt_enabled) return;
     const VkDeviceSize bytes = (2u * r->pak_inst_count - 1u) * sizeof(GuideNode32);
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     if (malphas_vk_create_bda_buffer_ex(r, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                         host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host, 1u, buf) == 0) {
         if (!malphas_guide_build((GuideNode32*)buf->mapped, r->pak_insts, r->pak_inst_count,
-                                 r->mesh_bounds, r->mesh_count, solid)) malphas_vk_destroy_bda_buffer(r, buf);
+                                 r->mesh_bounds, r->mesh_count, group)) malphas_vk_destroy_bda_buffer(r, buf);
     }
-    if (!solid) fprintf(stderr, "SIRIUS GUIDE | slots=%u index=%s bytes=%llu\n", r->pak_inst_count,
-                        buf->bda ? "bvh" : "linear", (unsigned long long)(buf->bda ? bytes : 0u));
+    if (buf == &r->buf_guide_nodes) fprintf(stderr, "SIRIUS GUIDE | slots=%u index=%s bytes=%llu\n", r->pak_inst_count,
+                                            buf->bda ? "bvh" : "linear", (unsigned long long)(buf->bda ? bytes : 0u));
 }
 
 #define MESH_VOLUME_BUDGET (64ULL * 1024ULL * 1024ULL)
+#define MESH_TURNED_BOX_INDICES 36u /* TURNED_BOX_INDICES in shaders/sdf_surface.slang */
 
 typedef struct MeshVolume {
     const TempMesh*    mesh;
@@ -490,13 +491,13 @@ static uint64_t mesh_volume_plan(MeshVolume* volumes, uint32_t count) {
     return total;
 }
 
-/* Gives every mesh that is not a box a distance volume, for the tier without ray queries. */
+/* Gives every mesh that is not a box a distance volume and indexes the instances, for the tier without ray queries. */
 static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uint32_t count) {
     if (r->rt_enabled) return;
     MeshVolume* volumes = (MeshVolume*)calloc(count, sizeof(*volumes));
-    uint8_t* solid = (uint8_t*)calloc(count, sizeof(*solid));
+    uint8_t* group = (uint8_t*)calloc(count, sizeof(*group));
     uint64_t total = 0u;
-    if (volumes && solid) {
+    if (volumes && group) {
         for (uint32_t i = 0u; i < count; ++i) {
             volumes[i].mesh = &meshes[i];
             volumes[i].open_faces = &((GpuMeshBounds32*)r->buf_mesh_bounds.mapped)[i].open_faces;
@@ -517,8 +518,9 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
         mesh_dispatch(mesh_volume_measure_job, volumes, count);
         total = mesh_volume_plan(volumes, count);
         /* The measure clears the bounds of a mesh whose box or sphere is its shape. */
-        for (uint32_t i = 0u; i < count; ++i) solid[i] = memcmp(volumes[i].bounds, (const float[6]){ 0.0f }, sizeof(volumes[i].bounds)) == 0;
-        build_guide_index(r, &r->buf_solid_nodes, solid);
+        for (uint32_t i = 0u; i < count; ++i) group[i] = memcmp(volumes[i].bounds, (const float[6]){ 0.0f }, sizeof(volumes[i].bounds)) == 0;
+        build_guide_index(r, &r->buf_solid_nodes, group);
+        memset(group, 1, count);
     }
     const VkFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     BdaBuffer* buf = &r->buf_mesh_volumes;
@@ -531,11 +533,15 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
         for (uint32_t i = 0u; i < count; ++i) {
             if (volumes[i].header.cell == 0.0f) continue;
             assets[i].volume_bda = buf->bda + volumes[i].offset;
+            if (meshes[i].icount != MESH_TURNED_BOX_INDICES) group[i] = 2u;
             ++built;
         }
         fprintf(stderr, "SDF VOLUMES | meshes=%u bytes=%llu\n", built, (unsigned long long)total);
     }
-    free(solid);
+    /* The first box of a mesh that needs its volume sends a World Cache ray to the distance field and ends its walk of
+     * this tree, so those meshes come last. */
+    build_guide_index(r, &r->buf_guide_nodes, group);
+    free(group);
     free(volumes);
 }
 
@@ -663,7 +669,6 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
                 r->pak_inst_count = icnt;
             }
         }
-        build_guide_index(r, &r->buf_guide_nodes, NULL);
         build_mesh_volumes(r, loaded, count);
         rebuild_emissive_table(r, loaded);
         (void)malphas_vk_skin_load_from_mpak(r, &mpak);

@@ -6,7 +6,7 @@ The guide probe fails to compile with E30015 because it calls the removed resolv
 
 ## Acceptance criteria
 
-1. Run tests/check_guide.sh on Vulkan. Require all ten scene configurations to match the linear scan across 256 rays each, including ignored geometry and empty coverage.
+1. Run tests/check_guide.sh on Vulkan. Require all eleven scene configurations to match the linear scan across 256 rays each, including ignored geometry and empty coverage.
 2. Resolve dense ID 4097 to slot 4096 with 4097 seeded slots and reject it with 4096. Map ECS ID 7 to slot 140, require that slot, then change its owner to 8 and require rejection.
 
 ## Source references

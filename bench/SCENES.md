@@ -54,7 +54,7 @@ The runner checks device, extent, pass list, instance counts, frame counts, and 
 
 ## SDF coverage
 
-The former clipmap considered only the first 48 slots. Discard its timings when measuring the current path. Each 4 × 8 × 8 tile now tests every initialized slot in batches of 1,856. The tile keeps spheres within the eight-voxel distance range and takes the minimum over the surviving analytic proxies. The batch size limits shared storage. It imposes no limit on the number of batches. As each block of 4,096 packed instances arrives, the renderer rebuilds all slices before resuming incremental updates. When the window follows the camera by 2 m, the update fills the 16-voxel slab that the move exposes.
+The former clipmap considered only the first 48 slots. Discard its timings when measuring the current path. Each 4 × 8 × 8 tile now tests every initialized slot in batches of 1,856. The tile keeps spheres within the eight-voxel distance range and takes the minimum over the surviving analytic proxies. The batch size limits shared storage. It imposes no limit on the number of batches. As each block of 4,096 packed instances arrives, the renderer rebuilds all slices. After a change to the instances, eight frames refresh 16 slices each, and a scene at rest adds no update. When the window follows the camera by 2 m, the update fills the 16-voxel slab that the move exposes.
 
 The SDF count records slots submitted to the builder. Disabled objects, editor gizmos and explicitly marked skylights remain filtered. Box and sphere proxies can over-occlude openings or miss fine detail. Matching slot counts do not imply matching triangle visibility.
 
@@ -73,7 +73,7 @@ The probe reads back 16 slices in each cascade. It requires every sampled byte t
 
 ### Guide BVH comparison
 
-Run `pixi run bash tests/check_guide.sh`. The [fixture](../tests/test_guide_bvh.c) compares a full scan and the software guide BVH for 256 rays in each of ten arrangements. It checks shadow and bounce hits, material, depth and entity lookup, including late instances, partial upload, self-exclusion, equal distances, rotating anchors and empty coverage. The guide uses mesh proxies. Triangle and alpha-mask coverage need separate checks.
+Run `pixi run bash tests/check_guide.sh`. The [fixture](../tests/test_guide_bvh.c) compares a full scan and the software guide BVH for 256 rays in each of eleven arrangements. It checks shadow and bounce hits, material, depth and entity lookup, including late instances, partial upload, self-exclusion, equal distances, rotating anchors, empty coverage and meshes that need a distance volume. The guide uses mesh proxies. Triangle and alpha-mask coverage need separate checks.
 
 Use [the separate light test](LIGHTS.md) for 0–1024 unshadowed points. A count of emissive triangles is neither a count of local lights nor a measure of samples per pixel.
 

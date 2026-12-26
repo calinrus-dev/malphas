@@ -146,7 +146,12 @@ static int check_glb_import(void) {
           && fclose(f) == 0);
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static GpuMeshAsset assets[MAX_MESH_ASSETS];
-    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static MinstRecord64 insts[3] = { { .world = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }, .mesh_id = 2u }, /* the torus */
+                                      { .world = { 1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0 }, .mesh_id = 0u },
+                                      { .world = { 1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0 }, .mesh_id = 1u } };
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets, .mesh_bounds = bounds,
+                                   .pak_insts = insts, .pak_inst_count = 3u };
     g_backed = 1;
     MalphasGlbImport got, again;
     CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && r.mesh_count == 4u);
@@ -154,6 +159,10 @@ static int check_glb_import(void) {
     CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 3u && got.first_mesh_id == 4u && r.mesh_count == 6u);
     CHECK(malphas_vk_renderer_import_glb(&r, path, &again) == 0 && again.instances_ptr == got.instances_ptr && r.mesh_count == 6u);
     CHECK(((const GpuMaterial32*)r.buf_materials.mapped)[got.material_id - 1u].albedo[1] == 1.0f);
+    /* A World Cache ray ends its walk at the first mesh that needs its volume, so the tree lists that one last. */
+    const GuideNode32* tree = (const GuideNode32*)r.buf_guide_nodes.mapped;
+    CHECK(assets[2].volume_bda && !assets[0].volume_bda && !assets[1].volume_bda);
+    CHECK(tree && tree[0].escape == 5u && tree[4].slot == 0u);
     const float node[3][12] = { { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, { -2, 0, 0, 1, 3, 0, 0, 0, 1, 5, 6, 7 }, { 1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, 0 } };
     for (uint32_t i = 0u; i < 3u; ++i) {
         const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr + i;

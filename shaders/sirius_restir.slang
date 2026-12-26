@@ -175,7 +175,7 @@ bool gi_trace(
                     t += 0.5f * voxel;
                 } else {
                     beside = false;
-                    t += max(d * 0.90f, eps * 0.75f);
+                    t += sdf_step(d, voxel);
                 }
             }
             if (!met && !exited && t < field_end) met = true;
