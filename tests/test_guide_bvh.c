@@ -63,6 +63,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     static const struct { float lo, hi, z; uint32_t open_faces, hit; float at, normal; } boxes[] = {
         {0, 0, 0, 63u ^ 16u, 1, 0, -1}, {0, 0, 0, 63u ^ 32u, 1, 0, 1}, {-.5f, .5f, 0, 0, 1, -.35f, -1},
         {-.5f, .5f, 0, 16u, 1, .35f, 1}, {-.5f, .5f, 0, 16u | 32u, 0, 0, 0}, {-.5f, .5f, -2, 0, 1, -1.65f, 1},
+        {-.5f, .5f, 0, MALPHAS_MESH_HULL, 1, -.35f, -1}, {-.5f, .5f, -2, MALPHAS_MESH_HULL, 0, 0, 0},
     };
     for (unsigned k = 0; k < sizeof(boxes)/sizeof(boxes[0]); ++k) {
         s->bounds[0] = (GpuMeshBounds32){{-.5f,-.5f,boxes[k].lo},0,{.5f,.5f,boxes[k].hi},boxes[k].open_faces};

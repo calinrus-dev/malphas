@@ -31,7 +31,7 @@ struct SpecularPush128 {
     uint              half_wh_packed;
     uint              frame_index;
     uint              hiz_tex_slot;
-    uint              hiz_wh_packed;
+    uint              history_tex_slot;
     uint              src_img_slot;
     uint              dst_img_slot;
     float             sun_x;
@@ -121,27 +121,12 @@ float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
     // one and a half voxels along the normal clear the surface at any sun angle.
     // A start anywhere within a voxel then blends the voxels over time, where one start would show their steps.
     float3 ro = (sdf_cascade(hdr, p) < 3u) ? p + (n * 1.5f + u - 0.5f) * sdf_voxel_size(hdr, p) : p + n * 0.02f;
-    float t = 0.0f;
-    float vis = 1.0f;
-    SdfField field = sdf_field(spc.bda_sdf_clipmap);
-    uint steps = (hdr[0].flags != 0u) ? 32u : 0u;
-    for (uint s = 0u; s < steps; ++s) {
-        uint cas;
-        float d = sample_sdf(field, ro + rd * t, cas);
-        if (cas >= 3u) break;
-        float eps = 0.025f * float(1u << cas);
-        if (d <= eps) return 0.0f;
-        // 55 is about 1 / 0.018, so the penumbra is as wide as the sun disc that rd samples. A distance clamped to the
-        // range is only a lower bound and does not narrow it.
-        float range = field.range_voxels * field.base_voxel * float(1u << cas);
-        if (d < range) vis = min(vis, saturate(55.0f * d / max(t, 0.1f)));
-        t += max(d, eps);
-        if (t > 40.0f) break;
-    }
-    float to = 256.0f;
+    float t = 0.0f, to = 256.0f;
+    // The rays sample the disc of the sun, so each one is lit or not.
+    if (sdf_trace(spc.bda_sdf_clipmap, ro, rd, to, t)) return 0.0f;
     float3 at_n;
     SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
-    return (bvh_trace(scene, ro, rd, t, to, true, at_n) == BVH_NONE) ? vis : 0.0f;
+    return (bvh_trace(scene, ro, rd, t, to, true, at_n) == BVH_NONE) ? 1.0f : 0.0f;
 }
 
 float eval_hiz_gtao(float2 fb_uv, float curr_z, float angle0) {

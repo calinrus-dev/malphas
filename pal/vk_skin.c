@@ -159,7 +159,6 @@ int32_t malphas_vk_skin_create_pipeline(MalphasVkRenderer* r, const char* shader
     if (!r || !shader_dir) return -1;
     struct MalphasVkSkin* sk = skin_ensure(r);
     if (!sk) return -2;
-    malphas_vk_skin_destroy_pipeline(r);
     for (uint32_t i = 0u; i < sk->mesh_count; ++i) sk->meshes[i].pose_changed = 1u;
 
     VkShaderModule cs = malphas_vk_load_spv_module(r, shader_dir, "skinning.comp.spv");

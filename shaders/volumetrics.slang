@@ -28,7 +28,7 @@ struct TaaPostPush128 {
     float    sun_x;
     float    sun_y;
     float    sun_z;
-    float    dt_seconds;
+    float    elapsed_seconds;
     float    param0;
     float    param1;
     GpuInstanceMeta* bda_inst_meta;
@@ -162,7 +162,6 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
 #endif
     float step_len  = march_len / float(steps);
     float jitter    = lut_stbn_scalar(ext_bda, tid.xy, tpc.frame_index, 2u, ign_vol(float2(tid.xy), tpc.frame_index));
-    float vol_time  = float(tpc.frame_index) * max(tpc.dt_seconds, 0.004f);
 
     float3 inscatter = float3(0.0f, 0.0f, 0.0f);
     float  trans     = 1.0f;
@@ -177,7 +176,7 @@ void cs_volumetrics(uint3 tid : SV_DispatchThreadID) {
             float3 ps = cam_pos + rd * t;
             if ((i & 1u) == 0u) vis = trace_vol_sun_vis(ps + rd * traced, sun_dir);
             float h_atten = exp(-max(ps.y + 2.0f, 0.0f) * 0.035f);
-            float cw_mod  = lut_curl_worley_density(ext_bda, ps, vol_time);
+            float cw_mod  = lut_curl_worley_density(ext_bda, ps, tpc.elapsed_seconds);
             float sigma_t = base_den * h_atten * cw_mod;
             float3 scatter = sun_col * (vis * phase * sigma_t * step_len);
             inscatter += trans * scatter;

@@ -671,6 +671,101 @@ static void test_reload_keeps_ray_tracing(void) {
     puts("PASS ANDROID RELOAD | a missing ray tracing shader keeps the old pipelines");
 }
 
+static uint8_t live_handles[8192];
+static uint32_t last_handle, handles_made, failing_handle; /* the one to fail, counted from 1 */
+
+static VkResult make_handle(VkHandle64* out) {
+    if (++handles_made == failing_handle) return (VkResult)-2;
+    assert(++last_handle < sizeof(live_handles));
+    live_handles[last_handle] = 1u;
+    *out = last_handle;
+    return VK_SUCCESS;
+}
+static void drop_handle(VkHandle64 handle) {
+    assert(handle < sizeof(live_handles) && live_handles[handle]);
+    live_handles[handle] = 0u;
+}
+static uint32_t count_live(uint32_t from, uint32_t to) {
+    uint32_t n = 0u;
+    for (uint32_t i = from; i <= to; ++i) n += live_handles[i];
+    return n;
+}
+static VkResult VK_CALL fake_create_module(VkDevice dev, const VkShaderModuleCreateInfo* ci, const void* a, VkShaderModule* out) {
+    (void)dev; (void)ci; (void)a;
+    *out = 1u;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_module(VkDevice dev, VkShaderModule module, const void* a) { (void)dev; (void)module; (void)a; }
+static VkResult VK_CALL fake_create_layout(VkDevice dev, const VkPipelineLayoutCreateInfo* ci, const void* a, VkPipelineLayout* out) {
+    (void)dev; (void)ci; (void)a;
+    return make_handle(out);
+}
+static VkResult VK_CALL fake_create_gfx(
+    VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo* ci, const void* a, VkPipeline* out
+) {
+    (void)dev; (void)cache; (void)n; (void)ci; (void)a;
+    return make_handle(out);
+}
+static VkResult VK_CALL fake_create_comp(
+    VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo* ci, const void* a, VkPipeline* out
+) {
+    (void)dev; (void)cache; (void)n; (void)ci; (void)a;
+    return make_handle(out);
+}
+static void VK_CALL fake_destroy_layout(VkDevice dev, VkPipelineLayout layout, const void* a) { (void)dev; (void)a; drop_handle(layout); }
+static void VK_CALL fake_destroy_pipe(VkDevice dev, VkPipeline pipe, const void* a) { (void)dev; (void)a; drop_handle(pipe); }
+
+/* Whichever pipeline or layout fails, also one that a renderer can start without, the old set stays and the new one goes. */
+static void test_failed_reload_keeps_the_pipelines(void) {
+    static const char* const names[] = {
+        "visibility.vert.spv", "visibility.frag.spv", "visibility_resolve.vert.spv", "visibility_resolve.frag.spv",
+        "ui_sdf.vert.spv", "ui_sdf.frag.spv", "ui_blur.comp.spv", "scene_scatter.comp.spv", "hiz_build.comp.spv",
+        "cull_hiz_p1.comp.spv", "cull_hiz_p2.comp.spv", "sdf_clipmap.comp.spv", "sirius_guide.comp.spv",
+        "sirius_guide_commit.comp.spv", "sirius_invalidate.comp.spv", "sirius_light_tiles.comp.spv",
+        "sirius_restir.comp.spv", "sirius_temporal.comp.spv", "sirius_denoise.comp.spv", "shadow_ao.comp.spv",
+        "shadow_ao_filter.comp.spv", "specular_ssr.comp.spv", "specular_denoise.comp.spv", "forward_alpha.vert.spv",
+        "forward_alpha.frag.spv", "motion_gbuf.vert.spv", "motion_gbuf.frag.spv", "half_gbuf.comp.spv",
+        "tonemap_post.vert.spv", "tonemap_post.frag.spv", "taa.vert.spv", "taa.frag.spv", "bloom.vert.spv",
+        "bloom_down.frag.spv", "bloom_up.frag.spv", "exposure_hist.comp.spv", "exposure_adapt.comp.spv",
+        "gpu_swarm_init.comp.spv", "gpu_swarm_step.comp.spv", "skinning.comp.spv", "particles_emit.comp.spv",
+        "particles_step.comp.spv", "particles.vert.spv", "particles.frag.spv",
+    };
+    const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
+    char dir[] = "/tmp/malphas_reload_XXXXXX", path[128];
+    assert(mkdtemp(dir) != NULL);
+    for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        FILE* f = fopen(path, "wb");
+        assert(f && fwrite(spv, sizeof(spv), 1, f) == 1 && fclose(f) == 0);
+    }
+    void* renderer = NULL;
+    assert(fake_create_mesh_renderer(NULL, &renderer) == 0);
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    r->create_shader_module = fake_create_module; r->destroy_shader_module = fake_destroy_module;
+    r->create_pipe_layout   = fake_create_layout; r->destroy_pipe_layout   = fake_destroy_layout;
+    r->create_gfx_pipes     = fake_create_gfx;    r->create_comp_pipes     = fake_create_comp;
+    r->destroy_pipe         = fake_destroy_pipe;
+    assert(malphas_vk_create_pipelines(r, NULL, dir) == 0);
+    const uint32_t set = last_handle;
+    assert(set > sizeof(names) / sizeof(names[0]) && count_live(1u, last_handle) == set);
+    for (failing_handle = 1u; failing_handle <= set; ++failing_handle) {
+        handles_made = 0u;
+        assert(malphas_vk_renderer_reload_shaders(r, NULL, dir) != 0);
+        assert(count_live(1u, set) == set && count_live(set + 1u, last_handle) == 0u);
+    }
+    handles_made = 0u;
+    assert(malphas_vk_renderer_reload_shaders(r, NULL, dir) == 0);
+    assert(count_live(1u, set) == 0u && count_live(set + 1u, last_handle) == set);
+    malphas_vk_renderer_destroy(r); /* asserts that each field holds a live handle of its own */
+    assert(count_live(1u, last_handle) == 0u);
+    for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        (void)remove(path);
+    }
+    (void)rmdir(dir);
+    printf("PASS ANDROID RELOAD | %u failures keep the old pipelines\n", set);
+}
+
 /* An outdated swapchain is drawn again: the core has already cleared the dirty flags of that frame. */
 static void test_step_draws_an_outdated_frame_again(void) {
     static const struct { int32_t rc[2]; uint32_t calls; uint64_t frames; } cases[] = {
@@ -914,6 +1009,7 @@ static void test_failures_reach_the_log(void) {
 
 int main(void) {
     test_reload_keeps_ray_tracing();
+    test_failed_reload_keeps_the_pipelines();
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "/dev/null/no-player.so"));
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "libc.so.6"));
     assert(init_count == 0);

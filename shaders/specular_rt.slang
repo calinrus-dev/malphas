@@ -36,7 +36,7 @@ struct SpecularPush128 {
     uint              half_wh_packed;
     uint              frame_index;
     uint              hiz_tex_slot;
-    uint              hiz_wh_packed;
+    uint              history_tex_slot;
     uint              src_img_slot;
     uint              dst_img_slot;
     float             sun_x;
@@ -221,7 +221,7 @@ bool spec_on_screen(float3 p, float3 n, FrameExt320* ext, float vp_x, float vp_y
     if (ext == nullptr) return false;
     // Read every field here: Lavapipe also runs a later read when each lane has returned, and ext is then null.
     uint64_t gbuf_curr = ext[0].bda_half_gbuf_curr, gbuf_prev = ext[0].bda_half_gbuf_prev;
-    uint hdr_slot = ext[0].hdr_tex_slot, motion_slot = ext[0].motion_tex_slot;
+    uint hdr_slot = spc.history_tex_slot, motion_slot = ext[0].motion_tex_slot;
     if (hdr_slot >= 4096u || gbuf_curr == 0ULL || gbuf_prev == 0ULL) return false;
     CameraData* cam = (CameraData*)spc.bda_camera;
     float4 clip = mul(cam[0].view_proj, float4(p, 1.0f));

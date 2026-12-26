@@ -285,7 +285,6 @@ static void fill_spec_push(
     out->half_wh_packed     = (sp->half_w & 0xFFFFu) | ((sp->half_h & 0xFFFFu) << 16u);
     out->frame_index        = (uint32_t)frame->frame_index;
     out->hiz_tex_slot       = r->hiz_tex_slot;
-    out->hiz_wh_packed      = (r->hiz_w & 0xFFFFu) | ((r->hiz_h & 0xFFFFu) << 16u);
     out->sun_dir[0]         = pc->sun_dir[0];
     out->sun_dir[1]         = pc->sun_dir[1];
     out->sun_dir[2]         = pc->sun_dir[2];
@@ -392,6 +391,7 @@ void malphas_vk_spec_record_specular_trace(
     push.bda_aux0     = malphas_vk_sirius_light_tiles_bda(r);
     push.src_img_slot = sp->spec_storage_slot[0];
     push.dst_img_slot = sp->spec_storage_slot[1];
+    push.history_tex_slot = malphas_vk_taa_history_slot(r, frame->frame_index);
     push.flags        = (r->rt_enabled ? 1u : 0u) | (r->outdoor_sky ? 2u : 0u) | (sp->spec_init ? 4u : 0u);
 
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sp->spec_trace_pipe);

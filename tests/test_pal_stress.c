@@ -22,6 +22,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdalign.h>
@@ -1009,11 +1010,48 @@ static int test_ai_capture_files(void) {
     return 0;
 }
 
+/* The provider and its child ignore SIGTERM. Both hold the FIFO open, so its end tells that neither is left. */
+static int test_ai_quit_ends_a_stubborn_provider(void) {
+    char dir[] = "/tmp/malphas_ai_quit_XXXXXX", provider[64], alive[64], sock[64], text[192], path[4096], word[8];
+    CHECK(mkdtemp(dir) != NULL, "temp dir");
+    snprintf(provider, sizeof(provider), "%s/claude", dir);
+    snprintf(alive, sizeof(alive), "%s/alive", dir);
+    snprintf(sock, sizeof(sock), "%s/ai.sock", dir);
+    snprintf(text, sizeof(text), "#!/bin/sh\ntrap '' TERM\nexec 3>%s\necho up >&3\nsleep 20 &\nwait\n", alive);
+    CHECK(write_text(provider, text) && chmod(provider, 0700) == 0 && mkfifo(alive, 0600) == 0, "provider script");
+    const char* old_path = getenv("PATH");
+    snprintf(path, sizeof(path), "%s", old_path ? old_path : "/usr/bin:/bin");
+    char with_provider[4224];
+    snprintf(with_provider, sizeof(with_provider), "%s:%s", dir, path);
+    CHECK(setenv("PATH", with_provider, 1) == 0, "find the provider");
+
+    MalphasAiRuntime* rt = pal_ai_create(dir, sock);
+    CHECK(rt != NULL, "runtime");
+    MalphasAiBridgeTable br;
+    pal_ai_fill_bridge(rt, &br);
+    snprintf(text, sizeof(text), "{\"provider_id\":%u}", MALPHAS_AI_PROV_CLAUDE_CODE);
+    CHECK(br.configure(br.ctx, text, (uint32_t)strlen(text), 0u) == 0, "configure");
+    struct pollfd fifo = { open(alive, O_RDONLY | O_NONBLOCK), POLLIN, 0 };
+    CHECK(fifo.fd >= 0 && br.submit_prompt(br.ctx, "hi", 2u, MALPHAS_AI_SUBMIT_QUEUE) == 0, "submit");
+    CHECK(poll(&fifo, 1, 5000) == 1 && read(fifo.fd, word, sizeof(word)) == 3, "the provider runs");
+    struct timespec from, to;
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    pal_ai_destroy(rt);
+    clock_gettime(CLOCK_MONOTONIC, &to);
+    CHECK(to.tv_sec - from.tv_sec < 5, "quit does not wait for the provider");
+    CHECK(poll(&fifo, 1, 1000) == 1 && read(fifo.fd, word, sizeof(word)) == 0, "no process of the provider is left");
+    close(fifo.fd);
+    CHECK(setenv("PATH", path, 1) == 0, "restore PATH");
+    CHECK(unlink(provider) == 0 && unlink(alive) == 0 && rmdir(dir) == 0, "clean up");
+    return 0;
+}
+
 int main(void) {
     if (test_abi_layouts() != 0) return 1;
     if (test_keys_and_io_table() != 0) return 4;
     if (test_ai_runtime_and_ipc() != 0) return 5;
     if (test_ai_capture_files() != 0) return 6;
+    if (test_ai_quit_ends_a_stubborn_provider() != 0) return 7;
     uint64_t total_jobs = 0ULL;
     uint32_t parked_wakeups = 0u;
     uint32_t workers_seen = 0u;

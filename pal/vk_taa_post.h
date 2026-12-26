@@ -49,7 +49,7 @@ typedef struct TaaPostPush128GPU {
     uint32_t flags;
     uint32_t pass_idx;
     float    sun_dir[3];
-    float    dt_seconds;
+    float    dt_seconds; /* volumetrics: the time of all frames so far */
     float    param0;
     float    param1;
     uint64_t bda_inst_meta;
@@ -70,6 +70,8 @@ void     malphas_vk_taa_destroy(struct MalphasVkRenderer* r);
 
 uint32_t malphas_vk_taa_is_ready(const struct MalphasVkRenderer* r);
 uint32_t malphas_vk_taa_out_slot(const struct MalphasVkRenderer* r, uint64_t frame_index);
+/* What the frame before this one resolved. Invalid until there is one of this size. */
+uint32_t malphas_vk_taa_history_slot(const struct MalphasVkRenderer* r, uint64_t frame_index);
 uint32_t malphas_vk_taa_bloom_slot(const struct MalphasVkRenderer* r);
 uint32_t malphas_vk_taa_vol_slot(const struct MalphasVkRenderer* r, uint64_t frame_index);
 uint64_t malphas_vk_taa_exposure_bda(const struct MalphasVkRenderer* r);
