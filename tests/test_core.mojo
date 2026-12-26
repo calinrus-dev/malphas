@@ -1513,7 +1513,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     var acmd = EditorCommand.make(CMD_AUDIO_IMPACT, CMD_SRC_AGENT)
     acmd.arg0 = 0; acmd.f0 = 1.5; acmd.f1 = 0.5; acmd.f2 = -1.0; acmd.f3 = 0.85; acmd.f4 = 1.0
     assert_true(editor_dispatch_command(state, frame, acmd, _test_alloc_pages, _test_free_pages).ok)
-    assert_true(state.audio.modal_rem_frames[0] > 0)
+    assert_true(state.audio.active_voice_count > 0)
     var fcmd = EditorCommand.make(CMD_AUDIO_BAKE_FDTD, CMD_SRC_AGENT)
     fcmd.arg0 = 128
     var fres = editor_dispatch_command(state, frame, fcmd, _test_alloc_pages, _test_free_pages)
@@ -1521,7 +1521,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     assert_equal(state.audio.fdtd_ir_len, UInt32(128))
 
     # Verify steady-state 0.0% CPU idle gate still engages cleanly with Profiler + Asset Browser open!
-    state.audio.modal_rem_frames[0] = 0
+    state.audio.active_voice_count = 0
     frame.frame_index = 11; frame.input_count = 0; frame.input_events_ptr = 0; frame.dirty_packet_count = 0
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     frame.frame_index = 12; frame.dirty_packet_count = 0

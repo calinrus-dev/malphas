@@ -7,9 +7,8 @@ and the 64-byte `MalphasAudioTable` C11 ABI. Zero heap allocations after init.
 """
 from std.memory import OpaquePointer
 
-from std.math import ceil, cos, exp, log, sin
+from std.math import ceil, cos, exp, sin
 from std.sys import size_of
-from std.utils import StaticTuple
 from abi.host import (
     AllocPagesFn,
     AudioTable,
@@ -37,22 +36,15 @@ from phx_audio.arena import (
 )
 from phx_audio.fdtd import Fdtd2DSolver, fdtd_min_stable_dx
 from phx_audio.limiter import TruePeakLimiter
-from phx_audio.physics_synth import (
-    MAT_GLASS,
-    MAT_METAL,
-    MAT_STONE,
-    MAT_WOOD,
-    ModalSynthSimd,
-)
 from .foley_bridge import FoleyVoices
 from .impact_material import AUDIO_MAT_STONE, ImpactMaterial
+from .modal_voices import ModalVoices
 from .source_placement import distance_gain, encode_source
 
 comptime AUDIO_SAMPLE_RATE: Int = 48000
 comptime AUDIO_BLOCK_FRAMES: Int = 128
 comptime _AUDIO_RING_FRAMES: Int = 8192  # MALPHAS_AUDIO_RING_FRAMES in pal_audio.c
 comptime AUDIO_MAX_VOICES: Int = 64
-comptime AUDIO_MODAL_MODES: Int = 32
 comptime FDTD_IR_MAX_LEN: Int = 2048
 comptime AUDIO_TWO_PI: Float32 = Float32(6.28318530717958647692)
 
@@ -108,7 +100,9 @@ struct MalphasAudioWorld(Copyable, Movable):
     var active_voice_count: UInt32
     var blocks_rendered: UInt64
     var voices_addr: Int
-    var foley: Optional[Pointer[FoleyVoices, MutUntrackedOrigin]]  # In the arena, which outlives a core reload
+    # In the arena, which outlives a core reload
+    var foley: Optional[Pointer[FoleyVoices, MutUntrackedOrigin]]
+    var modal: Optional[Pointer[ModalVoices, MutUntrackedOrigin]]
     var foley_signals_addr: Int
     var ir_buf_addr: Int
     var scratch_mono_addr: Int
@@ -116,10 +110,6 @@ struct MalphasAudioWorld(Copyable, Movable):
     var mix_l_addr: Int
     var mix_r_addr: Int
     var interleaved_addr: Int
-    var modal_pos_x: StaticTuple[Float32, 4]
-    var modal_pos_y: StaticTuple[Float32, 4]
-    var modal_pos_z: StaticTuple[Float32, 4]
-    var modal_rem_frames: StaticTuple[Int32, 4]
     var listener: Vec3f  # Of the last rendered block
     var fdtd_ir_len: UInt32
     var fdtd_used_gpu: UInt32
@@ -128,10 +118,6 @@ struct MalphasAudioWorld(Copyable, Movable):
     var env_probe: AcousticEnvProbe
     var telemetry: AudioTelemetry
     var spatial: SpatialAcousticProcessor
-    var modal_metal: ModalSynthSimd
-    var modal_stone: ModalSynthSimd
-    var modal_wood: ModalSynthSimd
-    var modal_glass: ModalSynthSimd
     var limiter: TruePeakLimiter
 
     def __init__(out self):
@@ -145,6 +131,7 @@ struct MalphasAudioWorld(Copyable, Movable):
         self.blocks_rendered = 0
         self.voices_addr = 0
         self.foley = None
+        self.modal = None
         self.foley_signals_addr = 0
         self.ir_buf_addr = 0
         self.scratch_mono_addr = 0
@@ -152,10 +139,6 @@ struct MalphasAudioWorld(Copyable, Movable):
         self.mix_l_addr = 0
         self.mix_r_addr = 0
         self.interleaved_addr = 0
-        self.modal_pos_x = StaticTuple[Float32, 4](fill=Float32(0.0))
-        self.modal_pos_y = StaticTuple[Float32, 4](fill=Float32(0.0))
-        self.modal_pos_z = StaticTuple[Float32, 4](fill=Float32(0.0))
-        self.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
         self.listener = Vec3f(0.0, 0.0, 0.0)
         self.fdtd_ir_len = 0
         self.fdtd_used_gpu = 0
@@ -164,23 +147,11 @@ struct MalphasAudioWorld(Copyable, Movable):
         self.env_probe = AcousticEnvProbe.default_room()
         self.telemetry = AudioTelemetry.empty()
         self.spatial = SpatialAcousticProcessor()
-        self.modal_metal = ModalSynthSimd()
-        self.modal_stone = ModalSynthSimd()
-        self.modal_wood = ModalSynthSimd()
-        self.modal_glass = ModalSynthSimd()
         self.limiter = TruePeakLimiter()
 
     @staticmethod
     def empty() -> Self:
         return Self()
-
-    @always_inline
-    def modal_bank(mut self, material: ImpactMaterial) -> ref [self] ModalSynthSimd:
-        match material:
-            case ImpactMaterial.metal: return self.modal_metal
-            case ImpactMaterial.stone: return self.modal_stone
-            case ImpactMaterial.wood: return self.modal_wood
-            case ImpactMaterial.glass: return self.modal_glass
 
 
 def verify_audio_layouts():
@@ -192,7 +163,7 @@ def verify_audio_layouts():
 
 def _required_arena_bytes(sample_rate: Int, block_frames: Int) -> UInt64:
     var total = SpatialAcousticProcessor.required_bytes(sample_rate, block_frames)
-    total += 4 * ModalSynthSimd.required_bytes(AUDIO_MODAL_MODES)
+    total += ModalVoices.required_bytes()
     total += TruePeakLimiter.required_bytes(sample_rate, 2, 3.0)
     total += align_up(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN)
     total += align_up(size_of[FoleyVoices](), AUDIO_ALIGN)
@@ -210,7 +181,7 @@ def audio_world_init(
     sample_rate: Int = AUDIO_SAMPLE_RATE,
     block_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Allocates a single PAL AudioArena for 64 voices, 64 foley voices, FOA/HRTF, FDN, 4 modal banks & TruePeakLimiter.
+    """Allocates a single PAL AudioArena for 64 voices, 64 foley voices, FOA/HRTF, FDN, 16 modal voices & TruePeakLimiter.
 
     `block_frames` must be a multiple of `FOLEY_CONTROL_FRAMES`, which is 32.
     """
@@ -231,20 +202,16 @@ def audio_world_init(
     world.sample_rate = Int32(sample_rate)
     world.block_frames = Int32(block_frames)
 
+    var modal = ModalVoices()
     var rc = world.spatial.init_in_arena(arena, sample_rate, block_frames)
     if rc == PHX_AUD_OK:
-        rc = world.modal_metal.init_in_arena(arena, sample_rate, AUDIO_MODAL_MODES, MAT_METAL)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_stone.init_in_arena(arena, sample_rate, AUDIO_MODAL_MODES, MAT_STONE)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_wood.init_in_arena(arena, sample_rate, AUDIO_MODAL_MODES, MAT_WOOD)
-    if rc == PHX_AUD_OK:
-        rc = world.modal_glass.init_in_arena(arena, sample_rate, AUDIO_MODAL_MODES, MAT_GLASS)
+        rc = modal.init_in_arena(arena, sample_rate)
     if rc == PHX_AUD_OK:
         rc = world.limiter.init_in_arena(arena, sample_rate, 2, -1.0, 3.0, 50.0)
 
     world.voices_addr = arena.alloc_bytes(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN, True)
     var foley_addr = arena.alloc_bytes(size_of[FoleyVoices](), AUDIO_ALIGN, False)
+    var modal_addr = arena.alloc_bytes(size_of[ModalVoices](), AUDIO_ALIGN, False)
     world.foley_signals_addr = arena.alloc_f32(TILE_WIDTH * block_frames, False)
     world.ir_buf_addr = arena.alloc_f32(FDTD_IR_MAX_LEN, True)
     world.scratch_mono_addr = arena.alloc_f32(block_frames, True)
@@ -259,6 +226,8 @@ def audio_world_init(
 
     world.foley = Pointer[FoleyVoices, MutUntrackedOrigin](unsafe_from_address=foley_addr)
     world.foley.value()[] = FoleyVoices(sample_rate)
+    world.modal = Pointer[ModalVoices, MutUntrackedOrigin](unsafe_from_address=modal_addr)
+    world.modal.value()[] = modal^
     world.enabled = 1
     return 0
 
@@ -274,25 +243,18 @@ def audio_world_destroy(mut world: MalphasAudioWorld, free_fn: FreePagesFn):
 
 def audio_reset_playback(mut world: MalphasAudioWorld):
     """Silences all voices, modal tails, and DSP delay lines in-place without reallocating."""
+    world.active_voice_count = 0
+    world.last_peak_lin = Float32(0.0)
+    if world.modal:
+        world.modal.value()[].silence()
     guard world.enabled != 0 and world.arena_base != 0 and world.arena_bytes > 0 else:
-        world.active_voice_count = 0
-        world.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
-        world.last_peak_lin = Float32(0.0)
         return
-    # The modal banks keep their loaded tables (FEM or procedural): only their state is cleared.
     # The spatial processor is the arena's first block, so it is rebuilt in place.
     var arena = AudioArena(Int(world.arena_base), Int(world.arena_bytes))
     var rc = world.spatial.init_in_arena(arena, Int(world.sample_rate), Int(world.block_frames))
-    world.modal_metal.reset()
-    world.modal_stone.reset()
-    world.modal_wood.reset()
-    world.modal_glass.reset()
     world.limiter.reset()
     zero_bytes(world.voices_addr, AUDIO_MAX_VOICES * size_of[AudioVoice3D]())
     world.foley.value()[] = FoleyVoices(Int(world.sample_rate))
-    world.modal_rem_frames = StaticTuple[Int32, 4](fill=Int32(0))
-    world.active_voice_count = 0
-    world.last_peak_lin = Float32(0.0)
     world.telemetry = AudioTelemetry.empty()
     world.enabled = 1 if rc == PHX_AUD_OK else 0
 
@@ -364,17 +326,6 @@ def audio_play_foley(
     return Int32(slot.value())
 
 
-def _modal_ring_frames(synth: ModalSynthSimd) -> Int32:
-    """Frames until the slowest mode of a struck bank has decayed by 60 dB."""
-    var a2 = arena_span(synth, synth.a2_addr, synth.num_modes)
-    var min_a2 = Float32(0.0)  # a2 = -r^2 per sample
-    for k in range(synth.num_modes):
-        min_a2 = min(min_a2, a2[k])
-    if min_a2 >= Float32(0.0):
-        return 0
-    return Int32(ceil(log(1000.0) / (-0.5 * log(-Float64(min_a2)))))
-
-
 def audio_trigger_modal_impact(
     mut world: MalphasAudioWorld,
     material_id: Int32,
@@ -382,11 +333,13 @@ def audio_trigger_modal_impact(
     velocity: Float32 = Float32(0.85),
     pitch_scale: Float32 = Float32(1.0),
 ) -> Int32:
-    """Strikes the physically modeled W=8 SIMD modal resonator bank for Metal/Stone/Wood/Glass."""
-    if world.arena_base == 0:
+    """Strikes a physically modeled W=8 SIMD modal resonator for Metal/Stone/Wood/Glass and returns the material.
+
+    Four strikes on a material ring at once, each at its own `pos`. One more stops the least audible of them.
+    """
+    guard world.modal else:
         return -1
     var material = ImpactMaterial.from_i32(material_id)
-    var mat = Int(material.to_i32())
     var vel = Float64(velocity)
     if vel < 0.05:
         vel = 0.05
@@ -398,13 +351,9 @@ def audio_trigger_modal_impact(
     elif ps > 3.0:
         ps = 3.0
 
-    world.modal_pos_x[mat] = pos.x
-    world.modal_pos_y[mat] = pos.y
-    world.modal_pos_z[mat] = pos.z
-    ref bank = world.modal_bank(material)
-    bank.strike(vel, material.hit_position(), ps)
-    world.modal_rem_frames[mat] = _modal_ring_frames(bank)
-    return Int32(mat)
+    world.modal.value()[].strike(material, pos, vel, ps, world.listener)
+    world.active_voice_count = max(world.active_voice_count, 1)  # As in `audio_play_foley`
+    return material.to_i32()
 
 
 def _calibrate_probe_from_ir(mut world: MalphasAudioWorld, sample_rate: Int, num_steps: Int):
@@ -545,29 +494,6 @@ def audio_bake_room_fdtd(
     return 0
 
 
-def _encode_modal_bank(
-    mut world: MalphasAudioWorld,
-    material: ImpactMaterial,
-    n: Int,
-    listener_pos: Vec3f,
-):
-    var mat = Int(material.to_i32())
-    var ring = Int(world.modal_rem_frames[mat])
-    if ring <= 0:
-        return
-    # Stop on the exact frame, then clear the state so a later strike does not replay it.
-    var live = min(n, ring)
-    zero_bytes(world.scratch_mono_addr, n * 4)
-    ref bank = world.modal_bank(material)
-    bank.process_mono(world.scratch_mono_addr, live)
-    if live == ring:
-        bank.reset()
-
-    var pos = Vec3f(world.modal_pos_x[mat], world.modal_pos_y[mat], world.modal_pos_z[mat])
-    encode_source(world.spatial.foa, world.er_feed_addr, world.scratch_mono_addr, n, pos, listener_pos)
-    world.modal_rem_frames[mat] = Int32(ring - live)
-
-
 def _render_spatial_voices(
     mut world: MalphasAudioWorld,
     n: Int,
@@ -671,7 +597,7 @@ def audio_render_block(
     out_interleaved_addr: Int,
     num_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Renders up to 64 spatial voices + 64 foley voices + 4 modal banks -> FOA -> HRTF + FDN -> -1.0 dBTP True-Peak Limiter.
+    """Renders up to 64 spatial voices + 64 foley voices + 16 modal voices -> FOA -> HRTF + FDN -> -1.0 dBTP True-Peak Limiter.
 
     Refuses a `num_frames` that is not a multiple of `FOLEY_CONTROL_FRAMES`.
     """
@@ -690,10 +616,9 @@ def audio_render_block(
     active_cnt += world.foley.value()[].render(
         world.spatial.foa, world.er_feed_addr, world.foley_signals_addr, n, listener_pos
     )
-    for mat in range(4):
-        _encode_modal_bank(world, ImpactMaterial.from_i32(Int32(mat)), n, listener_pos)
-        if world.modal_rem_frames[mat] > 0:
-            active_cnt += 1
+    active_cnt += world.modal.value()[].render(
+        world.spatial.foa, world.er_feed_addr, world.scratch_mono_addr, n, listener_pos
+    )
     _render_room_reflections_and_reverb(world, n, listener_yaw, listener_pitch)
 
     var ml = arena_span(world, world.mix_l_addr, n)

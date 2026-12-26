@@ -140,7 +140,7 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "Audio listener tracks camera target rather than eye; timeline cue authoring UI and per-material multi-bank voices wait for v0.3.",
+      "known_limit": "Audio listener tracks camera target rather than eye; timeline cue authoring UI and per-entity acoustic materials wait for v0.3.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",
@@ -218,7 +218,7 @@
         { "label": "test_playable_slice", "path": "tests/test_playable_slice.py" },
         { "label": "test_project_parity", "path": "tests/test_project_play_player_parity.mojo" }
       ],
-      "known_limit": "Two spring-arm camera rigs coexist (sim_runtime and gameplay) until v0.3; JumpAssist has no runtime consumer yet.",
+      "known_limit": "JumpAssist has no runtime consumer yet.",
       "checks": {
         "file_exists": [
           "modules/gameplay/__init__.mojo",

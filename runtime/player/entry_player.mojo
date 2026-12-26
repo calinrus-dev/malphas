@@ -303,14 +303,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
                 _tick_project(wp[], h, fp[], dt)
             sim_mark_synced_positions(wp[].ecs, wp[].physics)
-        var audio_active = (
-            (not restarted and cur_running != 0)
-            or wp[].audio.active_voice_count > 0
-            or wp[].audio.modal_rem_frames[0] > 0
-            or wp[].audio.modal_rem_frames[1] > 0
-            or wp[].audio.modal_rem_frames[2] > 0
-            or wp[].audio.modal_rem_frames[3] > 0
-        )
+        var audio_active = (not restarted and cur_running != 0) or wp[].audio.active_voice_count > 0
         if audio_active or wp[].audio.stream_opened != 0:
             var cam_st = scene_state_get(wp[].ecs)
             var lpos = Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z)

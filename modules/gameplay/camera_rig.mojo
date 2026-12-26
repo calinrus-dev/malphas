@@ -1,12 +1,17 @@
-"""Third-person spring-arm camera that sweeps its path against the physics world and shakes on impacts."""
+"""Third-person spring-arm camera that sweeps its path against the physics world and shakes on impacts.
 
-from std.math import exp, round
+A rounded product that feeds a sum goes through `fma`. The compiler fuses the plain form or not depending on the
+optimization level and the code around it, which moves the last bits.
+"""
+
+from std.math import exp, round, sqrt
 from math.vec import PI, TileF32, Vec3f, clamp_f32, saturate_f32, smoothstep_f32
 from math.xform import sincos_tile_fast
 from physics import ALL_LAYERS, INVALID_BODY, PhysicsWorld, physics_sweep_sphere
 
 comptime WALL_SKIN: Float32 = 0.02  # Gap between the probe sphere and the surface it stops at
 comptime MIN_ORBIT_DISTANCE: Float32 = 0.2  # `build_orbit_camera_gpu` moves the eye back below this distance
+comptime FULL_TURN: Float32 = 2.0 * PI
 
 
 @fieldwise_init
@@ -33,13 +38,20 @@ struct SpringArmConfig(Copyable, Movable, TrivialRegisterPassable):
 
 
 @always_inline
+def _along(start: Vec3f, way: Vec3f, share: Float32) -> Vec3f:
+    """The point `start + way * share`."""
+    return Vec3f(way.x.fma(share, start.x), way.y.fma(share, start.y), way.z.fma(share, start.z))
+
+
+@no_inline
 def _follow(mut x: Float32, mut v: Float32, goal: Float32, rate: Float32, dt: Float32):
-    """Exact critically damped spring step, so the motion toward a fixed goal does not depend on the step size."""
+    """Exact critically damped spring step, so the motion toward a fixed goal does not depend on the step size.
+    Not inlined: a `goal` that is a product would fuse with the first subtraction."""
     var offset = x - goal
-    var slope = v + offset * rate
+    var slope = offset.fma(rate, v)
     var fade = exp(-rate * dt)
-    x = goal + (offset + slope * dt) * fade
-    v = (v - slope * rate * dt) * fade
+    x = slope.fma(dt, offset).fma(fade, goal)
+    v = (slope * rate).fma(-dt, v) * fade
 
 
 @always_inline
@@ -101,7 +113,7 @@ struct SpringArmCamera(Copyable, Movable):
 
     def orbit(mut self, yaw_delta: Float32, pitch_delta: Float32):
         var yaw = self.yaw + yaw_delta
-        self.yaw = yaw - Float32(2.0) * PI * round(yaw / (Float32(2.0) * PI))
+        self.yaw = round(yaw / FULL_TURN).fma(-FULL_TURN, yaw)
         self.pitch = clamp_f32(self.pitch + pitch_delta, self.cfg.min_pitch, self.cfg.max_pitch)
 
     def add_trauma(mut self, amount: Float32):
@@ -120,25 +132,27 @@ struct SpringArmCamera(Copyable, Movable):
 
         # The anchor trails the target and can lag behind a corner, so the sweeps start at the target itself.
         var out, right = _arm_direction(self.yaw, self.pitch)
-        var shoulder = self.anchor + right * self.cfg.shoulder_offset
-        var pivot = head.lerp(shoulder, self._clear_share(world, head, shoulder, ignore_body))
-        var share = self._clear_share(world, pivot, pivot + out * self.cfg.arm_length, ignore_body)
+        var shoulder = _along(self.anchor, right, self.cfg.shoulder_offset)
+        var pivot = _along(head, shoulder - head, self._clear_share(world, head, shoulder, ignore_body))
+        var share = self._clear_share(world, pivot, _along(pivot, out, self.cfg.arm_length), ignore_body)
         var clear = self.cfg.arm_length * share
         self.occluded = share < 1.0
         _follow(self.arm_length, self.arm_velocity, clear, self.cfg.recover_rate, dt)
         if self.arm_length >= clear:
             self.arm_length = clear
             self.arm_velocity = 0.0
-        self.eye = pivot + out * self.arm_length
+        self.eye = _along(pivot, out, self.arm_length)
 
         var shake = self.trauma * self.trauma
-        self.view_yaw = self.yaw + self._noise(0) * shake * self.cfg.shake_angle
-        self.view_pitch = self.pitch + self._noise(1) * shake * self.cfg.shake_angle
+        self.view_yaw = (self._noise(0) * shake).fma(self.cfg.shake_angle, self.yaw)
+        self.view_pitch = (self._noise(1) * shake).fma(self.cfg.shake_angle, self.pitch)
         if shake > 0.0:
-            var push = Vec3f(self._noise(2), self._noise(3), self._noise(4)) * (shake * self.cfg.shake_distance)
-            self.eye = self.eye + push * self._clear_share(world, self.eye, self.eye + push, ignore_body)
-            self.shake_phase += self.cfg.shake_frequency * dt
-            self.trauma = max(self.trauma - self.cfg.trauma_decay * dt, Float32(0.0))
+            var push = Vec3f(self._noise(2), self._noise(3), self._noise(4))
+            var reach = shake * self.cfg.shake_distance
+            reach *= self._clear_share(world, self.eye, _along(self.eye, push, reach), ignore_body)
+            self.eye = _along(self.eye, push, reach)
+            self.shake_phase = self.cfg.shake_frequency.fma(dt, self.shake_phase)
+            self.trauma = max(self.cfg.trauma_decay.fma(-dt, self.trauma), Float32(0.0))
             if self.trauma == 0.0:
                 self.shake_phase = 0.0
                 self.shake_seed += 1
@@ -147,18 +161,19 @@ struct SpringArmCamera(Copyable, Movable):
         """Focus point and distance that make `scene_set_camera` place the eye at `eye` with `view_yaw` and `view_pitch`."""
         var distance = max(self.arm_length, MIN_ORBIT_DISTANCE)
         var out, _ = _arm_direction(self.view_yaw, self.view_pitch)
-        return self.eye - out * distance, distance
+        return _along(self.eye, out, -distance), distance
 
     def _clear_share(self, world: PhysicsWorld, start: Vec3f, end: Vec3f, ignore_body: UInt64) -> Float32:
         """Share of the way from `start` to `end` that the probe sphere covers before it meets a solid body."""
         var hit = physics_sweep_sphere(world, start, end, self.cfg.probe_radius, ignore_body, self.cfg.occluder_mask)
         if hit.hit == 0:
             return 1.0
-        return max(hit.toi - WALL_SKIN / start.distance(end), Float32(0.0))
+        var way = end - start
+        return max(hit.toi - WALL_SKIN / sqrt(way.x.fma(way.x, way.y.fma(way.y, way.z * way.z))), Float32(0.0))
 
     def _noise(self, channel: UInt32) -> Float32:
         var phase = self.shake_phase if (self.shake_phase >= 0.0 and self.shake_phase < Float32(4294967040.0)) else Float32(0.0)
         var cell = UInt32(phase)
         var a = _noise_at(self.shake_seed, channel, cell)
         var b = _noise_at(self.shake_seed, channel, cell + 1)
-        return a + (b - a) * smoothstep_f32(0.0, 1.0, phase - Float32(cell))
+        return smoothstep_f32(0.0, 1.0, phase - Float32(cell)).fma(b - a, a)

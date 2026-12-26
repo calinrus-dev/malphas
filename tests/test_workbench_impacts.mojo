@@ -2,6 +2,7 @@
 
 from std.testing import assert_equal, assert_true, assert_almost_equal
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_world_destroy, audio_world_init
+from audio.modal_voices import MODAL_MAX_VOICES, MODAL_VOICES_PER_MATERIAL
 from ecs.archetype import INVALID_ENTITY
 from ecs.planar_typed import ecs_set_typed
 from ecs.slab import COMP_RENDER, COMP_WORLD, COMP_TRANSFORM, COMP_HIERARCHY, COMP_VELOCITY
@@ -19,7 +20,7 @@ from workbench.state import EditorWorldState
 
 
 def _strike_velocity(mass: Float32) raises -> Float32:
-    """Strikes the stone bank with a box of `mass` that falls 5 cm onto the ground."""
+    """Strikes the stone with a box of `mass` that falls 5 cm onto the ground."""
     var world = EcsWorld.empty()
     assert_equal(ecs_world_init(world, _test_alloc_pages, 64, _test_free_pages), Int32(0))
     var ids = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
@@ -35,7 +36,7 @@ def _strike_velocity(mass: Float32) raises -> Float32:
     var strikes = UInt32(0)
     while strikes == 0:
         strikes = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch)), 64, 1.0 / 60.0)
-    var velocity = audio.modal_stone.exc_vel
+    var velocity = audio.modal.value()[].synths[Int(AUDIO_MAT_STONE) * MODAL_VOICES_PER_MATERIAL].exc_vel
     _test_free_pages(scratch, 64)
     audio_world_destroy(audio, _test_free_pages)
     physics_world_destroy(physics, _test_free_pages)
@@ -68,23 +69,24 @@ def main() raises:
                 box = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root,
                                           20, Float32(4) if raised else Float32(0.5), 0, material_id=2)
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
-        var mat = Int(AUDIO_MAT_STONE if raised else AUDIO_MAT_METAL)
+        var voice = Int(AUDIO_MAT_STONE if raised else AUDIO_MAT_METAL) * MODAL_VOICES_PER_MATERIAL
         var landed = False
         for tick in range(60 if raised else 1):
             pie_step_physics(state, 1.0 / 60.0)
+            ref voices = state.audio.modal.value()[]
             var hit = state.physics.stats.contact_count > 0
             if hit and not landed:
                 assert_equal(state.physics.stats.contact_count, UInt32(4))
                 var c = state.physics.contacts_ptr()[]
                 assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=Int(c.body_a)], box)
-                assert_true(state.audio.modal_rem_frames[mat] > 0)
-                assert_almost_equal(state.audio.modal_pos_x[mat], Float32(20), atol=0.01)
-                assert_almost_equal(state.audio.modal_pos_y[mat], Float32(3 if raised else 0), atol=0.02)
-                assert_equal(state.audio.modal_pos_z[mat], Float32(0))
-            for m in range(4):
-                if not hit or tick >= 30 or m != mat:
-                    assert_equal(state.audio.modal_rem_frames[m], Int32(0))
-                state.audio.modal_rem_frames[m] = 0
+                assert_true(voices.frames_left[voice] > 0)
+                assert_almost_equal(voices.positions[voice].x, Float32(20), atol=0.01)
+                assert_almost_equal(voices.positions[voice].y, Float32(3 if raised else 0), atol=0.02)
+                assert_equal(voices.positions[voice].z, Float32(0))
+            for other in range(MODAL_MAX_VOICES):
+                if not hit or tick >= 30 or other != voice:
+                    assert_equal(voices.frames_left[other], Int32(0))
+            voices.silence()
             landed |= hit
         assert_true(landed)
         editor_world_destroy(state, _test_free_pages)

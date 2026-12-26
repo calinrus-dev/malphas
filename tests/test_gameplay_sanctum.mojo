@@ -2,8 +2,10 @@
 
 from std.benchmark import keep
 from std.ffi import external_call
+from std.math import cos, sin
 from std.memory import OpaquePointer
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true
+from gameplay import SpringArmCamera
 from input import (
     INPUT_EVENT_KEY,
     INPUT_EVENT_POINTER_MOV,
@@ -17,18 +19,15 @@ from sim_runtime import (
     GameplayTriggerKind,
     LocomotionState,
     ProjectManifest,
-    SanctumDemoArena,
-    ThirdPersonCameraRig,
     ThirdPersonController,
     ThirdPersonInput,
     locomotion_state_to_u32,
     make_third_person_input_map,
     parse_project_manifest,
-    sanctum_demo_destroy,
-    sanctum_demo_init,
-    sanctum_demo_state_hash,
-    sanctum_demo_step,
     third_person_input_from_map,
+)
+from systems.sanctum_arena import (
+    SanctumDemoArena, sanctum_demo_destroy, sanctum_demo_init, sanctum_demo_state_hash, sanctum_demo_step,
 )
 from workbench.project import ProjectSpec, parse_project
 
@@ -162,7 +161,7 @@ def _run_sanctum_session() raises -> SessionSummary:
     var saw_checkpoint = False
     var saw_goal = False
     var saw_occluded = False
-    var min_occluded_dist = arena.camera.desired_dist
+    var min_occluded_dist = arena.camera.cfg.arm_length
     var recovered_dist = Float32(0.0)
     var peak_y = arena.controller.body.position.y
 
@@ -205,7 +204,7 @@ def _run_sanctum_session() raises -> SessionSummary:
             recovered_dist = rep.camera_dist
 
     assert_equal(arena.tick_count, UInt64(180))
-    assert_true(arena.audio.modal_rem_frames[0] > 0 or arena.audio.modal_rem_frames[1] > 0)
+    assert_true(arena.audio.active_voice_count > 0)
 
     var summary = SessionSummary(
         sanctum_demo_state_hash(arena),
@@ -228,7 +227,7 @@ def _run_sanctum_session() raises -> SessionSummary:
         arena.controller.trigger_enter_count,
         arena.audio_cues_emitted,
         arena.controller.body.position,
-        arena.camera.current_dist,
+        arena.camera.arm_length,
     )
 
     sanctum_demo_destroy(arena, _free_pages)
@@ -298,31 +297,29 @@ def _test_rest_height_and_jump_at_any_frame_rate() raises:
     physics_world_destroy(phys, _free_pages)
 
 
-def _test_rig_moves_along_the_drawn_view() raises:
+def _test_controller_moves_along_the_drawn_view() raises:
     var phys = PhysicsWorld.empty()
     assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
     _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(0.0, Float32(-0.5), 0.0), Vec3f(Float32(50.0), Float32(0.5), Float32(50.0))))
-    var rig = ThirdPersonCameraRig.default()
-    rig.yaw = Float32(0.7); rig.pitch = Float32(0.3)
-    rig.update(phys, Vec3f(2.0, 1.0, -3.0), 0.0)
-    var eye = rig.camera_pos
-    var p = rig.pivot
-    var view = build_orbit_camera_gpu(1.0, rig.yaw, rig.pitch, rig.current_dist, p.x, p.y, p.z)
-    assert_almost_equal(eye.x, view.cam_local_x, atol=1e-4)
-    assert_almost_equal(eye.y, view.cam_local_y, atol=1e-4)
-    assert_almost_equal(eye.z, view.cam_local_z, atol=1e-4)
+    var cam = SpringArmCamera(Vec3f(2.0, 1.0, -3.0))
+    cam.orbit(0.7, 0.08)
+    cam.update(phys, Vec3f(2.0, 1.0, -3.0), 1.0 / 60.0)
+    var p, distance = cam.orbit_view()
+    var view = build_orbit_camera_gpu(1.0, cam.view_yaw, cam.view_pitch, distance, p.x, p.y, p.z)
+    var fwd = Vec3f(-sin(cam.yaw), 0.0, -cos(cam.yaw))
+    var right = Vec3f(cos(cam.yaw), 0.0, -sin(cam.yaw))
 
     # W walks into the screen, D walks to its right side, and the avatar turns its back to the camera.
-    var ahead = p + rig.forward_xz()
-    var aside = p + rig.right_xz()
+    var ahead = p + fwd
+    var aside = p + right
     var at = project_world_to_screen(view, p.x, p.y, p.z, 0.0, 0.0, 100.0, 100.0)
     var w = project_world_to_screen(view, ahead.x, ahead.y, ahead.z, 0.0, 0.0, 100.0, 100.0)
     var d = project_world_to_screen(view, aside.x, aside.y, aside.z, 0.0, 0.0, 100.0, 100.0)
     assert_almost_equal(w.sx, at.sx, atol=1e-2)
     assert_true(w.ndc_z > at.ndc_z and d.sx > at.sx + Float32(1.0))
     var ctrl = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
-    ctrl.step(phys, rig.forward_xz(), rig.right_xz(), ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, False), Float32(1.0 / 60.0))
-    assert_almost_equal(ctrl.facing_yaw, rig.yaw, atol=1e-5)
+    ctrl.step(phys, fwd, right, ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, False), Float32(1.0 / 60.0))
+    assert_almost_equal(ctrl.facing_yaw, cam.yaw, atol=1e-5)
     physics_world_destroy(phys, _free_pages)
 
 
@@ -366,7 +363,7 @@ def main() raises:
     _test_sanctum_manifest_parsers()
     _test_coyote_time_and_input_map()
     _test_rest_height_and_jump_at_any_frame_rate()
-    _test_rig_moves_along_the_drawn_view()
+    _test_controller_moves_along_the_drawn_view()
 
     var run_a = _run_sanctum_session()
     var run_b = _run_sanctum_session()
@@ -384,7 +381,8 @@ def main() raises:
     # Spring-arm camera occlusion pull-in + smooth recovery
     assert_true(run_a.saw_occluded)
     assert_true(run_a.min_occluded_dist < Float32(2.0))
-    assert_true(run_a.recovered_dist > run_a.min_occluded_dist + Float32(1.0))
+    assert_true(run_a.recovered_dist > run_a.min_occluded_dist + Float32(0.5))
+    assert_true(run_a.final_cam_dist > run_a.recovered_dist + Float32(1.0))
 
     # Footsteps, landing cues, and trigger volumes (checkpoint + goal)
     assert_true(run_a.footsteps >= UInt32(4))

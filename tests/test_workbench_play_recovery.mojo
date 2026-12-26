@@ -174,14 +174,12 @@ def check_issue_211_and_218() raises:
         frame.dt_seconds = Float32(1.0) / Float32(hz)
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
         _ = audio_trigger_modal_impact(state.audio, AUDIO_MAT_METAL, Vec3f(0.0, 0.5, 0.0), Float32(0.9))
-        assert_true(state.audio.modal_rem_frames[0] > 0)
+        assert_true(state.audio.active_voice_count > 0)
         for _ in range(12):
             _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
             frame.frame_index += 1
         assert_true(play_command(state, frame, CMD_PLAY_STOP))
         assert_equal(state.physics.storage_ptr, 0)
-        for k in range(4):
-            assert_equal(state.audio.modal_rem_frames[k], Int32(0))
         assert_equal(state.audio.active_voice_count, UInt32(0))
         for _ in range(4):
             _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)

@@ -21,6 +21,7 @@ from audio import (
     verify_audio_layouts,
 )
 from audio.audio import audio_spawn_voice_3d
+from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from foley import FOLEY_MAX_VOICES, FoleyKind
 from math.vec import Vec3f
 from phx_audio.limiter import measure_true_peak_dbtp
@@ -176,12 +177,17 @@ def _dry_world() raises -> MalphasAudioWorld:
     return world^
 
 
+def _next_block(mut world: MalphasAudioWorld) raises -> List[Float32]:
+    var out = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=0.0)
+    assert_equal(audio_render_block(world, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, Int(out.unsafe_ptr())), Int32(AUDIO_BLOCK_FRAMES))
+    return out^
+
+
 def _ears(mut world: MalphasAudioWorld, blocks: Int) raises -> Tuple[Float64, Float64]:
     """Energy of the next blocks at the left and the right ear."""
-    var out = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=0.0)
     var energy = [Float64(0.0), Float64(0.0)]
     for _ in range(blocks):
-        assert_equal(audio_render_block(world, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, Int(out.unsafe_ptr())), Int32(AUDIO_BLOCK_FRAMES))
+        var out = _next_block(world)
         for i in range(AUDIO_BLOCK_FRAMES * 2):
             energy[i % 2] += Float64(out[i]) ** 2
     return (energy[0], energy[1])
@@ -202,6 +208,59 @@ def test_foley_sounds_where_it_happens_and_then_frees_its_voice() raises:
         assert_true(after[0] + after[1] < 1e-6 * (ears[0] + ears[1]), String(after[0] + after[1]))
         assert_equal(world.active_voice_count, UInt32(0))
     audio_world_destroy(world, _test_free)
+
+
+def test_a_second_strike_leaves_the_first_tail_on_its_side() raises:
+    # Left and then right, on one material and with another pitch. The mix without what one of them sounds like alone
+    # is the other.
+    var left = Vec3f(-3.0, 0.0, 0.0)
+    var right = Vec3f(3.0, 0.0, 0.0)
+    for material in [AUDIO_MAT_METAL, AUDIO_MAT_STONE, AUDIO_MAT_WOOD, AUDIO_MAT_GLASS]:
+        var both = _dry_world()
+        var first = _dry_world()
+        var second = _dry_world()
+        assert_equal(audio_trigger_modal_impact(both, material, left, 0.5), material)
+        # Before any block, or a host with nothing else to play would never open its stream.
+        assert_equal(both.active_voice_count, UInt32(1))
+        _ = audio_trigger_modal_impact(first, material, left, 0.5)
+        for _ in range(8):
+            _ = _next_block(both); _ = _next_block(first); _ = _next_block(second)
+        _ = audio_trigger_modal_impact(both, material, right, 0.5, 1.5)
+        _ = audio_trigger_modal_impact(second, material, right, 0.5, 1.5)
+        var tail = [Float64(0.0), Float64(0.0)]
+        var strike = [Float64(0.0), Float64(0.0)]
+        for _ in range(16):
+            var mix = _next_block(both)
+            var alone = [_next_block(first), _next_block(second)]
+            for i in range(AUDIO_BLOCK_FRAMES * 2):
+                assert_almost_equal(mix[i], alone[0][i] + alone[1][i], atol=1e-6)
+                tail[i % 2] += Float64(mix[i] - alone[1][i]) ** 2
+                strike[i % 2] += Float64(mix[i] - alone[0][i]) ** 2
+        assert_equal(both.active_voice_count, UInt32(2))
+        assert_true(tail[0] > 1.5 * tail[1] and strike[1] > 1.5 * strike[0], String(material))
+        audio_world_destroy(both, _test_free)
+        audio_world_destroy(first, _test_free)
+        audio_world_destroy(second, _test_free)
+
+
+def test_a_fifth_strike_stops_the_least_audible_one() raises:
+    var world = _dry_world()
+    var near = Vec3f(0.0, 0.0, -1.0)
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, near, 0.05)
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_STONE, near, 1.0)
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_STONE, near, 0.05)
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_STONE, Vec3f(0.0, 0.0, -400.0), 1.0)
+    _ = _ears(world, 40)
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_STONE, near, 1.0)
+    # Far away, then soft, then old. The voices of the other materials stay out of it.
+    for stopped in [2, 1, 0]:
+        var at = Vec3f(0.1 * Float32(stopped + 1), 0.0, -1.0)
+        _ = audio_trigger_modal_impact(world, AUDIO_MAT_STONE, at, 1.0)
+        assert_equal(world.modal.value()[].positions[Int(AUDIO_MAT_STONE) * MODAL_VOICES_PER_MATERIAL + stopped].x, at.x)
+    _ = _ears(world, 1)
+    assert_equal(world.active_voice_count, UInt32(MODAL_VOICES_PER_MATERIAL + 1))
+    audio_world_destroy(world, _test_free)
+    assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_STONE, near), Int32(-1))
 
 
 def test_every_source_fades_with_one_distance_law() raises:

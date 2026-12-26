@@ -12,6 +12,7 @@ from std.memory import OpaquePointer, bitcast
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
 from .audio import MalphasAudioWorld, arena_span
+from .modal_voices import AUDIO_IMPACT_MATERIALS, MODAL_VOICES_PER_MATERIAL
 from phx_audio.physics_synth import ModalSynthSimd
 
 comptime MODAL_MODES: Int = 16
@@ -36,6 +37,8 @@ comptime MAT_CERAMIC: Int = 8
 comptime MAT_TERRACOTTA: Int = 9
 comptime MAT_CRYSTAL: Int = 10
 comptime MAT_BONE: Int = 11
+# The one that each impact material sounds like: metal, stone, wood and glass
+comptime IMPACT_SOLIDS = StaticTuple[Int, AUDIO_IMPACT_MATERIALS](MAT_STEEL, MAT_GRANITE_STONE, MAT_OAK_WOOD, MAT_GLASS)
 
 # Canonical 3D FEM geometry indices
 comptime GEOM_BAR_BEAM: Int = 0
@@ -298,25 +301,30 @@ def apply_fem_preset_to_modal_synth(
     return 0
 
 
+def _load_voices(mut world: MalphasAudioWorld, material: Int, preset: ModalObjectPreset, contact_zone: ContactZone) -> Int32:
+    """Loads `preset` into each voice of an impact material."""
+    for voice in range(material * MODAL_VOICES_PER_MATERIAL, (material + 1) * MODAL_VOICES_PER_MATERIAL):
+        var rc = apply_fem_preset_to_modal_synth(world.modal.value()[].synths[voice], preset, contact_zone)
+        if rc != 0:
+            return rc
+    return 0
+
+
 def audio_apply_fem_modal_bank(
     mut world: MalphasAudioWorld,
     bank: ModalBank,
     geom_id: Int = GEOM_BAR_BEAM,
     contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
-    """Loads solved 3D Hex8 FEM eigenmodes into all four `MalphasAudioWorld` modal material banks."""
+    """Loads solved 3D Hex8 FEM eigenmodes into the modal voices of the four impact materials."""
     if world.arena_base == 0 or bank.count < 72:
         return -1
-    var rc = apply_fem_preset_to_modal_synth(world.modal_metal, bank.presets[bank.preset_index(geom_id, MAT_STEEL)], contact_zone)
-    if rc != 0:
-        return rc
-    rc = apply_fem_preset_to_modal_synth(world.modal_stone, bank.presets[bank.preset_index(geom_id, MAT_GRANITE_STONE)], contact_zone)
-    if rc != 0:
-        return rc
-    rc = apply_fem_preset_to_modal_synth(world.modal_wood, bank.presets[bank.preset_index(geom_id, MAT_OAK_WOOD)], contact_zone)
-    if rc != 0:
-        return rc
-    return apply_fem_preset_to_modal_synth(world.modal_glass, bank.presets[bank.preset_index(geom_id, MAT_GLASS)], contact_zone)
+    for material in range(AUDIO_IMPACT_MATERIALS):
+        var solid = bank.preset_index(geom_id, materialize[IMPACT_SOLIDS]()[material])
+        var rc = _load_voices(world, material, bank.presets[solid], contact_zone)
+        if rc != 0:
+            return rc
+    return 0
 
 
 def _modal_object_count(data: Span[UInt8, _]) -> Int:
@@ -366,21 +374,12 @@ def audio_apply_fem_modal_bytes(
         return -1
     var data = Span(unsafe_ptr=ptr, length=byte_len)
     var preset = ModalObjectPreset()
-    if not _load_fem_preset(data, geom_id, MAT_STEEL, preset):
-        return -2
-    if apply_fem_preset_to_modal_synth(world.modal_metal, preset, contact_zone) != 0:
-        return -3
-    if not _load_fem_preset(data, geom_id, MAT_GRANITE_STONE, preset):
-        return -2
-    if apply_fem_preset_to_modal_synth(world.modal_stone, preset, contact_zone) != 0:
-        return -3
-    if not _load_fem_preset(data, geom_id, MAT_OAK_WOOD, preset):
-        return -2
-    if apply_fem_preset_to_modal_synth(world.modal_wood, preset, contact_zone) != 0:
-        return -3
-    if not _load_fem_preset(data, geom_id, MAT_GLASS, preset):
-        return -2
-    return apply_fem_preset_to_modal_synth(world.modal_glass, preset, contact_zone)
+    for material in range(AUDIO_IMPACT_MATERIALS):
+        if not _load_fem_preset(data, geom_id, materialize[IMPACT_SOLIDS]()[material], preset):
+            return -2
+        if _load_voices(world, material, preset, contact_zone) != 0:
+            return -3
+    return 0
 
 
 def audio_apply_fdtd_room_bytes(

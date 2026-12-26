@@ -7,6 +7,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_raises, assert
 from abi.host import HostIoTable
 from audio import (
     AUDIO_BLOCK_FRAMES,
+    AUDIO_MAT_GLASS,
     AUDIO_MAT_METAL,
     AUDIO_MAT_STONE,
     AUDIO_MAT_WOOD,
@@ -38,9 +39,9 @@ from audio import (
     audio_world_init,
 )
 from audio.audio import audio_spawn_voice_3d
+from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from foley import FoleyKind
 from math.vec import Vec3f
-from phx_audio.physics_synth import ModalSynthSimd
 
 
 def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -114,24 +115,28 @@ def _assert_same_audio(a: List[Float32], b: List[Float32]) raises:
         assert_equal(a[i], b[i])
 
 
-def _check_bank(synth: ModalSynthSimd, freqs: List[Float32], decays: List[Float32], edge: List[Int]) raises:
-    var f = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_freq_addr)
-    var tau = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_tau_addr)
-    var amp = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_amp_addr)
-    for k in range(len(freqs)):
-        assert_almost_equal(f[unsafe_offset=k], freqs[k], atol=0.006)
-        assert_almost_equal(tau[unsafe_offset=k], 1.0 / decays[k], rtol=0.001)
-        assert_almost_equal(amp[unsafe_offset=k], Float32(edge[k]) / 255.0, atol=1e-6)
+def _check_voices(
+    world: MalphasAudioWorld, material: Int32, freqs: List[Float32], decays: List[Float32], edge: List[Int]
+) raises:
+    for i in range(MODAL_VOICES_PER_MATERIAL):
+        ref synth = world.modal.value()[].synths[Int(material) * MODAL_VOICES_PER_MATERIAL + i]
+        var f = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_freq_addr)
+        var tau = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_tau_addr)
+        var amp = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_amp_addr)
+        for k in range(len(freqs)):
+            assert_almost_equal(f[unsafe_offset=k], freqs[k], atol=0.006)
+            assert_almost_equal(tau[unsafe_offset=k], 1.0 / decays[k], rtol=0.001)
+            assert_almost_equal(amp[unsafe_offset=k], Float32(edge[k]) / 255.0, atol=1e-6)
 
 
 def _test_startup_banks() raises:
     # Fundamentals are the baker's own `fem_modal_summary` in phoenix_acoustics_manifest.json.
     # Upper modes and edge gains are pinned from the 192-byte records.
     var world = _mounted_world()
-    _check_bank(world.modal_metal, [303.42, 467.0, 824.91, 1038.02], [1.236, 2.107, 5.301, 8.044], [255, 252, 254, 80])
-    _check_bank(world.modal_stone, [275.18, 420.51], [6.289, 10.679], [255, 252])
-    _check_bank(world.modal_wood, [236.98, 368.17], [14.205, 24.392], [255, 252])
-    _check_bank(world.modal_glass, [324.2, 492.82], [1.072, 1.888], [255, 252])
+    _check_voices(world, AUDIO_MAT_METAL, [303.42, 467.0, 824.91, 1038.02], [1.236, 2.107, 5.301, 8.044], [255, 252, 254, 80])
+    _check_voices(world, AUDIO_MAT_STONE, [275.18, 420.51], [6.289, 10.679], [255, 252])
+    _check_voices(world, AUDIO_MAT_WOOD, [236.98, 368.17], [14.205, 24.392], [255, 252])
+    _check_voices(world, AUDIO_MAT_GLASS, [324.2, 492.82], [1.072, 1.888], [255, 252])
     audio_world_destroy(world, _test_free)
 
 
@@ -152,17 +157,16 @@ def _test_reset_keeps_banks() raises:
 
 
 def _test_ring_out() raises:
-    # A bank rings until its slowest mode is 60 dB down: ln(1000) * 48000 / decay frames.
+    # A voice rings until its slowest mode is 60 dB down: ln(1000) * 48000 / decay frames.
     var a = _mounted_world()
     var b = _mounted_world()
     _ = audio_trigger_modal_impact(a, AUDIO_MAT_STONE, Vec3f(1.0, 0.0, 0.0), 1.0, 1.0)
     _ = audio_trigger_modal_impact(b, AUDIO_MAT_STONE, Vec3f(1.0, 0.0, 0.0), 1.0, 1.0)
-    assert_almost_equal(Float64(a.modal_rem_frames[Int(AUDIO_MAT_STONE)]), 52723.0, atol=100.0)
+    var stone = Int(AUDIO_MAT_STONE) * MODAL_VOICES_PER_MATERIAL
+    assert_almost_equal(Float64(a.modal.value()[].frames_left[stone]), 52723.0, atol=100.0)
     # The cut falls on the same frame for blocks of any number of control steps.
     _assert_same_audio(_render(a, 57600, AUDIO_BLOCK_FRAMES), _render(b, 57600, 96))
-    var y1 = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=a.modal_stone.y1_addr)
-    for k in range(a.modal_stone.num_modes):
-        assert_equal(y1[unsafe_offset=k], Float32(0.0))
+    assert_equal(a.active_voice_count, UInt32(0))
     audio_world_destroy(a, _test_free)
     audio_world_destroy(b, _test_free)
 

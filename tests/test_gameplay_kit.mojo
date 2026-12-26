@@ -19,9 +19,9 @@ from renderer.planner import build_orbit_camera_gpu
 
 comptime DT: Float32 = 1.0 / 60.0
 comptime RUN_TICKS: Int = 600
-# Final value of the scripted run at every optimization level. Only `--fp-mode contract=off` gives the same bits: by
-# default Mojo fuses `a * b + c` at -O3 and not at -O0. Any change of the simulated motion moves this value.
-comptime RUN_CHECKSUM: UInt64 = 5716675079167379216
+# Final value of the scripted run at every optimization level, with or without `--fp-mode contract=off`. The arena has no
+# loose bodies: the compiler chooses which products of the solver it fuses. Any change of the motion moves this value.
+comptime RUN_CHECKSUM: UInt64 = 9610857161899599898
 
 
 def _alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -96,6 +96,24 @@ def test_eye_stays_clear_in_a_corner() raises:
         cam.add_trauma(1.0)
         cam.update(world, Vec3f(0.2, 0.9, side), DT)
         assert_false(_touches_solid(world, cam.eye, 0.2))
+    physics_world_destroy(world, _free)
+
+
+def test_eye_stays_clear_of_a_falling_box() raises:
+    var world = _world()
+    _ = _wall(world, Vec3f(0.0, -0.5, 0.0), Vec3f(6.0, 0.5, 6.0))
+    var loose_box = physics_spawn_body(world, BodyDesc.dynamic_box(Vec3f(0.4, 4.0, 2.0), Vec3f(0.4, 0.4, 0.4)))
+    var target = Vec3f(0.0, 0.9, 0.0)
+    var cam = SpringArmCamera(target)
+    var occluded_ticks = 0
+    for _ in range(90):
+        physics_step(world, DT)
+        cam.update(world, target, DT)
+        assert_false(_touches_solid(world, cam.eye, 0.2))
+        occluded_ticks += Int(cam.occluded)
+    assert_almost_equal(physics_get_position(world, loose_box).y, 0.4, atol=0.01)
+    assert_true(occluded_ticks > 5 and occluded_ticks < 30)  # Only while it crosses the arm
+    assert_true(cam.arm_length > 3.0)
     physics_world_destroy(world, _free)
 
 
@@ -275,7 +293,7 @@ struct RunResult(Copyable, Movable):
 
 
 def _run() raises -> RunResult:
-    """A character laps a walled arena with a pit, a loose_box and pickups while the camera orbits and shakes."""
+    """A character laps a walled arena with a pit and pickups while the camera orbits and shakes."""
     var world = _world()
     # The floor leaves a pit at 6 < x < 8.
     _ = _wall(world, Vec3f(0.0, -0.5, 0.0), Vec3f(6.0, 0.5, 6.0))
@@ -284,7 +302,6 @@ def _run() raises -> RunResult:
     _ = _wall(world, Vec3f(3.0, 2.0, -2.2), Vec3f(9.0, 3.0, 0.2))
     _ = _wall(world, Vec3f(-5.0, 2.0, 0.0), Vec3f(0.2, 3.0, 6.0))
     _ = _wall(world, Vec3f(11.0, 2.0, 0.0), Vec3f(0.2, 3.0, 6.0))
-    var loose_box = physics_spawn_body(world, BodyDesc.dynamic_box(Vec3f(-2.0, 3.0, 1.2), Vec3f(0.4, 0.4, 0.4)))
 
     var triggers = TriggerSystem()
     var pickups = CollectibleSet()
@@ -303,7 +320,6 @@ def _run() raises -> RunResult:
     var cam = SpringArmCamera(start.position)
     var result = RunResult(14695981039346656037, 0, 0, 0, 0, 0, cam.cfg.arm_length, -1)
     for tick in range(RUN_TICKS):
-        physics_step(world, DT)
         # The first approach falls into the pit. The next one, and the way back, jump at its edge.
         var speed = Float32(4.0) if tick < 440 else Float32(-4.0)
         var edge = Float32(6.0) if speed > 0.0 else Float32(8.0)
@@ -336,7 +352,6 @@ def _run() raises -> RunResult:
         result.shortest_arm = min(result.shortest_arm, cam.arm_length)
         result.checksum = _mix(_mix(result.checksum, body.position), cam.eye)
         result.checksum = _mix(result.checksum, Vec3f(cam.view_yaw, cam.view_pitch, cam.trauma))
-        result.checksum = _mix(result.checksum, physics_get_position(world, loose_box))
         result.checksum = (result.checksum ^ contacts.inside ^ UInt64(pickups.score) << 32) * UInt64(1099511628211)
     result.score = pickups.score
     result.checkpoint = track.active.value()
@@ -356,7 +371,7 @@ def test_scripted_run_has_the_same_bits() raises:
     assert_equal(run.jumps, 2)
     assert_true(run.landings >= 2)
     assert_true(run.occluded_ticks > 100 and run.shortest_arm < 2.5)
-    assert_equal(run.checksum, RUN_CHECKSUM, "built without --fp-mode contract=off?")
+    assert_equal(run.checksum, RUN_CHECKSUM)
 
 
 

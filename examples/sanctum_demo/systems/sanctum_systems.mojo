@@ -1,8 +1,9 @@
-"""Sanctum vertical-slice project systems entrypoint wired to sim_runtime.gameplay."""
+"""Sanctum vertical-slice project systems entrypoint wired to the Sanctum arena."""
 
+from std.math import cos, sin
 from ecs.archetype import INVALID_ENTITY, entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_resolve_role
-from scene.scene_state import scene_state_get
+from scene.scene_state import scene_set_camera, scene_state_get
 from ecs.slab import (
     COL_YAW,
     DIRTY_CH_EDITOR,
@@ -12,34 +13,29 @@ from ecs.slab import (
     slab_mark_row_epoch,
 )
 from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
+from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
-from sim_runtime import (
-    GameplayStepReport,
-    SanctumDemoArena,
-    ThirdPersonCameraRig,
-    ThirdPersonController,
-    ThirdPersonInput,
-    sanctum_demo_step,
-    third_person_input_from_map,
-)
+from sim_runtime import ThirdPersonController, third_person_input_from_map
+
+from .sanctum_arena import GameplayStepReport, SanctumDemoArena, sanctum_demo_step
 
 
 struct SanctumRuntimeState(Copyable, Movable):
     """Lightweight ECS-side handle binding Sanctum camera & avatar state."""
 
-    var camera: ThirdPersonCameraRig
+    var camera: SpringArmCamera
     var controller: ThirdPersonController
 
     def __init__(out self):
-        self.camera = ThirdPersonCameraRig.default()
         self.controller = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
+        self.camera = SpringArmCamera(self.controller.body.position)
 
 
 def sanctum_sync_camera_and_avatar(
     mut world: EcsWorld,
     controller: ThirdPersonController,
-    camera: ThirdPersonCameraRig,
+    camera: SpringArmCamera,
 ):
     """Applies controller position/facing and spring-arm camera state to the ECS world."""
     var avatar = ecs_resolve_role(world, ROLE_MOVE)
@@ -53,7 +49,8 @@ def sanctum_sync_camera_and_avatar(
             slab_mark_row_epoch(
                 rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
             )
-    camera.sync_to_ecs_camera(world)
+    var focus, distance = camera.orbit_view()
+    scene_set_camera(world, camera.view_yaw, camera.view_pitch, distance, focus.x, focus.y, focus.z)
 
 
 def sanctum_tick_with_arena(
@@ -86,11 +83,11 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     guard dt > Float32(0.0) else:
         return
     var inp = third_person_input_from_map(keys)
-    var rig = ThirdPersonCameraRig.default()
+    var camera = SpringArmCamera(Vec3f(0.0, 0.0, 0.0))
     var cam_st = scene_state_get(world)
-    rig.set_orbit_target(cam_st.cam_yaw + inp.orbit_yaw, cam_st.cam_pitch + inp.orbit_pitch)
-    rig.yaw = rig.target_yaw
-    rig.pitch = rig.target_pitch
+    camera.yaw = cam_st.cam_yaw
+    camera.pitch = cam_st.cam_pitch
+    camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
 
     var avatar = ecs_resolve_role(world, ROLE_MOVE)
     if avatar != INVALID_ENTITY and ecs_is_alive(world, avatar):
@@ -98,14 +95,15 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
         var y: Float32 = 0.0
         var z: Float32 = 0.0
         if ecs_get_pos_checked(world, avatar, x, y, z):
-            var fwd = rig.forward_xz()
-            var right = rig.right_xz()
+            var s = sin(camera.yaw)
+            var c = cos(camera.yaw)
             var speed = Float32(6.5) if inp.sprint else Float32(3.5)
-            var nx = x + (right.x * inp.move_x + fwd.x * inp.move_y) * speed * dt
-            var nz = z + (right.z * inp.move_x + fwd.z * inp.move_y) * speed * dt
+            var nx = x + (c * inp.move_x - s * inp.move_y) * speed * dt
+            var nz = z - (s * inp.move_x + c * inp.move_y) * speed * dt
             ecs_set_local_pos(world, avatar, nx, y, nz)
-            rig.pivot = Vec3f(nx, y, nz) + rig.pivot_offset
-            rig.sync_to_ecs_camera(world)
+            camera.snap_to(Vec3f(nx, y, nz))
+            var at = camera.anchor
+            scene_set_camera(world, camera.yaw, camera.pitch, camera.arm_length, at.x, at.y, at.z)
 
     var relic = ecs_resolve_role(world, ROLE_SPIN)
     if relic != INVALID_ENTITY and ecs_is_alive(world, relic):

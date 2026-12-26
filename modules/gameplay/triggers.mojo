@@ -71,7 +71,8 @@ struct TriggerSystem(Copyable, Movable):
             var h = self._half[i]
             var gap = Vec3f(max(abs(d.x) - h.x, 0.0), max(abs(d.y) - h.y, 0.0), max(abs(d.z) - h.z, 0.0))
             var reach = self._radius[i] + radius
-            if reach >= 0.0 and gap.length_sq() <= reach * reach:
+            # As an `fma`, or a touch at the limit would depend on the products that the compiler fuses.
+            if reach >= 0.0 and gap.x.fma(gap.x, gap.y.fma(gap.y, gap.z * gap.z)) <= reach * reach:
                 inside |= _bit(i)
         contacts = TriggerContacts(inside, inside & ~contacts.inside, contacts.inside & ~inside)
 
