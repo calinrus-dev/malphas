@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Malphas WebAssembly core</title>
+<style>
+  body { margin: 2rem auto; max-width: 640px; font: 16px system-ui, sans-serif; }
+  canvas { display: block; width: 100%; background: #10141c; }
+</style>
+<h1>Malphas WebAssembly core</h1>
+<canvas width="640" height="480"></canvas>
+<p id="status" role="status">Loading</p>
+<script type="module">
+  import {
+    BODY_DYNAMIC, BODY_STATIC, COMP_TRANSFORM, SHAPE_PLANE, SHAPE_SPHERE, loadMalphas,
+  } from "./malphas.mjs";
+
+  const status = document.getElementById("status");
+  const canvas = document.querySelector("canvas");
+  const draw = canvas.getContext("2d");
+  const BALLS = 200;
+  const RADIUS = 0.25;
+  const SCALE = 48;
+
+  async function start() {
+    const response = await fetch("../../build/wasm/malphas_core.wasm");
+    if (!response.ok) throw new Error("run `pixi run --frozen python3 scripts/build_wasm.py` first");
+    const malphas = await loadMalphas(await response.arrayBuffer());
+    const { c } = malphas;
+    const ecs = c.mecs_world_create(BALLS, 0n, 0n);
+    const physics = c.mphys_world_create(BALLS + 8, 0, 0n);
+
+    // A floor, two sides, and a front and back that keep the pile one ball deep.
+    const walls = [
+      [[0, 0, 0], [0, 1, 0]], [[-6, 0, 0], [1, 0, 0]], [[6, 0, 0], [-1, 0, 0]],
+      [[0, 0, -0.26], [0, 0, 1]], [[0, 0, 0.26], [0, 0, -1]],
+    ];
+    for (const [pos, normal] of walls) {
+      malphas.spawnBody(physics, { motion: BODY_STATIC, shape: SHAPE_PLANE, pos, halfExtents: normal });
+    }
+    const pairs = [];
+    for (let i = 0; i < BALLS; i++) {
+      const tag = BigInt.asUintN(64, c.mecs_spawn(ecs, COMP_TRANSFORM, 0, 0));
+      const pos = [(i % 20) * 0.55 - 5.2 + (i % 7) * 0.03, 3 + Math.floor(i / 20) * 0.7, 0];
+      const halfExtents = [RADIUS, RADIUS, RADIUS];
+      pairs.push([tag, malphas.spawnBody(physics, {
+        motion: BODY_DYNAMIC, shape: SHAPE_SPHERE, pos, halfExtents, mass: 1, restitution: 0.3, tag,
+      })]);
+    }
+
+    const position = malphas.alloc(12);
+    let last = performance.now();
+    function frame(now) {
+      const steps = c.mphys_advance(physics, Math.min((now - last) / 1000, 0.1), 0);
+      last = now;
+      for (const [entity, body] of pairs) {
+        c.mphys_get_pos(physics, body, position);
+        c.mecs_set_pos(ecs, entity, position);
+      }
+      draw.clearRect(0, 0, canvas.width, canvas.height);
+      draw.fillStyle = "#ffb454";
+      let drawn = 0;
+      for (const { count, localX, localY } of malphas.slabs(ecs, COMP_TRANSFORM)) {
+        for (let i = 0; i < count; i++, drawn++) {
+          draw.beginPath();
+          draw.arc(canvas.width / 2 + localX[i] * SCALE, canvas.height - localY[i] * SCALE, RADIUS * SCALE, 0, 7);
+          draw.fill();
+        }
+      }
+      status.textContent = `${drawn} entities, ${steps} physics steps this frame`;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  start().catch((error) => { status.textContent = `Failed: ${error.message}`; });
+</script>
+</html>

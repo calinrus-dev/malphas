@@ -98,7 +98,7 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 
 <!-- AUTO:RADAR_CHARTS:START -->
 <p align="center">
-  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (87% overall)" width="49%" />
+  <img src="docs/assets/radar_engine.svg" alt="Engine Maturity radar chart (89% overall)" width="49%" />
   <img src="docs/assets/radar_workbench.svg" alt="Workbench Maturity radar chart (95% overall)" width="49%" />
 </p>
 <!-- AUTO:RADAR_CHARTS:END -->
@@ -109,7 +109,7 @@ Engineering maturity across 12 axes tracked in [`docs/maturity.json`](docs/matur
 <!-- AUTO:MATURITY_TABLE:START -->
 | Track | Axis | Score | Verified | Verified Capabilities | Next Milestone |
 | --- | --- | ---: | :---: | --- | --- |
-| **Engine** (87%) | **ECS & Data Plane** | **85%** | `4/5` | Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream | Bevy-style Plugins/States/Schedules, external Linux SDK soak, and standalone WASM target |
+| **Engine** (89%) | **ECS & Data Plane** | **100%** | `5/5` | Planar SoA slabs, SIMD query plane & Mojo 1.3 typed Span/annotation views; AccessSpec DAG, relations & prefabs; Binary snapshots & validated roundtrip; FNV-64 deterministic ReplayStream; Standalone WASM target & external SDK soak | 100% verified (Plugins/States/Schedules, external SDK soak and WASM target complete) |
 |  | **Vulkan 1.3 & Sirius GI** | **90%** | `4/5` | Bindless Visibility Buffer & 2-phase Hi-Z culling; GPU Swarm, MalphasSwarmTable, sub-range scatter & maxDrawIndirectCount clamp; Sirius ReSTIR/SDF clipmap & HW RT; C11 RenderGraph/barrier gates & visual diff | Finer SDF proxy fidelity on thin occluders and opacity micromaps |
 |  | **Physics & Dynamics** | **100%** | `6/6` | SoA rigid-body solver & 3D inertia tensors; Exact OBB/capsule/sphere casts & overlaps; Joint constraints & capsule character controller; Continuous collision detection (CCD); Convex-hull colliders; Static triangle-mesh colliders | 100% verified (static meshes, convex hulls, CCD and joints complete) |
 |  | **Animation & Audio** | **80%** | `2/3` | Skeleton/IBM, SIMD skinning, state machine & 2-bone IK; Phoenix spatial audio bridge & null-backend host test | Timeline clip cue authoring and ragdoll/cloth pose blending |
