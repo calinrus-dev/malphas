@@ -16,3 +16,4 @@ Quick-start (all storage belongs to the caller; no call allocates):
 from .grid import NAV_MAX_SIDE, NavAgentShape, NavError, NavGrid
 from .pathfind import NavNode, NavPath, NavPathStatus, NavScratch, nav_find_path
 from .crowd import NAV_MAX_NEIGHBORS, NavCrowd, nav_crowd_step, nav_crowd_storage
+from .obstacles import NavCover, NavObstacle, NavObstacleHandle, NavObstacles

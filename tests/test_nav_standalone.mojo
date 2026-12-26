@@ -6,8 +6,8 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_true
 from std.time import perf_counter_ns
 from math import Vec2f, Vec3f
 from nav import (
-    NavAgentShape, NavCrowd, NavError, NavGrid, NavNode, NavPathStatus, NavScratch,
-    nav_crowd_step, nav_crowd_storage, nav_find_path,
+    NavAgentShape, NavCover, NavCrowd, NavError, NavGrid, NavNode, NavObstacle, NavObstacleHandle, NavObstacles,
+    NavPathStatus, NavScratch, nav_crowd_step, nav_crowd_storage, nav_find_path,
 )
 
 comptime SIDE: Int = 64
@@ -240,6 +240,316 @@ def test_crowd_bounds_paths_and_time_steps() raises:
         nav_crowd_step(crowd, grid, bad)
         for i in range(2):
             assert_true(crowd.pos[i].x == before[i].x and crowd.pos[i].y == before[i].y)
+
+
+def _terrain(rise: Float32) -> List[Float32]:
+    """A 3 m plateau east of x = 2 behind a cliff. South of z = 8 a ramp climbs to it, `rise` meters per cell."""
+    var heights = List[Float32](length=SIDE * SIDE, fill=0.0)
+    for z in range(SIDE):
+        for x in range(36, SIDE):
+            heights[z * SIDE + x] = min(Float32(x - 35) * rise, 3.0) if z >= 48 else Float32(3.0)
+    return heights^
+
+
+def test_terrain_ramps_and_cliffs() raises:
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var turns = List[Vec3f](length=16, fill=START)
+    var scratch = NavScratch(Span(nodes))
+    # Rise per 0.5 m cell, slope and step limits, and whether the ramp then leads to the plateau.
+    for ramp in [
+        (Float32(0.25), Float32(45.0), Float32(0.4), True),
+        (Float32(0.3), Float32(30.9638), Float32(0.3), True),  # At both limits, which some rounded rises exceed.
+        (Float32(0.6), Float32(45.0), Float32(1.0), False),  # 50 degrees
+        (Float32(0.6), Float32(60.0), Float32(1.0), True),
+        (Float32(0.25), Float32(45.0), Float32(0.2), False),  # Every cell of the ramp is a cliff.
+    ]:
+        var heights = _terrain(ramp[0])
+        var grid = _grid(Span(cells))
+        grid.bake_heights(Span(heights), ramp[1], ramp[2])
+        grid.build()
+        var path = nav_find_path(grid, scratch, START, GOAL, Span(turns))
+        assert_true(path.status == (NavPathStatus.found if ramp[3] else NavPathStatus.unreachable))
+        var at = START
+        var ground = Float32(0.0)
+        for i in range(path.count):
+            for s in range(257):
+                var cell = grid.cell_at(at.lerp(turns[i], Float32(s) / 256.0))
+                assert_true(grid.is_open(cell) and abs(heights[cell] - ground) <= ramp[2] + 1e-3)
+                ground = heights[cell]
+            at = turns[i]
+        assert_equal(ground, Float32(3.0) if ramp[3] else Float32(0.0))
+
+    var ramp = _terrain(0.25)
+    var grid = _grid(Span(cells))
+    # The center of a cell on the ramp, half a cell further, and a point past the border of the grid.
+    for spot in [(Float32(4.25), Float32(1.25)), (Float32(4.5), Float32(1.375)), (Float32(99.0), Float32(3.0))]:
+        assert_equal(grid.height_at(Span(ramp), Vec3f(spot[0], 0.0, 12.0)), spot[1])
+
+    # Level ground blocks nothing at any height, and neither do stairs that rise 0.3 m every second cell.
+    grid.block_aabb(Vec3f(-1.0, 0.0, -16.0), Vec3f(1.0, 2.0, 8.0), AGENT)
+    grid.build()
+    var flat = cells.copy()
+    var level = List[Float32](length=SIDE * SIDE, fill=812.7)
+    var stairs = List[Float32](length=SIDE * SIDE, fill=0.0)
+    for c in range(SIDE * SIDE):
+        stairs[c] = Float32(c % SIDE // 2) * 0.3
+    for heights in [level^, stairs^]:
+        var baked = _grid(Span(cells))
+        baked.block_aabb(Vec3f(-1.0, 0.0, -16.0), Vec3f(1.0, 2.0, 8.0), AGENT)
+        baked.bake_heights(Span(heights), 5.0, 0.3)
+        baked.build()
+        assert_true(cells == flat)
+
+
+def test_terrain_holes_and_limits() raises:
+    comptime NAN = nan[DType.float32]()
+    comptime INF = inf[DType.float32]()
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var turns = List[Vec3f](length=16, fill=START)
+    var scratch = NavScratch(Span(nodes))
+    var heights = List[Float32](length=SIDE * SIDE, fill=1.0)
+    var grid = _grid(Span(cells))
+    var rejected = 0
+    for bad in [
+        (1, Float32(45.0), Float32(0.4)), (0, NAN, Float32(0.4)), (0, Float32(-1.0), Float32(0.4)),
+        (0, Float32(90.5), Float32(0.4)), (0, Float32(45.0), NAN), (0, Float32(45.0), Float32(-0.1)),
+        (0, Float32(45.0), INF),
+    ]:
+        try:
+            grid.bake_heights(Span(heights)[bad[0] :], bad[1], bad[2])
+        except e:
+            rejected += Int(e == NavError.bad_terrain)
+    assert_equal(rejected, 7)
+
+    # Three holes in the straight line from START to GOAL close their own cells only.
+    for hole in [(32, NAN), (33, INF), (34, -INF)]:
+        heights[32 * SIDE + hole[0]] = hole[1]
+    grid.bake_heights(Span(heights), 45.0, 0.4)
+    grid.build()
+    for c in range(SIDE * SIDE):
+        assert_equal(grid.is_open(c), isfinite(heights[c]))
+    var path = nav_find_path(grid, scratch, START, GOAL, Span(turns))
+    assert_true(path.status == NavPathStatus.found and path.count > 1)
+    assert_equal(grid.height_at(Span(heights), Vec3f(-0.05, 0.0, 0.1)), 1.0)  # Right beside the first hole
+    assert_false(isfinite(grid.height_at(Span(heights), Vec3f(0.25, 0.0, 0.25))))
+    for z in range(SIDE):
+        heights[z * SIDE + 40] = NAN
+    grid.bake_heights(Span(heights), 45.0, 0.4)
+    grid.build()
+    assert_true(nav_find_path(grid, scratch, START, GOAL, Span(turns)).status == NavPathStatus.unreachable)
+
+
+def test_obstacles_overlap_and_go_stale() raises:
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var covers = List[NavCover](length=SIDE * SIDE, fill=NavCover.empty())
+    var slots = List[NavObstacle](length=2, fill=NavObstacle.empty())
+    var grid = _grid(Span(cells))
+    grid.block_aabb(Vec3f(-1.0, 0.0, -16.0), Vec3f(1.0, 2.0, -4.0), AGENT)
+    grid.build()
+    var built = cells.copy()
+    var refused = 0
+    for bad in [(1, AGENT.radius, NavError.storage_too_small), (0, nan[DType.float32](), NavError.bad_agent)]:
+        try:
+            _ = NavObstacles(grid, Span(covers)[bad[0] :], Span(slots), bad[1])
+        except e:
+            refused += Int(e == bad[2])
+    assert_equal(refused, 2)
+    var table = NavObstacles(grid, Span(covers), Span(slots), AGENT.radius)
+    var in_wall = grid.cell_at(Vec3f(0.0, 0.0, -5.0))
+    var in_chest = grid.cell_at(Vec3f(0.0, 0.0, -2.0))
+    var in_both = grid.cell_at(Vec3f(0.0, 0.0, 0.0))
+
+    var chest = table.add_obstacle_aabb(grid, Vec3f(-1.0, 0.0, -6.0), Vec3f(1.0, 0.0, 0.5))
+    var barrel = table.add_obstacle_circle(grid, Vec3f(0.0, 0.0, 1.0), 1.0)
+    var revision = grid.revision
+    var full = 0
+    try:
+        _ = table.add_obstacle_circle(grid, Vec3f(9.0, 0.0, 9.0), 1.0)
+    except e:
+        full = Int(e == NavError.storage_too_small)
+    assert_equal(full, 1)
+    table.move_obstacle(grid, barrel, Vec3f(0.01, 0.0, 1.01))  # Within the same cells
+    assert_equal(grid.revision, revision)
+    table.remove_obstacle(grid, chest)
+    assert_true(grid.is_open(in_chest) and not grid.is_open(in_both) and not grid.is_open(in_wall))
+    table.remove_obstacle(grid, barrel)
+    assert_equal(grid.revision, revision + 2)
+    assert_true(cells == built)
+
+    # The slot of the barrel is taken again. Its old handle, a removed one and a zero one leave the new box alone.
+    var box = table.add_obstacle_aabb(grid, Vec3f(-1.0, 0.0, -1.0), Vec3f(1.0, 0.0, 1.0))
+    var closed = cells.copy()
+    var stale = 0
+    for handle in [barrel, chest, NavObstacleHandle(0, 0), NavObstacleHandle(9, 1)]:
+        try:
+            table.remove_obstacle(grid, handle)
+        except e:
+            stale += Int(e == NavError.stale_obstacle)
+        try:
+            table.move_obstacle(grid, handle, Vec3f(5.0, 0.0, 5.0))
+        except e:
+            stale += Int(e == NavError.stale_obstacle)
+    assert_equal(stale, 8)
+    comptime NAN = nan[DType.float32]()
+    var bad = 0
+    for x in [NAN, inf[DType.float32]()]:
+        try:
+            _ = table.add_obstacle_aabb(grid, Vec3f(-x, 0.0, 0.0), Vec3f(x, 0.0, 1.0))
+        except e:
+            bad += Int(e == NavError.bad_obstacle)
+        try:
+            _ = table.add_obstacle_circle(grid, Vec3f(0.0, 0.0, 0.0), x)
+        except e:
+            bad += Int(e == NavError.bad_obstacle)
+        try:
+            table.move_obstacle(grid, box, Vec3f(0.0, 0.0, x))
+        except e:
+            bad += Int(e == NavError.bad_obstacle)
+    assert_equal(bad, 6)
+    assert_true(cells == closed and grid.revision == revision + 3)
+    table.remove_obstacle(grid, box)
+    assert_true(cells == built)
+
+    # A grid built again needs a new table, where the handles of the old one stay stale.
+    grid.build()
+    var rebuilt = 0
+    try:
+        _ = table.add_obstacle_circle(grid, Vec3f(0.0, 0.0, 0.0), 1.0)
+    except e:
+        rebuilt = Int(e == NavError.grid_rebuilt)
+    table = NavObstacles(grid, Span(covers), Span(slots), AGENT.radius)
+    for x in range(2):
+        _ = table.add_obstacle_circle(grid, Vec3f(Float32(8 * x), 0.0, 0.0), 1.0)
+    for handle in [chest, barrel, box]:
+        try:
+            table.remove_obstacle(grid, handle)
+        except e:
+            rebuilt += Int(e == NavError.stale_obstacle)
+    assert_equal(rebuilt, 4)
+
+
+def test_paths_follow_obstacles() raises:
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var covers = List[NavCover](length=SIDE * SIDE, fill=NavCover.empty())
+    var slots = List[NavObstacle](length=4, fill=NavObstacle.empty())
+    var turns = List[Vec3f](length=16, fill=START)
+    var scratch = NavScratch(Span(nodes))
+    var grid = _grid(Span(cells))
+    # A wall with a gap 2 m wide.
+    grid.block_aabb(Vec3f(-0.5, 0.0, -16.0), Vec3f(0.5, 2.0, -1.0), AGENT)
+    grid.block_aabb(Vec3f(-0.5, 0.0, 1.0), Vec3f(0.5, 2.0, 16.0), AGENT)
+    grid.build()
+    var table = NavObstacles(grid, Span(covers), Span(slots), AGENT.radius)
+    assert_equal(nav_find_path(grid, scratch, START, GOAL, Span(turns)).count, 1)
+    var planned = grid.revision
+
+    var door = table.add_obstacle_aabb(grid, Vec3f(-0.2, 0.0, -1.0), Vec3f(0.2, 0.0, 1.0))
+    assert_true(grid.revision > planned)
+    assert_true(nav_find_path(grid, scratch, START, GOAL, Span(turns)).status == NavPathStatus.unreachable)
+    table.remove_obstacle(grid, door)
+    assert_equal(nav_find_path(grid, scratch, START, GOAL, Span(turns)).count, 1)
+
+    var barrel = table.add_obstacle_circle(grid, Vec3f(-4.0, 0.0, 0.0), 1.0)
+    var path = nav_find_path(grid, scratch, START, GOAL, Span(turns))
+    assert_true(path.status == NavPathStatus.found and path.count > 1)
+    var at = START
+    var length = Float32(0.0)
+    for i in range(path.count):
+        for s in range(257):
+            assert_true(at.lerp(turns[i], Float32(s) / 256.0).distance(Vec3f(-4.0, 0.0, 0.0)) > 1.299)
+        length += at.distance(turns[i])
+        at = turns[i]
+    assert_true(length > 16.2 and length < 17.0)
+    table.move_obstacle(grid, barrel, Vec3f(-4.0, 0.0, 6.0))
+    path = nav_find_path(grid, scratch, START, GOAL, Span(turns))
+    assert_true(path.count == 1 and turns[0].x == GOAL.x)
+
+
+def test_obstacles_match_a_whole_build() raises:
+    """Random obstacles over terrain and a wall, against `build` on the same cells and the distance to each cell."""
+    comptime LIVE: Int = 12
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var other_cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var covers = List[NavCover](length=SIDE * SIDE, fill=NavCover.empty())
+    var slots = List[NavObstacle](length=LIVE, fill=NavObstacle.empty())
+    var turns = List[Vec3f](length=16, fill=START)
+    var scratch = NavScratch(Span(nodes))
+    var hash = UInt64(0xCBF29CE484222325)
+    var seed = UInt64(1)
+    var heights = _terrain(0.25)
+    for c in range(SIDE * SIDE):
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        heights[c] = Float32(Int(seed >> 48)).fma(0.18 / 65536.0, heights[c])  # Rough enough to break up the ramp
+    var grid = _grid(Span(cells))
+    grid.bake_heights(Span(heights), 40.0, 0.4)
+    grid.block_aabb(Vec3f(-6.0, 0.0, -9.0), Vec3f(-5.0, 2.0, 9.0), AGENT)
+    grid.build()
+    var built = cells.copy()
+    var table = NavObstacles(grid, Span(covers), Span(slots), AGENT.radius)
+    var handles = List[NavObstacleHandle](length=LIVE, fill=NavObstacleHandle(0, 0))
+    var centers = List[Vec3f](length=LIVE, fill=START)
+    var sizes = List[Vec3f](length=LIVE, fill=START)  # Half width, radius and half depth
+    for step in range(600):
+        var r = Array[Float32, 6](fill=0.0)
+        for k in range(6):
+            seed = seed * 6364136223846793005 + 1442695040888963407
+            r[k] = Float32(Int(seed >> 48)) / 65536.0
+        var i = Int(r[0] * Float32(LIVE))
+        # A few centers lie outside the grid.
+        var center = Vec3f(r[1] * 36.0 - 18.0, 0.0, r[2] * 36.0 - 18.0)
+        if handles[i] == NavObstacleHandle(0, 0):
+            sizes[i] = Vec3f(r[3] * 3.0, 0.0, r[4] * 3.0) if r[5] < 0.5 else Vec3f(0.0, r[3] * 3.0, 0.0)
+            if r[5] < 0.5:
+                handles[i] = table.add_obstacle_aabb(grid, center - sizes[i], center + sizes[i])
+            else:
+                handles[i] = table.add_obstacle_circle(grid, center, r[3] * 3.0)
+            centers[i] = center
+        elif r[5] < 0.7:
+            table.move_obstacle(grid, handles[i], center)
+            centers[i] = center
+        else:
+            table.remove_obstacle(grid, handles[i])
+            handles[i] = NavObstacleHandle(0, 0)
+        if step % 20 != 19:
+            continue
+
+        var other = _grid(Span(other_cells))
+        for c in range(SIDE * SIDE):
+            other.cells[c] = cells[c]
+            var middle = grid.center(c)
+            var covered = False
+            var close = False
+            for k in range(LIVE):
+                if handles[k] == NavObstacleHandle(0, 0):
+                    continue
+                # Room between the obstacle and the cell. The corners of a box grow square and those of a circle round.
+                var dx = abs(middle.x - centers[k].x) - 0.25 - sizes[k].x
+                var dz = abs(middle.z - centers[k].z) - 0.25 - sizes[k].z
+                var round = Vec2f(max(dx, 0.0), max(dz, 0.0)).length()
+                var room = (max(dx, dz) if sizes[k].y == 0.0 else round) - sizes[k].y - AGENT.radius
+                covered |= room < 0.0
+                close |= abs(room) < 1e-4
+            assert_true(close or grid.is_open(c) == (built[c] < 0xFFFFFF00 and not covered))
+            assert_true(not grid.is_open(c) or grid.region(c) == Int(built[c] >> 8))
+        other.build()
+        for c in range(SIDE * SIDE):
+            assert_equal(cells[c] & 0xFF, other_cells[c] & 0xFF)
+            hash = (hash ^ UInt64(cells[c])) * 0x100000001B3
+        var path = nav_find_path(grid, scratch, Vec3f(-15.0, 0.0, 0.0), Vec3f(15.0, 0.0, 0.0), Span(turns))
+        assert_true(path.status != NavPathStatus.truncated)
+        for k in range(path.count):
+            for v in [turns[k].x, turns[k].z, grid.height_at(Span(heights), turns[k])]:
+                hash = (hash ^ UInt64(bitcast[DType.uint32](v))) * 0x100000001B3
+    for i in range(LIVE):
+        if handles[i] != NavObstacleHandle(0, 0):
+            table.remove_obstacle(grid, handles[i])
+    assert_true(cells == built)
+    # The same at -O0 and -O3.
+    assert_equal(hash, UInt64(1100319016114183158))
 
 
 def main() raises:

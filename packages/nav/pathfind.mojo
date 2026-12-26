@@ -118,7 +118,7 @@ def nav_find_path(
         scratch.nodes[from_cell].parent = Int32(to_cell)
     else:
         expanded = _search(grid, scratch, to_cell, from_cell)
-        # Only a grid that changed after its last `build` ends the search early.
+        # The search ends early where obstacles cut a region, or a grid changed after its last `build`.
         if scratch.nodes[from_cell].query != scratch.query:
             return NavPath(NavPathStatus.unreachable, 0, expanded)
 
