@@ -15,7 +15,7 @@
 
 <p align="center">
   <strong>Malphas</strong> is a data-oriented 3D engine with a freestanding Mojo 1.3.0 simulation core, a C11 Vulkan 1.3 platform layer, <a href="https://github.com/calinrus-dev/stolas">Stolas</a> SDF UI, and <a href="https://github.com/calinrus-dev/phoenix">Phoenix</a> spatial audio.
-  Use the full runtime (Malphas Workbench and zero-editor Player) or import any of the 17 standalone Mojo packages and C11, Python, Rust, and WebAssembly SDK targets directly.
+  Use the full runtime (Malphas Workbench and zero-editor Player) or import any of the 16 standalone Mojo packages and C11, Python, Rust, and WebAssembly SDK targets directly.
 </p>
 
 <p align="center">
@@ -192,8 +192,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | --- | --- | --- | --- |
 | `foley` | [`packages/foley/`](packages/foley/README.md) | `math` | Zero-heap 64-voice mono procedural foley synthesizer with wall-occlusion filtering |
 | `hud` | [`packages/hud/`](packages/hud/README.md) | `math` | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and 5x7 ASCII text quad list |
-| `render_graph` | [`packages/render_graph/`](packages/render_graph/) | - | Pass dependency compiler, reader-stage barriers and transient VRAM aliasing |
-| `sirius` | [`packages/sirius/`](packages/sirius/) | `math` | ReSTIR reservoirs, spatiotemporal denoising, light guiding and Global SDF Clipmap |
+| `sirius` | [`packages/sirius/`](packages/sirius/) | `math` | Light-guide cell layout and spatial key helpers |
 | `ui` | [Stolas](https://github.com/calinrus-dev/stolas) | - | GPU-agnostic SDF UI primitives, layout, clipping and editor widgets (submodule) |
 | `phx_audio` | [Phoenix](https://github.com/calinrus-dev/phoenix) | - | FOA/HRTF spatial audio, modal synth, FDTD room response and true-peak limiter (submodule) |
 
@@ -255,7 +254,7 @@ Drop a `.glb` directly onto the Workbench window to inspect without baking. Stat
 
 | Path | Contents |
 | --- | --- |
-| [`packages/`](packages/) | 17 standalone Mojo libraries (15 in-tree plus Stolas and Phoenix submodules) with zero engine ABI or editor imports |
+| [`packages/`](packages/) | 16 standalone Mojo libraries (14 in-tree plus Stolas and Phoenix submodules) with zero engine ABI or editor imports |
 | [`modules/`](modules/) | Engine integration modules (`scene`, `renderer`, `anim_runtime`, `audio`, `sim_runtime`, `hud_overlay`, `gameplay`) |
 | [`runtime/`](runtime/) | Host binary ABI (`abi/`), zero-editor [Player](runtime/player/), and [Malphas Workbench](runtime/workbench/) |
 | [`pal/`](pal/) & [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) |

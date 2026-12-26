@@ -8,16 +8,9 @@ from std.memory import OpaquePointer
 from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
 from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
 from input import InputActionMap, verify_input_layouts
-from render_graph import RenderGraph, rg_reset, verify_render_graph_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
-from sirius import (
-    LightGuideCell,
-    SdfClipmapHeader,
-    SiriusReservoir,
-    make_spatial_guide_key,
-    verify_sirius_layouts,
-)
+from sirius import LightGuideCell, make_spatial_guide_key, verify_sirius_layouts
 from ecs import EcsWorld, AllocPagesFn, COMP_TRANSFORM, verify_ecs_layouts
 from physics import (
     BodyDesc,
@@ -42,7 +35,6 @@ def main() raises:
     verify_xform_layouts()
     verify_vfs_layouts()
     verify_input_layouts()
-    verify_render_graph_layouts()
     verify_all_ui_layouts()
     verify_sirius_layouts()
     verify_ecs_layouts()
@@ -57,8 +49,6 @@ def main() raises:
         raise Error("physics_world_init_in_buffer failed")
     _ = physics_spawn_body(pworld, BodyDesc.dynamic_sphere(Vec3f(0.0, 4.0, 0.0), 0.5, 1.0))
     physics_step(pworld, Float32(1.0 / 60.0))
-    var rg = RenderGraph()
-    rg_reset(rg)
     var fsm = AnimStateMachine()
     var pose = PoseBuffer(4)
     _ = fsm.state_count + pose.bone_count + Int(RollbackSession[UInt32, 2, 16]().current_frame)
@@ -73,10 +63,6 @@ def main() raises:
     _ = probe.rt60_mid
     comptime assert TILE_WIDTH == 8 and UI_ATLAS_W == 512 and UI_ATLAS_H == 512 and COMP_TRANSFORM > 0
     var key = make_spatial_guide_key(v, Vec3f(0.0, 1.0, 0.0), Float32(0.5), UInt32(0))
-    var res = SiriusReservoir.empty()
-    var sdf_hdr = SdfClipmapHeader.default_at(Vec3f(0.0, 0.0, 0.0), Float32(0.125))
-    _ = res.sample_count()
-    _ = sdf_hdr.dim
     if (key & 1) == 0:
         raise Error("invalid sirius spatial key")
     var pak_path = String("__PAK_PATH__\0")
@@ -97,5 +83,5 @@ def main() raises:
     if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 17 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 16 .mojoc packages & verified bundled showcase.mpak")
 """

@@ -46,7 +46,6 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("math", "packages", ()),
     ("vfs", "packages", ()),
     ("input", "packages", ()),
-    ("render_graph", "packages", ()),
     ("ui", "deps/stolas/src", ()),
     ("phx_audio", "deps/phoenix/src", ()),
     ("sirius", "packages", ("math",)),

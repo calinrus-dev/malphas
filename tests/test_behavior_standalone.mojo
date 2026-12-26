@@ -5,7 +5,6 @@ from std.testing import assert_equal, assert_false, assert_true, TestSuite
 from math import Vec3f
 from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
-    ResponseCurve, UtilitySelector,
 )
 
 comptime S = BtStatus.success; comptime F = BtStatus.failure; comptime R = BtStatus.running
@@ -167,124 +166,6 @@ def test_builder_rejects_malformed_trees() raises:
         assert_true(rejected, c[0])
 
 
-def test_curves_are_monotonic_and_bounded() raises:
-    var curves = [
-        ResponseCurve.linear(2.0, -0.5), ResponseCurve.power(2), ResponseCurve.power(5), ResponseCurve.logistic(),
-        ResponseCurve.step(0.5), ResponseCurve.smoothstep(0.2, 0.8),
-    ]
-    for c in curves:
-        for i in range(256):
-            var y0 = c.eval(Float32(i) / 256.0)
-            var y1 = c.eval(Float32(i + 1) / 256.0)
-            assert_true(0.0 <= y0 and y0 <= y1 and y1 <= 1.0)
-            assert_true(c.inverted().eval(Float32(i) / 256.0) >= c.inverted().eval(Float32(i + 1) / 256.0))
-        assert_true(c.eval(0.0) < 0.01 and c.eval(1.0) > 0.99)
-    assert_equal(ResponseCurve.power(2).eval(0.5), Float32(0.25))
-
-
-# Blackboard keys, then the goals of the selector, which are also hooks of the tree.
-comptime POS = 0; comptime DISTANCE = 1; comptime HEALTH = 2; comptime GOAL = 3
-comptime FLEE = 0; comptime FIGHT = 1; comptime PATROL = 2; comptime CHASE = 3
-
-
-def _ai() raises -> UtilitySelector[]:
-    try:
-        var ai = UtilitySelector[](0.1)
-        _ = ai.add_action()  # FLEE
-        ai.consider(HEALTH, ResponseCurve.logistic(12.0, 0.4).inverted().scaled(0.9, 0.07), 0.0, 100.0)
-        ai.consider(DISTANCE, ResponseCurve.power(2), 40.0, 0.0)
-        _ = ai.add_action(0.7)  # FIGHT
-        ai.consider(DISTANCE, ResponseCurve.linear(), 50.0, 0.0)
-        _ = ai.add_action(0.2)  # PATROL
-        return ai^
-    except e:
-        raise Error("rejected selector")
-
-
-def test_selector_hysteresis_and_vetoes() raises:
-    var ai = _ai()
-    var bb = Blackboard[4]()
-    assert_equal(ai.select(bb), PATROL)  # Absent keys veto the others.
-    assert_true(bb.set_i32(HEALTH, 100))
-    for start in range(FIGHT, PATROL + 1):
-        var goal = start
-        for i in range(64):  # FIGHT swings between 0.17 and 0.25 around the 0.2 of PATROL.
-            assert_true(bb.set_f32(DISTANCE, Float32(38 - 6 * (i % 2))))
-            goal = ai.select(bb, goal)
-            assert_equal(goal, start)
-    assert_true(bb.set_f32(DISTANCE, 25.0))
-    assert_equal(ai.select(bb, PATROL), FIGHT)
-    assert_true(bb.set_f32(DISTANCE, Float32(0.0) / Float32(0.0)))
-    assert_equal(ai.select(bb, FIGHT), PATROL)
-
-
-struct Swarm(BtHooks):
-    """Agents that chase and strike a target at the origin, and retreat when hurt. They stay on the X axis and move
-    by powers of two, because `Vec3f.dot` rounds differently once -O3 fuses its products."""
-
-    var boards: List[Blackboard[4]]
-
-    def __init__(out self, agents: Int):
-        self.boards = List[Blackboard[4]](length=agents, fill=Blackboard[4]())
-        for i in range(agents):
-            _ = self.boards[i].set_vec3(POS, Vec3f(Float32(i * 73 % 997) / 7.0 - 71.0, 0.0, 0.0))
-            _ = self.boards[i].set_i32(HEALTH, Int32(20 + i % 81))
-
-    def condition(mut self, agent: Int, hook: UInt32) -> Bool:
-        return self.boards[agent].get_i32(GOAL) == Int32(hook)
-
-    def action(mut self, agent: Int, hook: UInt32) -> BtStatus:
-        ref bb = self.boards[agent]
-        var health = bb.get_i32(HEALTH)
-        if hook == FIGHT:
-            _ = bb.set_i32(HEALTH, health - 9)
-            return S
-        var stride = Float32(0.5 if hook == FLEE else (-0.5 if hook == CHASE else 0.125))
-        _ = bb.set_vec3(POS, bb.get_vec3(POS) + bb.get_vec3(POS).normalized() * stride)
-        if hook == FLEE:
-            _ = bb.set_i32(HEALTH, health + 2)
-            return S if health > 80 else R
-        return R if hook == CHASE and bb.get_f32(DISTANCE) > 3.0 else S
-
-    def halted(mut self, agent: Int, hook: UInt32):
-        pass
-
-    def step(mut self, tree: Tree, ai: UtilitySelector[], mut runtime: Runtime, agent: Int, now: UInt32) -> BtStatus:
-        ref bb = self.boards[agent]
-        _ = bb.set_f32(DISTANCE, bb.get_vec3(POS).length())
-        var goal = Int(bb.get_i32(GOAL, -1))
-        var picked = ai.select(bb, goal)
-        if picked != goal:
-            _ = bb.set_i32(GOAL, Int32(picked))
-            tree.halt(runtime, self, agent)
-        return tree.tick(runtime, self, agent, now)
-
-
-def _mix(hash: UInt64, value: UInt32) -> UInt64:
-    return (hash ^ UInt64(value)) * 0x100000001B3
-
-
-def test_swarm_checksum() raises:
-    var tree = _tree("F0 S0 C0 A0 E0 S0 C1 A3 W4 A1 E0 E0 R4 A2 E0 E0")
-    var ai = _ai()
-    for reverse in range(2):  # Agents share only the tree and the selector, so their order cannot matter.
-        var swarm = Swarm(4096)
-        var runtimes = List[Runtime](length=4096, fill=Runtime())
-        var checksum = UInt64(0)  # A sum of hashes, which the order of the agents does not change
-        for tick in range(120):
-            for i in range(4096):
-                var agent = 4095 - i if reverse == 1 else i
-                var status = swarm.step(tree, ai, runtimes[agent], agent, UInt32(tick))
-                checksum += _mix(_mix(UInt64(tick), UInt32(agent)), UInt32(status == S) + 2 * UInt32(status == R))
-        for i in range(4096):
-            for goal in range(3):
-                checksum = _mix(checksum, bitcast[DType.uint32, 1](ai.score(goal, swarm.boards[i])))
-            for key in range(4):
-                checksum = _mix(checksum, swarm.boards[i].slots[key][0])
-        assert_equal(checksum, UInt64(0x6045424A1BDE8132))
-
-
-
 struct CooldownHooks(BtHooks):
     var hits: Int
     def __init__(out self):
@@ -309,25 +190,7 @@ def _cooldown_tree() raises -> BehaviorTree[8]:
         raise Error("cooldown tree rejected")
 
 
-def test_curve_power_extremes_consider_overflow_parallel_cap_and_halt_cooldown() raises:
-    assert_equal(ResponseCurve.power(0).eval(0.0), Float32(1.0))
-    assert_equal(ResponseCurve.power(3).eval(0.5), Float32(0.125))
-    var huge = ResponseCurve.power(UInt32(1_000_000_000))
-    assert_equal(huge.eval(0.5), Float32(0.0))
-    assert_equal(huge.eval(1.0), Float32(1.0))
-    var huge_max = ResponseCurve.power(UInt32.max)
-    assert_equal(huge_max.eval(0.5), Float32(0.0))
-    assert_equal(huge_max.eval(1.0), Float32(1.0))
-
-    var sel_err = False
-    try:
-        var ai = UtilitySelector[]()
-        _ = ai.add_action()
-        ai.consider(0, ResponseCurve.linear(), Float32(-3.0e38), Float32(3.0e38))
-    except e:
-        sel_err = e == BehaviorError.invalid_parameter
-    assert_true(sel_err)
-
+def test_parallel_cap_and_halt_cooldown() raises:
     try:
         var b16 = BehaviorTreeBuilder[32]()
         b16.add(BtNodeKind.parallel, 0)

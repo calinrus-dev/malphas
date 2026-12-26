@@ -25,7 +25,6 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "math": frozenset({"math"}),
     "vfs": frozenset({"vfs"}),
     "input": frozenset({"input"}),
-    "render_graph": frozenset({"render_graph"}),
     "ui": frozenset({"ui"}),
     "phx_audio": frozenset({"phx_audio"}),
     "ecs": frozenset({"math", "ecs"}),
@@ -44,14 +43,14 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     # modules/ (Opt-in engine modules — zero workbench dependency)
     "scene": frozenset({"math", "ecs", "scene"}),
     "audio": frozenset({"abi", "math", "phx_audio", "foley", "audio"}),
-    "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
+    "renderer": frozenset({"abi", "math", "ecs", "sirius", "scene", "renderer"}),
     "gameplay": frozenset({"math", "physics", "gameplay"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),
     "sim_runtime": frozenset({"abi", "math", "ecs", "vfs", "input", "physics", "hud", "foley", "audio", "scene", "renderer", "anim_runtime", "sim_runtime"}),
     "hud_overlay": frozenset({"abi", "math", "hud", "ui", "hud_overlay"}),
     # runtime/player & runtime/workbench
-    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "render_graph", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "player"}),
-    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "render_graph", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "workbench"}),
+    "player": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "player"}),
+    "workbench": frozenset({"abi", "math", "ecs", "vfs", "input", "audio", "physics", "animation", "ui", "sirius", "scene", "renderer", "anim_runtime", "sim_runtime", "hud_overlay", "workbench"}),
 }
 
 # Host code that the systems of a project never import. They draw with `hud` and sound through `sim_runtime`.
@@ -126,7 +125,6 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "packages/net": 0,
     "packages/physics": 60,
     "packages/procgen": 0,
-    "packages/render_graph": 0,
     "packages/sirius": 0,
     "packages/tween": 0,
     "packages/vfs": 31,

@@ -4,7 +4,7 @@ Reference data, physical tables, and headless Vulkan calibration benchmarks prod
 
 ## Sampling and Energy Conservation Bank (`assets/luts/`)
 
-Baked on NVIDIA A100-SXM4-80GB (`15 MiB` raw, `0` AI context tokens under `binary_assets` in [REPO_FOOTPRINT.md](REPO_FOOTPRINT.md)). Manifest and SHA-256 hashes live in [`assets/luts/sampling_energy_manifest.json`](../assets/luts/sampling_energy_manifest.json); freestanding binary header parsing and analytical multi-scattering functions live in [`packages/sirius/sampling_bank.mojo`](../packages/sirius/sampling_bank.mojo).
+Baked on NVIDIA A100-SXM4-80GB (`15 MiB` raw, `0` AI context tokens under `binary_assets` in [REPO_FOOTPRINT.md](REPO_FOOTPRINT.md)). Manifest and SHA-256 hashes live in [`assets/luts/sampling_energy_manifest.json`](../assets/luts/sampling_energy_manifest.json).
 
 | File | Dimensions & format | Key verified metrics |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Baked on NVIDIA A100-SXM4-80GB (`15 MiB` raw, `0` AI context tokens under `binar
 | `ltc_ggx_64.bin` | `64×64×2` `RGBA16F` (`64 KiB`) | Heitz Linearly Transformed Cosines inverse matrix + magnitude fit for analytic area lights |
 | `curl_worley_128x128x128_rgba8.bin` | `128³` `RGBA8_UNORM` (`8.0 MiB`) | Tileable 3D Perlin-Worley density + divergence-free Curl velocity (`div_rms=2.77e-7`) |
 
-In [`shaders/scene_common.slang`](../shaders/scene_common.slang) and [`packages/sirius/sampling_bank.mojo`](../packages/sirius/sampling_bank.mojo), `eval_ggx_ms_compensation` now uses a Smith-slope polynomial fitted directly to the 2M-spp Kulla-Conty LUT (`RMSE=0.00397` across `N·V × roughness`, down from `0.1657` on the previous approximation) with no extra texture fetch.
+In [`shaders/scene_common.slang`](../shaders/scene_common.slang), `eval_ggx_ms_compensation` now uses a Smith-slope polynomial fitted directly to the 2M-spp Kulla-Conty LUT (`RMSE=0.00397` across `N·V × roughness`, down from `0.1657` on the previous approximation) with no extra texture fetch.
 
 ## Phoenix Physical Acoustic Bank (`assets/acoustics/`)
 
