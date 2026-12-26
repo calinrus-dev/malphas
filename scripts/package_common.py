@@ -79,6 +79,17 @@ def _write_tar_gz(tar_path: Path, entries: list[tuple[Path, str]]) -> None:
             tf.add(path, arcname=name, filter=_anonymous)
 
 
+def _declared_spv_files(shaders_dir: Path) -> list[Path]:
+    """Returns only the runtime SPIR-V files declared in build_shaders.TARGETS, excluding test probes."""
+    from build_shaders import TARGETS
+
+    declared = sorted({target[3] for target in TARGETS})
+    missing = [name for name in declared if not (shaders_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Missing compiled SPIR-V shaders in {shaders_dir}: {', '.join(missing[:8])}")
+    return [shaders_dir / name for name in declared]
+
+
 def _stage_engine_assets(share_dir: Path) -> None:
     """Copies the acoustic banks and sampling tables that the host reads from `assets/` at startup."""
     dst = share_dir / "assets" / "acoustics"

@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [test-tools, test-engine]
+        suite: [test-tools, test-engine, test-standalone]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,7 +99,7 @@ jobs:
           cache: true
           activate-environment: true
           locked: true
-      - name: Run one half of `pixi run test`
+      - name: Run one shard of `pixi run test`
         run: pixi run --frozen ${{ matrix.suite }}
 
   verify-mojo-shaders-and-dist:

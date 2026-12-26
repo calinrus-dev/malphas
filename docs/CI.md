@@ -52,7 +52,7 @@ It changes up to ten added lines, one at a time, in temporary clones of `HEAD` a
 | Full-suite job ID | What it establishes |
 | --- | --- |
 | `verify-abi-and-gates` | Linux C gates, Android SPIR-V tests and an NDK ARM64 cross-build |
-| `verify-mojo-tests` | `test-tools` and `test-engine`, the two halves of `pixi run test`, on separate machines |
+| `verify-mojo-tests` | `test-tools`, `test-engine` and `test-standalone`, the three shards of `pixi run test`, on separate machines |
 | `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
 | `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |
 
