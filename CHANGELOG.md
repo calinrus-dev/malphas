@@ -20,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Tier 0 rendering: traced sun shadows through the shared `sdf_trace` path (cutting mean sun-mask error across 8 views from 13.42% to 7.91%), bound the previous frame's written TAA slot for reflections, and added exterior-shell `MESH_HULL` entries to the far occluder tree for meshes too large for an SDF volume (#541).
 - PAL and Shaders: built replacement Vulkan pipelines alongside live ones during shader hot reload so corrupt SPIR-V keeps live rendering intact, accumulated elapsed `dt` for volumetric fog instead of `frame_index * dt`, and isolated assistant child processes in their own process group with a 1.5 s `SIGTERM` deadline before `SIGKILL` (#541).
 - Runtime and Modules: dispatched Workbench timeline cues during Play by `CueKind` (`audio`, `vfx`, `gameplay`), synced shared skin slots only from their single live owner, guarded `PlayerWorldState` hot reload under its own `PLAYER_SCHEMA_HASH`, clipped `hud_overlay` raster loops before iterating, and excluded `COMP_PREFAB` rows in the render planner (#542).
+- Audio PAL (`deps/phoenix`): reopened lost audio output devices across ALSA, PipeWire, WASAPI, AAudio, and CoreAudio, fixed ALSA MMAP startup and its `SCHED_FIFO` disconnect spin loop, and fixed the `IID_IAudioClient3` typo that kept Windows WASAPI falling back to the null backend (`calinrus-dev/phoenix#4`).
 
 ## [0.2.1] - 2026-12-26
 
