@@ -20,6 +20,7 @@ from ecs.world import (
     ecs_world_destroy, ecs_world_snapshot_load, ecs_world_snapshot_save,
 )
 from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, InputActionMap
+from sim_runtime.project_layout import project_layout_hash
 from systems import MoveWithInput, tick
 
 
@@ -66,8 +67,13 @@ def main() raises:
     assert_true(keys.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S"))))
     var module = OwnedDLHandle(argv()[1])
     var run = module.get_function[Int32]("malphas_system_tick")
-    var layout = UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())
+    var layout = project_layout_hash()
     var dt = Float32(0.05)
+    # A module refuses a host with other shared types and leaves its world alone. The sizes of two of them are not enough.
+    for other in [layout ^ 1, UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())]:
+        assert_equal(run(UInt64(Int(Pointer(to=world))), UInt64(Int(Pointer(to=keys))),
+                         Pointer(to=dt).unsafe_bitcast[UInt32]()[], other), Int32(-1))
+    assert_equal(_yaw(world, 2), Float32(0))
     for frame in range(20):
         keys.begin_frame(dt, 0)
         if frame == 0:

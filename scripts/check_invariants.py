@@ -17,12 +17,14 @@ MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
 ABI_HEADER = "pal/malphas_abi.h"
 MIGRATION_NOTES = "docs/migration.d"
 
-# Structs whose bytes survive a hot reload, with the constant that rejects an old layout. These are the entries of
-# build_editor_schemas(). Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
+# Structs that outlive or cross a library boundary, with the constant that rejects an old layout: the entries of
+# build_editor_schemas(), which survive a hot reload, and PhysicsWorld, which the systems module of a project reads.
+# Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
 SCHEMA_GUARDS = {
     "EditorWorldState": "WORKBENCH_SCHEMA_HASH",
     "EcsWorld": "ECS_WORLD_SCHEMA_HASH",
     "HierarchyNode": "HIERARCHY_SCHEMA_HASH",
+    "PhysicsWorld": "PHYSICS_WORLD_SCHEMA_HASH",
 }
 
 CORE_PACKAGES = frozenset({
@@ -167,7 +169,8 @@ def check_schema_bumps(root: Path, base: str) -> list[str]:
 
     abi_structs = {name for name, _ in c_aggregates(strip_c_comments_and_strings(old_files.get(ABI_HEADER, "")))}
     guards = SCHEMA_GUARDS | dict.fromkeys(sorted(abi_structs), "MALPHAS_ABI_VERSION")
-    stop = frozenset(SCHEMA_GUARDS)
+    # A reload does not compare the hash of PhysicsWorld, so a state that holds one changes with it.
+    stop = frozenset(SCHEMA_GUARDS) - {"PhysicsWorld"}
     errors = []
     for struct, constant in guards.items():
         was, now = layout_of(struct, old, stop), layout_of(struct, new, stop)

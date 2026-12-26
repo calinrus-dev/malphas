@@ -41,7 +41,7 @@ from package_common import (  # noqa: E402
     _sha256_file,
     _stage_acoustics,
 )
-from build_core import host_cpu_flags  # noqa: E402
+from build_core import build_project_systems  # noqa: E402
 from project_update import _manifest as parse_project_manifest  # noqa: E402
 
 PROFILES = ("debug", "release")
@@ -112,8 +112,7 @@ def _compile_project_systems(
     out_lib: Path,
 ) -> None:
     """Compiles trusted project Mojo systems with profile optimization (-O1 debug, -O3 release)."""
-    mojo = shutil.which("mojo")
-    if not mojo:
+    if not shutil.which("mojo"):
         raise RuntimeError("'mojo' compiler not found in PATH (required to build project systems)")
 
     opt_flag = "-O1" if profile == "debug" else "-O3"
@@ -121,30 +120,7 @@ def _compile_project_systems(
         stage = Path(td)
         (stage / "game_systems").symlink_to(project_dir / systems_name, target_is_directory=True)
         built = stage / "systems.so"
-        cmd = [
-            mojo,
-            "build",
-            opt_flag,
-            *host_cpu_flags(),
-            "-I",
-            str(stage),
-            "-I",
-            str(ROOT / "packages"),
-            "-I",
-            str(ROOT / "modules"),
-            "-I",
-            str(ROOT / "runtime"),
-            "-I",
-            str(ROOT / "deps" / "stolas" / "src"),
-            "-I",
-            str(ROOT / "deps" / "phoenix" / "src"),
-            "--emit",
-            "shared-lib",
-            str(ROOT / "scripts" / "project_module.mojo"),
-            "-o",
-            str(built),
-        ]
-        res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+        res = build_project_systems(stage, built, opt_flag)
         if res.returncode != 0:
             detail = (res.stderr or res.stdout).strip()
             raise RuntimeError(f"Project systems build ({profile}, {opt_flag}) failed:\n{detail}")

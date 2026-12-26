@@ -116,7 +116,7 @@ from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
-from workbench.project_systems import sync_project, tick_project
+from workbench.project_systems import draw_project_hud, sync_project, tick_project
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -701,6 +701,8 @@ def step_workbench_world(
         pie_mark_synced_positions(state)
     else:
         state.play_keys.release_all()
+    if not modal:
+        draw_project_hud(state, vp)
     var audio_active = (
         state.mode == EDITOR_MODE_PLAY
         or state.audio.active_voice_count > 0

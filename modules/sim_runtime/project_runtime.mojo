@@ -1,11 +1,12 @@
 """Shared freestanding simulation & project lifecycle for Workbench Play and standalone Player."""
 
 from std.benchmark import keep
-from std.math import atan2, ceil
+from std.math import atan2, ceil, isfinite
 from std.memory import OpaquePointer
-from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
-from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_reset_playback, audio_trigger_modal_impact
+from audio import (
+    AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
+)
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
@@ -41,7 +42,9 @@ from scene.scene_components import (
 from scene.scene_refs import AuthoredMeshRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.gameplay import GAMEPLAY_ACTION_JUMP
+from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.scene_ids import match_scene_components
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
@@ -462,17 +465,33 @@ def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):
         keep(val)
 
 
+def _play_cues(ecs: EcsWorld, mut audio: MalphasAudioWorld):
+    ref queue = sim_cues(ecs).value()[]
+    for i in range(queue.count):
+        var cue = queue.cues[i]
+        var at = Vec3f(cue.x, cue.y, cue.z)
+        if cue.material < 0:
+            _ = audio_play_foley(audio, cue.kind, at, cue.level, cue.seed, cue.occlusion)
+        elif isfinite(at.x + at.y + at.z + cue.level):  # The modal banks would ring with NaN from then on.
+            _ = audio_trigger_modal_impact(audio, cue.material, at, cue.level)
+
+
 def sim_tick_project_systems(
-    mut ecs: EcsWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64
+    mut ecs: EcsWorld, mut audio: MalphasAudioWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64
 ) -> Int32:
-    """Invokes the project's independent systems shared library tick(world, keys, dt)."""
+    """Runs tick(world, keys, dt) of the project's systems library and plays the sounds it queued.
+
+    Returns -1 when the library was built from engine sources with other shared types. It then does nothing.
+    """
     guard tick_fn_addr != 0 else:
         return 0
+    sim_bind_cue_resource(ecs)
     var fn_addr = tick_fn_addr
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]
-    var layout = UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())
     var dt_bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
-    return tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, layout)
+    var rc = tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
+    _play_cues(ecs, audio)
+    return rc
 
 
 def sim_load_mscene(

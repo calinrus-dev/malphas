@@ -178,6 +178,13 @@ class HygieneMetrics(unittest.TestCase):
         self.assertEqual(checked, 1)
         self.assertEqual(len(failures), 2, "\n".join(failures))
 
+    def test_projects_cannot_import_host_code(self):
+        self.write("samples/game/systems/arena.mojo", "from hud import HudText\nfrom .ui import Menu\nfrom ui.ui import UiRect\n")
+        self.write("examples/game/main.mojo", "import math, workbench.state\n# import player\n")
+        failures = check_hygiene.check_project_imports(self.root)
+        self.assertEqual([failure.split(": ")[0] for failure in failures],
+                         ["examples/game/main.mojo:1", "samples/game/systems/arena.mojo:3"])
+
     def test_public_ecs_api_and_purity_guards(self):
         self.write(
             "packages/ecs/api.mojo",

@@ -32,7 +32,7 @@ def draw_readout(mut world: EcsWorld, readout: Readout):
         return
     ref overlay = hud.value()[]
     var canvas = HudCanvas.fit(overlay.width, overlay.height)
-    var list = HudDrawList(Span(overlay.quads), canvas.area)
+    var list = HudDrawList(overlay.storage(), canvas.area)
     var pixel = canvas.px(5.0)
     var pad = canvas.px(18.0)
     var line = canvas.px(56.0)

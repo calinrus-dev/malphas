@@ -2,21 +2,25 @@
 
 from std.bit import count_trailing_zeros
 from std.sys import size_of
+from audio import AUDIO_MAT_METAL
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_SCALE_X, slab_col_f32
 from ecs.world import EcsWorld, ecs_despawn, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from foley import FoleyKind
 from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
 from math.vec import Vec3f
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
+from sim_runtime import CueQueue
 
-from .effects import CHECKPOINT, PICKUP, emit_burst
+from .effects import CHECKPOINT, PICKUP, emit_burst, emit_foley, emit_strike
 from .motion import BEACONS, MOTION_RESOURCE_HASH, BeaconPose, SliceMotion
 
 comptime ROLES: Array[StaticString, 4] = ["beacon_0", "beacon_1", "beacon_2", "checkpoint"]
 comptime PAD: Int = 3  # Trigger ID of the checkpoint. The beacons come before it.
 comptime BEACON_RADIUS: Float32 = 0.35
 comptime PAD_SINK: Float32 = 0.06
+comptime PAD_STRIKE: Float32 = 0.9  # m/s
 comptime BEACON_SIZE: Float32 = 0.4  # As in build_scene.py.
 
 
@@ -46,17 +50,20 @@ struct SliceArena(Copyable, Movable):
                 _ = self.triggers.add_sphere(at, BEACON_RADIUS)
                 self.beacons.add(i)
 
-    def touch(mut self, position: Vec3f, radius: Float32, swarm: UInt64) -> Bool:
+    def touch(mut self, position: Vec3f, radius: Float32, swarm: UInt64, mut cues: CueQueue) -> Bool:
         """Moves the player to `position` and returns whether it collected a beacon or reached the checkpoint."""
         self.triggers.update(self.contacts, position, radius)
         var fresh = self.beacons.collect(self.contacts.entered)
         var reached = self.checkpoints.visit(self.contacts.entered)
         var changed = fresh != 0 or reached
         while fresh != 0:
-            emit_burst(swarm, PICKUP, self.centers[Int(count_trailing_zeros(fresh))], 0.0)
+            var beacon = Int(count_trailing_zeros(fresh))
+            emit_burst(swarm, PICKUP, self.centers[beacon], 0.0)
+            emit_foley(cues, FoleyKind.pickup_chime, self.centers[beacon], 0.8, UInt32(beacon))
             fresh &= fresh - 1
         if reached:
             emit_burst(swarm, CHECKPOINT, self.centers[PAD], 0.0)
+            emit_strike(cues, "pad", AUDIO_MAT_METAL, self.centers[PAD], PAD_STRIKE)
         return changed
 
     def show(self, mut world: EcsWorld, respawned: Bool, dt: Float32) -> Tuple[Float32, Float32]:

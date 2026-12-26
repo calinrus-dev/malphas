@@ -1,12 +1,14 @@
-"""Respawn at full trauma and beacon entity slot reuse for samples/playable_slice."""
+"""Respawn at full trauma, beacon entity slot reuse, the behavior of the drone and the sounds of samples/playable_slice."""
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
+from audio import AUDIO_MAT_METAL
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_spawn_archetype, ecs_world_destroy
+from foley import FoleyKind
 from gameplay import SpringArmCamera
 from math import Vec3f
 from physics import (
@@ -16,9 +18,10 @@ from renderer.planner import build_orbit_camera_gpu
 from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_set_root
-from sim_runtime import ThirdPersonController, ThirdPersonInput
+from sim_runtime import CueQueue, ThirdPersonController, ThirdPersonInput
 from systems.arena import PAD, ROLES
 from systems.character import SlicePlayer
+from systems.drone import CHASE, DroneMode, SliceGuard
 
 comptime DT: Float32 = 1.0 / 60.0
 
@@ -67,19 +70,26 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
         placed.append(_entity(world, Float32(3 * (PAD - i))))
         assert_true(ecs_bind_role(world, _alloc, _free, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()), placed[i]))
     var player = SlicePlayer(world, Vec3f(-3.0, 0.9, 0.0))
-    assert_true(player.arena.touch(Vec3f(0.0, 0.9, 0.0), 0.35, 0))
+    var cues = CueQueue()
+    assert_true(player.arena.touch(Vec3f(0.0, 0.9, 0.0), 0.35, 0, cues))
+    assert_equal(cues.count, 1)
+    assert_equal(cues.cues[0].material, AUDIO_MAT_METAL)  # The pad.
 
     var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(0.0, 2.0, 1.6), Vec3f(9.0, 2.0, 0.1))])
     player.controller = ThirdPersonController.spawn(Vec3f(6.0, 0.9, 0.0))
     player.camera.add_trauma(1.0)
     for tick in range(60):
-        player.step(room, ThirdPersonInput.idle(), DT, 0)
+        player.step(room, ThirdPersonInput.idle(), DT, 0, cues)
         _check_eye(room, player.camera)
         assert_true(abs(player.controller.body.position.x) < 0.01 and player.camera.eye.distance(Vec3f(0.0, 1.4, 0.0)) < 2.0)
         assert_true(tick > 0 or player.camera.trauma > 0.9)
     assert_equal(player.camera.trauma, 0.0)
 
-    assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, 0))
+    cues.count = 0
+    assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, 0, cues))
+    assert_equal(cues.count, 1)
+    assert_true(cues.cues[0].material < 0 and cues.cues[0].kind == FoleyKind.pickup_chime)
+    assert_equal(cues.cues[0].x, 9.0)
     _ = player.arena.show(world, False, DT)
     assert_true(ecs_is_alive(world, placed[0]))  # It shrinks before it goes.
     for _ in range(30):
@@ -95,6 +105,74 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     assert_equal(player.arena.beacons.score, 1)
     physics_world_destroy(room, _free)
     ecs_world_destroy(world, _free)
+
+
+def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, steps: Int) -> List[FoleyKind]:
+    """What the player makes heard in `steps` steps, with a jump at the first one if `inp` asks for it."""
+    var heard = List[FoleyKind]()
+    var now = inp
+    for _ in range(steps):
+        var cues = CueQueue()
+        player.step(room, now, DT, 0, cues)
+        for i in range(cues.count):
+            heard.append(cues.cues[i].kind)
+        now.jump_pressed = False
+    return heard^
+
+
+def test_jump_landing_wall_and_steps_sound() raises:
+    var world = EcsWorld.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
+    var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(4.0, 2.0, 0.0), Vec3f(0.1, 2.0, 9.0))])
+    var player = SlicePlayer(world, Vec3f(0.0, 0.915, 0.0))
+    _ = _sounds(player, room, ThirdPersonInput.idle(), 30)
+    var jump = ThirdPersonInput.idle()
+    jump.jump_pressed = True
+    var heard = _sounds(player, room, jump, 90)
+    assert_equal(len(heard), 2)
+    assert_true(heard[0] == FoleyKind.jump and heard[1] == FoleyKind.land)
+    var right = ThirdPersonInput.idle()
+    right.move_x = 1.0
+    heard = _sounds(player, room, right, 120)
+    assert_true(heard[0] == FoleyKind.footstep)
+    var thuds = 0
+    for kind in heard:
+        thuds += Int(kind == FoleyKind.wall_thud)
+    assert_equal(thuds, 1)  # Pushing on makes no more noise.
+    physics_world_destroy(room, _free)
+    ecs_world_destroy(world, _free)
+
+
+def _sentry(position: Vec3f) raises -> SliceGuard:
+    try:
+        return SliceGuard(position)
+    except:
+        raise Error("malformed tree")
+
+
+def test_drone_tree_patrols_chases_evades_and_halts() raises:
+    var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0))])
+    var sentry = _sentry(Vec3f(0.0, 0.0, -3.0))
+    var far = Vec3f(0.0, 0.0, 4.0)
+    sentry.tick(room, far, DT)
+    assert_true(sentry.drone.mode == DroneMode.patrol and sentry.drone.path_count > 0)
+    assert_false(sentry.drone.alarmed)
+    # In sight, too close, still within the safe distance of a flight, and gone. Each call lets the drone think again.
+    var gaps: List[Float32] = [2.0, 0.8, 2.6]
+    var modes: List[DroneMode] = [DroneMode.chase, DroneMode.evade, DroneMode.evade]
+    for i in range(len(gaps)):
+        sentry.drone.alarmed = False
+        sentry.drone.think_in = 0.0
+        sentry.tick(room, sentry.drone.position + Vec3f(0.0, 0.0, gaps[i]), DT)
+        assert_true(sentry.drone.mode == modes[i])
+        assert_equal(sentry.drone.alarmed, i == 0)  # Only a patrol that stops raises the alarm.
+    sentry.drone.think_in = 0.0
+    sentry.tick(room, far, DT)
+    assert_true(sentry.drone.mode == DroneMode.patrol)
+    sentry.drone.halted(0, CHASE)
+    assert_equal(sentry.drone.path_count, 0)
+    assert_false(sentry.drone.alarmed)
+    physics_world_destroy(room, _free)
 
 
 def main() raises:

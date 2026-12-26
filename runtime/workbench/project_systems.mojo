@@ -3,7 +3,12 @@
 from std.sys import size_of
 from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
 from input import RawInputEvent
-from sim_runtime import ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_physics_resource, sim_tick_project_systems
+from hud_overlay import hud_draw_viewport
+from sim_runtime import (
+    ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_hud,
+    sim_tick_project_systems,
+)
+from ui.ui import UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status
 
@@ -72,5 +77,13 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     state.play_keys.evaluate(dt)
     sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(state.ecs, state.physics)
-    if sim_tick_project_systems(state.ecs, state.play_keys, dt, service.tick) != 0:
+    sim_bind_hud_resource(state.ecs, state.hud_buffer, frame.vp_w, frame.vp_h)
+    if sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick) != 0:
         editor_set_status(state, "Incompatible project module", LOG_ERR)
+
+
+def draw_project_hud(mut state: EditorWorldState, vp: UiRect):
+    """Shows the HUD of the last project tick in the viewport. Edit mode has none: Stop drops the world that held it."""
+    var hud = sim_hud(state.ecs)
+    if hud:
+        hud_draw_viewport(hud.value()[].view(), vp, state.ui_ctx)

@@ -162,12 +162,15 @@ static int test_publish(PalProjectBuildConfig cfg) {
     CHECK(ready_generation(cfg.stage_dir) == 1u);
     CHECK(read_text(cfg.stage_dir, "systems-1" PAL_PROJECT_LIB_SUFFIX, text, sizeof(text)) == 0);
     (void)snprintf(expected, sizeof(expected),
+                   "-O3\n"
 #if defined(__x86_64__) || defined(_M_X64)
                    "--target-cpu\nx86-64-v3\n"
 #endif
-                   "-I\n%s\n-I\n%s/packages\n-I\n%s/modules\n-I\n%s/runtime\n--emit\nshared-lib\n"
+                   "-I\n%s\n-I\n%s/packages\n-I\n%s/modules\n-I\n%s/runtime\n"
+                   "-I\n%s/deps/stolas/src\n-I\n%s/deps/phoenix/src\n--emit\nshared-lib\n"
                    "%s/scripts/project_module.mojo\n-o\n%s/systems-1" PAL_PROJECT_LIB_SUFFIX ".tmp\n",
-                   cfg.stage_dir, cfg.engine_root, cfg.engine_root, cfg.engine_root, cfg.engine_root, cfg.stage_dir);
+                   cfg.stage_dir, cfg.engine_root, cfg.engine_root, cfg.engine_root, cfg.engine_root, cfg.engine_root,
+                   cfg.engine_root, cfg.stage_dir);
     CHECK(strcmp(text, expected) == 0);
     CHECK(read_text(cfg.stage_dir, "game_systems/__init__.mojo", text, sizeof(text)) == 0);
 

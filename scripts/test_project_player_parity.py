@@ -11,11 +11,37 @@ from package_project_player import build_project_player_bundle, verify_project_p
 from project_editor import ROOT, build
 
 
+# The template with a HUD that leaves the screen on the right and two sounds in each tick.
+SYSTEMS = """
+from audio import AUDIO_MAT_GLASS
+from ecs.world import EcsWorld
+from foley import FoleyKind
+from hud import HudDrawList, HudRect, rgba8
+from input import InputActionMap
+from math.vec import Vec3f
+from sim_runtime import sim_cues, sim_hud
+from .gameplay import tick as tick_template
+
+
+def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
+    tick_template(world, keys, dt)
+    ref hud = sim_hud(world).value()[]
+    var list = HudDrawList(hud.storage(), HudRect(0.0, 0.0, 9999.0, 9999.0))
+    list.push(HudRect(8.0, 4.0, 20.0, 10.0), rgba8(10, 20, 30))
+    list.push(HudRect(hud.width - 6.0, 4.0, 50.0, 10.0), rgba8(10, 20, 30))
+    hud.count = list.count
+    ref cues = sim_cues(world).value()[]
+    _ = cues.play_foley(FoleyKind.pickup_chime, Vec3f(1.0, 1.0, 0.0), 0.5)
+    _ = cues.strike(AUDIO_MAT_GLASS, Vec3f(0.0, 1.0, 0.0), 0.6)
+"""
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="malphas_parity_") as td:
         stage = Path(td)
         project = stage / "Parity Game"
         create_project(project)
+        (project / "systems" / "__init__.mojo").write_text(SYSTEMS, encoding="utf-8")
         (stage / "game_systems").symlink_to(project / "systems", target_is_directory=True)
         build(stage, 1)
         ready = (stage / "ready").read_text(encoding="ascii").splitlines()

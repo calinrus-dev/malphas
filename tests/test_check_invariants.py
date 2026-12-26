@@ -194,6 +194,18 @@ class InvariantTest(unittest.TestCase):
             result, output = self.run_gate(base)
             self.assertEqual(result, code, output)
 
+    def test_physics_layout_changes_every_constant_that_covers_it(self):
+        """Workbench holds a PhysicsWorld in its state, and a project reads one. Each has its own constant."""
+        physics = "comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0x30\nstruct PhysicsWorld(Copyable):\n    var count: Int\n"
+        world, state = "packages/physics/world.mojo", STATE.replace("    var ecs: EcsWorld\n", "    var physics: PhysicsWorld\n")
+        write(self.root, FILES | {world: physics, "runtime/workbench/state.mojo": state})
+        git(self.root, "init", "-q")
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "base")
+        write(self.root, {world: physics + "    var epoch: UInt64\n"})
+        errors = gate.check_schema_bumps(self.root, "HEAD")
+        self.assertEqual({e.split("Bump ")[1].split()[0] for e in errors}, {"WORKBENCH_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"})
+
     def test_api_breaks_require_a_migration_note(self):
         write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})
         git(self.root, "init", "-q")

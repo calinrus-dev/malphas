@@ -49,6 +49,22 @@ def host_cpu_flags() -> list[str]:
     return ["--target-cpu", "x86-64-v3"] if platform.machine() in ("x86_64", "AMD64") else []
 
 
+def mojo_include_flags() -> list[str]:
+    """Where the cores and the systems of a project find what they import."""
+    folders = ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")
+    return [flag for folder in folders for flag in ("-I", str(ROOT / folder))]
+
+
+def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:
+    """Compiles the systems folder that `<stage>/game_systems` links to into the library that the hosts load.
+
+    Every tool calls this, so a project that runs in Workbench also packs. pal/pal_project_build.h passes the same flags.
+    """
+    cmd = ["mojo", "build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
+           "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib)]
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")
+
+
 def _rewrite_cpu_attrs(ir_text: str, cpu_name: str) -> str:
     """Rewrites host-specific target-cpu/target-features to portable baseline ISA for cross-target codegen."""
     ir_text = re.sub(r'"target-cpu"="[^"]*"', f'"target-cpu"="{cpu_name}"', ir_text)
@@ -279,19 +295,11 @@ def main() -> int:
         if args.entry == "editor"
         else ROOT / "runtime" / "player" / "entry_player.mojo"
     )
-    stolas_src = ROOT / "deps" / "stolas" / "src"
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
-    phoenix_src = ROOT / "deps" / "phoenix" / "src"
     build_dir = ROOT / "build" / f"{args.target}-{args.entry}"
     build_dir.mkdir(parents=True, exist_ok=True)
 
-    mojo_includes = [
-        "-I", str(ROOT / "packages"),
-        "-I", str(ROOT / "modules"),
-        "-I", str(ROOT / "runtime"),
-        "-I", str(stolas_src),
-        "-I", str(phoenix_src),
-    ]
+    mojo_includes = mojo_include_flags()
 
     if args.target == "host":
         out_lib = build_dir / f"libmalphas_core{host_core_ext()}"

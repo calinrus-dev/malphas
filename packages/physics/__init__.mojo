@@ -41,6 +41,7 @@ from .physics import (
     ContactManifold,
     RaycastHit,
     PhysicsStats,
+    PHYSICS_WORLD_SCHEMA_HASH,
     PhysicsWorld,
     JOINT_FIXED,
     JOINT_DISTANCE,

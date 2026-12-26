@@ -4,18 +4,19 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from build_core import build_project_systems
 from new_project import TEMPLATES, create_project
 from project_editor import ROOT, build, fingerprint
 
 
 def scaffold(stage: Path, template: str) -> Path:
-    """Creates a project and builds its systems into `systems-1.so` as Workbench does."""
+    """Creates a project and builds its systems into `systems-1.so`."""
     project = stage / "Test Game"
     create_project(project, template)
     (stage / "game_systems").symlink_to(project / "systems", target_is_directory=True)
-    build(stage, 1)
-    if (stage / "ready").read_text().splitlines()[0] != "1 0":
-        raise AssertionError(f"The systems of the {template} template do not compile")
+    job = build_project_systems(stage, stage / "systems-1.so")
+    if job.returncode != 0:
+        raise AssertionError(f"The systems of the {template} template do not compile:\n{job.stderr or job.stdout}")
     return project
 
 

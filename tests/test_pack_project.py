@@ -215,9 +215,9 @@ class TestPackProject(unittest.TestCase):
                     self.project_dir, profile, out_dir, build_dir=self.build_dir, skip_systems_build=True)
                 check(out_dir)
 
-        def fake_systems(stage: Path, _generation: int) -> None:
-            (stage / "ready").write_text("1 0\n", encoding="ascii")
-            _build_stub_shared_lib(stage / "systems-1.so", "malphas_systems_stub")
+        def fake_systems(_stage: Path, out_lib: Path) -> subprocess.CompletedProcess[str]:
+            _build_stub_shared_lib(out_lib, "malphas_systems_stub")
+            return subprocess.CompletedProcess([], 0, "", "")
 
         for i in range(4, 22):
             (self.build_dir / "shaders" / f"pass_{i:02d}.spv").write_bytes(b"\x03\x02\x23\x07")
@@ -226,8 +226,8 @@ class TestPackProject(unittest.TestCase):
                 patch.object(package_project_player, "build_project_systems", fake_systems):
             check(package_project_player.build_project_player_bundle(self.project_dir, self.tmp / "player"))
 
-        def broken_systems(stage: Path, _generation: int) -> None:
-            (stage / "ready").write_text("1 -1 broken\n", encoding="ascii")
+        def broken_systems(_stage: Path, _out_lib: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess([], 1, "", "broken")
 
         with self.subTest(packer="project-player, systems that do not compile"), \
                 patch.object(package_project_player, "ROOT", self.tmp), \

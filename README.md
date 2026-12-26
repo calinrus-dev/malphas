@@ -235,7 +235,7 @@ To look at a `.glb` without a bake, drop it on the Workbench window. Static `KHR
 | Path | Contents |
 | --- | --- |
 | [`packages/`](packages/) | 17 standalone Mojo libraries with zero engine ABI or editor dependency. |
-| [`modules/`](modules/) | Scene, renderer, animation, audio, freestanding gameplay adapters (`sim_runtime`), and a gameplay kit (`gameplay`) with a wall-aware spring-arm camera, triggers, checkpoints, collectibles, and jump timing. |
+| [`modules/`](modules/) | Scene, renderer, animation, audio, freestanding gameplay adapters (`sim_runtime`), the HUD of a project (`hud_overlay`), and a gameplay kit (`gameplay`) with a wall-aware spring-arm camera, triggers, checkpoints, collectibles, and jump timing. |
 | [`runtime/`](runtime/) | Host binary ABI, [Player](runtime/player/), and [Workbench](runtime/workbench/). |
 | [`pal/`](pal/) &amp; [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) (Stolas &amp; Phoenix). |
 | [`samples/`](samples/) | [Playable vertical slice](samples/README.md), run by an Xvfb smoke test. |
