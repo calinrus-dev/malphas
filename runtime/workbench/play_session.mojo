@@ -224,7 +224,7 @@ def pie_enter(
     state.hud_buffer.reserve(alloc_fn)
     scene_set_root(sandbox, scene_root(state.ecs))
     state.pie_saved_selected = state.selected_entity_id
-    state.pie_authored = state.ecs.copy()
+    state.pie_authored = state.ecs^
     state.ecs = sandbox^
     state.pie_step_once = False
     state.systems_refused = False
@@ -264,7 +264,7 @@ def pie_stop(
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     ecs_world_destroy(state.ecs, free_fn)
-    state.ecs = state.pie_authored.copy()
+    state.ecs = state.pie_authored^
     state.pie_authored = EcsWorld.empty()
     state.pie_step_once = False
     state.mode = EDITOR_MODE_EDIT
@@ -422,9 +422,10 @@ def scene_save_mscene_path(
     _ = ecs_propagate_waves(state.ecs, True)
     # Idle ticks advance the live change clock. Keep the saved ECS revision's epoch
     # stable across repeated saves without rewinding that clock.
-    var header = state.ecs.copy()
+    var live_epoch = state.ecs.change_epoch
+    var epoch = live_epoch
     if state.document.saved_epoch != 0 and current_revision(state.undo) == state.document.saved:
-        header.change_epoch = state.document.saved_epoch
+        epoch = state.document.saved_epoch
 
     # Capture ECS binary snapshot payload into temporary PAL buffer
     var snap_cap: UInt64 = PIE_DEFAULT_SNAP_BYTES
@@ -435,7 +436,9 @@ def scene_save_mscene_path(
         if not snap:
             editor_set_status(state, "Save failed: OOM", LOG_ERR)
             return VFS_ERR_ALLOC
-        snap_len = ecs_world_snapshot_save(header, UInt64(Int(snap.value())), snap_cap, True)
+        state.ecs.change_epoch = epoch
+        snap_len = ecs_world_snapshot_save(state.ecs, UInt64(Int(snap.value())), snap_cap, True)
+        state.ecs.change_epoch = live_epoch
         if snap_len > 0:
             break
         free_fn(snap.value(), snap_cap)
@@ -487,7 +490,7 @@ def scene_save_mscene_path(
     if not recovery:
         if rc == VFS_OK:
             undo_seal_coalesce(state.undo)
-            _mark_saved(state, header.change_epoch)
+            _mark_saved(state, epoch)
         editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
 

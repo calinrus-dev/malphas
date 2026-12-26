@@ -216,7 +216,7 @@ struct SceneOverrideBuffer(Copyable, Movable):
         return True
 
 
-struct EditorWorldState(Copyable, Movable):
+struct EditorWorldState(Movable):
     """PAL-owned persistent Godot-class Workbench + EcsWorld preserved across hot-reloads."""
     var schema_hash: UInt64
     var reload_count: UInt32

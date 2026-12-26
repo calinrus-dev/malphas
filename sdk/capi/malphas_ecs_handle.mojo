@@ -106,7 +106,7 @@ struct MecsComponentInfoC(TrivialRegisterPassable):
     var name3: UInt64
 
 
-struct _MecsHandle(Copyable, Movable):
+struct _MecsHandle(Movable):
     var world: EcsWorld
     var alloc_fn: AllocPagesFn
     var free_fn: FreePagesFn

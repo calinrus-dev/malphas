@@ -63,7 +63,7 @@ comptime AXIS_ZOOM: Int = 5
 
 
 @fieldwise_init
-struct PlayerWorldState(Copyable, Movable):
+struct PlayerWorldState(Movable):
     var ecs: EcsWorld
     var input_map: InputActionMap
     var play_keys: InputActionMap

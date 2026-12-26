@@ -88,7 +88,7 @@ struct AudioVoice3D(TrivialRegisterPassable):
         return Self(0, 0.0, 0.0, 0.0, 440.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0, 0, 0, 0, 0)
 
 
-struct MalphasAudioWorld(Copyable, Movable):
+struct MalphasAudioWorld(Movable):
     """PAL-backed 64-voice spatial FOA/HRTF audio engine + physical modal synth + FDTD acoustics."""
 
     var arena_base: UInt64
