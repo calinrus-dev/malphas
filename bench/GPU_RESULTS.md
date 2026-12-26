@@ -58,7 +58,7 @@ No swarm allocation or `GpuSwarmStep` pass was reported at zero entities. A sepa
 
 The weakest energy is in `06_color_bleed_corridor`, 0.657 on T1 and 0.506 on T0. `03_slit_aperture_indirect` is too bright, at 1.181 and 1.192. FLIP was not installed, so the runner reported PSNR and energy only.
 
-Packaged builds do not ship the sampling tables of `assets/luts/`. The same run without them averages 28.84 dB on T1 and 28.28 dB on T0, and no scene moves by more than 0.2 dB.
+The `v0.2.0` archives do not ship the sampling tables of `assets/luts/`. The same run without them averages 28.84 dB on T1 and 28.28 dB on T0, and no scene moves by more than 0.2 dB.
 
 ## Sirius reference scenes on NVIDIA RTX PRO 6000 Blackwell Server Edition
 

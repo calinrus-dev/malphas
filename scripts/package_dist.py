@@ -29,7 +29,7 @@ from package_common import (  # noqa: E402
     _make_executable,
     _run,
     _sha256_file,
-    _stage_acoustics,
+    _stage_engine_assets,
     _write_tar_gz,
 )
 from package_dist_smoke import CONSUMER_SMOKE_MOJO  # noqa: E402
@@ -245,7 +245,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     for sub in ("bin", "libexec", "lib/pkgconfig", "include/malphas", "packages", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)
-    _stage_acoustics(stage / "share" / "malphas")
+    _stage_engine_assets(stage / "share" / "malphas")
 
     shutil.copy2(required_files["pal"], stage / "libexec" / "malphas_pal")
     _make_executable(stage / "libexec" / "malphas_pal")
@@ -422,7 +422,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
 
     for sub in ("bin", "libexec", "lib", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)
-    _stage_acoustics(stage / "share" / "malphas")
+    _stage_engine_assets(stage / "share" / "malphas")
 
     shutil.copy2(pal_bin, stage / "libexec" / "malphas_pal")
     _make_executable(stage / "libexec" / "malphas_pal")

@@ -188,12 +188,15 @@ class TestPackProject(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
             pack_project.verify_packed_bundle(out_dir)
 
-    def _assert_acoustics(self, bundle: Path) -> None:
-        for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
-            packed = bundle / "share" / "malphas" / "assets" / "acoustics" / name
-            self.assertEqual(packed.read_bytes(), (ROOT / "assets" / "acoustics" / name).read_bytes())
+    def _assert_engine_assets(self, bundle: Path) -> None:
+        sums = self._assert_sha256sums_valid(bundle)
+        names = ["acoustics/phoenix_fem_modal_72.bin", "acoustics/phoenix_early_reflections.bin"]
+        names += [f"luts/{table.name}" for table in (ROOT / "assets" / "luts").iterdir()]
+        for name in names:
+            digest = hashlib.sha256((ROOT / "assets" / name).read_bytes()).hexdigest()
+            self.assertEqual(sums.get(f"share/malphas/assets/{name}"), digest, name)
 
-    def test_packers_ship_acoustics_and_the_named_scene_pack(self) -> None:
+    def test_packers_ship_engine_assets_and_the_named_scene_pack(self) -> None:
         manifest = self.project_dir / "malphas.project"
         manifest.write_bytes(manifest.read_bytes().replace(b"assets=assets", b"assets=content") + b"pak=level\n")
         (self.project_dir / "assets").rename(self.project_dir / "content")
@@ -203,7 +206,7 @@ class TestPackProject(unittest.TestCase):
         launch = '--pak "$ROOT/share/malphas/project/content/level.mpak"'
 
         def check(bundle: Path) -> None:
-            self._assert_acoustics(bundle)
+            self._assert_engine_assets(bundle)
             packed = bundle / "share" / "malphas" / "project" / "content" / "level.mpak"
             self.assertEqual(packed.read_bytes(), b"MPAK0001 level")
             self.assertIn(launch, (bundle / "bin" / "malphas-project-player").read_text(encoding="utf-8"))
@@ -241,7 +244,7 @@ class TestPackProject(unittest.TestCase):
                 patch.object(package_dist, "DIST_DIR", self.tmp / "dist"):
             (self.build_dir / "assets").mkdir()
             (self.build_dir / "assets" / "showcase.mpak").write_bytes(b"MPAK0001 showcase")
-            self._assert_acoustics(package_dist.build_player_shipping_bundle()[0])
+            self._assert_engine_assets(package_dist.build_player_shipping_bundle()[0])
 
     def test_missing_inputs_fail_cleanly(self) -> None:
         # 1. Missing project directory.

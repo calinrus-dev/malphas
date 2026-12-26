@@ -39,7 +39,7 @@ from package_common import (  # noqa: E402
     _capture,
     _make_executable,
     _sha256_file,
-    _stage_acoustics,
+    _stage_engine_assets,
 )
 from build_core import build_project_systems  # noqa: E402
 from project_update import _manifest as parse_project_manifest  # noqa: E402
@@ -423,7 +423,7 @@ def pack_project(
         "share/malphas/assets",
     ):
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
-    _stage_acoustics(out_dir / "share" / "malphas")
+    _stage_engine_assets(out_dir / "share" / "malphas")
 
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
     _make_executable(out_dir / "libexec" / "malphas_pal")
