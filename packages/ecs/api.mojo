@@ -7,7 +7,7 @@ types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
 
 from std.benchmark import keep
 from std.sys import align_of, size_of
-from std.sys.intrinsics import llvm_intrinsic
+from std.sys.intrinsics import likely, llvm_intrinsic
 from ecs.access import (
     ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
     AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
@@ -335,47 +335,53 @@ struct Spawner[*Ts: Copyable & Deinitable](Copyable, Movable):
     def is_valid(self) -> Bool: return self._arch_idx >= 0
 
     @always_inline
-    def _in_world(self, mut world: World) -> Self:
+    def _in_world(self, world: World) -> Bool:
         var hit = 0 <= self._arch_idx < Int32(world._raw.archetype_count)
         if hit:
             var ap = world._raw.archetypes().unsafe_offset(Int(self._arch_idx))
             hit = ap[].mask256().equals(self._mask) and ap[].prefab_pair == 0
         comptime for i in range(len(Self.Ts)):
             hit = hit and _owns_cid(world._raw, ComponentId[Self.Ts[i]](Int32(self._cids[i])))
-        return self.copy() if hit else world.spawner[*Self.Ts]()
+        return hit
 
     @always_inline
     def spawn_empty(self, mut world: World) -> Entity:
-        var cached = self._in_world(world)
-        if cached._arch_idx < 0: return Entity.INVALID
-        return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
+        var arch_idx = self._arch_idx if self._in_world(world) else world.spawner[*Self.Ts]()._arch_idx
+        if arch_idx < 0: return Entity.INVALID
+        return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(arch_idx)))
 
     @always_inline
     def spawn(self, mut world: World, *comps: *Self.Ts) -> Entity:
-        var cached = self._in_world(world)
-        if cached._arch_idx < 0: return Entity.INVALID
+        # Each branch spawns on its own. Joining them would reload the archetype and slots on every spawn of a loop.
+        if likely(self._in_world(world)):
+            return self._spawn_cached(world, *comps)
+        var fresh = world.spawner[*Self.Ts]()
+        return fresh._spawn_cached(world, *comps) if fresh.is_valid() else Entity.INVALID
+
+    @always_inline
+    def _spawn_cached(self, mut world: World, *comps: *Self.Ts) -> Entity:
         comptime all_p = _spawner_all_planar_or_zst[*Self.Ts]()
         comptime nd = _spawner_nonzero_count[*Self.Ts]()
         comptime if all_p and nd == 0:
-            return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(cached._arch_idx)))
+            return Entity.from_raw(ecs_spawn_planar_arch_0(world._raw, world._alloc, world._free, Int(self._arch_idx)))
         elif all_p and nd == 1:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_1[Self.Ts[i0]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0]))
+            return Entity.from_raw(ecs_spawn_planar_arch_1[Self.Ts[i0]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0]))
         elif all_p and nd == 2:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_2[Self.Ts[i0], Self.Ts[i1]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1]))
+            return Entity.from_raw(ecs_spawn_planar_arch_2[Self.Ts[i0], Self.Ts[i1]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0], Int(self._slots[i1]), comps[i1]))
         elif all_p and nd == 3:
             comptime i0 = _spawner_nth_nonzero[0, *Self.Ts](); comptime i1 = _spawner_nth_nonzero[1, *Self.Ts](); comptime i2 = _spawner_nth_nonzero[2, *Self.Ts]()
-            return Entity.from_raw(ecs_spawn_planar_arch_3[Self.Ts[i0], Self.Ts[i1], Self.Ts[i2]](world._raw, world._alloc, world._free, Int(cached._arch_idx), Int(cached._slots[i0]), comps[i0], Int(cached._slots[i1]), comps[i1], Int(cached._slots[i2]), comps[i2]))
+            return Entity.from_raw(ecs_spawn_planar_arch_3[Self.Ts[i0], Self.Ts[i1], Self.Ts[i2]](world._raw, world._alloc, world._free, Int(self._arch_idx), Int(self._slots[i0]), comps[i0], Int(self._slots[i1]), comps[i1], Int(self._slots[i2]), comps[i2]))
         else:
-            var eid = ecs_spawn_dynamic_archetype_256(world._raw, world._alloc, world._free, cached._mask.w0, cached._mask.w1, cached._mask.w2, cached._mask.w3)
+            var eid = ecs_spawn_dynamic_archetype_256(world._raw, world._alloc, world._free, self._mask.w0, self._mask.w1, self._mask.w2, self._mask.w3)
             if eid == INVALID_ENTITY: return Entity.INVALID
             comptime for i in range(len(Self.Ts)):
                 comptime if size_of[Self.Ts[i]]() > 0:
                     comptime if PlanarSchema[Self.Ts[i]].IS_PLANAR_ELIGIBLE and not is_sparse_type[Self.Ts[i]]():
-                        _ = ecs_insert_planar_fast[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
+                        _ = ecs_insert_planar_fast[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(self._cids[i]), comps[i])
                     else:
-                        _ = ecs_set_typed[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(cached._cids[i]), comps[i])
+                        _ = ecs_set_typed[Self.Ts[i]](world._raw, world._alloc, world._free, eid, Int(self._cids[i]), comps[i])
             return Entity.from_raw(eid)
 
 
