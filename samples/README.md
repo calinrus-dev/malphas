@@ -1,5 +1,7 @@
 # Playable slice
 
+![The avatar collects a beacon in a burst of particles. The checkpoint pad, the patrol drone and the HUD are in view](../docs/assets/playable_slice.webp)
+
 [`playable_slice/`](playable_slice/) is a small game made as an ordinary Malphas project: a walled room, obstacles, a character that walks, runs and jumps, three beacons to collect, a checkpoint pad and a patrol drone. The camera follows on a spring arm that shortens in front of a wall and shakes on landings and bumps. Footsteps, takeoffs, landings, pickups and the checkpoint each emit a burst of GPU particles and a sound. A bump into a wall only sounds. The beacons bob and pulse until they are collected.
 
 The drone flies between three posts and plans its way around the obstacles on a navigation grid baked from the physics bodies. It follows a player it sees within 2.5 m, but not one who touches a pillar, because the grid is blocked there. It flees to a post when the player comes closer than 1.2 m. A patrol that the player cuts short ends with an alert.
@@ -41,7 +43,7 @@ VK_ICD_FILENAMES="$LVP_ICD" MALPHAS_DISABLE_RT=1 pixi run test-slice
 
 [`tests/test_playable_slice.py`](../tests/test_playable_slice.py) opens the packaged Player in an X11 window under Xvfb. It presses keys through the XTEST extension, so the X server delivers them and the XCB host reads them as it does on a desktop. One test falls to the floor, walks right with D over the checkpoint and into a beacon, stops at the wall without entering it, jumps with J and lands. The pickup burst and the landing dust have to appear in the window captures. Another test turns the camera with the mouse, backs into the wall and checks that the arm shortens in small steps with the eye inside the room. Then it jumps over the low wall and has to return to the checkpoint. The third test measures the bob and the pulse of a beacon over a few seconds of captures and follows the drone past both pillars. It then walks up to the drone until it gives chase, walks into it until it flees, and runs until the stamina bar shortens. A fourth one fails on purpose with a key down and checks that no process or display is left. The tests read positions, camera, score, sounds and drone state from the `PLAYER`, `BURST`, `CUE`, `DRONE` and `GUARD` lines that the project prints. The captures are saved as `build/visual-ci/slice_*.png`, and [Visual CI](../docs/VISUAL_TESTING.md) runs it on Lavapipe.
 
-NVIDIA driver 580.82.07 did not present to Xvfb. On such a driver, render the fall, the landing burst and its shake without a window:
+NVIDIA driver 580.82.07 did not present to Xvfb, and 620.85.02 does. On a driver that does not, render the fall, the landing burst and its shake without a window:
 
 ```bash
 build/playable_slice/bin/malphas-project-player --headless-render --max-frames 900 --screenshot "$PWD/build/slice.ppm"

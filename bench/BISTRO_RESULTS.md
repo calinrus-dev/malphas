@@ -2,26 +2,42 @@
 
 ## NVIDIA GeForce RTX 3070 Ti Laptop GPU
 
-2026-12-22 UTC, 1920 x 1080, Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44
+2026-12-26 UTC, commit `b4a43936`, driver 620.85.02, 1920 x 1080, Linux-7.4.0-3-cachyos-x86_64-with-glibc2.44
 
-1,591 instances reference 1,591 packed meshes and 132 materials. The meshes contain 2,829,226 triangles. Counting every instance gives 2,829,226 triangles before culling. 550,768 packed vertices have negative tangent handedness. The loaded pool adds 0 reserve meshes and 0 reserve materials. Automatic exposure. Player lights and swarm disabled. SDF uses analytic proxies.
+1,591 instances reference 1,591 packed meshes and 132 materials. The meshes contain 2,829,226 triangles. Counting every instance gives 2,829,226 triangles before culling. 550,768 packed vertices have negative tangent handedness. The loaded pool adds 0 reserve meshes and 0 reserve materials. Automatic exposure. Player lights and swarm disabled. The SDF path traces boxes, spheres and one distance volume per imported mesh.
 
 Median of 3 runs per camera and path. Each run measured 120 frames after 20 warmup frames. All times are milliseconds. GPU sums timed passes. Wall measures intervals between frame starts. The p99 columns give the median of the per-run p99s.
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cam1_street` | RT | 14.569 | 13.332 | 20.352 | 25.594 | 14.618 | 25.364 | 14.182, 14.835, 14.569 |
-| `cam1_street` | SDF | 9.072 | 8.738 | 10.598 | 11.922 | 9.118 | 11.453 | 8.873, 9.072, 9.153 |
-| `cam2_boulevard` | RT | 13.166 | 12.520 | 18.032 | 20.647 | 13.183 | 21.414 | 13.166, 14.600, 12.356 |
-| `cam2_boulevard` | SDF | 9.203 | 8.695 | 12.549 | 13.208 | 9.211 | 13.039 | 9.203, 10.084, 7.813 |
-| `cam3_intersection` | RT | 16.646 | 15.508 | 22.304 | 26.895 | 16.720 | 26.868 | 16.646, 16.095, 16.726 |
-| `cam3_intersection` | SDF | 11.957 | 10.624 | 17.124 | 18.244 | 11.981 | 18.534 | 11.996, 11.957, 10.268 |
+| `cam1_street` | RT | 11.108 | 10.931 | 11.544 | 17.866 | 11.100 | 17.700 | 10.825, 11.143, 11.108 |
+| `cam1_street` | SDF | 10.185 | 10.036 | 10.676 | 16.508 | 10.211 | 16.603 | 10.070, 10.185, 10.241 |
+| `cam2_boulevard` | RT | 10.095 | 9.670 | 10.442 | 18.813 | 10.136 | 18.712 | 9.866, 10.096, 10.095 |
+| `cam2_boulevard` | SDF | 8.525 | 8.273 | 8.943 | 17.498 | 8.583 | 17.504 | 8.413, 8.525, 8.618 |
+| `cam3_intersection` | RT | 12.005 | 11.861 | 12.527 | 19.188 | 12.044 | 19.305 | 11.882, 12.005, 12.088 |
+| `cam3_intersection` | SDF | 10.022 | 9.822 | 10.536 | 16.816 | 10.115 | 16.762 | 9.836, 10.022, 10.096 |
+
+The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU. Under load the GPU runs at its power limit, between 97 and 104 W. Each sample uses about 824 MiB of VRAM with ray queries and 697 MiB without.
+
+Against the run of 22 December on the same laptop, the ray query means drop by 23 to 28%. The SDF path goes from 9.07 to 10.19 ms, 9.20 to 8.53 ms and 11.96 to 10.02 ms in camera order. Since then it traces distance volumes instead of the boxes of the meshes, reads the material at each bounce and finds occluders beyond the clipmap.
 
 Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances. The live Vose table indexed 20,638 triangles from eight uniform maps and two textured shop signs. Six materials use scalar transmission on 46 instances (896 triangles).
 
 Pack SHA-256 `d722998ecefa10d6f15683bc134799b7707b1277ed052845026de77350c1b097`.
 
 Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.
+
+The captures come from a separate run of the same build, encoded as WebP at quality 88. T0 differs visibly from T1 in contact shadows, foliage, reflections and the archway, because its distance volumes approximate the triangles. On that path imported meshes do not occlude beyond 30 m from the camera, and the far street comes out too bright.
+
+```sh
+python3 bench/run_bistro_bench.py --headless --include-tier0 --frames 120 --warmup 20
+```
+
+| Camera | T1 ray query | T0 SDF |
+| --- | --- | --- |
+| `cam1_street` | ![Bistro cam1_street at 1920 x 1080 with ray queries](../docs/assets/bistro/cam1_street_rt.webp) | ![Bistro cam1_street at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam1_street_sdf.webp) |
+| `cam2_boulevard` | ![Bistro cam2_boulevard at 1920 x 1080 with ray queries](../docs/assets/bistro/cam2_boulevard_rt.webp) | ![Bistro cam2_boulevard at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam2_boulevard_sdf.webp) |
+| `cam3_intersection` | ![Bistro cam3_intersection at 1920 x 1080 with ray queries](../docs/assets/bistro/cam3_intersection_rt.webp) | ![Bistro cam3_intersection at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam3_intersection_sdf.webp) |
 
 ## NVIDIA RTX PRO 6000 Blackwell Server Edition
 
@@ -67,11 +83,3 @@ After [scene preparation](SCENES.md) and the shader, Player and PAL builds, repr
 python3 bench/run_bistro_bench.py --headless --include-tier0 --frames 120 --warmup 20 \
   --no-captures --out-json bench/.cache/bistro/blackwell.json
 ```
-
-The captures come from a fourth run of the same command without `--no-captures`, encoded as WebP at quality 85. T0 differs visibly from T1 in contact shadows, foliage and the archway because its analytic proxies approximate the geometry.
-
-| Camera | T1 ray query | T0 SDF |
-| --- | --- | --- |
-| `cam1_street` | ![Bistro cam1_street at 1920 x 1080 with ray queries](../docs/assets/bistro/cam1_street_rt.webp) | ![Bistro cam1_street at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam1_street_sdf.webp) |
-| `cam2_boulevard` | ![Bistro cam2_boulevard at 1920 x 1080 with ray queries](../docs/assets/bistro/cam2_boulevard_rt.webp) | ![Bistro cam2_boulevard at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam2_boulevard_sdf.webp) |
-| `cam3_intersection` | ![Bistro cam3_intersection at 1920 x 1080 with ray queries](../docs/assets/bistro/cam3_intersection_rt.webp) | ![Bistro cam3_intersection at 1920 x 1080 with the SDF path](../docs/assets/bistro/cam3_intersection_sdf.webp) |
