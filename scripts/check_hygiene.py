@@ -9,6 +9,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from check_docs import check_docs
@@ -176,6 +177,8 @@ VERSIONED_STEM_RE = re.compile(r"_(?:v\d+|new|old)$")
 
 IMPORT_FROM_RE = re.compile(r"^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\b")
 IMPORT_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
+# `from workbench import state` and `from . import state` name the module after `import`.
+WORKBENCH_PACKAGE_IMPORT_RE = re.compile(r"^\s*from\s+(?:workbench|\.)\s+import\s+(\([^)]*\)|.+)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -385,6 +388,26 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
                     f"{rel}:{lineno}: runtime layer '{layer}' forbids importing '{mod}'"
                 )
     return warnings, failures
+
+
+def check_workbench_import_cycles(root: Path) -> list[str]:
+    """Rejects import cycles between the modules of runtime/workbench/, and prints one in import order."""
+    sources = {path.stem: path for path in sorted((root / "runtime/workbench").glob("*.mojo"))}
+    graph: dict[str, list[str]] = {}
+    for name, path in sources.items():
+        targets = [mod.lstrip(".").removeprefix("workbench.").split(".")[0] for _, mod in _imports(path)]
+        cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
+        for names in WORKBENCH_PACKAGE_IMPORT_RE.findall(cleaned):
+            targets += (part.split()[0] for part in names.strip("()").split(",") if part.strip())
+        graph[name] = sorted((sources.keys() & targets) - {name})
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        return [
+            f"runtime/workbench: import cycle {' -> '.join(reversed(error.args[1]))}. "
+            "Move what they share to command_types or state_types"
+        ]
+    return []
 
 
 def check_freestanding_core(root: Path, mojo_files: list[Path]) -> list[str]:
@@ -715,7 +738,7 @@ def main() -> int:
         root, all_src_files, args.warn_lines, args.max_lines
     )
     layer_warns, layer_fails = check_import_layering(root, mojo_files)
-    layer_fails += check_project_imports(root)
+    layer_fails += check_project_imports(root) + check_workbench_import_cycles(root)
     freestanding_fails = check_freestanding_core(root, mojo_files)
     boundary_checked, boundary_fails = check_safe_user_boundaries(root)
     boundary_fails += check_ecs_raw_addresses(root) + check_workbench_raw_addresses(root)

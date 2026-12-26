@@ -4,8 +4,8 @@ from std.sys import size_of
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
 from vfs.vfs import VFS_ERR_DUPLICATE, VFS_OK
-from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.command_types import (
+    CMD_ALIGN,
     CMD_ANIM_CUE,
     CMD_ATTACH_SCENE_COMP,
     CMD_AUDIO_BAKE_FDTD,
@@ -15,6 +15,7 @@ from workbench.command_types import (
     CMD_CHECKPOINT_SAVE,
     CMD_CYCLE_MATERIAL,
     CMD_DELETE,
+    CMD_DISTRIBUTE,
     CMD_DUPLICATE,
     CMD_ERR_FAILED,
     CMD_ERR_FILE_EXISTS,
@@ -48,6 +49,7 @@ from workbench.command_types import (
     CMD_PLAY_TOGGLE,
     CMD_REDO,
     CMD_REPARENT,
+    CMD_REPLACE_MESH,
     CMD_RESET_PROPERTIES,
     CMD_SAVE_SCENE,
     CMD_SET_ANIM,
@@ -83,7 +85,6 @@ from workbench.command_types import (
 from workbench.commands_media import dispatch_media_command
 from workbench.commands_scene import dispatch_scene_command
 from workbench.glb_import import import_glb
-from workbench.mesh_edits import CMD_REPLACE_MESH
 from workbench.play_session import (
     build_mscene_camera,
     document_dirty,

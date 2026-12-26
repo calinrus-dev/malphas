@@ -5,13 +5,11 @@ from ecs.archetype import entity_index
 from ecs.slab import COMP_TRANSFORM
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
 from scene.scene_state import scene_root
+from workbench.command_types import CMD_DISTRIBUTE
 from workbench.hierarchy_move import tree_parent
 from workbench.state import EDITOR_MODE_EDIT, LOG_ERR, EditorWorldState, editor_set_status
 from workbench.tree_selection import selection_count
 from workbench.undo import undo_push
-
-comptime CMD_ALIGN: UInt16 = 45
-comptime CMD_DISTRIBUTE: UInt16 = 46
 
 
 @fieldwise_init

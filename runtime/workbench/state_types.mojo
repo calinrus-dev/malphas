@@ -1,4 +1,4 @@
-"""Workbench log, document, undo, checkpoint, and AI transcript sub-structs."""
+"""Workbench log, document, undo, checkpoint, recovery, and AI transcript sub-structs."""
 
 from std.utils import StaticTuple
 from abi.host import AiStatus
@@ -165,6 +165,28 @@ struct CheckpointBank(Copyable, Movable):
         self.slots = StaticTuple[CheckpointEntry, CHECKPOINT_MAX_SLOTS](fill=CheckpointEntry.empty())
         self.next_id = 1
         self.next_named_slot = 1
+
+
+struct RecoverySession(Copyable, Movable):
+    """One recovery copy per project and scene. A copy left by an earlier run is kept until the user decides."""
+    var captured: UInt64
+    var captured_flags: UInt32
+    var captured_camera: MsceneCamera
+    var next_attempt_s: Float64
+    var retry_s: Float64
+    var path: StaticTuple[UInt8, 304]
+    var owns: Bool  # This session wrote or opened the copy at `path`.
+    var pending: Bool  # A copy from an earlier run awaits Recover or Discard.
+
+    def __init__(out self):
+        self.captured = 0
+        self.captured_flags = 0xFFFFFFFF
+        self.captured_camera = MsceneCamera.default()
+        self.next_attempt_s = 0
+        self.retry_s = 0
+        self.path = StaticTuple[UInt8, 304](fill=0)
+        self.owns = False
+        self.pending = False
 
 
 @fieldwise_init

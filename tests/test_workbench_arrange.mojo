@@ -11,10 +11,10 @@ from ecs.world import (
 from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
-from workbench.arrange import arrangement, CMD_ALIGN, CMD_DISTRIBUTE
+from workbench.arrange import arrangement
 from workbench.commands import (
-    CMD_DELETE, CMD_DUPLICATE, CMD_REDO, CMD_SPAWN_CHILD, CMD_SRC_AGENT, CMD_SRC_HUMAN, CMD_UNDO,
-    CommandResult, EditorCommand, editor_dispatch_command,
+    CMD_ALIGN, CMD_DELETE, CMD_DISTRIBUTE, CMD_DUPLICATE, CMD_REDO, CMD_SPAWN_CHILD, CMD_SRC_AGENT, CMD_SRC_HUMAN,
+    CMD_UNDO, CommandResult, EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EditorWorldState
 from workbench.tree_selection import selection_at, selection_count

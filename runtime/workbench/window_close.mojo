@@ -8,7 +8,7 @@ from ui.ui import UiRect, ui_id, ui_label, ui_overlay_begin, ui_overlay_end, ui_
 from workbench.commands import CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.documents import FILE_SAVE_AS, begin_file_dialog, document_can_close, finish_file_dialog
 from workbench.play_session import content_dirty
-from workbench.recovery import CloseChoice, resolve_close
+from workbench.recovery import CloseChoice, recovery_retire, resolve_close
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 
 comptime FILE_CLOSE: UInt8 = 6
@@ -97,4 +97,4 @@ def handle_close(
     _negotiate_close(state, frame, choice, alloc_fn, free_fn)
     # No further tick runs after approval. A copy of saved work must not be offered next time.
     if (frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0 and state.recovery.owns and not content_dirty(state):
-        state.recovery.retire(frame.io_table_ptr)
+        recovery_retire(state.recovery, frame.io_table_ptr)

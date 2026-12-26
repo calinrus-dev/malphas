@@ -2,9 +2,6 @@
 
 from std.utils import StaticTuple
 from ecs.archetype import INVALID_ENTITY
-from workbench.arrange import CMD_ALIGN, CMD_DISTRIBUTE
-from workbench.mesh_edits import CMD_REPLACE_MESH
-from workbench.play_session import OPEN_SCENE_ACTION
 
 comptime CMD_SRC_HUMAN: UInt8 = 0
 comptime CMD_SRC_AGENT: UInt8 = 1
@@ -33,7 +30,7 @@ comptime CMD_CHECKPOINT_RESTORE: UInt16 = 19
 comptime CMD_PLAY_TOGGLE: UInt16 = 20
 comptime CMD_PLAY_STOP: UInt16 = 21
 comptime CMD_SAVE_SCENE: UInt16 = 22
-comptime CMD_LOAD_SCENE: UInt16 = OPEN_SCENE_ACTION
+comptime CMD_LOAD_SCENE: UInt16 = 23
 comptime CMD_SET_SIRIUS_GI: UInt16 = 24
 comptime CMD_AUDIO_IMPACT: UInt16 = 25
 comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
@@ -45,6 +42,9 @@ comptime CMD_RESET_PROPERTIES: UInt16 = 41
 comptime CMD_REPARENT: UInt16 = 42
 comptime CMD_GROUP: UInt16 = 43
 comptime CMD_UNGROUP: UInt16 = 44
+comptime CMD_ALIGN: UInt16 = 45
+comptime CMD_DISTRIBUTE: UInt16 = 46
+comptime CMD_REPLACE_MESH: UInt16 = 47
 comptime CMD_SET_COLOR: UInt16 = 48
 comptime CMD_SET_LIGHT_FLAG: UInt16 = 49
 comptime CMD_NEW_SCENE: UInt16 = 50

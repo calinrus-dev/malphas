@@ -2,8 +2,8 @@
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ui.ui import UiRect, ui_toggle_pill, ui_id, ui_id_u64, ui_next_rect, ui_hit_test
-from workbench.arrange import arrangement, CMD_ALIGN, CMD_DISTRIBUTE
-from workbench.commands import EditorCommand, editor_dispatch_command
+from workbench.arrange import arrangement
+from workbench.commands import CMD_ALIGN, CMD_DISTRIBUTE, EditorCommand, editor_dispatch_command
 from workbench.state import EditorWorldState
 from workbench.state_fmt import LabelText, ui_label_span
 from workbench.tree_selection import selection_count

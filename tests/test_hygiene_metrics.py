@@ -251,6 +251,20 @@ class HygieneMetrics(unittest.TestCase):
         self.assertIn("runtime/workbench: 1 pointers", check_hygiene.check_workbench_raw_addresses(self.root, 0)[0])
         self.assertIn("lower WORKBENCH_RAW_ADDRESS_BUDGET to 1", check_hygiene.check_workbench_raw_addresses(self.root, 2)[0])
 
+    def test_workbench_import_cycle_names_the_closing_import(self):
+        self.write("runtime/workbench/state.mojo", "from workbench.types import Log\n")
+        self.write("runtime/workbench/undo.mojo", "from workbench.state import State\n")
+        self.write("runtime/workbench/types.mojo", "# from workbench.undo import push\nfrom ecs.undo import X\n")
+        self.assertEqual(check_hygiene.check_workbench_import_cycles(self.root), [])
+        for line in (
+            "from workbench.undo import push", "from undo import push", "from .undo import push",
+            "import std.math, workbench.undo as history", "from workbench import docking, undo",
+            "from . import (\n    docking,  # panels\n    undo as history,\n)",
+        ):
+            with self.subTest(line):
+                self.write("runtime/workbench/types.mojo", line + "\n")
+                self.assertIn("types -> undo", "".join(check_hygiene.check_workbench_import_cycles(self.root)))
+
     def test_bench_malphas_anti_smoke_guard(self):
         self.write(
             "bench/malphas/bench_malphas_lib.mojo",

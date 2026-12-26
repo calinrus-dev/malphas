@@ -33,7 +33,6 @@ from workbench.tree_selection import TreeSelection
 from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
-from workbench.recovery import RecoverySession
 from workbench.project_recents import RecentProjects
 from workbench.anim_cues import AnimCueBank
 from workbench.editor_ids import EditorIdTable
@@ -70,6 +69,7 @@ from workbench.state_types import (
     CheckpointBank,
     CheckpointEntry,
     LogLine,
+    RecoverySession,
     SceneDocument,
     UndoEntry,
     UndoStack,
