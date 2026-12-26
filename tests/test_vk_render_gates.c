@@ -442,31 +442,65 @@ static int test_issue_221_sirius_toggle_and_pipes(void) {
     malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
     CHECK(g_ccap.null_binds == 0u && g_ccap.half_dispatches == 0u, "enabled missing -> 0 null binds");
 
-    /* 3. Tier 0: the clipmap follows the camera on a 2 m grid and fills the slab of voxels that a move exposes */
+    /* 3. Tier 0: the clipmap follows the camera on a 2 m grid, fills the slab of voxels that a move exposes and rests */
     malphas_vk_sirius_destroy_pipelines(r);
     g_fail_restir_on = 0u;
     r->rt_enabled = 0u;
     CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "tier 0 pipelines");
     fr.sirius_guiding_enabled = 0u;
-    static const struct { float cam[3], origin[3]; uint32_t axis, start, count; } path[] = {
-        {{40.3f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    0u, 0u, 128u}, /* first use */
-        {{41.9f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    2u, 0u, 16u},  /* rolling refresh */
-        {{42.1f, 0.0f, 0.0f},     {42.0f, 0.0f, 0.0f},    0u, 112u, 16u},
-        {{41.0f, -2.1f, 0.0f},    {42.0f, -2.0f, 0.0f},   1u, 0u, 16u},
-        {{42.0f, -2.0f, 3.9f},    {42.0f, -2.0f, 4.0f},   2u, 96u, 32u},
-        {{39.0f, 1.0f, 4.0f},     {40.0f, -2.0f, 4.0f},   0u, 0u, 16u},  /* two axes take two frames */
-        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    1u, 96u, 32u},
-        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    2u, 16u, 16u},
-        {{42.5f, 1.0f, -1000.7f}, {42.0f, 2.0f, -1000.0f}, 2u, 0u, 128u},
+    static const struct { float cam[3], origin[3]; uint32_t dirty, axis, start, count; } path[] = {
+        {{40.3f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    0u, 0u, 0u, 128u}, /* first use */
+        {{41.9f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    0u, 0u, 0u, 0u},   /* at rest */
+        {{41.9f, 0.0f, 0.0f},     {40.0f, 0.0f, 0.0f},    1u, 2u, 0u, 16u},  /* rolling refresh */
+        {{42.1f, 0.0f, 0.0f},     {42.0f, 0.0f, 0.0f},    0u, 0u, 112u, 16u},
+        {{41.0f, -2.1f, 0.0f},    {42.0f, -2.0f, 0.0f},   0u, 1u, 0u, 16u},
+        {{42.0f, -2.0f, 3.9f},    {42.0f, -2.0f, 4.0f},   0u, 2u, 96u, 32u},
+        {{39.0f, 1.0f, 4.0f},     {40.0f, -2.0f, 4.0f},   0u, 0u, 0u, 16u},  /* two axes take two frames */
+        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    0u, 1u, 96u, 32u},
+        {{39.0f, 1.0f, 4.0f},     {40.0f, 2.0f, 4.0f},    0u, 2u, 16u, 16u},
+        {{42.5f, 1.0f, -1000.7f}, {42.0f, 2.0f, -1000.0f}, 0u, 2u, 0u, 128u},
+        {{42.5f, 1.0f, -1000.7f}, {42.0f, 2.0f, -1000.0f}, 0u, 0u, 0u, 0u},
     };
     for (size_t i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
         memcpy(cam.cam_local_m, path[i].cam, sizeof(path[i].cam));
-        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 12u, &fp);
-        CHECK(memcmp(g_ccap.sdf.origin, path[i].origin, 12u) == 0 && memcmp(&globals.origin_x, path[i].origin, 12u) == 0,
-              "cascades centered on the camera");
+        memset(&g_ccap, 0, sizeof(g_ccap));
+        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, path[i].dirty, 12u, &fp);
+        CHECK((g_ccap.dispatch_count == 0u || memcmp(g_ccap.sdf.origin, path[i].origin, 12u) == 0) &&
+              memcmp(&globals.origin_x, path[i].origin, 12u) == 0, "cascades centered on the camera");
         CHECK(g_ccap.sdf.slice_axis == path[i].axis && g_ccap.sdf.slice_start == path[i].start
               && g_ccap.sdf.slice_count == path[i].count, "slab covers what the move exposes");
     }
+
+    /* A change reaches every slice. A move in between starts again, and the swarm in a scene slot never lets it rest */
+    static const struct { uint32_t dirty, slots, swarm, move, frames; } change[] = {
+        {1u, 12u, 0u, 0u, 8u}, {0u, 11u, 0u, 0u, 8u} /* the last slot is free */, {1u, 11u, 0u, 1u, 12u}, {0u, 11u, 1u, 0u, 14u},
+    };
+    r->swarm_base_slot = 10u;
+    for (size_t i = 0u; i < sizeof(change) / sizeof(change[0]); ++i) {
+        uint32_t seen = 0u, frames = 0u;
+        r->swarm_count = change[i].swarm;
+        for (uint32_t f = 0u; f < 14u; ++f) {
+            if (f == 3u && change[i].move) cam.cam_local_m[2] = -997.5f;
+            memset(&g_ccap, 0, sizeof(g_ccap));
+            malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, f == 0u ? change[i].dirty : 0u, change[i].slots, &fp);
+            if (g_ccap.sdf.slice_count == 16u) { seen |= 1u << (g_ccap.sdf.slice_start / 16u); ++frames; }
+        }
+        CHECK(seen == 0xFFu && frames == change[i].frames, "a change reaches every slice, then the clipmap rests");
+    }
+
+    /* Other meshes and another shader fill the whole clipmap again. Tier 0 has no spatial reuse to dispatch */
+    malphas_vk_sirius_rebuild_emissive_table(r);
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        memset(&g_ccap, 0, sizeof(g_ccap));
+        malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 11u, &fp);
+        CHECK(g_ccap.sdf.slice_count == 128u, "a new pool or shader rebuilds the clipmap");
+        malphas_vk_sirius_destroy_pipelines(r);
+        CHECK(malphas_vk_sirius_create_pipelines(r, &caps, "build/shaders") == 0, "tier 0 pipelines");
+    }
+    fr.sirius_guiding_enabled = 1u;
+    memset(&g_ccap, 0, sizeof(g_ccap));
+    malphas_vk_sirius_record_passes(r, (void*)1, 0u, &pc, &fr, 0u, 11u, &fp);
+    CHECK(g_ccap.half_dispatches == 6u, "tier 0 GI: trace, temporal reuse and 4 denoiser passes");
 
     malphas_vk_sirius_destroy(r);
     free(r);

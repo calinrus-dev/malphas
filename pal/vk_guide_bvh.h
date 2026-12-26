@@ -39,15 +39,16 @@ typedef struct GuideBuild {
 } GuideBuild;
 
 /* Leaves with equal centers keep their slot order. */
-static void guide_sort_axis(const GuideBuild* g, uint32_t n, unsigned k) {
+static void guide_sort_axis(const GuideBuild* g, uint32_t first, uint32_t n, unsigned k) {
     for (uint32_t i = 0u; i < n; ++i) {
-        const float center = g->leaves[i].lo[k] + g->leaves[i].hi[k] + 0.0f; /* the sum turns -0 into 0 */
+        const GuideNode32* leaf = g->leaves + first + i;
+        const float center = leaf->lo[k] + leaf->hi[k] + 0.0f; /* the sum turns -0 into 0 */
         uint32_t bits;
         memcpy(&bits, &center, sizeof(bits));
-        sort_key_store(&g->keys[i], (uint64_t)(bits ^ (bits >> 31u ? UINT32_MAX : 0x80000000u)) << 32u | i);
+        sort_key_store(&g->keys[i], (uint64_t)(bits ^ (bits >> 31u ? UINT32_MAX : 0x80000000u)) << 32u | (first + i));
     }
     malphas_sort_keys(g->keys, n);
-    for (uint32_t i = 0u; i < n; ++i) g->order[k][i] = (uint32_t)sort_key_load(&g->keys[i]);
+    for (uint32_t i = 0u; i < n; ++i) g->order[k][first + i] = (uint32_t)sort_key_load(&g->keys[i]);
 }
 
 /* Splits where the surface area heuristic expects the fewest visits. An eighth of the leaves on each side bounds the depth.
@@ -96,22 +97,30 @@ static void guide_partition(const GuideBuild* g, uint32_t at, uint32_t first, ui
     g->dst[at] = node;
 }
 
-/* Caller supplies 2*n - 1 nodes. `solid` marks the meshes to keep, all without it. Fall back to the full live list if
- * bounds are invalid. */
+static void guide_subtree(const GuideBuild* g, uint32_t at, uint32_t first, uint32_t n) {
+    for (unsigned k = 0; k < 3; ++k) guide_sort_axis(g, first, n, k);
+    guide_partition(g, at, first, n);
+}
+
+/* Caller supplies 2*n - 1 nodes. `group` drops the meshes at 0 and lists those at 2 after those at 1. NULL puts all at 1.
+ * Fall back to the full live list if bounds are invalid. */
 static inline int malphas_guide_build(GuideNode32* dst, const MinstRecord64* instances, uint32_t n,
-                                      const GpuMeshBounds32* meshes, uint32_t mesh_count, const uint8_t* solid) {
+                                      const GpuMeshBounds32* meshes, uint32_t mesh_count, const uint8_t* group) {
     if (!dst || !instances || !meshes || !mesh_count || !n || n > 65536u) return 0;
     /* One block, largest alignment first. */
     GuideNode32* leaves = (GuideNode32*)malloc((size_t)n * (sizeof(*leaves) + sizeof(AlphaSortItem) + 4u * sizeof(uint32_t) + sizeof(float) + 1u));
     if (!leaves) return 0;
-    uint32_t kept = 0u;
+    uint32_t ahead = 0u;
+    for (uint32_t i = 0u; group && i < n; ++i) ahead += group[instances[i].mesh_id < mesh_count ? instances[i].mesh_id : 0u] == 1u;
+    uint32_t next[2] = { 0u, ahead };
     for (uint32_t i = 0; i < n; ++i) {
         const MinstRecord64* rec = instances + i;
         const uint32_t mesh = rec->mesh_id < mesh_count ? rec->mesh_id : 0u;
         const GpuMeshBounds32* b = meshes + mesh;
-        if (solid && !solid[mesh]) continue;
+        if (group && !group[mesh]) continue;
+        GuideNode32* leaf = leaves + next[group ? group[mesh] - 1u : 0u]++;
         int sphere = (b->proxy_flags & MALPHAS_MESH_SPHERE_PROXY) != 0u;
-        leaves[kept].slot = i;
+        leaf->slot = i;
         for (unsigned k = 0; k < 3; ++k) {
             const float* row = rec->world + k * 4u;
             float lo = row[3], hi = row[3], scale = fabsf(row[3]);
@@ -125,18 +134,27 @@ static inline int malphas_guide_build(GuideNode32* dst, const MinstRecord64* ins
             }
             float margin = 1e-4f * (1.0f + scale);
             if (!isfinite(lo - margin) || !isfinite(hi + margin)) { free(leaves); return 0; }
-            leaves[kept].lo[k] = lo - margin;
-            leaves[kept].hi[k] = hi + margin;
+            leaf->lo[k] = lo - margin;
+            leaf->hi[k] = hi + margin;
         }
-        ++kept;
     }
+    const uint32_t kept = next[0] + next[1] - ahead;
     if (kept) {
         AlphaSortItem* keys = (AlphaSortItem*)(leaves + n);
         uint32_t* order = (uint32_t*)(keys + n);
         float* cost = (float*)(order + 4u * (size_t)n);
         const GuideBuild g = { dst, leaves, keys, { order, order + n, order + 2u * (size_t)n }, order + 3u * (size_t)n, cost, (uint8_t*)(cost + n) };
-        for (unsigned k = 0; k < 3; ++k) guide_sort_axis(&g, kept, k);
-        guide_partition(&g, 0u, 0u, kept);
+        if (ahead && ahead < kept) {
+            GuideNode32 root = leaves[0];
+            for (uint32_t i = 1u; i < kept; ++i) guide_grow(&root, leaves + i);
+            root.escape = 2u * kept - 1u;
+            root.slot = UINT32_MAX;
+            dst[0] = root;
+            guide_subtree(&g, 1u, 0u, ahead);
+            guide_subtree(&g, 2u * ahead, ahead, kept - ahead);
+        } else {
+            guide_subtree(&g, 0u, 0u, kept);
+        }
     }
     free(leaves);
     return kept != 0u;

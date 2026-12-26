@@ -10,6 +10,7 @@ void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) {
     struct MalphasVkSirius* s = sirius_ensure(r);
     if (!s) return;
 
+    s->sdf_initialized = 0u; /* The clipmap shows the meshes of the pool. */
     malphas_vk_destroy_bda_buffer(r, &s->buf_emissive_tris);
     s->emissive_tri_count = 0u;
 

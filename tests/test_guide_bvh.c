@@ -15,6 +15,7 @@ typedef struct {
     GpuInstanceMeta meta[N];
     GpuMeshAsset asset[2];
     GpuMeshBounds32 bounds[2];
+    uint32_t clipmap[16]; /* a header without a field: marches meet nothing */
     GuideNode32 nodes[2*N-1];
     MinstRecord64 records[N];
     Results results;
@@ -78,17 +79,21 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
 
     s->globals.flags = 0;
     s->globals.active_instance_count = N;
-    static const unsigned slots[] = {47, 48, 140, 4095, 4096, 4096, 4096, 140, 140, 140};
+    static const unsigned slots[] = {47, 48, 140, 4095, 4096, 4096, 4096, 140, 140, 140, 140};
     for (unsigned k = 0; k < sizeof(slots)/sizeof(slots[0]); ++k) {
         unsigned target = slots[k];
         for (unsigned i = 0; i < N; ++i) {
-            if (k == 8) place(s, i, i%2, (float)(i%31)-15, (float)((i/31)%31)-15, 5+(float)(i/961));
+            if (k == 8 || k == 10) place(s, i, i%2, (float)(i%31)-15, (float)((i/31)%31)-15, 5+(float)(i/961));
             else place(s, i, 0, 1000+(float)i, 0, 0);
         }
         place(s, target, k%2, 0, 0, 0);
         if (k == 9) s->meta[target].flags |= 16u; /* INSTANCE_EMPTY_COVERAGE */
         if (k == 7) place(s, 48, 1, 0, 0, 0);
-        if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, NULL)) return 1;
+        if (k == 10) { /* Boxes that need a volume end the walk, so they come after the spheres. */
+            s->asset[0].volume_bda = address;
+            push.bda_sdf_clipmap = address + offsetof(Scene, clipmap);
+        }
+        if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, k == 10 ? (const uint8_t[]){2, 1} : NULL)) return 1;
         push.pad[0] = k == 5 ? N-1 : N;
         push.cursor_packed_xy = k == 6 ? target : UINT32_MAX;
         push.fb_width = target + 1;
@@ -100,7 +105,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             dispatch(&push, Rays/64, 1, 1);
             if (!indexed) memcpy(reference, s->results, sizeof(Results));
         }
-        unsigned expected = k == 5 || k == 6 || k == 9 ? UINT32_MAX : k == 7 ? 48 : target;
+        unsigned expected = k == 5 || k == 6 || k == 9 ? UINT32_MAX : k == 7 ? 48 : k == 10 ? 1441 : target;
         uint32_t *r = s->results[0];
         printf("case=%u target=%u id=%u seeded=%u shadow=%u hit=%u mapped=%u leaves=%u\n",
                k,target,push.fb_width,push.pad[0],r[0],r[1],r[4],r[6]);
@@ -112,6 +117,16 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
             return 1;
         }
     }
+    // Every slot once, those of the spheres first.
+    static unsigned char seen[N];
+    unsigned listed = 0;
+    for (unsigned i = 0; i < 2*N-1; ++i) {
+        unsigned slot = s->nodes[i].slot;
+        if (slot == UINT32_MAX) continue;
+        if (slot >= N || seen[slot]++ || (s->records[slot].mesh_id == 1) != (listed < N/2)) return 1;
+        ++listed;
+    }
+    if (s->nodes[0].escape != 2*N-1 || listed != N) return 1;
     // A mesh that is not solid leaves the tree, and its slots with it.
     if (!malphas_guide_build(s->nodes, s->records, N, s->bounds, 2, (const uint8_t[]){0, 1})) return 1;
     unsigned leaves = 0, solid = 0;

@@ -188,27 +188,30 @@ uint bvh_trace(SdfScene s, float3 ro, float3 rd, float from, inout float to, boo
         float3 inv = 1.0f / select(abs(rd) > 1e-7f, rd, float3(1e-7f));
         uint end = nodes[0].escape;
         for (uint i = 0u; i < end;) {
-            GuideNode32 node = nodes[i];
-            float3 a = (node.lo - ro) * inv, b = (node.hi - ro) * inv, lo = min(a, b), hi = max(a, b);
+            // Two 16-byte loads, as in guide_candidate.
+            float4* node = (float4*)(nodes + i);
+            float4 lo_escape = loadAligned<16>(node), hi_slot = loadAligned<16>(node + 1);
+            float3 a = (lo_escape.xyz - ro) * inv, b = (hi_slot.xyz - ro) * inv, lo = min(a, b), hi = max(a, b);
             float enter = max(max(from, lo.x), max(lo.y, lo.z)), leave = min(min(to, hi.x), min(hi.y, hi.z));
-            if (enter > leave) { i = node.escape; continue; }
+            if (enter > leave) { i = asuint(lo_escape.w); continue; }
             ++i;
-            if (node.slot == BVH_NONE) continue;
-            GpuInstanceMeta m = s.metas[node.slot];
+            uint slot = asuint(hi_slot.w);
+            if (slot == BVH_NONE) continue;
+            GpuInstanceMeta m = s.metas[slot];
             if (m.flags == 0u || (m.flags & (MESH_SKYLIGHT | INSTANCE_EMPTY_COVERAGE)) != 0u || (m.entity_id & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0u) continue;
             float t;
             float3 at_n;
-            if (instance_shape(s, node.slot, ro, rd, t, at_n) == SHAPE_MET && t < to) {
+            if (instance_shape(s, slot, ro, rd, t, at_n) == SHAPE_MET && t < to) {
                 if ((m.flags & MESH_SPHERE_PROXY) != 0u) {
                     // The triangles of a sphere lie inside it. A sphere around an end of the ray is the surface there.
                     float3 first, step;
-                    instance_ray(s.instances[node.slot], ro, rd, first, step);
+                    instance_ray(s.instances[slot], ro, rd, first, step);
                     float3 end_p = first + step * last;
                     if (min(dot(first, first), dot(end_p, end_p)) < 0.25f) continue;
                 }
                 to = t;
                 n = at_n;
-                found = node.slot;
+                found = slot;
                 if (any_hit) break;
             }
         }
@@ -250,7 +253,7 @@ bool field_trace(SdfScene s, float3 ro, float3 rd, float t_end, inout float t, o
             t += 0.5f * voxel;
         } else {
             beside = false;
-            t += max(d * 0.90f, eps * 0.75f);
+            t += sdf_step(d, voxel);
         }
     }
     return false;

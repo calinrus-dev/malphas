@@ -664,6 +664,8 @@ def compile_and_run_c_gates() -> bool:
                 "-o", str(exe_win32_gates),
             ],
         )
+        for exe in (exe_test, exe_alloc, exe_mesh, exe_render, exe_watcher, exe_win32_gates):
+            gates.run([str(exe)], check=True)
         for fallback in ({}, {"MALPHAS_DISABLE_IO_URING": "1"}):
             gates.run([str(exe_stream)], env={**os.environ, **fallback}, check=True)
         if sys.platform == "linux":

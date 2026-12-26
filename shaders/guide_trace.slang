@@ -78,6 +78,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
         uint shape = exact_shape(scene, j, ro, rd, t, n);
         if (shape == SHAPE_MET && j != ignore_inst) return true;
         volumes = volumes || shape == SHAPE_VOLUME;
+        if (volumes && uint64_t(spc.guide_nodes) != 0ULL) break; // The index lists these meshes last.
     }
     return volumes && guide_march(ro, rd, 64.0f, t);
 #endif
@@ -147,6 +148,7 @@ bool trace_scene_ray(
         if (j >= inst_cap || (volumes && instance_needs_volume(scene, j)) || !guide_reaches(j, ro, rd, best_t)) continue;
         uint shape = exact_shape(scene, j, ro, rd, t, n);
         volumes = volumes || shape == SHAPE_VOLUME;
+        if (volumes && uint64_t(spc.guide_nodes) != 0ULL) break; // The index lists these meshes last.
         if (shape == SHAPE_MET && j != ignore_inst && (t < best_t || (t == best_t && j < out_hit_inst))) {
             best_t = t;
             out_hit_inst = j;
