@@ -17,7 +17,7 @@
         { "label": "test_ecs_rejects", "path": "tests/test_ecs_rejects.py" },
         { "label": "test_wasm_target", "path": "tests/test_wasm_target.py" }
       ],
-      "known_limit": "Raw EcsWorld remains internal and copyable until v0.3; 48 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET).",
+      "known_limit": "Raw EcsWorld remains internal; 48 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET).",
       "checks": {
         "file_exists": [
           "packages/ecs/slab.mojo",

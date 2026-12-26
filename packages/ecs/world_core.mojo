@@ -42,7 +42,7 @@ from ecs.world_memory import (
 )
 
 @fieldwise_init
-struct EcsWorld(Copyable, Movable):
+struct EcsWorld(Movable):
     """Malphas Planar ECS standalone freestanding world container.
 
     Supports 256-bit dynamic components (planar SIMD, per-field SoA, AoS, cold siblings,

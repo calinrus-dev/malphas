@@ -30,7 +30,7 @@ struct GameplayStepReport(Copyable, Movable):
     var audio_cues: UInt32
 
 
-struct SanctumDemoArena(Copyable, Movable):
+struct SanctumDemoArena(Movable):
     """Deterministic Sanctum vertical-slice arena: floor, pedestal, step platform, wall & triggers."""
 
     var physics: PhysicsWorld

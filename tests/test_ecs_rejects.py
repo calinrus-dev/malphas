@@ -1,4 +1,4 @@
-"""Programs that the ECS must reject at compile time, each next to one that it must accept."""
+"""Programs that the ECS and the audio world must reject at compile time, each next to one that they must accept."""
 
 import re
 import shutil
@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-PACKAGES = Path(__file__).resolve().parent.parent / "packages"
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGES = ROOT / "packages"
 MOJO = shutil.which("mojo")
 
 PRELUDE = """\
@@ -187,6 +188,21 @@ KEEPS_VIEWS = """\
         raise Error("the kept column differs")
 """
 
+# A second world with the same page addresses would free them again.
+WORLD_TRANSFER = """\
+from audio import MalphasAudioWorld
+from ecs import EcsWorld
+
+
+def main():
+    var ecs = EcsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var next_ecs = ecs{transfer}
+    var next_audio = audio{transfer}
+    _ = next_ecs^
+    _ = next_audio^
+"""
+
 
 @unittest.skipUnless(MOJO, "mojo is not on PATH")
 class StorageViews(unittest.TestCase):
@@ -238,6 +254,22 @@ class OwningComponents(unittest.TestCase):
             source.write_text(PRELUDE.replace("def main() raises:", POD + "def main() raises:") + USES_POD)
             result = subprocess.run([MOJO, "run", "-I", str(PACKAGES), str(source)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(MOJO, "mojo is not on PATH")
+class WorldOwnership(unittest.TestCase):
+    def test_worlds_move_and_do_not_copy(self):
+        folders = ("packages", "modules", "runtime", "deps/phoenix/src")
+        includes = [flag for folder in folders for flag in ("-I", str(ROOT / folder))]
+        rejected = [f"'{world}' value has no attribute 'copy'" for world in ("EcsWorld", "MalphasAudioWorld")]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "case.mojo"
+            for transfer, errors in ("^", []), (".copy()", rejected):
+                with self.subTest(transfer):
+                    source.write_text(WORLD_TRANSFER.format(transfer=transfer))
+                    result = subprocess.run([MOJO, "run", *includes, str(source)], capture_output=True, text=True)
+                    self.assertEqual(re.findall(r"case\.mojo:\d+:\d+: error: (.*)", result.stderr), errors, result.stderr)
+                    self.assertEqual(result.returncode == 0, not errors, result.stderr)
 
 
 if __name__ == "__main__":
