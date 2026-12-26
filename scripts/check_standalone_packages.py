@@ -276,7 +276,7 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     ),
     StandalonePackage(
         "malphas_animation", "animation", ("math", "animation"), "tests/test_animation_standalone.mojo",
-        more_tests=("tests/test_animation_blend_tree.mojo",),
+        more_tests=("tests/test_animation_blend_tree.mojo", "tests/test_animation_ragdoll_cloth.mojo"),
     ),
     StandalonePackage("malphas_nav", "nav", ("math", "nav"), "tests/test_nav_standalone.mojo"),
     StandalonePackage("malphas_hud", "hud", ("math", "hud"), "tests/test_hud_standalone.mojo"),
