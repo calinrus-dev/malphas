@@ -19,6 +19,9 @@ SCRIPTS_DIR = ROOT / "scripts"
 CLI = SCRIPTS_DIR / "malphas_cli.py"
 INSTALL_SH = SCRIPTS_DIR / "install.sh"
 INSTALL_PS1 = SCRIPTS_DIR / "install.ps1"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from package_common import LAUNCHER_PROLOGUE  # noqa: E402
 
 
 def _lib_ext() -> str:
@@ -90,23 +93,14 @@ def _make_fake_release_bundle(base: Path) -> Path:
 
     shutil.copy2(CLI, bundle / "bin" / "malphas")
     (bundle / "bin" / "malphas").chmod(0o755)
-    shutil.copy2(SCRIPTS_DIR / "new_project.py", bundle / "share" / "malphas" / "scripts" / "new_project.py")
+    for script in ("new_project.py", "project_update.py"):
+        shutil.copy2(SCRIPTS_DIR / script, bundle / "share" / "malphas" / "scripts" / script)
     shutil.copytree(ROOT / "examples" / "project", bundle / "share" / "malphas" / "templates" / "blank")
 
     for mode, lib_name in (("editor", f"libmalphas_editor{ext}"), ("player", f"libmalphas_player{ext}")):
         launcher = bundle / "bin" / f"malphas-{mode}"
         launcher.write_text(
-            "#!/usr/bin/env sh\n"
-            "set -eu\n"
-            'SCRIPT="$0"\n'
-            'while [ -L "$SCRIPT" ]; do\n'
-            '  LINK="$(readlink "$SCRIPT")"\n'
-            '  case "$LINK" in\n'
-            '    /*) SCRIPT="$LINK" ;;\n'
-            '    *) SCRIPT="$(dirname -- "$SCRIPT")/$LINK" ;;\n'
-            '  esac\n'
-            'done\n'
-            'ROOT="$(CDPATH= cd -- "$(dirname -- "$SCRIPT")/.." && pwd)"\n'
+            LAUNCHER_PROLOGUE +
             'export MALPHAS_RESOURCE_DIR="$ROOT/share/malphas"\n'
             f'exec "$ROOT/libexec/malphas_pal" --core "$ROOT/lib/{lib_name}" "$@"\n',
             encoding="utf-8",
@@ -246,6 +240,57 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertIn(str(fake_repo / "build" / "host-player" / f"libmalphas_core{_lib_ext()}"), src_cmd)
         self.assertIn("--check-player", src_cmd)
 
+    def test_value_of_a_host_option_is_not_the_project(self) -> None:
+        proj = self.tmp / "my game"
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        bundle, opened = _make_fake_release_bundle(self.tmp), str(proj.resolve())
+        for words, project, forwarded in (
+            (["--max-frames", "60"], None, ["--max-frames", "60"]),
+            (["--max-frames", "60", str(proj)], opened, ["--max-frames", "60"]),
+            (["--headless-check", str(proj), "--pick-at", "-5,3"], opened, ["--pick-at", "-5,3", "--headless-check"]),
+        ):
+            with self.subTest(words=words):
+                res = self._run_cli("--engine-root", str(bundle), "play", "--dry-run", *words)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                cmd = json.loads(res.stdout)["command"]
+                self.assertEqual(cmd[cmd.index("--project") + 1] if "--project" in cmd else None, project)
+                self.assertEqual(cmd[-len(forwarded):], forwarded)
+
+    def test_launch_follows_the_project_manifest(self) -> None:
+        proj = self.tmp / "my game"
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        manifest = proj / "malphas.project"
+        fields = "schema=1\nscenes=main\nassets=content\nsystems=systems\nwidth=1920\nheight=1080\npak=level\n"
+        manifest.write_text(fields, encoding="ascii")
+        # The installed CLI, with MALPHAS_HOME at an older bundle that has no manifest reader.
+        malphas = _make_fake_release_bundle(self.tmp) / "bin" / "malphas"
+        older = _make_fake_release_bundle(self.tmp / "older")
+        (older / "share" / "malphas" / "scripts" / "project_update.py").unlink()
+
+        def launch(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(malphas), *args, "--dry-run"], capture_output=True, text=True,
+                                  env={**os.environ, "MALPHAS_HOME": str(older)}, check=False)
+
+        def options(*args: str) -> dict[str, str]:
+            """The host keeps the last value of a repeated option, as `dict` does."""
+            cmd = json.loads(launch(*args).stdout)["command"]
+            self.assertTrue(cmd[0].startswith(str(older.resolve())))
+            return dict(zip(cmd[1::2], cmd[2::2], strict=True))
+
+        level = str(proj.resolve() / "content" / "level.mpak")
+        dev, play = options("dev", str(proj)), options("play", str(proj))
+        self.assertEqual((dev["--pak"], play["--pak"]), (level, level))
+        self.assertEqual((play["--width"], play["--height"]), ("1920", "1080"))
+        self.assertNotIn("--width", dev)
+        play = options("play", str(proj), "--width", "640", "--pak", "@builtin")
+        self.assertEqual((play["--width"], play["--height"], play["--pak"]), ("640", "1080", "@builtin"))
+
+        for old, new, message in (("=1920", "=0", "Invalid width"), ("=1\n", "=2\n", "Unsupported schema")):
+            manifest.write_text(fields.replace(old, new), encoding="ascii")
+            res = launch("play", str(proj))
+            self.assertEqual(res.returncode, 1)
+            self.assertIn(f"error: {message} in {manifest.resolve()}", res.stderr)
+
     @unittest.skipUnless(shutil.which("llvm-nm") or shutil.which("nm"), "the symbol gate needs llvm-nm or nm")
     def test_pack_delegation_debug_and_release(self) -> None:
         proj = self.tmp / "voxel_pack_game"
@@ -254,7 +299,10 @@ class TestMalphasCLI(unittest.TestCase):
         (proj / "assets" / "palette.json").write_text('{"palette": [0, 255]}\n', encoding="utf-8")
         fake_build = _make_fake_build_dir(self.tmp)
 
-        for profile in ("debug", "release"):
+        # The guide exports MALPHAS_HOME. An installed bundle has no packer, so the one of the checkout runs.
+        installed = {**os.environ, "MALPHAS_HOME": str(_make_fake_release_bundle(self.tmp))}
+
+        for profile, env in (("debug", None), ("release", installed)):
             with self.subTest(profile=profile):
                 out_dir = self.tmp / f"packed-{profile}"
                 res = self._run_cli(
@@ -267,6 +315,7 @@ class TestMalphasCLI(unittest.TestCase):
                     "--build-dir",
                     str(fake_build),
                     "--skip-systems-build",
+                    env=env,
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn(f"PASS PACK PROJECT | profile={profile}", res.stdout)

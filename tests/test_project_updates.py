@@ -34,6 +34,7 @@ channel.settimeout(5)
 first = channel.recv(1024)
 assert first[0] == 1 and b"offline" in first
 project = Path(sys.argv[sys.argv.index("--project") + 1])
+assert Path(sys.argv[sys.argv.index("--pak") + 1]) == project / "assets/level.mpak"
 assert (project / "systems/gameplay.mojo").read_bytes().startswith(b"# previous")
 channel.sendall(bytes([2]))
 assert b"updated" in channel.recv(1024)
@@ -43,10 +44,10 @@ assert b"current" in channel.recv(1024)
         with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", MALPHAS_OFFLINE="1"), \
                 patch.object(project_editor, "EDITOR", [sys.executable, "-c", client]), \
                 patch.object(project_editor, "build"), contextlib.redirect_stderr(io.StringIO()) as terminal:
-            stage = Path(temp)
-            game = stage / "Test Game"
+            game = Path(temp) / "Test Game"
             new_project.create_project(game)
-            (stage / "game_systems").symlink_to(game / "systems", target_is_directory=True)
+            with (game / "malphas.project").open("a") as manifest:
+                manifest.write("pak=level\n")
             scene = (game / "main.mscene").read_bytes()
             source = game / "systems/gameplay.mojo"
             current = source.read_bytes()
@@ -54,7 +55,8 @@ assert b"current" in channel.recv(1024)
             source.write_bytes(prior)
             hashes = new_project.system_hashes({k: (game / k).read_bytes() for k in new_project.SYSTEM_FILES})
             (game / new_project.BASELINE).write_bytes(new_project.template_baseline(hashes))
-            self.assertEqual(project_editor.run_editor(game, stage), 0)
+            with patch.object(sys, "argv", ["project_editor.py", str(game)]):
+                self.assertEqual(project_editor.main(), 0)
             self.assertEqual((game / "main.mscene").read_bytes(), scene)
             self.assertEqual(source.read_bytes(), current)
             backup = next(game.glob(".malphas-backup-*"))

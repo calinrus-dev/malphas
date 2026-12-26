@@ -34,6 +34,7 @@ from malphas_baker import (  # noqa: E402
 )
 from package_common import (  # noqa: E402
     ENGINE_VERSION,
+    LAUNCHER_PROLOGUE,
     _assert_zero_editor_symbols,
     _clear_bundle_dir,
     _capture,
@@ -42,7 +43,7 @@ from package_common import (  # noqa: E402
     _stage_engine_assets,
 )
 from build_core import build_project_systems  # noqa: E402
-from project_update import _manifest as parse_project_manifest  # noqa: E402
+from project_update import _scene_pack, read_manifest  # noqa: E402
 
 PROFILES = ("debug", "release")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
@@ -66,11 +67,6 @@ def _check_no_editor_path(rel_posix: str) -> None:
             raise RuntimeError(f"Editor artifact leaked into packaged bundle: {rel_posix}")
 
 
-def _scene_pack(fields: dict[str, str]) -> str | None:
-    """Project-relative path of the scene pack named by `pak=`."""
-    return f"{fields['assets']}/{fields['pak']}.mpak" if "pak" in fields else None
-
-
 def validate_project(project_dir: Path) -> dict[str, str]:
     """Validates malphas.project schema, declared scenes, assets folder, and systems folder."""
     if not project_dir.is_dir():
@@ -79,9 +75,7 @@ def validate_project(project_dir: Path) -> dict[str, str]:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Missing malphas.project in {project_dir}")
 
-    fields = parse_project_manifest(manifest_path)
-    if fields.get("schema") != "1":
-        raise ValueError(f"Unsupported malphas.project schema={fields.get('schema')!r}; expected '1'")
+    fields = read_manifest(manifest_path)
 
     systems_dir = project_dir / fields["systems"]
     if not systems_dir.is_dir() or not (systems_dir / "__init__.mojo").is_file():
@@ -167,12 +161,13 @@ def _pack_project_mpak(
     project_dir: Path,
     fields: dict[str, str],
     out_zst: Path,
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     """Packs project manifest, scenes, and assets into a verified MPAK0001 archive + compression."""
     entries: list[tuple[str, int, bytes]] = []
     entries.append(("malphas.project", MPAK_KIND_MANIFEST, (project_dir / "malphas.project").read_bytes()))
 
-    for scene_name in fields["scenes"].split(","):
+    scenes = fields["scenes"].split(",")
+    for scene_name in scenes:
         src = project_dir / f"{scene_name}.mscene"
         entries.append((src.name, MPAK_KIND_MANIFEST, src.read_bytes()))
 
@@ -184,6 +179,8 @@ def _pack_project_mpak(
             if rel == _scene_pack(fields):
                 continue  # ships loose: the launcher hands it to --pak as it is
             entries.append((rel, _mpak_kind_for_path(rel), fpath.read_bytes()))
+    if len(entries) == 1 + len(scenes):
+        return None  # no assets, and the manifest and scenes ship loose
 
     with tempfile.TemporaryDirectory(prefix="malphas_pack_mpak_") as td:
         raw_mpak = Path(td) / "project.mpak"
@@ -232,71 +229,30 @@ def _decompress_mpak(src_zst: Path, codec: str) -> bytes:
     raise RuntimeError(f"Unsupported mpak codec: {codec}")
 
 
-def _write_launcher(
-    out_dir: Path,
-    profile: str,
-    lib_ext: str,
-    has_systems_lib: bool,
-    mpak_meta: dict[str, object] | None,
-    scene_pack: str | None,
-) -> Path:
+def _write_launcher(out_dir: Path, lib_ext: str, has_systems_lib: bool, fields: dict[str, str]) -> None:
+    """Writes the Player launcher. The host keeps the last value of a repeated option, so the caller's own ones win."""
     launcher = out_dir / "bin" / "malphas-project-player"
     sys_line = (
         f'  --systems-lib "$ROOT/lib/libmalphas_project_systems{lib_ext}" \\\n'
         if has_systems_lib
         else ""
     )
-    if scene_pack or profile == "debug" or mpak_meta is None:
-        pak = f'"$ROOT/share/malphas/project/{scene_pack}"' if scene_pack else "@builtin"
-        launcher.write_text(
-            "#!/usr/bin/env sh\n"
-            "set -eu\n"
-            'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
-            'cd "$ROOT/share/malphas"\n'
-            'exec "$ROOT/libexec/malphas_pal" \\\n'
-            f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
-            '  --shaders "$ROOT/share/malphas/shaders" \\\n'
-            '  --project "$ROOT/share/malphas/project" \\\n'
-            f"{sys_line}"
-            f'  --pak {pak} \\\n'
-            '  "$@"\n',
-            encoding="utf-8",
-        )
-    else:
-        codec = str(mpak_meta["mpak_codec"])
-        raw_sha = str(mpak_meta["mpak_raw_sha256"])
-        decoder = "from compression import zstd as codec" if codec == "zstd" else "import zlib as codec"
-        launcher.write_text(
-            "#!/usr/bin/env sh\n"
-            "set -eu\n"
-            'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
-            'ZST="$ROOT/share/malphas/assets/project.mpak.zst"\n'
-            f'CACHE_DIR="${{XDG_CACHE_HOME:-${{HOME:?}}/.cache}}/malphas-project-{raw_sha[:12]}"\n'
-            'PAK="$CACHE_DIR/project.mpak"\n'
-            'if [ ! -f "$PAK" ]; then\n'
-            '  mkdir -p "$CACHE_DIR"\n'
-            '  TMP_PAK="$PAK.$$"\n'
-            f'  if [ "{codec}" = "zstd" ] && command -v zstd >/dev/null 2>&1; then\n'
-            '    zstd -d -q -f "$ZST" -o "$TMP_PAK"\n'
-            "  else\n"
-            f'    python3 -c "{decoder}; import pathlib,sys; '
-            'pathlib.Path(sys.argv[2]).write_bytes(codec.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" '
-            '"$ZST" "$TMP_PAK"\n'
-            "  fi\n"
-            '  mv -f "$TMP_PAK" "$PAK"\n'
-            "fi\n"
-            'cd "$ROOT/share/malphas"\n'
-            'exec "$ROOT/libexec/malphas_pal" \\\n'
-            f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
-            '  --shaders "$ROOT/share/malphas/shaders" \\\n'
-            '  --project "$ROOT/share/malphas/project" \\\n'
-            f"{sys_line}"
-            '  --pak "$PAK" \\\n'
-            '  "$@"\n',
-            encoding="utf-8",
-        )
+    scene_pack = _scene_pack(fields)
+    pak = f'"$ROOT/share/malphas/project/{scene_pack}"' if scene_pack else "@builtin"
+    launcher.write_text(
+        LAUNCHER_PROLOGUE +
+        'cd "$ROOT/share/malphas"\n'
+        'exec "$ROOT/libexec/malphas_pal" \\\n'
+        f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
+        '  --shaders "$ROOT/share/malphas/shaders" \\\n'
+        '  --project "$ROOT/share/malphas/project" \\\n'
+        f"{sys_line}"
+        f"  --pak {pak} \\\n"
+        f"  --width {fields['width']} --height {fields['height']} \\\n"
+        '  "$@"\n',
+        encoding="utf-8",
+    )
     _make_executable(launcher)
-    return launcher
 
 
 def verify_packed_bundle(out_dir: Path) -> dict[str, object]:
@@ -360,8 +316,8 @@ def verify_packed_bundle(out_dir: Path) -> dict[str, object]:
         if spv.stat().st_size == 0:
             raise RuntimeError(f"Empty SPIR-V shader in bundle: {spv.name}")
 
-    # For release profile, verify compressed .mpak.zst roundtrip & MPAK0001 integrity.
-    if manifest["profile"] == "release":
+    # Verify compressed .mpak.zst roundtrip & MPAK0001 integrity.
+    if manifest["asset_mode"] == "mpak":
         mpak_zst = out_dir / "share" / "malphas" / "assets" / "project.mpak.zst"
         if not mpak_zst.is_file() or mpak_zst.stat().st_size == 0:
             raise RuntimeError("Release bundle missing compressed project.mpak.zst")
@@ -448,7 +404,6 @@ def pack_project(
         asset_mode = "loose"
         _stage_project_assets_loose(project_dir, fields, proj_dst)
     else:
-        asset_mode = "mpak"
         # Stage manifest & scenes for project metadata, plus packed compressed MPAK0001 archive.
         shutil.copy2(project_dir / "malphas.project", proj_dst / "malphas.project")
         for scene_name in fields["scenes"].split(","):
@@ -463,8 +418,9 @@ def pack_project(
             fields,
             out_dir / "share" / "malphas" / "assets" / "project.mpak.zst",
         )
+        asset_mode = "mpak" if mpak_meta else "loose"
 
-    _write_launcher(out_dir, profile, lib_ext, has_systems_lib, mpak_meta, _scene_pack(fields))
+    _write_launcher(out_dir, lib_ext, has_systems_lib, fields)
 
     payload_files: list[dict[str, object]] = []
     agg = hashlib.sha256()

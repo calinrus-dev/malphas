@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from package_common import (ENGINE_VERSION, _assert_zero_editor_symbols, _clear_bundle_dir,  # noqa: E402
                             _make_executable, _sha256_file, _stage_engine_assets)
 from build_core import build_project_systems  # noqa: E402
-from pack_project import _scene_pack, validate_project  # noqa: E402
+from pack_project import _write_launcher, validate_project  # noqa: E402
 
 
 def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
@@ -27,8 +27,6 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     project_dir = project_dir.resolve()
     out_dir = out_dir.resolve()
     fields = validate_project(project_dir)
-    scene_pack = _scene_pack(fields)
-    pak = f"$ROOT/share/malphas/project/{scene_pack}" if scene_pack else "@builtin"
     sys_name = platform.system().lower()
     arch = platform.machine().lower()
     lib_ext = ".dylib" if sys_name == "darwin" else ".so"
@@ -77,22 +75,7 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     if assets_src.is_dir():
         shutil.copytree(assets_src, proj_dst / fields["assets"], dirs_exist_ok=True)
 
-    launcher = out_dir / "bin" / "malphas-project-player"
-    launcher.write_text(
-        "#!/usr/bin/env sh\n"
-        "set -eu\n"
-        'ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
-        'cd "$ROOT/share/malphas"\n'
-        f'exec "$ROOT/libexec/malphas_pal" \\\n'
-        f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
-        '  --shaders "$ROOT/share/malphas/shaders" \\\n'
-        '  --project "$ROOT/share/malphas/project" \\\n'
-        f'  --systems-lib "$ROOT/lib/libmalphas_project_systems{lib_ext}" \\\n'
-        f'  --pak "{pak}" \\\n'
-        '  "$@"\n',
-        encoding="utf-8",
-    )
-    _make_executable(launcher)
+    _write_launcher(out_dir, lib_ext, True, fields)
 
     manifest = {
         "name": project_dir.name,

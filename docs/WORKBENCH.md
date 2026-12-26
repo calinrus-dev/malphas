@@ -63,10 +63,10 @@ width=1280
 height=720
 ```
 
-- Include these six keys exactly once. `pak` is an optional seventh: `pak=level` names `level.mpak` in the assets folder as the scene pack that `malphas pack` ships unchanged and passes to `--pak`. Without it, a packed project draws the built-in shapes. Use one `key=value` per line without extra spaces. Blank lines and lines beginning with `#` are allowed. The file limit is 4,096 bytes.
+- Include these six keys exactly once. `pak` is an optional seventh: `pak=level` names `level.mpak` in the assets folder as the scene pack. `malphas dev`, `malphas play` and `pixi run project-editor` start with it, and `malphas pack` ships it unchanged. Without it, they use the built-in shapes. Use one `key=value` per line without extra spaces. Blank lines and lines beginning with `#` are allowed. The file limit is 4,096 bytes.
 - `scenes` is a comma-separated list up to 255 bytes. Write basenames without `.mscene`. For example, `scenes=pedestal,main` opens `pedestal.mscene` first. Make sure that file exists beside the manifest before changing the order.
 - Scene and `pak` basenames and the `assets` and `systems` subfolder names accept 1–31 ASCII letters, digits, underscores or hyphens. The editor rejects `CON`, `PRN`, `AUX`, `NUL`, `COM0` through `COM9` and `LPT0` through `LPT9` regardless of case. The project folder itself may contain spaces.
-- `width` and `height` record intended Player dimensions from 1 to 16,384 pixels per axis. They leave the Workbench window unchanged.
+- `width` and `height` set the size of the Player window, from 1 to 16,384 pixels per axis, in `malphas play` and in packed projects. `--width` and `--height` on the command line replace them. They leave the Workbench window unchanged.
 - **New Scene**, **Open by name** and **Save As** use the open project's folder. Save As changes the active destination and leaves the manifest alone. Without an open project, named files use the process working directory. Check the destination after undoing a document change.
 
 ### Play with project systems
