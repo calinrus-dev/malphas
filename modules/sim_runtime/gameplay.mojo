@@ -1,20 +1,13 @@
-"""Freestanding third-person gameplay module: camera spring-arm, character controller & Sanctum arena."""
+"""Freestanding third-person gameplay module: character controller, trigger zones and their audio cues."""
 
 from std.benchmark import keep
-from std.math import atan2, cos, sin, sqrt
-from abi.host import AllocPagesFn, FreePagesFn
-from audio import (
-    AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld,
-    audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
-)
-from ecs.world import EcsWorld
-from scene.scene_state import scene_set_camera
+from std.math import atan2, sqrt
+from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_trigger_modal_impact
 from input import INPUT_KEY_SPACE, INPUT_MOD_SHIFT, InputActionMap
 from math.vec import Vec3f, clamp_f32
 from physics import (
-    BODY_FLAG_TRIGGER, INVALID_BODY, BodyDesc, CharacterConfig, CharacterState, PhysicsWorld,
-    body_handle_index, physics_move_character, physics_overlap_sphere, physics_set_trigger,
-    physics_spawn_body, physics_sweep_sphere, physics_world_destroy, physics_world_init,
+    BODY_FLAG_TRIGGER, INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld,
+    body_handle_index, physics_move_character, physics_overlap_sphere,
 )
 
 comptime GAMEPLAY_ACTION_JUMP: Int = 0
@@ -112,83 +105,6 @@ def third_person_input_from_map(
         move[0], move[1], -keys.mouse_dx * orbit_sensitivity, keys.mouse_dy * orbit_sensitivity,
         keys.action_just_pressed(GAMEPLAY_ACTION_JUMP), sprint_held,
     )
-
-
-@fieldwise_init
-struct ThirdPersonCameraRig(Copyable, Movable, TrivialRegisterPassable):
-    """Smooth yaw/pitch orbit rig with exact sphere-sweep spring-arm occlusion & recovery."""
-
-    var yaw: Float32
-    var pitch: Float32
-    var target_yaw: Float32
-    var target_pitch: Float32
-    var pivot_offset: Vec3f
-    var desired_dist: Float32
-    var min_dist: Float32
-    var current_dist: Float32
-    var probe_radius: Float32
-    var orbit_smooth_rate: Float32
-    var recover_rate: Float32
-    var min_pitch: Float32
-    var max_pitch: Float32
-    var pivot: Vec3f
-    var camera_pos: Vec3f
-    var occluded: UInt32
-
-    @staticmethod
-    def default() -> Self:
-        return Self(
-            0.0, Float32(0.22), 0.0, Float32(0.22), Vec3f(0.0, Float32(0.45), 0.0),
-            Float32(4.2), Float32(0.65), Float32(4.2), Float32(0.22),
-            Float32(16.0), Float32(6.5), Float32(-0.45), Float32(1.15),
-            Vec3f(0.0, Float32(1.365), 0.0), Vec3f(0.0, Float32(2.28), Float32(4.1)), 0,
-        )
-
-    def add_orbit_input(mut self, yaw_delta: Float32, pitch_delta: Float32):
-        self.target_yaw += yaw_delta
-        self.target_pitch = clamp_f32(self.target_pitch + pitch_delta, self.min_pitch, self.max_pitch)
-
-    def set_orbit_target(mut self, yaw: Float32, pitch: Float32):
-        self.target_yaw = yaw
-        self.target_pitch = clamp_f32(pitch, self.min_pitch, self.max_pitch)
-
-    def forward_xz(self) -> Vec3f:
-        return Vec3f(-sin(self.yaw), 0.0, -cos(self.yaw))
-
-    def right_xz(self) -> Vec3f:
-        return Vec3f(cos(self.yaw), 0.0, -sin(self.yaw))
-
-    def update(mut self, physics: PhysicsWorld, target_pos: Vec3f, dt: Float32, ignore_body: UInt64 = INVALID_BODY):
-        if dt > Float32(0.0):
-            var orbit_alpha = min(Float32(1.0), self.orbit_smooth_rate * dt)
-            self.yaw += (self.target_yaw - self.yaw) * orbit_alpha
-            self.pitch += (self.target_pitch - self.pitch) * orbit_alpha
-
-        var cp = cos(self.pitch)
-        # Same orbit as build_orbit_camera_gpu, which draws the view from this yaw and pitch.
-        var arm_dir = Vec3f(sin(self.yaw) * cp, sin(self.pitch), cos(self.yaw) * cp)
-        self.pivot = target_pos + self.pivot_offset
-        var ideal_pos = self.pivot + arm_dir * self.desired_dist
-
-        var hit = physics_sweep_sphere(physics, self.pivot, ideal_pos, self.probe_radius, ignore_body)
-        if hit.hit != 0:
-            var safe_dist = clamp_f32(hit.toi * self.desired_dist - Float32(0.05), self.min_dist, self.desired_dist)
-            if safe_dist <= self.current_dist or dt <= Float32(0.0):
-                self.current_dist = safe_dist
-            else:
-                self.current_dist += (safe_dist - self.current_dist) * min(Float32(1.0), self.recover_rate * dt)
-            self.occluded = 1
-        else:
-            self.occluded = 0
-            if dt > Float32(0.0):
-                self.current_dist += (self.desired_dist - self.current_dist) * min(Float32(1.0), self.recover_rate * dt)
-            else:
-                self.current_dist = self.desired_dist
-
-        self.camera_pos = self.pivot + arm_dir * self.current_dist
-
-    def sync_to_ecs_camera(self, mut ecs: EcsWorld):
-        scene_set_camera(ecs, self.yaw, self.pitch, self.current_dist, self.pivot.x, self.pivot.y, self.pivot.z)
 
 
 @fieldwise_init
@@ -411,132 +327,3 @@ def controller_emit_audio(controller: ThirdPersonController, mut audio: MalphasA
         if audio_trigger_modal_impact(audio, AUDIO_MAT_METAL, controller.body.position, Float32(1.2), pitch) >= 0:
             emitted += 1
     return emitted
-
-
-@fieldwise_init
-struct GameplayStepReport(Copyable, Movable):
-    """Summary of one deterministic Sanctum gameplay tick."""
-
-    var locomotion: LocomotionState
-    var entered_trigger: GameplayTriggerKind
-    var active_trigger: GameplayTriggerKind
-    var emitted_footstep: Bool
-    var emitted_landing: Bool
-    var camera_occluded: Bool
-    var camera_dist: Float32
-    var player_pos: Vec3f
-    var audio_cues: UInt32
-
-
-struct SanctumDemoArena(Copyable, Movable):
-    """Deterministic Sanctum vertical-slice arena: floor, pedestal, step platform, wall & triggers."""
-
-    var physics: PhysicsWorld
-    var audio: MalphasAudioWorld
-    var controller: ThirdPersonController
-    var camera: ThirdPersonCameraRig
-    var floor_body: UInt64
-    var pedestal_body: UInt64
-    var step_platform_body: UInt64
-    var wall_body: UInt64
-    var checkpoint_trigger_body: UInt64
-    var goal_trigger_body: UInt64
-    var tick_count: UInt64
-    var audio_cues_emitted: UInt32
-    var has_audio: UInt32
-
-    def __init__(out self):
-        self.physics = PhysicsWorld.empty(); self.audio = MalphasAudioWorld()
-        self.controller = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
-        self.camera = ThirdPersonCameraRig.default()
-        self.floor_body = INVALID_BODY; self.pedestal_body = INVALID_BODY
-        self.step_platform_body = INVALID_BODY; self.wall_body = INVALID_BODY
-        self.checkpoint_trigger_body = INVALID_BODY; self.goal_trigger_body = INVALID_BODY
-        self.tick_count = 0; self.audio_cues_emitted = 0; self.has_audio = 0
-
-
-def _spawn_trigger(
-    mut physics: PhysicsWorld, pos: Vec3f, ext: Vec3f, kind: GameplayTriggerKind, zone_id: UInt32
-) -> UInt64:
-    var h = physics_spawn_body(physics, BodyDesc.static_box(pos, ext, user_entity_id=encode_trigger_entity_tag(kind, zone_id)))
-    _ = physics_set_trigger(physics, h, True)
-    return h
-
-
-def sanctum_demo_init(
-    mut arena: SanctumDemoArena, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, enable_audio: Bool = True
-) -> Int32:
-    """Constructs the deterministic Sanctum vertical-slice physics, audio & gameplay world."""
-    sanctum_demo_destroy(arena, free_fn)
-    guard physics_world_init(arena.physics, alloc_fn, 64) == 0 else:
-        return -1
-
-    arena.floor_body = physics_spawn_body(arena.physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.1, 0.75))
-    arena.step_platform_body = physics_spawn_body(arena.physics, BodyDesc.static_box(Vec3f(0.0, Float32(0.12), Float32(-8.1)), Vec3f(Float32(2.6), Float32(0.12), Float32(4.9))))
-    arena.wall_body = physics_spawn_body(arena.physics, BodyDesc.static_box(Vec3f(Float32(1.85), Float32(2.0), Float32(-7.2)), Vec3f(Float32(0.30), Float32(2.0), Float32(3.2))))
-    arena.pedestal_body = physics_spawn_body(arena.physics, BodyDesc.static_box(Vec3f(0.0, Float32(0.75), Float32(-11.5)), Vec3f(Float32(1.1), Float32(0.75), Float32(1.1))))
-    arena.checkpoint_trigger_body = _spawn_trigger(arena.physics, Vec3f(0.0, Float32(1.1), Float32(-4.2)), Vec3f(Float32(1.8), Float32(1.1), Float32(0.5)), GameplayTriggerKind.checkpoint, 1)
-    arena.goal_trigger_body = _spawn_trigger(arena.physics, Vec3f(0.0, Float32(1.2), Float32(-9.0)), Vec3f(Float32(2.2), Float32(1.4), Float32(1.2)), GameplayTriggerKind.goal, 2)
-
-    if enable_audio:
-        if audio_world_init(arena.audio, alloc_fn, free_fn) != 0:
-            physics_world_destroy(arena.physics, free_fn)
-            return -2
-        arena.has_audio = 1
-
-    arena.controller = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
-    arena.camera = ThirdPersonCameraRig.default()
-    arena.camera.update(arena.physics, arena.controller.body.position, Float32(0.0))
-    arena.tick_count = 0; arena.audio_cues_emitted = 0
-    return 0
-
-
-def sanctum_demo_destroy(mut arena: SanctumDemoArena, free_fn: FreePagesFn):
-    """Releases all PAL allocations held by SanctumDemoArena."""
-    if arena.has_audio != 0:
-        audio_world_destroy(arena.audio, free_fn)
-    physics_world_destroy(arena.physics, free_fn)
-    arena = SanctumDemoArena()
-
-
-def sanctum_demo_step(mut arena: SanctumDemoArena, inp: ThirdPersonInput, dt: Float32) -> GameplayStepReport:
-    """Advances the Sanctum vertical-slice arena by one deterministic fixed tick."""
-    arena.camera.add_orbit_input(inp.orbit_yaw, inp.orbit_pitch)
-    arena.controller.step(arena.physics, arena.camera.forward_xz(), arena.camera.right_xz(), inp, dt)
-    arena.camera.update(arena.physics, arena.controller.body.position, dt)
-    var cues = controller_emit_audio(arena.controller, arena.audio) if arena.has_audio != 0 else UInt32(0)
-    arena.audio_cues_emitted += cues
-    if dt > Float32(0.0):
-        arena.tick_count += 1
-    return GameplayStepReport(
-        arena.controller.locomotion.copy(), arena.controller.entered_trigger.copy(),
-        arena.controller.active_trigger.copy(), arena.controller.last_step_emitted_footstep,
-        arena.controller.last_step_emitted_landing, arena.camera.occluded != 0,
-        arena.camera.current_dist, arena.controller.body.position, cues,
-    )
-
-
-def _fnv_mix_u32(h: UInt64, v: UInt32) -> UInt64:
-    return (h ^ UInt64(v)) * UInt64(1099511628211)
-
-
-def _fnv_mix_f32(h: UInt64, v: Float32) -> UInt64:
-    var x = Float32(0.0) if v == Float32(0.0) else v
-    return _fnv_mix_u32(h, Pointer(to=x).unsafe_bitcast[UInt32]()[])
-
-
-def _fnv_mix_vec3(h: UInt64, v: Vec3f) -> UInt64:
-    return _fnv_mix_f32(_fnv_mix_f32(_fnv_mix_f32(h, v.x), v.y), v.z)
-
-
-def sanctum_demo_state_hash(arena: SanctumDemoArena) -> UInt64:
-    """Exact bit-level FNV-1a digest of controller, camera, triggers & audio cue counters."""
-    var h = UInt64(14695981039346656037)
-    h = _fnv_mix_vec3(_fnv_mix_vec3(h, arena.controller.body.position), arena.controller.body.velocity)
-    h = _fnv_mix_u32(_fnv_mix_f32(h, arena.controller.facing_yaw), arena.controller.body.grounded)
-    h = _fnv_mix_u32(_fnv_mix_u32(h, locomotion_state_to_u32(arena.controller.locomotion)), arena.controller.footstep_count)
-    h = _fnv_mix_u32(_fnv_mix_u32(h, arena.controller.landing_count), arena.controller.trigger_enter_count)
-    h = _fnv_mix_u32(_fnv_mix_u32(h, arena.controller.goal_reached), gameplay_trigger_to_u32(arena.controller.active_trigger))
-    h = _fnv_mix_f32(_fnv_mix_f32(_fnv_mix_f32(h, arena.camera.yaw), arena.camera.pitch), arena.camera.current_dist)
-    h = _fnv_mix_u32(_fnv_mix_vec3(h, arena.camera.camera_pos), arena.camera.occluded)
-    return _fnv_mix_u32(_fnv_mix_u32(h, arena.audio_cues_emitted), UInt32(arena.tick_count & 0xFFFFFFFF))

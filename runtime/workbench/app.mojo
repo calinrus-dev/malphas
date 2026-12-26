@@ -692,14 +692,7 @@ def step_workbench_world(
         state.play_keys.release_all()
     if not modal:
         draw_project_hud(state, vp)
-    var audio_active = (
-        state.mode == EDITOR_MODE_PLAY
-        or state.audio.active_voice_count > 0
-        or state.audio.modal_rem_frames[0] > 0
-        or state.audio.modal_rem_frames[1] > 0
-        or state.audio.modal_rem_frames[2] > 0
-        or state.audio.modal_rem_frames[3] > 0
-    )
+    var audio_active = state.mode == EDITOR_MODE_PLAY or state.audio.active_voice_count > 0
     if audio_active or state.audio.stream_opened != 0:
         var aud_st = scene_state_get(state.ecs)
         var lpos = Vec3f(aud_st.cam_target_x, aud_st.cam_target_y, aud_st.cam_target_z)

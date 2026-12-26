@@ -25,7 +25,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees & Utility AI** | *(type-led: `Bt*`, `Blackboard`, `UtilitySelector`)* | Shared behavior trees, per-agent state, typed blackboards, utility scoring. |
 | `malphas_net` | `packages/net/` | **Rollback and Snapshot Replication** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback (no transport I/O). |
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
-| `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone and 64 foley voices, PIE modal contacts, FDTD room IR calibration. |
+| `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone, 64 foley and 16 modal impact voices, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `scene` | `modules/scene/` | Scene Module | `scene_*`, `rhi_*` (component registration), `ecs_*` (role and mesh references) | Lights, materials, cameras, environment and prefabs on the ECS. |
 | `anim_runtime` | `modules/anim_runtime/` | Anim Runtime Module | `skin_*` | Skin slots, animation graph, `SceneAnimator` sync. |

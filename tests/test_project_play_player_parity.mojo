@@ -10,7 +10,10 @@ from abi.host import (
     EVENT_KEY, EVENT_KEY_UP, FRAME_FLAG_PROJECT, MALPHAS_ABI_VERSION,
     VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
 )
-from audio import MalphasAudioWorld, audio_render_block
+from audio import (
+    AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
+)
+from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from ecs.archetype import entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
 from scene.scene_state import scene_root
@@ -128,9 +131,15 @@ def _yaw(world: EcsWorld, eid: UInt64) -> Float32:
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
 
 
+def _tail_frames(audio: MalphasAudioWorld, material: Int32) -> Int:
+    """What the voices of `material` still have to play."""
+    var frames = 0
+    for i in range(MODAL_VOICES_PER_MATERIAL):
+        frames += Int(audio.modal.value()[].frames_left[Int(material) * MODAL_VOICES_PER_MATERIAL + i])
+    return frames
+
+
 def _assert_zero_pcm(mut world_audio: MalphasAudioWorld) raises:
-    for k in range(4):
-        assert_equal(world_audio.modal_rem_frames[k], Int32(0))
     assert_equal(world_audio.active_voice_count, UInt32(0))
     var pcm = List[Float32](capacity=256)
     for _ in range(256):
@@ -220,7 +229,7 @@ def main() raises:
     var wb_sz = List[Float32]()
     var wb_dy = List[Float32]()
     var wb_contacts = List[UInt32]()
-    var wb_modal = List[Int32]()
+    var wb_modal = List[Int]()
     var wb_clip = List[UInt32]()
     var wb_had_impact = False
 
@@ -247,7 +256,7 @@ def main() raises:
             wb_sx.append(sp.world_x); wb_sz.append(sp.world_z)
             wb_dy.append(ecs_get_telemetry(wb.ecs, dropper).world_y)
             wb_contacts.append(wb.physics.stats.contact_count)
-            wb_modal.append(wb.audio.modal_rem_frames[0] + wb.audio.modal_rem_frames[1])
+            wb_modal.append(_tail_frames(wb.audio, AUDIO_MAT_METAL) + _tail_frames(wb.audio, AUDIO_MAT_STONE))
             var a_out = SceneAnimator.default()
             var a_cid = rhi_register_scene_components(wb.ecs, _test_alloc_pages, _test_free_pages).animator_cid
             assert_true(ecs_get_typed[SceneAnimator](wb.ecs, sphere, a_cid, a_out))
@@ -257,7 +266,7 @@ def main() raises:
     assert_true(wb_modal[len(wb_modal) - 1] > 0)
     # Nothing renders sound here, so each one-shot of the project still plays.
     assert_equal(wb.audio.foley.value()[].bank.active_voices(), 30)
-    var glass = wb.audio.modal_rem_frames[3]
+    var glass = _tail_frames(wb.audio, AUDIO_MAT_GLASS)
     assert_true(glass > 0)
     wf.input_count = 0
     wb.shortcuts_open = 1  # A modal panel hides the HUD.
@@ -322,7 +331,8 @@ def main() raises:
             assert_almost_equal(sp.world_z, wb_sz[sample_idx], atol=1e-5)
             assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).world_y, wb_dy[sample_idx], atol=1e-5)
             assert_equal(wp[].physics.stats.contact_count, wb_contacts[sample_idx])
-            assert_equal(wp[].audio.modal_rem_frames[0] + wp[].audio.modal_rem_frames[1], wb_modal[sample_idx])
+            var tails = _tail_frames(wp[].audio, AUDIO_MAT_METAL) + _tail_frames(wp[].audio, AUDIO_MAT_STONE)
+            assert_equal(tails, wb_modal[sample_idx])
             var a_out = SceneAnimator.default()
             var a_cid = rhi_register_scene_components(wp[].ecs, _test_alloc_pages, _test_free_pages).animator_cid
             assert_true(ecs_get_typed[SceneAnimator](wp[].ecs, sphere, a_cid, a_out))
@@ -330,7 +340,7 @@ def main() raises:
             sample_idx += 1
 
     assert_equal(wp[].audio.foley.value()[].bank.active_voices(), 30)
-    assert_equal(wp[].audio.modal_rem_frames[3], glass)
+    assert_equal(_tail_frames(wp[].audio, AUDIO_MAT_GLASS), glass)
     assert_equal(pf.ui_primitive_count, UInt32(2))
     _assert_hud(prims, pf.ui_primitive_count, 0, 0, 1280)
     var space = List[InputEvent]()
