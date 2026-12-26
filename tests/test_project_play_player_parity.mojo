@@ -369,6 +369,18 @@ def main() raises:
 
     malphas_shutdown(hptr)
     assert_equal(pf.world_state_ptr, UInt64(0))
+
+    # Without a manifest or with a damaged scene the Player stops. Its own scene would pass for the game.
+    for leaf in ["/systems", ""]:
+        var folder = String(argv()[3]) + leaf + "\0"
+        pio.root = UInt64(Int(folder.as_bytes().unsafe_ptr()))
+        pf.frame_index = 0
+        _logged()[] = 0
+        assert_equal(malphas_init(hptr), Int32(0))
+        assert_equal(malphas_tick(hptr), Int32(-3))
+        assert_equal(_logged()[], UInt64(1))
+        malphas_shutdown(hptr)
+        keep(folder); keep(pio)
     _test_free_pages(ui_mem, 16384 * 64)
     keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
     _ = external_call["dlclose", Int32](dl_handle)

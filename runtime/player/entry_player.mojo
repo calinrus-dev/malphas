@@ -104,20 +104,27 @@ def _make_player_input_map() -> InputActionMap:
     return m^
 
 
-def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> Bool:
+def _log_error(h: Pointer[HostTable, MutUntrackedOrigin], text: StaticString):
+    h[].log_msg_fn(
+        LOG_LEVEL_ERROR, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr())), UInt32(text.byte_length())
+    )
+
+
+def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> StaticString:
+    """Loads the first scene of the project, if the host has one. Returns why it cannot, or an empty string."""
     var fp = h[].frame_state
     guard (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0 else:
-        return False
+        return ""
     var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
     guard service.root != 0 else:
-        return False
+        return ""
     var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
     var n = 0
     while n <= 240 and root[unsafe_offset=n] != 0:
         n += 1
     var spec = ProjectManifest.empty()
     guard read_project_manifest(spec, fp[].io_table_ptr, root, n) else:
-        return False
+        return "Cannot read malphas.project or unsupported schema"
     var scene_path = project_first_scene_path(spec)
     var cam = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0)
     var sirius_flags = UInt32(0)
@@ -129,7 +136,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     )
     keep(scene_path)
     guard rc == VFS_OK else:
-        return False
+        return "Cannot load the first scene of malphas.project"
     wp.authored_cam = cam
     fp[].sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     if wp.audio.arena_base == 0:
@@ -140,14 +147,14 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     if wp.contact_scratch_ptr == 0:
         var smem = h[].alloc_pages_fn(PLAYER_CONTACT_SCRATCH_BYTES, 64)
         guard smem else:
-            return False
+            return "Out of memory for the project"
         wp.contact_scratch_ptr = UInt64(Int(smem.value()))
         wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
     wp.hud_buffer.reserve(h[].alloc_pages_fn)
     _ = sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
-    return True
+    return ""
 
 
 def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState, dt: Float32):
@@ -160,9 +167,7 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
     if (rc != 0 or service.status != 0) and wp.systems_failed == 0:
         wp.systems_failed = 1
         var text: StaticString = "Incompatible project module" if rc != 0 else "Could not load project systems"
-        h[].log_msg_fn(
-            LOG_LEVEL_ERROR, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr())), UInt32(text.byte_length())
-        )
+        _log_error(h, text)
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
@@ -251,7 +256,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
     if wp[].project_mode == 0 and fp[].frame_index == 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0:
-        _ = _try_boot_project(wp[], h)
+        var failure = _try_boot_project(wp[], h)
+        if failure:
+            _log_error(h, failure)
+            return -3
 
     var dt = fp[].dt_seconds
     if not (dt > 0.0 and isfinite(dt)):

@@ -13,6 +13,7 @@
 #endif
 
 #include "malphas_abi.h"
+#include "pal_args.h"
 #include "pal_bench.h"
 #include "pal_win32_core.h"
 #include "pal_win32_project.h"
@@ -807,6 +808,25 @@ static int test_win32_asset_reload_dispatch(void) {
 }
 
 /* =========================================================================
+ * Host Arguments
+ * ========================================================================= */
+static int test_host_arguments(void) {
+    static const struct { const char* core; const char* title; } cores[] = {
+        { "build/host-editor/libmalphas_core.so",          "Malphas Workbench" },
+        { "./build/host-player/libmalphas_core.so",        "Malphas Player" },
+        { "/home/player/malphas/lib/libmalphas_editor.so", "Malphas Workbench" },
+        { "/games/my game/lib/libmalphas_player.so",       "Malphas Player" },
+        { "C:\\malphas-player-win64\\malphas_core.dll",    "Malphas Player" },
+    };
+    for (size_t i = 0u; i < sizeof(cores) / sizeof(cores[0]); ++i) {
+        CHECK(pal_unclaimed_arg(cores[i].core) == -1, cores[i].core);
+        CHECK(strcmp(pal_window_title(cores[i].core), cores[i].title) == 0, cores[i].core);
+    }
+    CHECK(pal_unclaimed_arg("--no-such-option") == 2, "an unknown option is not a core path");
+    return 0;
+}
+
+/* =========================================================================
  * Resource Lookup (#328)
  * ========================================================================= */
 static int test_resource_candidates(void) {
@@ -865,10 +885,11 @@ int main(void) {
     if (test_win32_project_io_reload() != 0) return 1;
     if (test_win32_project_refresh_stage() != 0) return 1;
     if (test_win32_asset_reload_dispatch() != 0) return 1;
+    if (test_host_arguments() != 0) return 1;
     if (test_resource_candidates() != 0) return 1;
 #if defined(_WIN32)
     if (test_win32_reads_from_the_resource_folder() != 0) return 1;
 #endif
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch & #328 resource lookup OK");
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, host arguments & #328 resource lookup OK");
     return 0;
 }

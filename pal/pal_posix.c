@@ -31,6 +31,7 @@
 
 #include "malphas_abi.h"
 #include "pal_ai.h"
+#include "pal_args.h"
 #include "pal_audio.h"
 #include "pal_file.h"
 #include "pal_bench.h"
@@ -166,7 +167,11 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "Invalid value for %s\n", argv[i]);
                 return 2;
             }
-            if (!parsed) core_lib = argv[i];
+            if (!parsed) {
+                const int32_t option_rc = pal_unclaimed_arg(argv[i]);
+                if (option_rc >= 0) return option_rc;
+                core_lib = argv[i];
+            }
         }
     }
     if (bench.bench_frames > 0u && max_frames == 0u) max_frames = bench.warmup_frames + bench.bench_frames + 2u;
@@ -273,6 +278,11 @@ int main(int argc, char** argv) {
 #endif
         goto shutdown;
     }
+    if (vk_rc != 0) {
+        fprintf(stderr, "error: Malphas requires Vulkan 1.3: no loader, driver or device found (vk_rc=%d)\n", vk_rc);
+        result = 3;
+        goto shutdown;
+    }
 #if defined(__linux__)
     MalphasWaylandWindow wl_win;
     MalphasXcbWindow     xcb_win;
@@ -282,16 +292,11 @@ int main(int argc, char** argv) {
 
     void* vk_renderer = NULL;
     int use_wayland = 0, use_headless = 0, have_window = 0;
-    const char* title = "Malphas — Visual Workbench (Vulkan 1.3)";
+    const char* title = pal_window_title(core_lib);
     const char* force_backend = getenv("MALPHAS_BACKEND");
     const char* wl_disp = getenv("WAYLAND_DISPLAY");
     if (pak_path && pak_path[0] != '\0') (void)setenv("MALPHAS_PAK", pak_path, 1);
     if (headless_ren) {
-        if (vk_rc != 0) {
-            fprintf(stderr, "error: --headless-render requires Vulkan (vk_rc=%d)\n", vk_rc);
-            result = 3;
-            goto shutdown;
-        }
         const int32_t rrc = malphas_vk_renderer_create_headless(&vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer);
         if (rrc != 0) {
             fprintf(stderr, "error: headless Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
@@ -304,15 +309,19 @@ int main(int argc, char** argv) {
     const int try_wl  = !use_headless && (wl_disp != NULL && wl_disp[0] != '\0') && (force_backend == NULL || strcmp(force_backend, "xcb") != 0);
     const int try_xcb = !use_headless && (force_backend == NULL || strcmp(force_backend, "wayland") != 0);
 
-    if (vk_rc == 0 && try_wl && vk_rt.has_wayland_surface != 0u) {
+    if (try_wl && vk_rt.has_wayland_surface != 0u) {
         if (pal_wl_open(&wl_win, req_w, req_h, title) == 0) {
-            if (malphas_vk_renderer_create_wayland(&vk_rt, &vk_caps, wl_win.display, wl_win.surface, wl_win.width, wl_win.height, shader_dir, &vk_renderer) == 0) {
+            const int32_t rrc = malphas_vk_renderer_create_wayland(&vk_rt, &vk_caps, wl_win.display, wl_win.surface, wl_win.width, wl_win.height, shader_dir, &vk_renderer);
+            if (rrc == 0) {
                 use_wayland = 1; have_window = 1;
-            } else { pal_wl_close(&wl_win); }
+            } else {
+                fprintf(stderr, "warn: Vulkan renderer init failed on Wayland (rc=%d, shaders=%s)\n", rrc, shader_dir);
+                pal_wl_close(&wl_win);
+            }
         }
     }
 
-    if (!have_window && vk_rc == 0 && try_xcb && vk_rt.has_xcb_surface != 0u) {
+    if (!have_window && try_xcb && vk_rt.has_xcb_surface != 0u) {
         if (malphas_xcb_window_create(&xcb_win, req_w, req_h, title) == 0) {
             const int32_t rrc = malphas_vk_renderer_create_xcb(&vk_rt, &vk_caps, xcb_win.conn, xcb_win.win, xcb_win.width, xcb_win.height, shader_dir, &vk_renderer);
             if (rrc != 0) {
@@ -335,8 +344,7 @@ int main(int argc, char** argv) {
         MalphasBenchClock bench_clock = {0};
         malphas_bench_stats_init(&bench_stats, bench.bench_frames);
         const int inotify_fd = setup_inotify_watch(core_lib);
-        const int is_player  = (strstr(core_lib, "player") != NULL);
-        MalphasAiRuntime* ai_rt = is_player ? NULL : pal_ai_create(NULL, ai_ipc_path);
+        MalphasAiRuntime* ai_rt = pal_core_is_player(core_lib) ? NULL : pal_ai_create(NULL, ai_ipc_path);
         MalphasAiBridgeTable ai_bridge;
         memset(&ai_bridge, 0, sizeof(ai_bridge));
         if (ai_rt) {
@@ -525,8 +533,13 @@ int main(int argc, char** argv) {
                 frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
                 frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
             }
-            core.tick_fn(&host);
+            const int32_t tick_rc = core.tick_fn(&host);
             frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
+            if (tick_rc != 0) {
+                fprintf(stderr, "error: malphas_tick failed (rc=%d)\n", tick_rc);
+                result = 3;
+                break;
+            }
             if (updates_fd >= 0) project_request(&project, &updates_fd);
             frame.frame_flags &= ~(MALPHAS_FRAME_FLAG_PROJECT | PROJECT_UPDATES_FLAG);
             if (bench.hide_ui) { frame.ui_primitive_count = 0u; frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = win_w; frame.vp_h = win_h; }
@@ -679,19 +692,22 @@ int main(int argc, char** argv) {
             if (use_wayland) pal_wl_close(&wl_win);
             else malphas_xcb_window_destroy(&xcb_win);
         }
-    } else
+    } else {
+        const char* x_disp = getenv("DISPLAY");
+        fprintf(stderr, "error: cannot open a window (MALPHAS_BACKEND=%s, WAYLAND_DISPLAY=%s, DISPLAY=%s)\n",
+                force_backend ? force_backend : "unset", wl_disp ? wl_disp : "unset", x_disp ? x_disp : "unset");
+        result = 3;
+    }
 #elif defined(__APPLE__)
     const MalphasMacosRunDesc md = {
         &host, &io_table, &vk_rt, &vk_caps, &frame, &bench, core.tick_fn,
-        shader_dir, pak_path, screenshot_ppm, req_w, req_h, max_frames,
+        shader_dir, pak_path, screenshot_ppm, pal_window_title(core_lib), req_w, req_h, max_frames,
         swarm_n, swarm_mode, headless_ren, vk_rc
     };
     if (malphas_macos_run_workbench(&md) != 0) result = 3;
-    goto shutdown;
+#else
+    core.tick_fn(&host);
 #endif
-    {
-        core.tick_fn(&host);
-    }
 
 shutdown:
     core.shutdown_fn(&host);

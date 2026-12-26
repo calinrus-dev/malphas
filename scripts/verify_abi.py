@@ -132,6 +132,19 @@ class GateQueue:
             self.pool.shutdown(cancel_futures=True)
 
 
+def check_host_exit(pal: Path, core: Path | None = None) -> None:
+    """Checks the exit code and message of a host that stops before its first frame. `core` runs without a display."""
+    cases = [(["--help"], 0, "usage: "), (["--no-such-option"], 2, "error: unknown option")]
+    if core:
+        cases.append((["--core", str(core)], 3, "error: (Malphas requires Vulkan|cannot open a window)"))
+    env = {key: value for key, value in os.environ.items() if key not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    for args, code, message in cases:
+        res = subprocess.run([str(pal), *args], env=env, capture_output=True, text=True, timeout=60)
+        if res.returncode != code or not re.search(message, res.stderr if code else res.stdout):
+            raise AssertionError(f"{pal.name} {args} exited with {res.returncode}, not {code}:\n{res.stdout}{res.stderr}")
+    print(f"PASS HOST EXIT | {len(cases)} early exits report their reason")
+
+
 def compile_and_run_c_gates() -> bool:
     build_dir = ROOT / "build" / "verify"
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -306,6 +319,7 @@ def compile_and_run_c_gates() -> bool:
         subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_win32_gates)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
+        check_host_exit(exe_pal)
         return True
 
     vcvars = find_msvc_vcvars64()
@@ -420,6 +434,7 @@ def compile_and_run_c_gates() -> bool:
         subprocess.run([str(exe_stream)], check=True)
         subprocess.run([str(exe_win32_gates)], check=True)
         subprocess.run([str(exe_pal), "--headless-check"], check=True)
+        check_host_exit(exe_pal)
         return True
 
     if cc is not None and os.name != "nt":
@@ -693,6 +708,28 @@ def compile_and_run_c_gates() -> bool:
             ],
         )
         gates.run([str(exe_rt)], check=True)
+        exe_omm = build_dir / "test_vk_omm_gate"
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            f"-I{stolas_pal}",
+            str(ROOT / "tests" / "test_vk_omm_gate.c"),
+            *extra_libs,
+            "-o", str(exe_omm),
+        ])
+        gates.run([str(exe_omm)], check=True)
+        exe_glb = build_dir / "test_pal_glb"
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            str(ROOT / "tests" / "test_pal_glb.c"),
+            str(ROOT / "pal" / "pal_glb.c"),
+            *extra_libs,
+            "-o", str(exe_glb),
+        ])
+        gates.run([str(exe_glb)], cwd=ROOT, check=True)
         fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
         for version, fixture in zip((1, 2), fixtures):
             gates.compile([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
@@ -721,6 +758,7 @@ def compile_and_run_c_gates() -> bool:
         if platform.system() == "Linux":
             gates.then(build_core.check_linux_linkage, exe_pal)
         gates.run([str(exe_pal), "--headless-check"], check=True)
+        gates.then(check_host_exit, exe_pal, fixtures[0] if platform.system() == "Linux" else None)
         gates.run([str(exe_stress)], check=True)
         gates.finish()
         return True
