@@ -1438,6 +1438,38 @@ def test_scene_colliders_follow_what_the_project_changes() raises:
     ecs_world_destroy(w, _tracked_free)
 
 
+def test_scene_gives_a_body_to_every_spawn() raises:
+    """The physics world starts with room for 256 bodies, and the project fills the 1023 entity slots."""
+    comptime BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY
+    var tr = _tracker_begin()
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _tracked_alloc, 1024, _tracked_free), Int32(0))
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 128](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    assert_equal(physics.capacity, 256)
+    var boxes = List[UInt64]()
+    for step in range(120):
+        for _ in range(min(1023 - len(boxes), 32)):
+            var n = len(boxes)
+            boxes.append(ecs_spawn_archetype(
+                w, _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, Float32(n % 32) * 2, 1, Float32(n // 32) * 2
+            ))
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 128, Float32(1.0 / 60.0))
+    assert_equal(physics.body_count, 1024)  # With the ground
+    for box in boxes:
+        assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(0.5), atol=5e-3)
+    keep(scratch)
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))  # As a restart does
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+    _tracker_end(tr)
+
+
 def test_scene_bodies_fall_over_with_their_parts() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var w = EcsWorld.empty()

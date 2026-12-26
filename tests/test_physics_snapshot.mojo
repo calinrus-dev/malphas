@@ -5,6 +5,7 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from math import Quat, Vec3f
 from physics import *
+from physics.snapshot import physics_world_grow
 
 comptime DT: Float32 = 1.0 / 60.0
 
@@ -14,6 +15,16 @@ def alloc(n: UInt64, a: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedO
     if p == 0:
         return None
     return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=p)
+
+
+def large_only(n: UInt64, a: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    if n < 1 << 20:
+        return None
+    return alloc(n, a)
+
+
+def free(ptr: OpaquePointer[MutUntrackedOrigin], n: UInt64) abi("C") -> None:
+    external_call["free", NoneType](ptr)
 
 
 def rig(cap: Int, joints: Int) raises -> Tuple[PhysicsWorld, PhysicsJointBank]:
@@ -91,6 +102,40 @@ def test_a_snapshot_repeats_the_same_bits() raises:
     var w3, bank3 = rig(256, 16)
     assert_false(physics_snapshot_load(w3, bank3, at, bytes))
     _ = len(buffer)
+
+
+def test_a_world_that_grows_repeats_the_same_bits() raises:
+    """It moves while the pile falls, the column was just woken and a box sleeps in a groove, with settings of its own."""
+    var corners = [Vec3f(21, 0.9, -3), Vec3f(21, 0.9, 3), Vec3f(23, 0.4, -3), Vec3f(23, 0.4, 3), Vec3f(25, 0.9, -3), Vec3f(25, 0.9, 3)]
+    var triangles: List[UInt32] = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]
+    var groove = PhysicsMesh.empty()
+    assert_equal(physics_mesh_build(
+        groove, alloc, free, Pointer[Vec3f, ImmAnyOrigin](unsafe_from_address=Int(corners.unsafe_ptr())), 6,
+        Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(triangles.unsafe_ptr())), 4,
+    ), 0)
+    var expected = UInt64(0)
+    for grows in [False, True]:
+        var w, bank = rig(128, 16)
+        build(w, bank)
+        w.gravity_x = 0.1; w.gravity_y = -9; w.gravity_z = 0.2; w.solver_substeps = 6
+        w.sleep_lin_vel2 = 0.25; w.sleep_ang_vel2 = 1
+        _ = physics_spawn_mesh(w, groove, Vec3f(0, 0, 0))
+        _ = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(23, 0.65, 0), Vec3f(0.2, 0.2, 0.2)))
+        for _ in range(30):
+            physics_step(w, bank, DT)
+        assert_true(w.stats.sleeping_count >= 5)
+        _ = physics_despawn_body(w, body_handle_make(64, w.u32_col(w.off_gen)[unsafe_offset=64]))  # Top of the column
+        if grows:
+            assert_false(physics_world_grow(w, large_only, free, 512))  # No memory for the second block
+            assert_equal(w.capacity, 128)
+            assert_true(physics_world_grow(w, alloc, free, 512))
+            assert_equal(w.capacity, 512)
+        var bits = play(w, bank)
+        if grows:
+            assert_equal(bits, expected)
+        expected = bits
+    physics_mesh_destroy(groove, free)
+    _ = (len(corners), len(triangles))
 
 
 def test_a_fixed_body_keeps_no_trace_of_a_joint() raises:

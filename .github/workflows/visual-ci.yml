@@ -17,6 +17,9 @@ on:
       - "pixi.toml"
       - "pixi.lock"
       - "tests/golden/**"
+      - "tests/*guide*"
+      - "tests/*_dispatch.*"
+      - "tests/test_sdf_clipmap.c"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -37,6 +40,9 @@ on:
       - "pixi.toml"
       - "pixi.lock"
       - "tests/golden/**"
+      - "tests/*guide*"
+      - "tests/*_dispatch.*"
+      - "tests/test_sdf_clipmap.c"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -66,7 +72,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools spirv-tools xvfb libxcb1
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev vulkan-tools spirv-tools xvfb libxcb1
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
           if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
             echo "error: Lavapipe ICD manifest not found" >&2
@@ -91,6 +97,13 @@ jobs:
           pixi run --frozen build-player
           pixi run --frozen build-editor
           pixi run --frozen bake-showcase
+
+      - name: Run the guide BVH and SDF clipmap probes
+        run: |
+          pixi run --frozen tests/check_guide.sh
+          PATH=/usr/bin:/bin cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
+            tests/test_sdf_clipmap.c tests/sdf_dispatch.c -lvulkan -lm -o build/verify/sdf_clipmap
+          build/verify/sdf_clipmap build/shaders/sdf_clipmap.comp.spv
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py

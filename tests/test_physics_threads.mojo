@@ -1,7 +1,7 @@
 """A step split over threads gives the bits of a step on one."""
 from std.ffi import external_call
 from std.memory import OpaquePointer
-from std.testing import assert_equal, assert_true, TestSuite
+from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from math import Quat, Vec3f
 from physics import *
@@ -174,6 +174,58 @@ def test_any_number_of_threads_gives_the_same_bits() raises:
                     assert_equal(digest(w, bank), expected[i // 20])
         assert_true(w.stats.contact_count > 300 and w.stats.sleeping_count == 5 and stopped > 0)
     physics_mesh_destroy(mesh, free)
+
+
+def nobody(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
+    """A host that runs nothing: a step that asks it for threads leaves the world where it was."""
+    pass
+
+
+def hang_strings(mut w: PhysicsWorld, mut bank: PhysicsJointBank, x: Float32, tied: Bool):
+    """16 strings of 8 balls that swing down. Tied to each other they are a net, whose joints all close loops."""
+    var ids = List[UInt64]()
+    for i in range(144):
+        var p = Vec3f(x + Float32(i % 16), 0, Float32(i // 16))
+        ids.append(physics_spawn_body(w, BodyDesc.static_sphere(p, 0.25) if i < 16 else BodyDesc.dynamic_sphere(p, 0.25)))
+        if i >= 16:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 16], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5))
+            if tied and i % 16 > 0:
+                _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 1], ids[i], Vec3f(0.5, 0, 0), Vec3f(-0.5, 0, 0))
+
+
+def asks_for_threads(mut w: PhysicsWorld, mut bank: PhysicsJointBank) -> Bool:
+    var host: DispatchJobsFn = nobody
+    var before = digest(w, bank)
+    physics_step(w, bank, DT, host)
+    return digest(w, bank) == before
+
+
+def test_joints_ask_for_threads_only_in_trees() raises:
+    var eight: DispatchJobsFn = on_threads[8]
+    for scene in range(3):  # Strings, a net, and both
+        var expected = UInt64(0)
+        for host in [Optional[DispatchJobsFn](None), Optional(eight)]:
+            var w = PhysicsWorld.empty()
+            var bank = PhysicsJointBank.empty()
+            _ = physics_world_init(w, alloc, 300)
+            _ = physics_joint_bank_init(bank, alloc, 400, 16)
+            if scene != 1:
+                hang_strings(w, bank, 0, False)
+            if scene != 0:
+                hang_strings(w, bank, 40, True)
+            for _ in range(60):
+                physics_step(w, bank, DT, host)
+            if host:
+                assert_equal(digest(w, bank), expected)
+            expected = digest(w, bank)
+            assert_equal(asks_for_threads(w, bank), scene != 1)
+            if scene == 0:
+                # Joints that went with their bodies count no longer.
+                for i in range(16, 144):
+                    _ = physics_despawn_body(w, body_handle_make(UInt32(i), w.u32_col(w.off_gen)[unsafe_offset=i]))
+                _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0, 9, 0), 0.25))
+                physics_step(w, bank, DT)
+                assert_false(asks_for_threads(w, bank))
 
 
 def test_what_the_memory_held_before_changes_nothing() raises:
