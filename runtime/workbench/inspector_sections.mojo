@@ -15,7 +15,8 @@ from workbench.commands import (
 )
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.hierarchy_move import tree_parent
-from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
+from workbench.state import EditorWorldState
+from workbench.state_fmt import LabelText, ui_label_span
 
 
 def parent_link(
@@ -24,18 +25,16 @@ def parent_link(
 ) -> Bool:
     """Return true when navigation invalidates the current inspector contents."""
     var th = state.ui_ctx.theme
-    var sbuf = Array[UInt8, 64](fill=0)
-    var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
-    var sn = 0
+    var label = LabelText[64]()
     var parent = tree_parent(state.ecs, eid)
     var link_color = th.text_secondary
     if parent != INVALID_ENTITY:
         var parent_tel = ecs_get_telemetry(state.ecs, parent)
         var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
-        fmt_str(sp, sn, 64, "Parent  /  ")
-        fmt_str(sp, sn, 64, parent_name[1])
-        fmt_str(sp, sn, 64, "  #")
-        fmt_u64(sp, sn, 64, UInt64(entity_index(parent)))
+        label.text("Parent  /  ")
+        label.text(parent_name[1])
+        label.text("  #")
+        label.u64(UInt64(entity_index(parent)))
         link_color = th.text_primary if th.custom_accent != 0 else th.accent
         var id = ui_id_u64(ui_id("insp_parent"), eid)
         var hovered = state.add_comp_open == 0 and not state.mat_picker.open and ui_hit_test(state.ui_ctx, crumb)
@@ -58,9 +57,8 @@ def parent_link(
                     _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SET_INSPECTOR_SECTION), alloc_fn, free_fn)
                     return True
     else:
-        fmt_str(sp, sn, 64, "Scene root")
-    ui_label_bytes(state.ui_ctx, crumb, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp)), sn, link_color, th.font_sm)
-    _ = sbuf.unsafe_ptr()
+        label.text("Scene root")
+    ui_label_span(state.ui_ctx, crumb, label.span(), link_color, th.font_sm)
     return False
 
 

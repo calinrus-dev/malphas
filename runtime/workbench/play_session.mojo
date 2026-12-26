@@ -11,6 +11,7 @@ from ecs.world import (
     EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
     ecs_spawn_archetype, ecs_world_destroy, ecs_world_snapshot_save,
 )
+from ecs.world_memory import free_pages
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
@@ -66,7 +67,7 @@ from workbench.state import (
 )
 from workbench.hierarchy_move import tree_parent
 from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
-from workbench.state_fmt import fmt_str, fmt_bytes
+from workbench.state_fmt import LabelText, text_ptr, text_span
 
 
 comptime OPEN_SCENE_ACTION: UInt16 = 23
@@ -82,25 +83,24 @@ def _in_use(world: EcsWorld, cid: Int) -> Bool:
     return False
 
 
-def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
-    var path = Array[UInt8, 40](fill=0)
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(path.unsafe_ptr()))
-    var n = 0
+def scene_file(state: EditorWorldState) -> LabelText[40]:
+    """Name of the open scene in the folder of its project."""
+    var file = LabelText[40]()
     if state.document.name_len == 0:
-        fmt_str(ptr, n, 31, "scene")
+        file.text("scene")
     else:
-        fmt_bytes(ptr, n, 31, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.name))), Int(state.document.name_len))
-    fmt_str(ptr, n, 39, ".mscene")
-    return path^
+        file.text(text_span(state.document.name, Int(state.document.name_len)))
+    file.text(".mscene")
+    return file^
+
+
+def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
+    return scene_file(state).bytes.copy()
 
 
 def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     physics_world_destroy(state.physics, free_fn)
-    if state.pie_snapshot_ptr != 0 and state.pie_snapshot_cap > 0:
-        free_fn(
-            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.pie_snapshot_ptr)),
-            state.pie_snapshot_cap,
-        )
+    free_pages(free_fn, state.pie_snapshot_ptr, state.pie_snapshot_cap)
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
     state.hud_buffer.release(free_fn)
@@ -329,35 +329,23 @@ def read_file_hash(
     io_addr: UInt64, path_cstr: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> UInt64:
     """FNV-1a of a scene-sized file. Zero when it is missing, empty or unreadable."""
-    if io_addr == 0:
+    var io = HostIoTable.at(io_addr)
+    if not io:
         return 0
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
     var cap = (mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES) + 4095) & ~UInt64(4095)
     var mem = alloc_fn(cap, 64)
     if not mem:
         return 0
+    var bytes = mem.value().unsafe_bitcast[UInt8]()
     var size: UInt64 = 0
-    var rc = io.read_file_fn(path_cstr, mem.value(), cap, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=size))))
+    var rc = io.value().read_file(path_cstr, Span(unsafe_ptr=bytes, length=Int(cap)), size)
     var hash: UInt64 = 0
     if rc == 0 and size > 0 and size <= cap:
-        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))
         hash = 0xCBF29CE484222325
         for i in range(Int(size)):
             hash = (hash ^ UInt64(bytes[unsafe_offset=i])) * 0x100000001B3
     free_fn(mem.value(), cap)
     return hash
-
-
-def _can_create_exclusively(io_addr: UInt64) -> Bool:
-    """Hosts that honor write flags answer 1 to an empty-path probe."""
-    if io_addr == 0:
-        return False
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
-    var empty = UInt8(0)
-    var probe = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
-    var rc = io.write_file_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1)
-    _ = empty
-    return rc == 1
 
 
 def _mark_saved(mut state: EditorWorldState, epoch: UInt32):
@@ -427,10 +415,10 @@ def scene_save_mscene_path(
     create_only: Bool = False,
 ) -> Int32:
     """Saves binary .mscene (MSCENE01 + camera + schema table + binary snapshot) via HostIoTable."""
-    if frame.io_table_ptr == 0:
+    var io = frame.io_table()
+    if not io:
         editor_set_status(state, "Save failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     # A Save command may run before the next frame propagates a parent's transform.
     _ = ecs_propagate_waves(state.ecs, True)
@@ -442,21 +430,19 @@ def scene_save_mscene_path(
 
     # Capture ECS binary snapshot payload into temporary PAL buffer
     var snap_cap: UInt64 = PIE_DEFAULT_SNAP_BYTES
-    var snap_ptr: UInt64 = 0
+    var snap: Optional[OpaquePointer[MutUntrackedOrigin]] = None
     var snap_len: UInt64 = 0
     while snap_cap <= UNDO_MAX_SNAP_BYTES:
-        var mem = alloc_fn(snap_cap, 64)
-        if not mem:
+        snap = alloc_fn(snap_cap, 64)
+        if not snap:
             editor_set_status(state, "Save failed: OOM", LOG_ERR)
             return VFS_ERR_ALLOC
-        snap_ptr = UInt64(Int(mem.value()))
-        snap_len = ecs_world_snapshot_save(header, snap_ptr, snap_cap, True)
+        snap_len = ecs_world_snapshot_save(header, UInt64(Int(snap.value())), snap_cap, True)
         if snap_len > 0:
             break
-        free_fn(mem.value(), snap_cap)
-        snap_ptr = 0
+        free_fn(snap.value(), snap_cap)
         snap_cap *= 2
-    if snap_ptr == 0 or snap_len == 0:
+    if snap_len == 0:
         editor_set_status(state, "Save failed: snapshot overflow", LOG_ERR)
         return VFS_ERR_CORRUPT
 
@@ -464,10 +450,10 @@ def scene_save_mscene_path(
     var schema_bytes: UInt64 = 16384  # 256 * 48 = 12288 <= 16384 (4 pages)
     var schema_mem = alloc_fn(schema_bytes, 64)
     if not schema_mem:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
+        free_fn(snap.value(), snap_cap)
         editor_set_status(state, "Save failed: schema OOM", LOG_ERR)
         return VFS_ERR_ALLOC
-    var s_arr = Pointer[MsceneSchemaEntry, MutUntrackedOrigin](unsafe_from_address=Int(schema_mem.value()))
+    var s_arr = schema_mem.value().unsafe_bitcast[MsceneSchemaEntry]()
     var descs = state.ecs.comp_descs()
     var names = state.ecs.comp_names()
     var s_cnt: UInt32 = 0
@@ -489,20 +475,16 @@ def scene_save_mscene_path(
     state.document.guiding = frame.sirius_guiding_enabled
     var sirius_flags = state.document.flags()
 
-    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]](
-        Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schema_mem.value()))
-    ) if s_cnt > 0 else None
-    var p_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(snap_ptr))
-    )
+    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]](s_arr.as_imm()) if s_cnt > 0 else None
+    var p_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](snap.value().unsafe_bitcast[UInt8]().as_imm())
     var rc = mscene_save_io(
-        io_tbl.write_file_fn, alloc_fn, free_fn, path_cstr,
+        io.value().write_file_fn, alloc_fn, free_fn, path_cstr,
         build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
         s_opt, s_cnt, p_opt, snap_len, create_only,
         overrides=editor_overrides_span(state),
     )
     free_fn(schema_mem.value(), schema_bytes)
-    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap_ptr)), snap_cap)
+    free_fn(snap.value(), snap_cap)
     # A recovery copy saves nothing for the user: keep the open Undo step and the caller's status.
     if not recovery:
         if rc == VFS_OK:
@@ -521,16 +503,16 @@ def scene_load_mscene_path(
     recovery: Bool = False,
 ) -> Int32:
     """Loads binary .mscene via HostIoTable, restoring exact ECS handles, camera, and Sirius flags."""
-    if frame.io_table_ptr == 0:
+    var io = frame.io_table()
+    if not io:
         editor_set_status(state, "Load failed: no HostIoTable", LOG_ERR)
         return VFS_ERR_NULL
-    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
     var view = MsceneView.empty()
     var alloc_ptr: UInt64 = 0
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
-        io_tbl.read_file_fn, alloc_fn, free_fn, path_cstr,
+        io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
         mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES),
         view, alloc_ptr, alloc_bytes,
     )
@@ -539,7 +521,7 @@ def scene_load_mscene_path(
         return rc
     # The scene container also holds the camera, component schemas, and optional prefab overrides.
     if view.payload_size > UNDO_MAX_SNAP_BYTES:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
         return VFS_ERR_OVERFLOW
     var file_span = Span[UInt8, ImmAnyOrigin](
@@ -548,16 +530,16 @@ def scene_load_mscene_path(
     )
     var ovr_table = MsceneOverrideTable(file_span, 0)
     if not mscene_load_overrides_span(file_span, view, ovr_table).is_ok():
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         editor_set_status(state, "Load failed: invalid prefab overrides", LOG_ERR)
         return VFS_ERR_CORRUPT
     if UInt64(len(ovr_table.section)) > WORKBENCH_MAX_OVERRIDE_BYTES:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         editor_set_status(state, "Load failed: prefab overrides overflow", LOG_ERR)
         return VFS_ERR_OVERFLOW
 
     if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_CORRUPT
 
     # Do not destroy the live scene until the incoming world, undo entry,
@@ -601,8 +583,7 @@ def scene_load_mscene_path(
         staged_overrides.release(free_fn)
         editor_set_status(state, "Load failed: invalid snapshot", LOG_ERR)
 
-    if alloc_ptr != 0 and alloc_bytes > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+    free_pages(free_fn, alloc_ptr, alloc_bytes)
     return VFS_OK if ok else VFS_ERR_CORRUPT
 
 
@@ -614,8 +595,8 @@ def scene_save_default(
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
         return VFS_ERR_NULL
-    var p = document_path(state)
-    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr()))
+    var file = document_path(state)
+    var path = file.unsafe_ptr().as_imm()
     var exclusive = create_only
     if not create_only and not replace:
         var disk = read_file_hash(frame.io_table_ptr, path, alloc_fn, free_fn)
@@ -625,11 +606,11 @@ def scene_save_default(
                 else "Scene changed on disk. Use Save as to replace it", LOG_WARN,
             )
             return VFS_ERR_DUPLICATE
-        exclusive = disk == 0 and _can_create_exclusively(frame.io_table_ptr)
+        var io = frame.io_table()
+        exclusive = disk == 0 and Bool(io) and io.value().can_create_only()
     var rc = scene_save_mscene_path(state, frame, alloc_fn, free_fn, path, create_only=exclusive)
     if rc == VFS_OK:
         state.document.disk = read_file_hash(frame.io_table_ptr, path, alloc_fn, free_fn)
-    _ = p.unsafe_ptr()
     return rc
 
 
@@ -639,30 +620,20 @@ def scene_load_default(
     if state.document.untitled:
         editor_set_status(state, "Choose a scene name first", LOG_WARN)
         return VFS_ERR_NULL
-    var p = document_path(state)
-    var rc = scene_load_mscene_path(
-        state, frame, alloc_fn, free_fn,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p.unsafe_ptr())),
-    )
-    _ = p.unsafe_ptr()
-    return rc
+    var file = document_path(state)
+    return scene_load_mscene_path(state, frame, alloc_fn, free_fn, file.unsafe_ptr().as_imm())
+
 
 def document_path(state: EditorWorldState) -> Array[UInt8, 304]:
-    var file = scene_path(state)
-    var leaf = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(file.unsafe_ptr()))
-    var n = 0
-    while n < 39 and leaf[unsafe_offset=n] != 0: n += 1
-    var path = state.document.project.path(leaf, n)
-    _ = file.unsafe_ptr()
-    return path^
+    var file = scene_file(state)
+    return state.document.project.path(file.ptr(), file.length)
 
 
 def open_project(
     mut state: EditorWorldState, mut frame: FrameState, length: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     var project = ProjectSpec.empty()
-    var request = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
-    if not read_project(project, frame.io_table_ptr, request, length):
+    if not read_project(project, frame.io_table_ptr, text_ptr(state.project_request), length):
         editor_set_status(state, "Cannot read malphas.project or unsupported schema", LOG_WARN)
         return False
     if frame.gpu_telemetry_ptr != 0 and not state.meshes.builtin_pool:

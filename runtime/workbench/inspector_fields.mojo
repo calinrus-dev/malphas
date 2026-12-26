@@ -16,7 +16,7 @@ from workbench.color_dialog import draw_color_row
 from workbench.commands import CMD_SET_LIGHT_FLAG, EditorCommand, editor_dispatch_command
 from workbench.inspector_sections import group_field
 from workbench.inspector_values import (
-    PropertyRange, choice_count, choice_default, field_address, field_value, has_numeric_defaults,
+    PropertyRange, choice_count, choice_default, field_slot, field_value, has_numeric_defaults,
     inspector_read_field_f32, mark_field_dirty, numeric_default, numeric_range,
 )
 from workbench.material_menu import draw_property_menu
@@ -25,7 +25,7 @@ from workbench.property_names import field_named, inspector_field_name
 from workbench.rotation import ROTATION_ID
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
-from workbench.state_fmt import LabelText, ascii_contains_ci, ui_label_span
+from workbench.state_fmt import LabelText, ascii_contains_ci, text_ptr, ui_label_span
 from workbench.undo import record_edit
 
 
@@ -79,9 +79,9 @@ struct FieldRow(Copyable, Movable):
 
 
 def search_matches(state: EditorWorldState, text: Span[UInt8, _]) -> Bool:
-    var query = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.search)))
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr()))
-    return ascii_contains_ci(src, len(text), query, Int(state.inspector_input.length))
+    return ascii_contains_ci(
+        text.unsafe_ptr().as_imm(), len(text), text_ptr(state.inspector_input.search), Int(state.inspector_input.length),
+    )
 
 
 def field_label(fd: FieldDesc, light: Bool) -> LabelText[32]:
@@ -204,8 +204,7 @@ def _draw_number(
         text.text(name.span()); text.text(": "); text.f32(value)
         ui_label_span(state.ui_ctx, r, text.span(), th.text_muted)
         return
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(name.bytes.unsafe_ptr()))
-    var label_size = ui_measure_bytes_ctx(state.ui_ctx, src, name.length, th.font_sm)
+    var label_size = ui_measure_bytes_ctx(state.ui_ctx, name.ptr(), name.length, th.font_sm)
     var lbl_w = min(max(label_size + th.pad_xs, r.w * Float32(0.42)), r.w * Float32(0.58))
     ui_label_span(state.ui_ctx, UiRect(r.x, r.y, lbl_w, r.h), name.span(), th.text_secondary, th.font_sm)
     var light = row.cid == row.ids.light_cid
@@ -220,11 +219,11 @@ def _draw_checkbox(
     mut state: EditorWorldState, row: FieldRow, r: UiRect, name: LabelText[32],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
-    var addr = field_address(state.ecs, row.eid, row.cid, row.fd)
-    if addr == 0:
+    var slot = field_slot[DType.uint8](state.ecs, row.eid, row.cid, row.fd)
+    if not slot:
         return
     var th = state.ui_ctx.theme
-    var stored = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+    var stored = slot.value()
     var checked = stored[] != 0
     if ui_checkbox(state.ui_ctx, row.widget_id("insp_f"), r, String(""), checked, not row.read_only()):
         stored[] = UInt8(1 if checked else 0)

@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -230,6 +231,42 @@ struct HostIoTable(TrivialRegisterPassable):
     var audio_table_ptr: UInt64
     var render_table_ptr: UInt64
 
+    @staticmethod
+    def at(addr: UInt64) -> Optional[Self]:
+        """The table behind `FrameState.io_table_ptr`, or None on a host without file access."""
+        guard addr != 0 else:
+            return None
+        return Pointer[Self, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+
+    def read_file(self, path: Pointer[UInt8, ImmAnyOrigin], dst: Span[mut=True, UInt8, _], mut size: UInt64) -> Int32:
+        """Reads the file at a C string path. `size` receives its length, also with -2 when `dst` is too small."""
+        var length = UInt64(0)
+        var rc = self.read_file_fn(
+            path, dst.unsafe_ptr().unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](), UInt64(len(dst)),
+            Pointer(to=length).unsafe_origin_cast[MutUntrackedOrigin](),
+        )
+        keep(length)
+        size = length
+        return rc
+
+    def file_size(self, path: Pointer[UInt8, ImmAnyOrigin]) -> UInt64:
+        """Length of the file at a C string path, or 0 when the host cannot open it."""
+        var unused = Array[UInt8, 1](fill=0)
+        var size = UInt64(0)
+        var rc = self.read_file(path, Span(unused)[:0], size)
+        return size if rc == 0 or rc == -2 else 0
+
+    def write_file(self, path: Pointer[UInt8, ImmAnyOrigin], data: Span[UInt8, _], create_only: Bool = False) -> Int32:
+        """Replaces the file at a C string path. With `create_only` an existing file stays as it is."""
+        return self.write_file_fn(
+            path, data.unsafe_ptr().as_imm().unsafe_bitcast[NoneType](), UInt64(len(data)), UInt32(create_only),
+        )
+
+    def can_create_only(self) -> Bool:
+        """Whether the host honors `create_only`. One that does answers 1 to an empty path."""
+        var empty = StaticString("\0")
+        return self.write_file(empty.unsafe_ptr(), empty.as_bytes()[:0], True) == 1
+
 
 @fieldwise_init
 struct AnimClipDesc(TrivialRegisterPassable):
@@ -448,6 +485,37 @@ struct AiBridgeTable(TrivialRegisterPassable):
     var publish_scene_ctx: AiPublishCtxFn
     var import_glb: ImportGlbFn
 
+    def poll_reply(self, text: Span[mut=True, UInt8, _], mut status: AiStatus) -> Int32:
+        """Reads the provider status and the newest reply. Not 0 while a request is open."""
+        var polled = AiStatus.empty()
+        var rc = self.poll_state(
+            self.ctx, Pointer(to=polled).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),
+            text.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), UInt32(len(text)),
+        )
+        keep(polled)
+        status = polled
+        return rc
+
+    def next_tool_request(self, json: Span[mut=True, UInt8, _], mut id: UInt32) -> Bool:
+        """Takes one pending tool call as a C string, together with the id that its result must carry."""
+        var polled = UInt32(0)
+        var rc = self.poll_tool_req(
+            self.ctx, Pointer(to=polled).unsafe_origin_cast[MutUntrackedOrigin](),
+            json.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), UInt32(len(json)),
+        )
+        keep(polled)
+        id = polled
+        return rc == 1
+
+    def import_files(self, op: UInt32) -> Tuple[Int32, GlbImport]:
+        """Runs one import step of the host. Its code is 0 when the second value describes an uploaded file."""
+        var imported = GlbImport.empty()
+        var rc = self.import_glb(
+            self.ctx, op, Pointer(to=imported).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),
+        )
+        keep(imported)
+        return (rc, imported)
+
 
 @fieldwise_init
 struct GlbInstance(TrivialRegisterPassable):
@@ -471,6 +539,19 @@ struct GlbImport(TrivialRegisterPassable):
     var material_id: UInt32
     var reserved0: UInt32
     var message: StaticTuple[UInt8, 104]
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(0, 0, 0, 0, 0, StaticTuple[UInt8, 104](fill=0))
+
+    def instances(self) -> Span[GlbInstance, ImmAnyOrigin]:
+        """One entry per object of the file, in memory that the host keeps until the next import."""
+        guard self.instances_ptr != 0 else:
+            return Span[GlbInstance, ImmAnyOrigin]()
+        return Span[GlbInstance, ImmAnyOrigin](
+            unsafe_ptr=Pointer[GlbInstance, ImmAnyOrigin](unsafe_from_address=Int(self.instances_ptr)),
+            length=Int(self.instance_count),
+        )
 
 
 @fieldwise_init
@@ -529,6 +610,13 @@ struct GpuTelemetry(TrivialRegisterPassable):
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         )
 
+    @staticmethod
+    def at(addr: UInt64) -> Optional[Self]:
+        """The counters behind `FrameState.gpu_telemetry_ptr`, or None on a host without a GPU."""
+        guard addr != 0 else:
+            return None
+        return Pointer[Self, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+
 
 @fieldwise_init
 struct FrameState(TrivialRegisterPassable):
@@ -569,6 +657,27 @@ struct FrameState(TrivialRegisterPassable):
     var ui_atlas_dirty: UInt32
     var ai_bridge_ptr: UInt64
     var gpu_telemetry_ptr: UInt64
+
+    def io_table(self) -> Optional[HostIoTable]:
+        return HostIoTable.at(self.io_table_ptr)
+
+    def gpu_telemetry(self) -> Optional[GpuTelemetry]:
+        return GpuTelemetry.at(self.gpu_telemetry_ptr)
+
+    def ai_bridge(self) -> Optional[AiBridgeTable]:
+        """The agent services of the host, or None on a host without them."""
+        guard self.ai_bridge_ptr != 0 else:
+            return None
+        return Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(self.ai_bridge_ptr))[]
+
+    def input_events(self) -> Span[InputEvent, ImmAnyOrigin]:
+        """The input since the previous frame, oldest first."""
+        guard self.input_events_ptr != 0 else:
+            return Span[InputEvent, ImmAnyOrigin]()
+        return Span[InputEvent, ImmAnyOrigin](
+            unsafe_ptr=Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(self.input_events_ptr)),
+            length=Int(self.input_count),
+        )
 
 
 @fieldwise_init

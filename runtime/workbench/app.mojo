@@ -1,4 +1,3 @@
-from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import (
     AllocPagesFn,
@@ -6,7 +5,6 @@ from abi.host import (
     DispatchJobsFn,
     FrameState,
     FreePagesFn,
-    InputEvent,
     VkCaps,
     EVENT_FOCUS_LOST,
     EVENT_KEY,
@@ -26,6 +24,7 @@ from abi.host import (
 from audio import ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_tick_host, audio_world_destroy, audio_world_init
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
+from ecs.world_memory import free_pages
 from ecs.world import (
     ECS_WORLD_SCHEMA_HASH,
     EcsWorld,
@@ -155,17 +154,12 @@ from workbench.undo import (
 )
 
 
-def build_editor_schemas(out_schemas: Pointer[ComponentSchema, MutUntrackedOrigin]) -> UInt32:
-    out_schemas[unsafe_offset=0] = ComponentSchema(
-        WORKBENCH_SCHEMA_HASH, 1, UInt32(size_of[EditorWorldState]()), 64, 1, 0
-    )
-    out_schemas[unsafe_offset=1] = ComponentSchema(
-        ECS_WORLD_SCHEMA_HASH, 2, UInt32(size_of[EcsWorld]()), 64, 1, 0
-    )
-    out_schemas[unsafe_offset=2] = ComponentSchema(
-        HIERARCHY_SCHEMA_HASH, 3, UInt32(size_of[HierarchyNode]()), 8, 1, 0
-    )
-    return 3
+def build_editor_schemas() -> Array[ComponentSchema, 3]:
+    return [
+        ComponentSchema(WORKBENCH_SCHEMA_HASH, 1, UInt32(size_of[EditorWorldState]()), 64, 1, 0),
+        ComponentSchema(ECS_WORLD_SCHEMA_HASH, 2, UInt32(size_of[EcsWorld]()), 64, 1, 0),
+        ComponentSchema(HIERARCHY_SCHEMA_HASH, 3, UInt32(size_of[HierarchyNode]()), 8, 1, 0),
+    ]
 
 
 def editor_world_init(
@@ -197,14 +191,13 @@ def editor_world_init(
         ui_ctx_destroy(state.ui_ctx, free_fn)
         ecs_world_destroy(state.ecs, free_fn)
         return -6
-    var atlas_u8 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(atlas_mem.value()))
-    _ = ui_build_embedded_sdf_atlas(atlas_u8, UI_ATLAS_W, UI_ATLAS_H)
+    _ = ui_build_embedded_sdf_atlas(atlas_mem.value().unsafe_bitcast[UInt8](), UI_ATLAS_W, UI_ATLAS_H)
     state.ui_atlas_ptr = UInt64(Int(atlas_mem.value()))
     state.ui_atlas_bytes = atlas_bytes
     state.atlas_uploaded = 0
 
     if not state.editor_ids.init(alloc_fn):
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.ui_atlas_ptr)), state.ui_atlas_bytes)
+        free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
         state.ui_atlas_ptr = 0
         state.ui_atlas_bytes = 0
         ui_ctx_destroy(state.ui_ctx, free_fn)
@@ -225,22 +218,17 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.prefab_overrides.release(free_fn)
     state.anim_cues.release(free_fn)
     state.tree_selection.release(free_fn)
-    if state.tree_rows_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)
-        state.tree_rows_ptr = 0
-        state.tree_rows_bytes = 0
+    free_pages(free_fn, state.tree_rows_ptr, state.tree_rows_bytes)
+    state.tree_rows_ptr = 0
+    state.tree_rows_bytes = 0
     audio_world_destroy(state.audio, free_fn)
     pie_destroy(state, free_fn)
     checkpoint_bank_destroy(state.checkpoints, free_fn)
     undo_destroy(state.undo, free_fn)
     ui_ctx_destroy(state.ui_ctx, free_fn)
-    if state.ui_atlas_ptr != 0 and state.ui_atlas_bytes > 0:
-        free_fn(
-            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.ui_atlas_ptr)),
-            state.ui_atlas_bytes,
-        )
-        state.ui_atlas_ptr = 0
-        state.ui_atlas_bytes = 0
+    free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
+    state.ui_atlas_ptr = 0
+    state.ui_atlas_bytes = 0
     ecs_world_destroy(state.ecs, free_fn)
 
 
@@ -260,13 +248,18 @@ def _fly_key_bit(code: UInt32) -> UInt32:
     return 0
 
 
+def _write_ortho_camera(state: EditorWorldState, frame: FrameState, aspect: Float32):
+    """Overwrites the camera of the frame in the 2D and UI views."""
+    if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
+        write_ortho_2d_camera_gpu(
+            Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
+            aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
+        )
+
+
 def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState):
-    if frame.input_count == 0 or frame.input_events_ptr == 0:
-        return
-    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
-    var n_ev = min(Int(frame.input_count), 64)
-    for i in range(n_ev):
-        var ev = events[unsafe_offset=i]
+    var events = frame.input_events()
+    for ev in events[: min(len(events), 64)]:
         if ev.kind == EVENT_RESIZE:
             state.layout_dirty = 1
         elif ev.kind == EVENT_KEY:
@@ -289,21 +282,17 @@ def _process_shortcuts(
 ):
     """Processes normalized cross-platform workbench shortcuts directly from frame input queue."""
     if (
-        frame.input_count == 0
-        or frame.input_events_ptr == 0
-        or state.ui_ctx.input.keyboard_consumed
+        state.ui_ctx.input.keyboard_consumed
         or state.ui_ctx.input.text_edit.active
     ):
         return
-    var events = Pointer[InputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
-    var n_ev = min(Int(frame.input_count), 64)
+    var events = frame.input_events()
     var mods = frame.key_modifiers
     var ctrl = (mods & MOD_CTRL) != 0
     var shift = (mods & MOD_SHIFT) != 0
     var batch_spawned = 0
 
-    for i in range(n_ev):
-        var ev = events[unsafe_offset=i]
+    for ev in events[: min(len(events), 64)]:
         if ev.kind != EVENT_KEY:
             continue
         var c = ev.code
@@ -550,11 +539,7 @@ def step_workbench_world(
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
-        if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
-            write_ortho_2d_camera_gpu(
-                Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
-                vp.w / max(vp.h, Float32(1.0)), state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
-            )
+        _write_ortho_camera(state, frame, vp.w / max(vp.h, Float32(1.0)))
         rhi_sync_frame_inputs(state.ecs, frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
         if state.document.lobes != 0:
@@ -568,9 +553,10 @@ def step_workbench_world(
                 return state.ui_counts[slice]
 
     var ui_cap = min(max_prims, Int(frame.ui_primitive_capacity)) if frame.ui_primitive_capacity > 0 else max_prims
+    var events = frame.input_events()
     var ev_opt = Optional[Pointer[UiInputEvent, ImmAnyOrigin]](
-        Pointer[UiInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
-    ) if (frame.input_events_ptr != 0 and frame.input_count > 0) else None
+        events.unsafe_ptr().unsafe_bitcast[UiInputEvent]()
+    ) if len(events) > 0 else None
     ui_begin_frame(
         state.ui_ctx, fb_w, fb_h, frame.dpi_scale, out_prims, ui_cap,
         ev_opt, Int(frame.input_count), frame.time_seconds, frame.key_modifiers,
@@ -730,11 +716,7 @@ def step_workbench_world(
         scene_set_sim_running(state.ecs, 0)
         state.mode = EDITOR_MODE_PAUSED
         frame.dt_seconds = saved_dt
-    if state.view_mode != VIEW_MODE_3D and frame.camera_gpu_ptr != 0:
-        write_ortho_2d_camera_gpu(
-            Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr)),
-            aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y,
-        )
+    _write_ortho_camera(state, frame, aspect)
     rhi_sync_frame_inputs(state.ecs, frame)
 
     # 5. Bottom Status/Profiler Bar (reflects live post-step dirty_packet_count & prim count)

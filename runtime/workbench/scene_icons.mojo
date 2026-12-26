@@ -2,7 +2,7 @@
 
 from ecs.archetype import entity_index
 from ecs.slab import COMP_RENDER
-from ecs.world import EcsWorld, ecs_get_planar_leaf_ptr
+from ecs.world import EcsWorld
 from scene.scene_components import (
     LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT, SceneCompIds,
     PRIM_CAMERA, PRIM_CAPSULE, PRIM_CUBE, PRIM_CYLINDER, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP,
@@ -14,6 +14,7 @@ from ui.ui import (
     UiContext, UiRect, rgba8_with_alpha, ui_context_menu_item, ui_emit_icon_ctx, ui_label, ui_line_2d,
     ui_measure_text_ctx, ui_panel,
 )
+from workbench.inspector_values import component_leaf
 from workbench.mesh_sources import MeshSources, object_mesh
 
 # Display-only cases have no corresponding creation command.
@@ -29,9 +30,9 @@ def scene_symbol(world: EcsWorld, ids: SceneCompIds, eid: UInt64, meshes: MeshSo
     var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var mask = arch.mask256()
     if ids.light_cid >= 0 and mask.has(ids.light_cid):
-        var addr = ecs_get_planar_leaf_ptr(world, eid, ids.light_cid, 0)
-        if addr != 0:
-            var kind = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+        var stored = component_leaf[DType.uint32](world, eid, ids.light_cid, 0)
+        if stored:
+            var kind = stored.value()[]
             if kind == LIGHT_KIND_DIRECTIONAL: return PRIM_DIR_LIGHT
             if kind == LIGHT_KIND_POINT: return PRIM_POINT_LIGHT
             if kind == LIGHT_KIND_SPOT: return PRIM_SPOT_LIGHT

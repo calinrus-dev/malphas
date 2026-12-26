@@ -55,10 +55,8 @@ from workbench.state import (
     ViewportDrag,
     EditorWorldState,
     editor_set_status,
-    fmt_f32,
-    fmt_str,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, ui_label_span
 
 
 @always_inline
@@ -659,18 +657,16 @@ def gizmo_interact_and_draw(
 
             # Floating live transform readout pill while actively dragging gizmo
             if drag_readout_active:
-                var rb = Array[UInt8, 32](fill=0)
-                var rptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(rb.unsafe_ptr()))
-                var rn = 0
+                var readout = LabelText[32]()
                 if state.gizmo_mode == GIZMO_MODE_MOVE:
-                    fmt_str(rptr, rn, 32, "MOVE "); fmt_f32(rptr, rn, 32, drag_val, 2); fmt_str(rptr, rn, 32, " u")
+                    readout.text("MOVE "); readout.f32(drag_val, 2); readout.text(" u")
                 elif state.gizmo_mode == GIZMO_MODE_ROTATE:
-                    if active_ax == GIZMO_AXIS_X: fmt_str(rptr, rn, 32, "TURN X ")
-                    elif active_ax == GIZMO_AXIS_Y: fmt_str(rptr, rn, 32, "TURN Y ")
-                    else: fmt_str(rptr, rn, 32, "TURN Z ")
-                    fmt_f32(rptr, rn, 32, drag_val, 1); fmt_str(rptr, rn, 32, " deg")
+                    if active_ax == GIZMO_AXIS_X: readout.text("TURN X ")
+                    elif active_ax == GIZMO_AXIS_Y: readout.text("TURN Y ")
+                    else: readout.text("TURN Z ")
+                    readout.f32(drag_val, 1); readout.text(" deg")
                 else:
-                    fmt_str(rptr, rn, 32, "SCALE "); fmt_f32(rptr, rn, 32, drag_val, 2); fmt_str(rptr, rn, 32, "x")
+                    readout.text("SCALE "); readout.f32(drag_val, 2); readout.text("x")
                 var pill = UiRect(
                     mx + state.ui_ctx.theme.scaled(14.0), my - state.ui_ctx.theme.scaled(26.0),
                     min(vp.w, state.ui_ctx.theme.scaled(142.0)), state.ui_ctx.theme.scaled(22.0),
@@ -678,8 +674,7 @@ def gizmo_interact_and_draw(
                 pill.x = min(max(pill.x, vp.x), vp.x1() - pill.w)
                 pill.y = min(max(pill.y, vp.y), vp.y1() - pill.h)
                 ui_panel(state.ui_ctx, pill, state.ui_ctx.theme.bg_overlay, gold, state.ui_ctx.theme.radius_sm, 1, state.ui_ctx.theme.shadow_px)
-                ui_label_bytes(state.ui_ctx, pill, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rptr)), rn, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm, False, True)
-                _ = rb.unsafe_ptr()
+                ui_label_span(state.ui_ctx, pill, readout.span(), state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_sm, False, True)
 
     var pad = state.ui_ctx.theme.pad_sm
     if state.document.lobes != 0:

@@ -242,6 +242,15 @@ class HygieneMetrics(unittest.TestCase):
         self.assertIn("2 pointers made from a raw address, budget 1", check_hygiene.check_ecs_raw_addresses(self.root, 1)[0])
         self.assertIn("lower ECS_RAW_ADDRESS_BUDGET to 2", check_hygiene.check_ecs_raw_addresses(self.root, 3)[0])
 
+    def test_workbench_raw_address_budget_only_goes_down(self):
+        site = "var p = Pointer[Int, ImmAnyOrigin](" + "unsafe_from_" + "address=1)\n"
+        self.write("packages/ecs/slab.mojo", site)
+        self.assertEqual(check_hygiene.check_workbench_raw_addresses(self.root, 0), [])
+        self.write("runtime/workbench/state.mojo", site + "# " + site)
+        self.assertEqual(check_hygiene.check_workbench_raw_addresses(self.root, 1), [])
+        self.assertIn("runtime/workbench: 1 pointers", check_hygiene.check_workbench_raw_addresses(self.root, 0)[0])
+        self.assertIn("lower WORKBENCH_RAW_ADDRESS_BUDGET to 1", check_hygiene.check_workbench_raw_addresses(self.root, 2)[0])
+
     def test_bench_malphas_anti_smoke_guard(self):
         self.write(
             "bench/malphas/bench_malphas_lib.mojo",

@@ -2,7 +2,7 @@
 
 from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
-from workbench.state_fmt import fmt_str, ui_label_bytes
+from workbench.state_fmt import LabelText, fmt_str, ui_label_span
 from scene.scene_components import (
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
@@ -59,18 +59,15 @@ def draw_tree_name(
     var x = row.x + Float32(depth) * th.tree_indent + th.scaled(14.0) + th.font_md + 3 * th.pad_xs
     var area = UiRect(x, row.y, max(badge_x - th.pad_xs - x, Float32(0)), row.h)
     var bytes = name.as_bytes()
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
+    var src = bytes.unsafe_ptr()
     if ui_measure_bytes_ctx(ctx, src, len(bytes), th.font_sm) <= area.w:
-        ui_label_bytes(ctx, area, src, len(bytes), color, th.font_sm)
+        ui_label_span(ctx, area, bytes, color, th.font_sm)
         return
     ui_tooltip(ctx, row, name)
     var room = area.w - ui_measure_text_ctx(ctx, String("..."), th.font_sm)
     if room < 0:
         return
-    var buf = Array[UInt8, 64](fill=0)
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 0
-    fmt_str(ptr, n, 61, name)
+    var n = min(len(bytes), 61)
     while n > 0:
         if n < len(bytes) and (bytes[n] & 0xC0) == 0x80:
             n -= 1
@@ -78,9 +75,10 @@ def draw_tree_name(
             break
         else:
             n -= 1
-    fmt_str(ptr, n, 64, "...")
-    ui_label_bytes(ctx, area, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, color, th.font_sm)
-    _ = buf.unsafe_ptr()
+    var short = LabelText[64]()
+    short.text(bytes[:n])
+    short.text("...")
+    ui_label_span(ctx, area, short.span(), color, th.font_sm)
 
 
 def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrigin], light: Bool = False) -> Int:

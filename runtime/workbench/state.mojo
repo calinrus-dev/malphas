@@ -1,4 +1,3 @@
-from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from vfs.vfs import (
     MsceneCamera,
@@ -11,6 +10,7 @@ from abi.host import AiStatus, AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
 from input import InputActionMap
 from ecs.world import EcsWorld, EntityFrame
+from ecs.world_memory import free_pages
 from math.vec import Vec3f
 from math.xform import Quat
 from audio import MalphasAudioWorld
@@ -169,19 +169,18 @@ struct SceneOverrideBuffer(Copyable, Movable):
         self.length = 0
 
     def release(mut self, free_fn: FreePagesFn):
-        if self.ptr != 0 and self.cap > 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.cap)
+        free_pages(free_fn, self.ptr, self.cap)
         self.ptr = 0
         self.cap = 0
         self.length = 0
 
+    def _bytes(self) -> Pointer[UInt8, MutUntrackedOrigin]:
+        return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.ptr))
+
     def span(self) -> Span[UInt8, ImmAnyOrigin]:
         if self.ptr == 0 or self.length == 0:
             return Span[UInt8, ImmAnyOrigin]()
-        return Span[UInt8, ImmAnyOrigin](
-            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(self.ptr)),
-            length=Int(self.length),
-        )
+        return Span[UInt8, ImmAnyOrigin](unsafe_ptr=self._bytes().as_imm(), length=Int(self.length))
 
     def set(
         mut self,
@@ -198,22 +197,21 @@ struct SceneOverrideBuffer(Copyable, Movable):
         var table = MsceneOverrideTable(section, 0)
         if not mscene_open_overrides_span(section, table).is_ok():
             return False
-        var next_ptr = self.ptr
-        var next_cap = self.cap
+        var old_ptr = self.ptr
+        var old_cap = self.cap
         if size > self.cap:
             var need = (size + 4095) & ~UInt64(4095)
             var mem = alloc_fn(need, 64)
             if not mem:
                 return False
-            next_ptr = UInt64(Int(mem.value()))
-            next_cap = need
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(next_ptr))
+            self.ptr = UInt64(Int(mem.value()))
+            self.cap = need
+        var dst = self._bytes()
         for i in range(len(section)):
             dst[unsafe_offset=i] = section[i]
-        if next_ptr != self.ptr and self.ptr != 0 and self.cap > 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.cap)
-        self.ptr = next_ptr
-        self.cap = next_cap
+        # `section` may be the span of the buffer that this replaces.
+        if self.ptr != old_ptr:
+            free_pages(free_fn, old_ptr, old_cap)
         self.length = size
         return True
 
@@ -688,10 +686,7 @@ def ai_chat_append_bytes(
 
 
 def ai_chat_append_str(mut state: EditorWorldState, role: UInt8, text: StringSpan):
-    var b = text.as_bytes()
-    ai_chat_append_bytes(
-        state, role, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b)
-    )
+    ai_chat_append_bytes(state, role, text.unsafe_ptr(), text.byte_length())
 
 
 @always_inline

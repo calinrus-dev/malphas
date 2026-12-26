@@ -80,14 +80,21 @@ def choice_default(cid: Int, ids: SceneCompIds) -> UInt32:
     return LIGHT_KIND_POINT if cid == ids.light_cid else UInt32(0)
 
 
-def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
-    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, i)
+def component_leaf[T: DType](
+    world: EcsWorld, eid: UInt64, cid: Int, leaf: Int
+) -> Optional[Pointer[Scalar[T], MutUntrackedOrigin]]:
+    """A leaf that the caller knows to hold `T`. None when the entity does not have the component."""
+    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, leaf)
     if addr == 0:
+        return None
+    return Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=Int(addr))
+
+
+def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
+    var leaf = component_leaf[DType.uint32](world, eid, cid, i)
+    if not leaf or leaf.value()[] == value:
         return False
-    var ptr = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))
-    if ptr[] == value:
-        return False
-    ptr[] = value
+    leaf.value()[] = value
     var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
     slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
     return True
@@ -96,10 +103,10 @@ def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt
 def write_light_flag(mut world: EcsWorld, eid: UInt64, cid: Int, bit: UInt32, enabled: UInt32) -> Bool:
     if cid < 0 or (bit != LIGHT_FLAG_ENABLED and bit != LIGHT_FLAG_CAST_SHADOWS) or enabled > 1:
         return False
-    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, 11)
-    if addr == 0:
+    var leaf = component_leaf[DType.uint32](world, eid, cid, 11)
+    if not leaf:
         return False
-    var flags = Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+    var flags = leaf.value()[]
     return write_choice(world, eid, cid, 11, (flags | bit) if enabled == 1 else (flags & ~bit))
 
 
@@ -224,12 +231,21 @@ def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> 
     return base + UInt64(fd.byte_offset) if base != 0 else 0
 
 
-def field_value[T: DType](world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Optional[Scalar[T]]:
-    """Read a leaf whose `dtype_code` the caller has matched to `T`."""
+def field_slot[T: DType](
+    world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc
+) -> Optional[Pointer[Scalar[T], MutUntrackedOrigin]]:
+    """Where an entity stores a field whose `dtype_code` the caller has matched to `T`."""
     var addr = field_address(world, eid, comp_id, fd)
     if addr == 0:
         return None
-    return Pointer[Scalar[T], ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+    return Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=Int(addr))
+
+
+def field_value[T: DType](world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Optional[Scalar[T]]:
+    var slot = field_slot[T](world, eid, comp_id, fd)
+    if not slot:
+        return None
+    return slot.value()[]
 
 
 def inspector_read_field_f32(
@@ -293,8 +309,8 @@ def inspector_write_field_f32(
         ecs_set_local_pos(world, eid, nx, ny, nz)
         world.waves_dirty = 1
         return True
-    var addr = field_address(world, eid, comp_id, fd)
-    if addr == 0:
+    var slot = field_slot[DType.float32](world, eid, comp_id, fd)
+    if not slot:
         return False
     if comp_id >= 8:
         var scene = rhi_lookup_scene_comp_ids(world)
@@ -308,11 +324,10 @@ def inspector_write_field_f32(
         if comp_id == scene.camera_cid and not resetting_section and not restoring_preview:
             # Leave older scenes editable. Only a clip-plane edit must restore the pair's order.
             if field_idx == 2 or field_idx == 3:
-                var other_idx = 3 if field_idx == 2 else 2
-                var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, other_idx)
-                if other_addr == 0:
+                var plane = component_leaf[DType.float32](world, eid, comp_id, 3 if field_idx == 2 else 2)
+                if not plane:
                     return False
-                var other = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                var other = plane.value()[]
                 var near = new_val if field_idx == 2 else other
                 var far = new_val if field_idx == 3 else other
                 if not (near < far):
@@ -320,8 +335,7 @@ def inspector_write_field_f32(
         if comp_id == scene.light_cid and not resetting_section:
             if field_idx == 9 or field_idx == 10:
                 # Angles increase as their cosines decrease. Guard raw field commands too.
-                var other_addr = ecs_get_planar_leaf_ptr(world, eid, comp_id, 10 if field_idx == 9 else 9)
-                var other = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(other_addr))[]
+                var other = component_leaf[DType.float32](world, eid, comp_id, 10 if field_idx == 9 else 9).value()[]
                 if (field_idx == 9 and new_val <= other) or (field_idx == 10 and new_val >= other):
                     return False
             if 6 <= field_idx <= 8:
@@ -330,12 +344,10 @@ def inspector_write_field_f32(
                 for axis in range(6, 9):
                     var part = new_val
                     if axis != field_idx:
-                        var p = ecs_get_planar_leaf_ptr(world, eid, comp_id, axis)
-                        part = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(p))[]
+                        part = component_leaf[DType.float32](world, eid, comp_id, axis).value()[]
                     length_sq += part * part
                 if length_sq < 1e-10:
                     return False
-    var value = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
-    Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = value
+    slot.value()[] = max(new_val, Float32(0.08)) if comp_id == 3 and field_idx < 3 else new_val
     mark_field_dirty(world, eid, comp_id)
     return True

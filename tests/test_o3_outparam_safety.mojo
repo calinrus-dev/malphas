@@ -6,6 +6,7 @@ from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 
+from abi.host import AiBridgeTable, AiStatus, FrameState, GlbImport, HostIoTable
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import EcsWorld, ecs_query_relation_targets, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init
@@ -16,6 +17,8 @@ from workbench.color_dialog import _hex, _number
 from workbench.mesh_edits import _cmd_duplicate_entity
 from workbench.rotation import turns_alone
 from workbench.state import EditorWorldState, ui_label_bytes
+from workbench.state_fmt import LabelText
+from workbench.tool_args import json_text
 
 comptime PRIM_BYTES = 64 * 64
 
@@ -74,10 +77,100 @@ def test_dialog_text(mut state: EditorWorldState) raises:
     _free(mem, PRIM_BYTES)
 
 
+def _host_read(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    """The only file is `a`, which holds `text`."""
+    size[] = 4 if path[] == 97 else 0
+    if size[] == 0:
+        return -1
+    if cap < 4:
+        return -2
+    _ = external_call["memcpy", Int](dst, StaticString("text").unsafe_ptr(), UInt64(4))
+    return 0
+
+
+def _host_write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:
+    return Int32(path[] == 0 and size == 0 and flags == 1)
+
+
+def _host_reply(
+    ctx: OpaquePointer[MutUntrackedOrigin], status: OpaquePointer[MutUntrackedOrigin], text: Pointer[UInt8, MutUntrackedOrigin], cap: UInt32,
+) abi("C") -> Int32:
+    status.unsafe_bitcast[AiStatus]()[].response_seq = cap
+    text[] = 104
+    return 1
+
+
+def _host_tool(
+    ctx: OpaquePointer[MutUntrackedOrigin], id: Pointer[UInt32, MutUntrackedOrigin], json: Pointer[UInt8, MutUntrackedOrigin], cap: UInt32,
+) abi("C") -> Int32:
+    id[] = cap + 1
+    json[] = 123
+    return 1
+
+
+def _host_import(ctx: OpaquePointer[MutUntrackedOrigin], op: UInt32, into: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
+    into.unsafe_bitcast[GlbImport]()[].instance_count = op
+    return 0
+
+
+def test_host_accessors() raises:
+    var frame = _alloc(192, 64).value().unsafe_bitcast[FrameState]()
+    assert_true(not frame[].io_table() and not frame[].ai_bridge() and not frame[].gpu_telemetry())
+    assert_equal(len(frame[].input_events()), 0)
+
+    var io = _alloc(64, 64).value().unsafe_bitcast[HostIoTable]()
+    io[].read_file_fn = _host_read
+    io[].write_file_fn = _host_write
+    frame[].io_table_ptr = UInt64(Int(io))
+    var files = frame[].io_table().value()
+    var text = LabelText[8]()
+    var size = UInt64(0)
+    assert_equal(files.read_file(StaticString("a\0").unsafe_ptr(), Span(text.bytes), size), 0)
+    text.length = Int(size)
+    assert_true(text == "text", "read_file")
+    assert_equal(files.file_size(StaticString("a\0").unsafe_ptr()), 4)
+    assert_equal(files.file_size(StaticString("b\0").unsafe_ptr()), 0)
+    assert_true(files.can_create_only())
+
+    var bridge = _alloc(64, 64).value().unsafe_bitcast[AiBridgeTable]()
+    bridge[].poll_state = _host_reply
+    bridge[].poll_tool_req = _host_tool
+    bridge[].import_glb = _host_import
+    frame[].ai_bridge_ptr = UInt64(Int(bridge))
+    var agent = frame[].ai_bridge().value()
+    var status = AiStatus.empty()
+    var reply = LabelText[8]()
+    assert_equal(agent.poll_reply(Span(reply.bytes), status), 1)
+    assert_true(status.response_seq == 8 and reply.bytes[0] == 104, "poll_reply")
+    var id = UInt32(0)
+    var call = LabelText[8]()
+    assert_true(agent.next_tool_request(Span(call.bytes), id))
+    assert_true(id == 9 and call.bytes[0] == 123, "next_tool_request")
+    assert_equal(agent.import_files(5)[1].instance_count, 5, "import_files")
+    _free(bridge.unsafe_bitcast[NoneType](), 64)
+    _free(io.unsafe_bitcast[NoneType](), 64)
+    _free(frame.unsafe_bitcast[NoneType](), 192)
+
+
+def test_inline_text() raises:
+    var request = StaticString('{"role":"spin","bad":3}')
+    assert_true(json_text[8](request.unsafe_ptr(), request.byte_length(), "role") == "spin", "json_text")
+    assert_equal(json_text[8](request.unsafe_ptr(), request.byte_length(), "bad").length, 0)
+    var label = LabelText[12]()
+    label.text("W"); label.u64(12); label.i32(-3); label.f32(1.5, 1)
+    assert_true(label == "W12-31.5", "numbers")
+    label.text(" is cut")
+    assert_true(label == "W12-31.5 is ", "capacity")
+
+
 def main() raises:
     var state = EditorWorldState()
     assert_equal(ecs_world_init(state.ecs, _alloc, 1024, _free), 0)
     test_relations(state)
     test_dialog_text(state)
+    test_host_accessors()
+    test_inline_text()
     ecs_world_destroy(state.ecs, _free)
     print("PASS O3 OUT-PARAMETERS")

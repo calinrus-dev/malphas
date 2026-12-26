@@ -1,6 +1,5 @@
-from std.memory import OpaquePointer
 from std.sys import size_of
-from abi.host import ComponentSchema, HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
+from abi.host import HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
 from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
 from input import verify_input_layouts
@@ -24,25 +23,14 @@ comptime WORLD_PAGE_BYTES: UInt64 = 65536
 comptime DEFAULT_UI_MAX_PRIMS: Int = 16384
 
 
-@fieldwise_init
-struct SchemaTable3(TrivialRegisterPassable):
-    var s0: ComponentSchema
-    var s1: ComponentSchema
-    var s2: ComponentSchema
+def _editor_state(world_addr: UInt64) -> Pointer[EditorWorldState, MutUntrackedOrigin]:
+    """The Workbench state in the pages that `malphas_init` allocated and the host keeps across reloads."""
+    return Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
 
 
 def _register_schemas(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
-    comptime assert size_of[SchemaTable3]() == 96, "SchemaTable3 must be 3x32 bytes"
-    var zero = ComponentSchema(0, 0, 0, 0, 0, 0)
-    var table = SchemaTable3(zero, zero, zero)
-    var table_ref = Pointer(to=table)
-    var ptr = Pointer[ComponentSchema, MutUntrackedOrigin](unsafe_from_address=Int(table_ref))
-    var count = build_editor_schemas(ptr)
-    var opaque = OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(table_ref))
-    var rc = host[].register_schema_fn(opaque, count)
-    if table_ref[].s0.schema_hash == 0:
-        return -4
-    return rc
+    var table = build_editor_schemas()
+    return host[].register_schema_fn(table.unsafe_ptr().as_imm().unsafe_bitcast[NoneType](), UInt32(len(table)))
 
 
 @export("malphas_init")
@@ -71,7 +59,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if not mem:
         return -3
 
-    var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var state_ptr = mem.value().unsafe_bitcast[EditorWorldState]()
     var rc = editor_world_init(state_ptr[], h[].alloc_pages_fn, h[].free_pages_fn, 8)
     if rc != 0:
         h[].free_pages_fn(mem.value(), WORLD_PAGE_BYTES)
@@ -96,9 +84,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if frame_ptr[].world_state_ptr == 0:
         return -2
 
-    var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](
-        unsafe_from_address=Int(frame_ptr[].world_state_ptr)
-    )
+    var state_ptr = _editor_state(frame_ptr[].world_state_ptr)
     if frame_ptr[].ui_primitives_ptr != 0:
         var prims = Pointer[UIPrimitive, MutUntrackedOrigin](
             unsafe_from_address=Int(frame_ptr[].ui_primitives_ptr)
@@ -130,7 +116,7 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
         return -2
 
     if prev_world_ptr != 0:
-        var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
+        var state_ptr = _editor_state(prev_world_ptr)
         if state_ptr[].schema_hash != WORKBENCH_SCHEMA_HASH:
             return -3
         scene_rebind_world_hooks(state_ptr[].ecs)
@@ -154,9 +140,8 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
     var h = host.value()
     var ptr = h[].frame_state[].world_state_ptr
     if ptr != 0:
-        var state_ptr = Pointer[EditorWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+        var state_ptr = _editor_state(ptr)
         skin_runtime_release(state_ptr[].skin, h[].frame_state[], h[].free_pages_fn)
         editor_world_destroy(state_ptr[], h[].free_pages_fn)
-        var opaque = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr))
-        h[].free_pages_fn(opaque, WORLD_PAGE_BYTES)
+        h[].free_pages_fn(state_ptr.unsafe_bitcast[NoneType](), WORLD_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0

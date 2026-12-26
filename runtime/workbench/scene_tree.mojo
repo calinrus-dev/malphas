@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import (
@@ -37,7 +38,6 @@ from ui.ui import (
     ui_panel,
     ui_scroll_begin,
     ui_scroll_end,
-    ui_text_input,
     ui_tree_row,
     ui_measure_bytes_ctx,
     ui_measure_text_ctx,
@@ -85,11 +85,9 @@ from workbench.state import (
     TREE_FILTER_MESH,
     EditorWorldState,
     editor_toggle_expanded,
-    fmt_str,
-    fmt_u64,
     prefab_display_name,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, text_ptr, ui_label_span, ui_text_field
 
 
 def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
@@ -225,22 +223,14 @@ def draw_scene_tree_panel(
     var bsz = th.scaled(24.0)
     var bx = rect.x1() - th.pad_sm - bsz * 5.0 - gap * 4.0
     var hdr_r = UiRect(rect.x + th.pad_md, rect.y, max(bx - rect.x - th.pad_md - gap, Float32(0)), hdr_h)
-    var hbuf = Array[UInt8, 32](fill=0)
-    var hp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(hbuf.unsafe_ptr()))
-    var hn = 0
-    fmt_str(hp, hn, 32, "Scene")
-    var title_len = hn
-    fmt_str(hp, hn, 32, "  ")
-    fmt_u64(hp, hn, 32, UInt64(state.ecs.alive_entity_count))
-    var title = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(hp))
-    if ui_measure_bytes_ctx(state.ui_ctx, title, hn, th.font_sm) > hdr_r.w:
-        hn = title_len if ui_measure_bytes_ctx(state.ui_ctx, title, title_len, th.font_sm) <= hdr_r.w else 0
-    ui_label_bytes(
-        state.ui_ctx, hdr_r,
-        title,
-        hn, th.text_secondary, th.font_sm,
-    )
-    _ = hbuf.unsafe_ptr()
+    var heading = LabelText[32]()
+    heading.text("Scene")
+    var title_len = heading.length
+    heading.text("  ")
+    heading.u64(UInt64(state.ecs.alive_entity_count))
+    if ui_measure_bytes_ctx(state.ui_ctx, heading.ptr(), heading.length, th.font_sm) > hdr_r.w:
+        heading.length = title_len if ui_measure_bytes_ctx(state.ui_ctx, heading.ptr(), title_len, th.font_sm) <= hdr_r.w else 0
+    ui_label_span(state.ui_ctx, hdr_r, heading.span(), th.text_secondary, th.font_sm)
     var by = rect.y + (hdr_h - bsz) * 0.5
     if ui_icon_button(state.ui_ctx, ui_id("tree_add_ent"), UiRect(bx, by, bsz, bsz), ICON_PLUS, state.create_menu_open != 0, 0, String("Create Primitive / Light / Camera")):
         state.create_menu_open = 0 if state.create_menu_open != 0 else 1
@@ -263,9 +253,8 @@ def draw_scene_tree_panel(
     # Search filter input
     var body = UiRect(rect.x, rect.y + hdr_h, rect.w, max(rect.h - hdr_h, Float32(0.0)))
     var search_r = UiRect(body.x + pad, body.y, max(body.w - pad * 2.0, Float32(0.0)), th.scaled(26.0))
-    var s_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
-    var s_res = ui_text_input(
-        state.ui_ctx, ui_id("tree_search"), search_r, s_ptr, state.tree_search_len, 64, String("Search")
+    var s_res = ui_text_field(
+        state.ui_ctx, ui_id("tree_search"), search_r, state.tree_search_buf, state.tree_search_len, String("Search")
     )
     if s_res.changed or s_res.committed:
         state.layout_dirty = 1
@@ -299,7 +288,7 @@ def draw_scene_tree_panel(
     # Small trees use local rows. Larger trees reuse a PAL buffer.
     var cids = rhi_lookup_scene_comp_ids(state.ecs)
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
-    var rows_ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
+    var rows_ptr = rows_arr.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var capacity = Int(state.ecs.alive_entity_count)
     if capacity > 64:
         if not ensure_tree_rows(state, capacity, alloc_fn, free_fn):
@@ -313,9 +302,9 @@ def draw_scene_tree_panel(
         state.tree_scroll.scroll_y = 0
     if not filtered and (filter_changed or state.tree_last_selection != state.selected_entity_id):
         reveal_tree_ancestors(state)
-    var s_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.tree_search_buf)))
     var total_rows = build_scene_tree_dfs(
-        state.ecs, state.collapsed_bits, s_im, Int(state.tree_search_len), rows_ptr, capacity, state.tree_filter_chip, state.meshes,
+        state.ecs, state.collapsed_bits, text_ptr(state.tree_search_buf), Int(state.tree_search_len), rows_ptr, capacity,
+        state.tree_filter_chip, state.meshes,
     )
     if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
         state.tree_keyboard = ui_hit_test(state.ui_ctx, list_vp)
@@ -422,13 +411,10 @@ def draw_scene_tree_panel(
             hidden,
         )
         # Freestanding zero-alloc #id label, left of the visibility toggle
-        var bbuf = Array[UInt8, 16](fill=0)
-        var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(bbuf.unsafe_ptr()))
-        var bn = 0
-        fmt_str(bp, bn, 16, "#")
-        fmt_u64(bp, bn, 16, UInt64(entity_index(tr.entity_id)))
-        var im_bp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bp))
-        var bw_px = ui_measure_bytes_ctx(state.ui_ctx, im_bp, bn, th.font_sm)
+        var badge = LabelText[16]()
+        badge.text("#")
+        badge.u64(UInt64(entity_index(tr.entity_id)))
+        var bw_px = ui_measure_bytes_ctx(state.ui_ctx, badge.ptr(), badge.length, th.font_sm)
         var trail_w = r_rect.h - th.scaled(6.0) + th.pad_xs * 2.0
         var br = UiRect(r_rect.x1() - trail_w - bw_px - th.pad_xs, r_rect.y, bw_px, r_rect.h)
         var fg = th.text_muted if hidden else (th.text_primary if tr.entity_id == state.selected_entity_id else th.text_secondary)
@@ -455,8 +441,7 @@ def draw_scene_tree_panel(
                     ui_tooltip(state.ui_ctx, chip, String("Inspect Light") if light else String("Inspect Material"))
         var label = UiRect(r_rect.x, r_rect.y, name_end - r_rect.x, r_rect.h)
         draw_tree_name(state.ui_ctx, label, depth, name_end, name, fg)
-        ui_label_bytes(state.ui_ctx, br, im_bp, bn, th.text_muted, th.font_sm, True, False)
-        _ = bbuf.unsafe_ptr()
+        ui_label_span(state.ui_ctx, br, badge.span(), th.text_muted, th.font_sm, True, False)
         if destination == tr.entity_id:
             var marker = UiRect(r_rect.x, r_rect.y1() - 2, r_rect.w, 2)
             ui_panel(state.ui_ctx, marker, th.accent if allowed else th.danger, 0, 0, 0)
@@ -493,7 +478,7 @@ def draw_scene_tree_panel(
     if last_vis < total_rows:
         _ = ui_next_rect(state.ui_ctx, 0.0, max(Float32(total_rows - last_vis) * stride - row_gap, Float32(0.0)))
 
-    _ = rows_arr.unsafe_ptr()
+    keep(rows_arr)
     ui_scroll_end(state.ui_ctx, state.tree_scroll)
     if controls.w > 0.0:
         draw_selection_controls(state, frame, controls, ungroup, alloc_fn, free_fn)

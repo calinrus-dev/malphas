@@ -58,46 +58,6 @@ OUT_PARAM_ALLOWED = {
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
     "packages/vfs/archive.mojo": "mpak_load_via_io:out_size",
-    "runtime/workbench/ai_bridge.mojo": (
-        "ai_execute_tool_json:tname_arr ai_execute_tool_json:pbuf ai_execute_tool_json:name "
-        "ai_execute_tool_json:field ai_execute_tool_json:buf ai_execute_tool_json:field_buf "
-        "ai_execute_tool_json:mbuf ai_execute_tool_json:hbuf ai_execute_tool_json:lbuf ai_poll_and_sync:st "
-        "ai_poll_and_sync:rid"
-    ),
-    "runtime/workbench/ai_panel.mojo": "draw_ai_panel:tbuf",
-    "runtime/workbench/asset_browser.mojo": (
-        "_try_scan_pak_path:pbuf _try_scan_pak_path:dummy _try_scan_pak_path:fsz draw_asset_browser_body:vis_idx "
-        "draw_asset_browser_body:count_buf draw_asset_browser_body:ibuf asset_drag_interact_and_draw:lbuf"
-    ),
-    "runtime/workbench/commands_scene.mojo": "dispatch_scene_command:text",
-    "runtime/workbench/console_ux.mojo": "draw_console_panel:cbuf draw_console_panel:tbuf",
-    "runtime/workbench/docking.mojo": "draw_status_bar:sbuf",
-    "runtime/workbench/entry_editor.mojo": "_register_schemas:table",
-    "runtime/workbench/font_atlas.mojo": (
-        "_try_load_baked_atlas_path:pbuf _try_load_baked_atlas_path:dummy _try_load_baked_atlas_path:fsz "
-        "_try_load_baked_atlas_path:got"
-    ),
-    "runtime/workbench/gizmos.mojo": "gizmo_interact_and_draw:rb",
-    "runtime/workbench/glb_import.mojo": "dropped_files:unused import_glb:res",
-    "runtime/workbench/hierarchy.mojo": "draw_selection_controls:buf",
-    "runtime/workbench/history.mojo": "draw_history:buf",
-    "runtime/workbench/inspector_sections.mojo": "parent_link:sbuf",
-    "runtime/workbench/material_menu.mojo": "draw_property_menu:buf",
-    "runtime/workbench/play_session.mojo": "scene_path:path read_file_hash:size",
-    "runtime/workbench/position.mojo": "draw_numeric_field:buf",
-    "runtime/workbench/profiler_overlay.mojo": (
-        "_draw_pass_bar_row:nb _draw_pass_bar_row:vb _draw_history:buf _draw_memory_stats:vbuf "
-        "_draw_memory_stats:mbuf _draw_memory_stats:abuf _draw_memory_stats:swbuf _draw_memory_stats:cbuf "
-        "_draw_scene_stats:ebuf _draw_scene_stats:ubuf _draw_scene_stats:dbuf _draw_scene_stats:wb "
-        "_draw_scene_stats:rt draw_profiler_overlay:footer"
-    ),
-    "runtime/workbench/project.mojo": "path:out_buf read_project:bytes read_project:length",
-    "runtime/workbench/project_recents.mojo": "sync:path sync:buf sync:size",
-    "runtime/workbench/property_names.mojo": "draw_tree_name:buf",
-    "runtime/workbench/scene_tree.mojo": (
-        "draw_scene_tree_panel:hbuf draw_scene_tree_panel:rows_arr draw_scene_tree_panel:bbuf"
-    ),
-    "runtime/workbench/selection_bar.mojo": "draw_selection_bar:buf",
 }
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")

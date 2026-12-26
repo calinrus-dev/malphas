@@ -1,10 +1,8 @@
 """Workbench preferences for this working directory, outside scene and undo state."""
-from std.memory import OpaquePointer
-
 from std.utils import StaticTuple
 from abi.host import HostIoTable
 from workbench.project import ProjectSpec
-from workbench.state_fmt import bytes_eq, fmt_bytes, fmt_str
+from workbench.state_fmt import LabelText, bytes_eq, text_ptr, text_span
 
 
 @fieldwise_init
@@ -52,7 +50,7 @@ struct RecentProjects(TrivialRegisterPassable):
 
     def _promote(mut self, project: ProjectSpec):
         var n = Int(project.length)
-        var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=project.root)))
+        var p = text_ptr(project.root)
         var index = 0
         while index < self.count and not self.folders[index].matches(p, n):
             index += 1
@@ -65,19 +63,15 @@ struct RecentProjects(TrivialRegisterPassable):
     def sync(mut self, io_addr: UInt64, opened: Optional[ProjectSpec] = None) -> Bool:
         """Load once for display. Recheck the file before every update, preserving session order on I/O errors."""
         if not opened and self.loaded: return True
-        if io_addr == 0: return False
-        var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
-        var path = Array[UInt8, 24](fill=0)
-        var n = 0
-        fmt_str(Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(path.unsafe_ptr())), n, 23, ".malphas-recent")
-        var name = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.unsafe_ptr()))
-        var buf = Array[UInt8, 1024](fill=0)
-        var addr = Int(buf.unsafe_ptr())
+        var table = HostIoTable.at(io_addr)
+        if not table: return False
+        ref io = table.value()
+        var path = StaticString(".malphas-recent\0").unsafe_ptr()
+        var list = LabelText[1024]()
         var size = UInt64(0)
-        var rc = io.read_file_fn(name, OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 1024,
-                                 Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=size))))
+        var rc = io.read_file(path, Span(list.bytes), size)
         var disk = Self.empty()
-        var valid = rc == 0 and size <= 1024 and disk._parse(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=addr), Int(size))
+        var valid = rc == 0 and size <= 1024 and disk._parse(list.ptr(), Int(size))
         if not self.loaded and valid:
             self.folders = disk.folders
             self.count = disk.count
@@ -87,19 +81,13 @@ struct RecentProjects(TrivialRegisterPassable):
         # A failed open cannot distinguish an absent file from an unreadable one.
         # Probe the host first, since older versions ignore the create-only flag.
         var create = rc == -1 and size == 0
-        var data = OpaquePointer[ImmAnyOrigin](unsafe_from_address=addr)
         if create:
-            if io.write_file_fn(name.unsafe_offset(n), data, 0, 1) != 1: return False
+            if not io.can_create_only(): return False
         elif not valid:
             return False
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=addr)
-        var written = 0
-        fmt_str(dst, written, 1024, "malphas-recent/1\n")
+        list.text("malphas-recent/1\n")
         for i in range(self.count):
-            var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=self.folders[i].path)))
-            fmt_bytes(dst, written, 1024, src, self.folders[i].length)
-            fmt_str(dst, written, 1024, "\n")
-        var ok = io.write_file_fn(name, data, UInt64(written), UInt32(create)) == 0
-        _ = buf.unsafe_ptr()
-        _ = path.unsafe_ptr()
-        return ok
+            var folder = self.folders[i]
+            list.text(text_span(folder.path, folder.length))
+            list.text("\n")
+        return io.write_file(path, list.span(), create) == 0

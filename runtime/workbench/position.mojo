@@ -9,11 +9,12 @@ from ui.ui import (
 from workbench.commands import (
     CMD_SET_FIELD_F32, CMD_ERR_FAILED, EditorCommand, editor_dispatch_command,
 )
-from workbench.state import EditorWorldState, LOG_WARN, editor_log, fmt_f32, fmt_str, ui_label_bytes
+from workbench.state import EditorWorldState, LOG_WARN, editor_log
 from workbench.inspector_input import numeric_error_id
 from workbench.rotation import ROTATION_ID, turns_alone
 from workbench.undo import undo_restore_current
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32, cone_cosine, cone_degrees
+from workbench.state_fmt import LabelText, ui_label_span
 
 
 def cancel_inspector_text(mut state: EditorWorldState):
@@ -161,24 +162,21 @@ def draw_numeric_field(
         if not result_cmd.ok and result_cmd.err_code == CMD_ERR_FAILED:
             state.inspector_input.error_id = warning
     if state.inspector_input.error_id == warning:
-        var buf = Array[UInt8, 64](fill=0)
-        var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var n = 0
+        var warning_text = LabelText[64]()
         if cone:
-            fmt_str(p, n, 64, "Use 0 to 90 deg, inner below outer")
+            warning_text.text("Use 0 to 90 deg, inner below outer")
         elif direction_axis:
-            fmt_str(p, n, 64, "Use -1 to 1 and a nonzero direction")
+            warning_text.text("Use -1 to 1 and a nonzero direction")
         else:
             var clip = (index == 2 or index == 3) and cid == rhi_lookup_scene_comp_ids(state.ecs).camera_cid
             if clip:
-                fmt_str(p, n, 64, "Use ")
+                warning_text.text("Use ")
             else:
-                fmt_str(p, n, 64, "Enter a number from ")
-            fmt_f32(p, n, 64, domain.low, 3)
-            fmt_str(p, n, 64, " to ")
-            fmt_f32(p, n, 64, domain.high, 0)
+                warning_text.text("Enter a number from ")
+            warning_text.f32(domain.low, 3)
+            warning_text.text(" to ")
+            warning_text.f32(domain.high, 0)
             if clip:
-                fmt_str(p, n, 64, ", near < far")
+                warning_text.text(", near < far")
         var error = ui_next_rect(state.ui_ctx, 0.0, th.scaled(18))
-        ui_label_bytes(state.ui_ctx, error, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.danger, th.font_sm)
-        _ = buf.unsafe_ptr()
+        ui_label_span(state.ui_ctx, error, warning_text.span(), th.danger, th.font_sm)

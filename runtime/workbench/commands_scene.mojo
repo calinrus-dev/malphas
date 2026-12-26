@@ -1,6 +1,5 @@
 """Scene entity, transform, hierarchy, material, and property command handlers."""
 
-from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.registry import DTYPE_F32, FIELD_FLAG_UI_READONLY
@@ -91,20 +90,19 @@ from workbench.inspector_values import (
     attach_scene_component,
     choice_count,
     choice_default,
-    field_address,
     finite_value,
     has_numeric_defaults,
     inspector_write_field_f32,
     numeric_default,
     write_choice,
     write_light_flag,
+    field_value,
 )
 from workbench.mesh_edits import CMD_REPLACE_MESH, _cmd_duplicate_entity, replace_mesh
 from workbench.mesh_sources import change_mesh
 from workbench.rotation import turn_object, write_angle
 from workbench.scene_color import _rgb_location, write_scene_color
 from workbench.scene_icons import scene_symbol, symbol_name
-from workbench.state_fmt import fmt_str, fmt_u64
 from workbench.state import (
     EDITOR_MODE_EDIT,
     LOG_WARN,
@@ -113,6 +111,7 @@ from workbench.state import (
     editor_set_status,
     prefab_display_name,
 )
+from workbench.state_fmt import LabelText
 from workbench.tree_selection import selection_count
 from workbench.undo import record_edit, undo_push
 
@@ -270,18 +269,20 @@ def _cmd_scene_choice_or_reset(
             if i == Int(cmd.arg1) and Int(cmd.flags) < options:
                 changed = write_choice(state.ecs, eid, cid, i, UInt32(cmd.flags))
             continue
-        var addr = field_address(state.ecs, eid, cid, fd)
-        if addr == 0 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        if (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
             continue
         if fd.dtype_code == DTYPE_F32:
+            var stored = field_value[DType.float32](state.ecs, eid, cid, fd)
             var value = numeric_default(cid, ids, fd)
-            if Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] != value:
+            if stored and stored.value() != value:
                 changed |= inspector_write_field_f32(state.ecs, eid, cid, i, value, resetting_section=True)
         elif cid == ids.light_cid and i == 11:
             changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_ENABLED, 1)
             changed |= write_light_flag(state.ecs, eid, cid, LIGHT_FLAG_CAST_SHADOWS, 1)
-        elif options > 0 and Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[] < UInt32(options):
-            changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
+        elif options > 0:
+            var stored = field_value[DType.uint32](state.ecs, eid, cid, fd)
+            if stored and stored.value() < UInt32(options):
+                changed |= write_choice(state.ecs, eid, cid, i, choice_default(cid, ids))
     guard changed else:
         return CommandResult.fail()
     if state.mode == EDITOR_MODE_EDIT:
@@ -540,15 +541,12 @@ def dispatch_scene_command(
                 var owner_id = make_entity_id(UInt32(owner), state.ecs.generation_of(owner))
                 var name = prefab_display_name(prefab) if prefab != 0 else symbol_name(scene_symbol(state.ecs, ids, owner_id, state.meshes))
                 # Fixed buffer: the freestanding Win64 core does not link the String allocator.
-                var text = StaticTuple[UInt8, 96](fill=0)
-                var buf = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=text)))
-                var n = 0
-                fmt_str(buf, n, 96, "Environment is already on ")
-                fmt_str(buf, n, 96, name)
-                fmt_str(buf, n, 96, " #")
-                fmt_u64(buf, n, 96, UInt64(owner))
-                editor_set_status(state, StringSpan(unsafe_from_utf8=Span(unsafe_ptr=buf, length=n)), LOG_WARN)
-                _ = text
+                var text = LabelText[96]()
+                text.text("Environment is already on ")
+                text.text(name)
+                text.text(" #")
+                text.u64(UInt64(owner))
+                editor_set_status(state, StringSpan(unsafe_from_utf8=text.span()), LOG_WARN)
                 return CommandResult.fail(CMD_ERR_FAILED)
         guard attach_scene_component(state.ecs, eid, cmd.arg0, alloc_fn, free_fn) else:
             return CommandResult.fail(CMD_ERR_FAILED)

@@ -41,32 +41,30 @@ from workbench.state import (
     CheckpointEntry,
     EditorWorldState,
     UndoEntry,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, ui_label_span
 
 
-def _fmt_mem_bytes(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, nbytes: UInt64):
+def _append_size[cap: Int](mut label: LabelText[cap], nbytes: UInt64):
     """Formats a byte count concisely as B, KiB, or MiB without heap allocations."""
     if nbytes >= UInt64(1048576):
-        fmt_f32(buf, pos, cap, Float32(nbytes) / Float32(1048576.0), 2)
-        fmt_str(buf, pos, cap, " MiB")
+        label.f32(Float32(nbytes) / Float32(1048576.0), 2)
+        label.text(" MiB")
     elif nbytes >= UInt64(1024):
-        fmt_f32(buf, pos, cap, Float32(nbytes) / Float32(1024.0), 1)
-        fmt_str(buf, pos, cap, " KiB")
+        label.f32(Float32(nbytes) / Float32(1024.0), 1)
+        label.text(" KiB")
     else:
-        fmt_u64(buf, pos, cap, nbytes)
-        fmt_str(buf, pos, cap, " B")
+        label.u64(nbytes)
+        label.text(" B")
 
 
 def capture_gpu_swarm_stats(frame: FrameState, caps: VkCaps) -> GpuSwarmStats:
     """Computes a zero-allocation snapshot of GPU Swarm instance budget & utilization (graceful 0 when inactive)."""
     var stats = GpuSwarmStats.empty()
     stats.budget_instances = caps.max_gpu_instances
-    if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+    var telemetry = frame.gpu_telemetry()
+    if telemetry:
+        ref gt = telemetry.value()
         stats.active_instances = gt.swarm_count
         stats.step_us = gt.swarm_step_us if gt.swarm_step_us > Float32(0.0) else Float32(0.0)
         if stats.active_instances > stats.budget_instances:
@@ -80,8 +78,9 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     var s = SubsystemMemoryStats.empty()
 
     # 1. VRAM (TLSF allocator via GpuTelemetry; safe zero fallback when headless/null)
-    if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+    var telemetry = frame.gpu_telemetry()
+    if telemetry:
+        ref gt = telemetry.value()
         s.vram_telemetry_valid = True
         s.vram_used_bytes = gt.vram_used_bytes
         s.vram_reserved_bytes = gt.vram_reserved_bytes
@@ -221,17 +220,13 @@ def _draw_pass_bar_row(
     var bar_y = y + (h - bar_h) * 0.5
     var cl = state.ui_ctx.clip.current()
 
-    var nb = Array[UInt8, 24](fill=0)
-    var np = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(nb.unsafe_ptr()))
-    var nn = 0
-    fmt_str(np, nn, 24, name)
+    var label = LabelText[24]()
+    label.text(name)
     var f_xs = th.font_sm
-    ui_label_bytes(
+    ui_label_span(
         state.ui_ctx, UiRect(x, y, lbl_w, h),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(np)),
-        nn, th.text_secondary, f_xs,
+        label.span(), th.text_secondary, f_xs,
     )
-    _ = nb.unsafe_ptr()
 
     # Track + proportional fill bar
     ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
@@ -247,19 +242,15 @@ def _draw_pass_bar_row(
         ))
 
     # Right-aligned timing readout (us below 1ms, ms above 1ms)
-    var vb = Array[UInt8, 24](fill=0)
-    var vp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vb.unsafe_ptr()))
-    var vn = 0
+    var timing = LabelText[24]()
     if pass_us >= Float32(1000.0):
-        fmt_f32(vp, vn, 24, pass_us * Float32(0.001), 2); fmt_str(vp, vn, 24, "ms")
+        timing.f32(pass_us * Float32(0.001), 2); timing.text("ms")
     else:
-        fmt_f32(vp, vn, 24, pass_us, 1); fmt_str(vp, vn, 24, "us")
-    ui_label_bytes(
+        timing.f32(pass_us, 1); timing.text("us")
+    ui_label_span(
         state.ui_ctx, UiRect(bar_x + bar_w + gap, y, val_w, h),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp)),
-        vn, th.text_primary, f_xs, True, False,
+        timing.span(), th.text_primary, f_xs, True, False,
     )
-    _ = vb.unsafe_ptr()
 
 
 def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
@@ -297,30 +288,27 @@ def _draw_history(mut state: EditorWorldState, rect: UiRect, gpu: Bool):
     var latest = state.profiler_history.slot(state.profiler_history.count - 1)
     var color = th.accent if gpu else th.axis_z
     var height = th.scaled(20)
-    var buf = Array[UInt8, 80](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 0
+    var summary = LabelText[80]()
     var peak = state.profiler_history.gpu_peak if gpu else Float32(state.profiler_history.ui_peak)
     if gpu:
         var ms = state.profiler_history.gpu_ms[latest]
         if ms >= 0:
-            fmt_str(p, n, 80, "GPU sum ")
-            fmt_f32(p, n, 80, ms, 2)
-            fmt_str(p, n, 80, " ms")
+            summary.text("GPU sum ")
+            summary.f32(ms, 2)
+            summary.text(" ms")
         else:
-            fmt_str(p, n, 80, "No GPU timestamps")
+            summary.text("No GPU timestamps")
         if peak >= 0:
-            fmt_str(p, n, 80, "    Peak ")
-            fmt_f32(p, n, 80, peak, 2)
-            fmt_str(p, n, 80, " ms")
+            summary.text("    Peak ")
+            summary.f32(peak, 2)
+            summary.text(" ms")
     else:
-        fmt_str(p, n, 80, "UI primitives ")
-        fmt_u64(p, n, 80, UInt64(state.profiler_history.ui_counts[latest]))
-        fmt_str(p, n, 80, "    Peak ")
-        fmt_u64(p, n, 80, UInt64(state.profiler_history.ui_peak))
-    ui_label_bytes(state.ui_ctx, UiRect(rect.x, rect.y, rect.w, height),
-                   Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.text_primary, th.font_sm)
-    _ = buf.unsafe_ptr()
+        summary.text("UI primitives ")
+        summary.u64(UInt64(state.profiler_history.ui_counts[latest]))
+        summary.text("    Peak ")
+        summary.u64(UInt64(state.profiler_history.ui_peak))
+    ui_label_span(state.ui_ctx, UiRect(rect.x, rect.y, rect.w, height),
+                  summary.span(), th.text_primary, th.font_sm)
     var graph = UiRect(rect.x, rect.y + height, rect.w, max(rect.h - height, Float32(0)))
     if graph.h < th.scaled(8):
         return
@@ -385,23 +373,20 @@ def _draw_memory_stats(
     # 1. VRAM (TLSF) row + usage bar (safe headless fallback when telemetry pointer is null)
     var used_mib = mem.vram_used_mib()
     var res_mib = mem.vram_reserved_mib()
-    var vbuf = Array[UInt8, 96](fill=0)
-    var vp_ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(vbuf.unsafe_ptr()))
-    var vn = 0
+    var vram = LabelText[96]()
     if mem.vram_telemetry_valid:
-        fmt_str(vp_ptr, vn, 96, "VRAM ")
-        fmt_f32(vp_ptr, vn, 96, used_mib, 1); fmt_str(vp_ptr, vn, 96, "/")
-        fmt_f32(vp_ptr, vn, 96, res_mib, 1); fmt_str(vp_ptr, vn, 96, " MiB | ")
-        fmt_u64(vp_ptr, vn, 96, UInt64(mem.vram_active_allocs)); fmt_str(vp_ptr, vn, 96, " allocs | ")
-        fmt_u64(vp_ptr, vn, 96, UInt64(mem.vram_active_blocks)); fmt_str(vp_ptr, vn, 96, " blk")
+        vram.text("VRAM ")
+        vram.f32(used_mib, 1); vram.text("/")
+        vram.f32(res_mib, 1); vram.text(" MiB | ")
+        vram.u64(UInt64(mem.vram_active_allocs)); vram.text(" allocs | ")
+        vram.u64(UInt64(mem.vram_active_blocks)); vram.text(" blk")
     else:
-        fmt_str(vp_ptr, vn, 96, "VRAM headless (0.0/0.0 MiB) | 0 allocs | 0 blk")
-    ui_label_bytes(
+        vram.text("VRAM headless (0.0/0.0 MiB) | 0 allocs | 0 blk")
+    ui_label_span(
         state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(vp_ptr)), vn,
+        vram.span(),
         th.text_primary if mem.vram_telemetry_valid else th.text_muted, f_xs,
     )
-    _ = vbuf.unsafe_ptr()
     y += th.scaled(15.0)
 
     var vfrac = min(max(used_mib / max(res_mib, Float32(1.0)), Float32(0.0)), Float32(1.0))
@@ -417,24 +402,21 @@ def _draw_memory_stats(
     y += th.scaled(7.0)
 
     # 2. CPU Engine Arenas total + ECS Slabs & Undo Snapshot breakdown
-    var mbuf = Array[UInt8, 112](fill=0)
-    var mp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mbuf.unsafe_ptr()))
-    var mn = 0
-    fmt_str(mp, mn, 112, "CPU ")
-    _fmt_mem_bytes(mp, mn, 112, mem.total_cpu_bytes)
-    fmt_str(mp, mn, 112, " | ECS ")
-    _fmt_mem_bytes(mp, mn, 112, mem.ecs_total_bytes)
-    fmt_str(mp, mn, 112, " (")
-    fmt_u64(mp, mn, 112, UInt64(mem.ecs_active_slabs))
-    fmt_str(mp, mn, 112, "s/")
-    _fmt_mem_bytes(mp, mn, 112, mem.ecs_slab_bytes)
-    fmt_str(mp, mn, 112, ") | Undo ")
-    _fmt_mem_bytes(mp, mn, 112, mem.snapshot_total_bytes())
-    ui_label_bytes(
+    var cpu = LabelText[112]()
+    cpu.text("CPU ")
+    _append_size(cpu, mem.total_cpu_bytes)
+    cpu.text(" | ECS ")
+    _append_size(cpu, mem.ecs_total_bytes)
+    cpu.text(" (")
+    cpu.u64(UInt64(mem.ecs_active_slabs))
+    cpu.text("s/")
+    _append_size(cpu, mem.ecs_slab_bytes)
+    cpu.text(") | Undo ")
+    _append_size(cpu, mem.snapshot_total_bytes())
+    ui_label_span(
         state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mp)), mn, th.text_primary, f_xs,
+        cpu.span(), th.text_primary, f_xs,
     )
-    _ = mbuf.unsafe_ptr()
     y += th.scaled(15.0)
 
     # Stacked proportional CPU subsystem bar (ECS | Snapshots | Phys+Audio | UI+Skin)
@@ -475,50 +457,44 @@ def _draw_memory_stats(
     y += th.scaled(7.0)
 
     # 3. Physics, Audio, UI Atlas & Skin Arenas
-    var abuf = Array[UInt8, 112](fill=0)
-    var ap = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(abuf.unsafe_ptr()))
-    var an = 0
-    fmt_str(ap, an, 112, "Phys ")
-    _fmt_mem_bytes(ap, an, 112, mem.physics_bytes)
-    fmt_str(ap, an, 112, " | Aud ")
-    _fmt_mem_bytes(ap, an, 112, mem.audio_bytes)
-    fmt_str(ap, an, 112, " | UI ")
-    _fmt_mem_bytes(ap, an, 112, mem.ui_atlas_bytes)
+    var arenas = LabelText[112]()
+    arenas.text("Phys ")
+    _append_size(arenas, mem.physics_bytes)
+    arenas.text(" | Aud ")
+    _append_size(arenas, mem.audio_bytes)
+    arenas.text(" | UI ")
+    _append_size(arenas, mem.ui_atlas_bytes)
     if mem.skin_bytes > 0:
-        fmt_str(ap, an, 112, " | Skin ")
-        _fmt_mem_bytes(ap, an, 112, mem.skin_bytes)
-    ui_label_bytes(
+        arenas.text(" | Skin ")
+        _append_size(arenas, mem.skin_bytes)
+    ui_label_span(
         state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ap)), an, th.text_secondary, f_xs,
+        arenas.span(), th.text_secondary, f_xs,
     )
-    _ = abuf.unsafe_ptr()
     y += th.scaled(15.0)
 
     # 4. GPU Swarm instance budget & utilization (always visible, graceful 0 when inactive)
-    var swbuf = Array[UInt8, 96](fill=0)
-    var swp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(swbuf.unsafe_ptr()))
-    var swn = 0
-    fmt_str(swp, swn, 96, "Swarm ")
-    fmt_u64(swp, swn, 96, UInt64(swarm.active_instances))
-    fmt_str(swp, swn, 96, "/")
-    fmt_u64(swp, swn, 96, UInt64(swarm.budget_instances))
-    fmt_str(swp, swn, 96, " (")
-    fmt_f32(swp, swn, 96, swarm.utilization_pct(), 1)
-    fmt_str(swp, swn, 96, "%)")
+    var instances = LabelText[96]()
+    instances.text("Swarm ")
+    instances.u64(UInt64(swarm.active_instances))
+    instances.text("/")
+    instances.u64(UInt64(swarm.budget_instances))
+    instances.text(" (")
+    instances.f32(swarm.utilization_pct(), 1)
+    instances.text("%)")
     if swarm.active:
-        fmt_str(swp, swn, 96, " | ")
+        instances.text(" | ")
         if swarm.step_us >= Float32(1000.0):
-            fmt_f32(swp, swn, 96, swarm.step_us * Float32(0.001), 2); fmt_str(swp, swn, 96, "ms")
+            instances.f32(swarm.step_us * Float32(0.001), 2); instances.text("ms")
         else:
-            fmt_f32(swp, swn, 96, swarm.step_us, 1); fmt_str(swp, swn, 96, "us")
+            instances.f32(swarm.step_us, 1); instances.text("us")
     else:
-        fmt_str(swp, swn, 96, " | idle")
-    ui_label_bytes(
+        instances.text(" | idle")
+    ui_label_span(
         state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(swp)), swn,
+        instances.span(),
         th.text_primary if swarm.active else th.text_muted, f_xs,
     )
-    _ = swbuf.unsafe_ptr()
     y += th.scaled(14.0)
     var sw_frac = min(max(swarm.utilization_pct() * Float32(0.01), Float32(0.0)), Float32(1.0))
     ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
@@ -533,21 +509,18 @@ def _draw_memory_stats(
 
     # 5. GPU culling & asset pool counters (when GPU telemetry is available)
     if mem.vram_telemetry_valid:
-        var cbuf = Array[UInt8, 96](fill=0)
-        var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
-        var cn = 0
-        fmt_str(cp, cn, 96, "CULL P1:"); fmt_u64(cp, cn, 96, UInt64(gt.draw_p1_count))
-        fmt_str(cp, cn, 96, " P2:"); fmt_u64(cp, cn, 96, UInt64(gt.draw_p2_count))
-        fmt_str(cp, cn, 96, " F:"); fmt_u64(cp, cn, 96, UInt64(gt.frustum_culled))
-        fmt_str(cp, cn, 96, " O:"); fmt_u64(cp, cn, 96, UInt64(gt.hiz_occluded))
-        fmt_str(cp, cn, 96, " | "); fmt_u64(cp, cn, 96, UInt64(gt.mesh_count)); fmt_str(cp, cn, 96, "m ")
-        fmt_u64(cp, cn, 96, UInt64(gt.material_count)); fmt_str(cp, cn, 96, "mt ")
-        fmt_u64(cp, cn, 96, UInt64(gt.pbr_tex_count)); fmt_str(cp, cn, 96, "tx")
-        ui_label_bytes(
+        var culled = LabelText[96]()
+        culled.text("CULL P1:"); culled.u64(UInt64(gt.draw_p1_count))
+        culled.text(" P2:"); culled.u64(UInt64(gt.draw_p2_count))
+        culled.text(" F:"); culled.u64(UInt64(gt.frustum_culled))
+        culled.text(" O:"); culled.u64(UInt64(gt.hiz_occluded))
+        culled.text(" | "); culled.u64(UInt64(gt.mesh_count)); culled.text("m ")
+        culled.u64(UInt64(gt.material_count)); culled.text("mt ")
+        culled.u64(UInt64(gt.pbr_tex_count)); culled.text("tx")
+        ui_label_span(
             state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, f_xs,
+            culled.span(), th.text_muted, f_xs,
         )
-        _ = cbuf.unsafe_ptr()
         y += th.scaled(14.0)
     return y
 
@@ -571,40 +544,31 @@ def _draw_scene_stats(
     y += th.scaled(4.0)
 
     # Planar ECS telemetry
-    var ebuf = Array[UInt8, 96](fill=0)
-    var ep = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ebuf.unsafe_ptr()))
-    var en = 0
-    fmt_str(ep, en, 96, "ECS "); fmt_u64(ep, en, 96, UInt64(state.ecs.alive_entity_count)); fmt_str(ep, en, 96, " ent | ")
-    fmt_u64(ep, en, 96, UInt64(state.ecs.archetype_count)); fmt_str(ep, en, 96, " arch | ")
-    fmt_u64(ep, en, 96, UInt64(scene_gpu_slot_count(state.ecs))); fmt_str(ep, en, 96, " gpu | ep ")
-    fmt_u64(ep, en, 96, UInt64(state.ecs.change_epoch))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ep)), en, th.text_primary, f_xs)
-    _ = ebuf.unsafe_ptr()
+    var totals = LabelText[96]()
+    totals.text("ECS "); totals.u64(UInt64(state.ecs.alive_entity_count)); totals.text(" ent | ")
+    totals.u64(UInt64(state.ecs.archetype_count)); totals.text(" arch | ")
+    totals.u64(UInt64(scene_gpu_slot_count(state.ecs))); totals.text(" gpu | ep ")
+    totals.u64(UInt64(state.ecs.change_epoch))
+    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), totals.span(), th.text_primary, f_xs)
     y += th.scaled(16.0)
 
-    var ubuf = Array[UInt8, 96](fill=0)
-    var up = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ubuf.unsafe_ptr()))
-    var un = 0
-    fmt_str(up, un, 96, "Last flush ")
-    fmt_u64(up, un, 96, UInt64(state.ecs.last_flushed_tiles))
-    fmt_str(up, un, 96, " tiles | Undo ")
-    fmt_u64(up, un, 96, UInt64(max(Int(state.undo.cursor), 0))); fmt_str(up, un, 96, "/")
-    fmt_u64(up, un, 96, UInt64(max(Int(state.undo.count) - 1, 0)))
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(up)), un, th.text_secondary, f_xs)
-    _ = ubuf.unsafe_ptr()
+    var flushed = LabelText[96]()
+    flushed.text("Last flush ")
+    flushed.u64(UInt64(state.ecs.last_flushed_tiles))
+    flushed.text(" tiles | Undo ")
+    flushed.u64(UInt64(max(Int(state.undo.cursor), 0))); flushed.text("/")
+    flushed.u64(UInt64(max(Int(state.undo.count) - 1, 0)))
+    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), flushed.span(), th.text_secondary, f_xs)
     y += th.scaled(18.0)
 
     # Reference schedule, independent of actual CPU timings.
     _prof_divider(state, x, y, x + inner_w, th.border_subtle)
     y += th.scaled(4.0)
-    var dbuf = Array[UInt8, 80](fill=0)
-    var dp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dbuf.unsafe_ptr()))
-    var dn = 0
-    fmt_str(dp, dn, 80, "Schedule ")
-    fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_sys_count)); fmt_str(dp, dn, 80, " sys -> ")
-    fmt_u64(dp, dn, 80, UInt64(state.ecs_dag_waves)); fmt_str(dp, dn, 80, " parallel waves")
-    ui_label_bytes(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dp)), dn, th.text_primary, f_xs)
-    _ = dbuf.unsafe_ptr()
+    var schedule = LabelText[80]()
+    schedule.text("Schedule ")
+    schedule.u64(UInt64(state.ecs_dag_sys_count)); schedule.text(" sys -> ")
+    schedule.u64(UInt64(state.ecs_dag_waves)); schedule.text(" parallel waves")
+    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), schedule.span(), th.text_primary, f_xs)
     y += th.scaled(16.0)
 
     var n_waves = min(max(Int(state.ecs_dag_waves), 1), 6)
@@ -620,34 +584,28 @@ def _draw_scene_stats(
             cr.x, cr.y, cr.x1(), cr.y1(), cl.x, cl.y, cl.x1(), cl.y1(),
             th.bg_card, wcol, th.radius_sm, 1,
         ))
-        var wb = Array[UInt8, 16](fill=0)
-        var wp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(wb.unsafe_ptr()))
-        var wn = 0
-        fmt_str(wp, wn, 16, "W"); fmt_u64(wp, wn, 16, UInt64(w))
-        fmt_str(wp, wn, 16, " x"); fmt_u64(wp, wn, 16, UInt64(wcnt))
-        ui_label_bytes(state.ui_ctx, cr, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(wp)), wn, wcol, f_xs * Float32(0.92), False, True)
-        _ = wb.unsafe_ptr()
+        var chip = LabelText[16]()
+        chip.text("W"); chip.u64(UInt64(w))
+        chip.text(" x"); chip.u64(UInt64(wcnt))
+        ui_label_span(state.ui_ctx, cr, chip.span(), wcol, f_xs * Float32(0.92), False, True)
 
-    var rt = Array[UInt8, 64](fill=0)
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(rt.unsafe_ptr()))
-    var size = 0
+    var rays = LabelText[64]()
     if frame.gpu_telemetry_ptr == 0:
-        fmt_str(ptr, size, 64, "GPU counters unavailable")
+        rays.text("GPU counters unavailable")
     elif gt.rt_enabled != 0:
-        fmt_str(ptr, size, 64, "RT active    ")
-        fmt_u64(ptr, size, 64, UInt64(gt.rt_blas_count))
-        fmt_str(ptr, size, 64, " BLAS")
+        rays.text("RT active    ")
+        rays.u64(UInt64(gt.rt_blas_count))
+        rays.text(" BLAS")
     elif caps.hw_ray_query != 0:
-        fmt_str(ptr, size, 64, "RT available, inactive")
+        rays.text("RT available, inactive")
     else:
-        fmt_str(ptr, size, 64, "Tier 0 SDF")
+        rays.text("Tier 0 SDF")
     if gt.telemetry_valid != 0:
-        fmt_str(ptr, size, 64, "    ")
-        fmt_u64(ptr, size, 64, UInt64(gt.rg_pass_count))
-        fmt_str(ptr, size, 64, " render passes")
-    ui_label_bytes(state.ui_ctx, UiRect(x, y + chip_h + th.pad_xs, inner_w, th.scaled(16)),
-                   Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), size, th.text_secondary, th.font_sm)
-    _ = rt.unsafe_ptr()
+        rays.text("    ")
+        rays.u64(UInt64(gt.rg_pass_count))
+        rays.text(" render passes")
+    ui_label_span(state.ui_ctx, UiRect(x, y + chip_h + th.pad_xs, inner_w, th.scaled(16)),
+                  rays.span(), th.text_secondary, th.font_sm)
 
 
 def draw_profiler_overlay(
@@ -659,9 +617,7 @@ def draw_profiler_overlay(
     """Render the dedicated profiler drawer. Never paint over a closed drawer."""
     if state.profiler_open == 0 or panel.is_empty():
         return
-    var gt = GpuTelemetry.empty()
-    if frame.gpu_telemetry_ptr != 0:
-        gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+    var gt = frame.gpu_telemetry().or_else(GpuTelemetry.empty())
     # The host assigns the final primitive count after the UI frame has ended.
     state.profiler_history.record(frame.frame_index, gt.total_gpu_us, gt.telemetry_valid != 0, frame.ui_primitive_count)
     var mem_stats = capture_subsystem_memory(state, frame)
@@ -717,14 +673,11 @@ def draw_profiler_overlay(
         state.ui_ctx.clip.push(history)
         _draw_history(state, UiRect(history.x, y, history.w, graph_h), True)
         _draw_history(state, UiRect(history.x, y + graph_h + th.pad_xs, history.w, graph_h), False)
-        var footer = Array[UInt8, 64](fill=0)
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(footer.unsafe_ptr()))
-        var n = 0
-        fmt_str(dst, n, 64, "Previous UI frame    Limit ")
-        fmt_u64(dst, n, 64, UInt64(state.ui_ctx.out_cap))
-        ui_label_bytes(state.ui_ctx, UiRect(history.x, history.y1() - th.scaled(18), history.w, th.scaled(18)),
-                       Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(dst)), n, th.text_secondary, th.font_sm)
-        _ = footer.unsafe_ptr()
+        var footer = LabelText[64]()
+        footer.text("Previous UI frame    Limit ")
+        footer.u64(UInt64(state.ui_ctx.out_cap))
+        ui_label_span(state.ui_ctx, UiRect(history.x, history.y1() - th.scaled(18), history.w, th.scaled(18)),
+                      footer.span(), th.text_secondary, th.font_sm)
         state.ui_ctx.clip.pop()
     if wide or state.profiler_history.tab == 1:
         state.ui_ctx.clip.push(timings)

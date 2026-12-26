@@ -8,7 +8,6 @@ from abi.host import (
     AllocPagesFn,
     FrameState,
     FreePagesFn,
-    GpuTelemetry,
     VK_CAP_ASYNC_TRANSFER,
     VK_CAP_REBAR,
     VK_CAP_UMA_COHERENT,
@@ -94,11 +93,8 @@ from workbench.state import (
     VIEW_MODE_3D,
     EditorWorldState,
     editor_set_status,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, text_ptr, text_span, ui_label_span
 from workbench.undo import undo_can_redo, undo_can_undo
 
 
@@ -580,68 +576,61 @@ def draw_status_bar(
     ui_label(state.ui_ctx, UiRect(x, rect.y, mode_w, rect.h), mode_lbl, th.text_secondary, th.font_sm)
     x += mode_w
     x += draw_update_button(state, frame, UiRect(x, rect.y, rect.x1() - x, rect.h))
-    var status = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.status_buf)))
-    var status_w = ui_measure_bytes_ctx(state.ui_ctx, status, Int(state.status_len), th.font_sm)
+    var status_w = ui_measure_bytes_ctx(state.ui_ctx, text_ptr(state.status_buf), Int(state.status_len), th.font_sm)
     var right_msg_w = min(max(th.scaled(260.0), status_w), rect.w * Float32(0.4))
     if state.document.project.length > 0 and not state.undo.failed:
         right_msg_w = min(right_msg_w, max(Float32(0), rect.x1() - x - th.scaled(360)))
     var title_w = max(Float32(0), rect.x1() - x - right_msg_w - th.pad_md - pad)
     x += draw_document_name(state, frame, UiRect(x, rect.y, title_w, rect.h))
 
-    var sbuf = Array[UInt8, 128](fill=0)
-    var sp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(sbuf.unsafe_ptr()))
-    var sn = 0
-    fmt_str(sp, sn, 128, "ENT "); fmt_u64(sp, sn, 128, UInt64(state.ecs.alive_entity_count))
-    fmt_str(sp, sn, 128, "   ARCH "); fmt_u64(sp, sn, 128, UInt64(state.ecs.archetype_count))
-    fmt_str(sp, sn, 128, "   GPU "); fmt_u64(sp, sn, 128, UInt64(scene_gpu_slot_count(state.ecs)))
-    fmt_str(sp, sn, 128, "   PKTS "); fmt_u64(sp, sn, 128, UInt64(frame.dirty_packet_count))
-    fmt_str(sp, sn, 128, "   ")
+    var stats = LabelText[128]()
+    stats.text("ENT "); stats.u64(UInt64(state.ecs.alive_entity_count))
+    stats.text("   ARCH "); stats.u64(UInt64(state.ecs.archetype_count))
+    stats.text("   GPU "); stats.u64(UInt64(scene_gpu_slot_count(state.ecs)))
+    stats.text("   PKTS "); stats.u64(UInt64(frame.dirty_packet_count))
+    stats.text("   ")
     if (caps.transfer_caps & VK_CAP_UMA_COHERENT) != 0:
-        fmt_str(sp, sn, 128, "UMA")
+        stats.text("UMA")
     elif (caps.transfer_caps & VK_CAP_REBAR) != 0:
-        fmt_str(sp, sn, 128, "ReBAR")
+        stats.text("ReBAR")
     elif (caps.transfer_caps & VK_CAP_ASYNC_TRANSFER) != 0:
-        fmt_str(sp, sn, 128, "ASYNC")
+        stats.text("ASYNC")
     else:
-        fmt_str(sp, sn, 128, "STAGED")
-    fmt_str(sp, sn, 128, "   UI "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.prim_count))
-    fmt_str(sp, sn, 128, "/"); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.out_cap))
-    fmt_str(sp, sn, 128, "   ")
-    fmt_str(sp, sn, 128, "3D" if state.view_mode == VIEW_MODE_3D else ("2D" if state.view_mode == VIEW_MODE_2D else "UI"))
-    if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        stats.text("STAGED")
+    stats.text("   UI "); stats.u64(UInt64(state.ui_ctx.prim_count))
+    stats.text("/"); stats.u64(UInt64(state.ui_ctx.out_cap))
+    stats.text("   ")
+    stats.text("3D" if state.view_mode == VIEW_MODE_3D else ("2D" if state.view_mode == VIEW_MODE_2D else "UI"))
+    var telemetry = frame.gpu_telemetry()
+    if telemetry:
+        ref gt = telemetry.value()
         if gt.telemetry_valid != 0:
-            fmt_str(sp, sn, 128, "   "); fmt_f32(sp, sn, 128, gt.total_gpu_us * Float32(0.001), 2); fmt_str(sp, sn, 128, "ms ")
-            fmt_str(sp, sn, 128, "RT-1" if gt.rt_enabled != 0 else "T0")
+            stats.text("   "); stats.f32(gt.total_gpu_us * Float32(0.001), 2); stats.text("ms ")
+            stats.text("RT-1" if gt.rt_enabled != 0 else "T0")
     if state.ai.last_status.total_tokens > 0 or state.ai.last_status.state != AI_STATE_IDLE or state.ai.last_status.queued_count > 0:
-        fmt_str(sp, sn, 128, "   AI:")
+        stats.text("   AI:")
         var ast = state.ai.last_status.state
-        fmt_str(sp, sn, 128, "THINK" if ast == AI_STATE_THINKING else ("STREAM" if ast == AI_STATE_STREAMING else ("TOOL" if ast == AI_STATE_TOOL_WAIT else ("ERR" if ast == AI_STATE_ERROR else "OK"))))
+        stats.text("THINK" if ast == AI_STATE_THINKING else ("STREAM" if ast == AI_STATE_STREAMING else ("TOOL" if ast == AI_STATE_TOOL_WAIT else ("ERR" if ast == AI_STATE_ERROR else "OK"))))
         if state.ai.last_status.queued_count > 0:
-            fmt_str(sp, sn, 128, " Q"); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.queued_count))
+            stats.text(" Q"); stats.u64(UInt64(state.ai.last_status.queued_count))
         if state.ai.last_status.total_tokens > 0:
-            fmt_str(sp, sn, 128, " "); fmt_u64(sp, sn, 128, UInt64(state.ai.last_status.total_tokens)); fmt_str(sp, sn, 128, "tok")
-    fmt_str(sp, sn, 128, "   R"); fmt_u64(sp, sn, 128, UInt64(state.reload_count))
+            stats.text(" "); stats.u64(UInt64(state.ai.last_status.total_tokens)); stats.text("tok")
+    stats.text("   R"); stats.u64(UInt64(state.reload_count))
 
     var stat_w = rect.x1() - th.pad_md - right_msg_w - x - pad * 2
-    var stats = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sp))
     # Drop whole counters before a narrow window can slice a value in half.
-    if ui_measure_bytes_ctx(state.ui_ctx, stats, sn, th.font_sm) > stat_w:
-        sn = 0
-        fmt_str(sp, sn, 128, "Objects "); fmt_u64(sp, sn, 128, UInt64(state.ecs.alive_entity_count))
-        fmt_str(sp, sn, 128, "    UI "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.prim_count))
-        fmt_str(sp, sn, 128, " / "); fmt_u64(sp, sn, 128, UInt64(state.ui_ctx.out_cap))
-    if ui_measure_bytes_ctx(state.ui_ctx, stats, sn, th.font_sm) <= stat_w:
-        ui_label_bytes(
-            state.ui_ctx, UiRect(x + pad, rect.y, stat_w, rect.h),
-            stats, sn, th.text_muted, th.font_sm,
-        )
-    _ = sbuf.unsafe_ptr()
+    if ui_measure_bytes_ctx(state.ui_ctx, stats.ptr(), stats.length, th.font_sm) > stat_w:
+        stats.length = 0
+        stats.text("Objects "); stats.u64(UInt64(state.ecs.alive_entity_count))
+        stats.text("    UI "); stats.u64(UInt64(state.ui_ctx.prim_count))
+        stats.text(" / "); stats.u64(UInt64(state.ui_ctx.out_cap))
+    if ui_measure_bytes_ctx(state.ui_ctx, stats.ptr(), stats.length, th.font_sm) <= stat_w:
+        ui_label_span(state.ui_ctx, UiRect(x + pad, rect.y, stat_w, rect.h), stats.span(), th.text_muted, th.font_sm)
 
     if state.undo.failed:
         ui_label(state.ui_ctx, UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h), String("Edit outside history. Save now"), th.danger, th.font_sm)
     elif state.status_len > 0:
         var msg_r = UiRect(rect.x1() - right_msg_w - th.pad_md, rect.y, right_msg_w, rect.h)
-        ui_label_bytes(
-            state.ui_ctx, msg_r, status, Int(state.status_len), th.text_secondary, th.font_sm, True, False,
+        ui_label_span(
+            state.ui_ctx, msg_r, text_span(state.status_buf, Int(state.status_len)), th.text_secondary, th.font_sm, True, False,
         )

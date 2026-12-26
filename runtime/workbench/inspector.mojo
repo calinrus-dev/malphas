@@ -33,7 +33,6 @@ from ui.ui import (
     ICON_CAMERA, ICON_CUBE, ICON_GIZMO_ROTATE,
     ICON_SEARCH,
     UI_KEY_ESC,
-    ui_text_input,
     ui_toggle_pill,
     ICON_CARET_DOWN,
     ICON_CARET_RIGHT,
@@ -79,7 +78,7 @@ from workbench.state import EditorWorldState
 from workbench.mesh_sources import object_mesh
 from workbench.inspector_sections import parent_link, property_group, section_bar, section_id
 from workbench.material_preview import draw_material_preview
-from workbench.state_fmt import LabelText, ui_label_span
+from workbench.state_fmt import LabelText, ui_label_span, ui_text_field
 from workbench.inspector_fields import (
     draw_component_fields, draw_rotation, field_changed, field_label, search_matches,
 )
@@ -240,8 +239,10 @@ def draw_inspector_panel(
         var h = th.scaled(24)
         var w = min(rect.w * Float32(0.35), th.scaled(88))
         var sr = UiRect(rect.x + pad, rect.y + hdr_h + gap, max(rect.w - 2 * pad - gap - w, Float32(0)), h)
-        var query = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.search)))
-        if ui_text_input(state.ui_ctx, ui_id("insp_search"), sr, query, state.inspector_input.length, 48, String("Search properties")).changed:
+        if ui_text_field(
+            state.ui_ctx, ui_id("insp_search"), sr, state.inspector_input.search, state.inspector_input.length,
+            String("Search properties"),
+        ).changed:
             state.insp_scroll.scroll_y = 0
             state.layout_dirty = 1
         if ui_toggle_pill(state.ui_ctx, ui_id("insp_changed"), UiRect(sr.x1() + gap, sr.y, w, h), String("Changed"), state.inspector_input.changed_only):

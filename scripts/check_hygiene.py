@@ -114,7 +114,9 @@ ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 # Pointers that packages/ecs/ makes from an address, one inside each typed accessor. Lower it with every site removed.
 ECS_RAW_ADDRESS_BUDGET = 48
-ECS_RAW_ADDRESS_RE = re.compile(r"\bunsafe_from_" + r"address\b")
+# The same count for runtime/workbench/, which reaches the host through the accessors of runtime/abi/host.mojo.
+WORKBENCH_RAW_ADDRESS_BUDGET = 15
+RAW_ADDRESS_RE = re.compile(r"\bunsafe_from_" + r"address\b")
 SAFE_API_TEST_FILES: tuple[str, ...] = ("tests/test_ecs_api.mojo",)
 SAFE_API_TEST_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("untracked mutable origin", re.compile(r"\bMutUntracked" + r"Origin\b")),
@@ -494,19 +496,30 @@ def check_safe_user_boundaries(root: Path) -> tuple[int, list[str]]:
     return checked, failures
 
 
-def check_ecs_raw_addresses(root: Path, budget: int = ECS_RAW_ADDRESS_BUDGET) -> list[str]:
-    """Holds the number of raw-address pointers in the ECS at `budget`, which only goes down."""
-    sources = sorted((root / "packages" / "ecs").rglob("*.mojo"))
+def _check_raw_addresses(root: Path, scope: str, constant: str, budget: int, accessors: str) -> list[str]:
+    """Holds the number of raw-address pointers in `scope` at `budget`, which only goes down."""
+    sources = sorted((root / scope).rglob("*.mojo"))
     count = sum(
-        len(ECS_RAW_ADDRESS_RE.findall(strip_mojo_comments_and_strings(path.read_text(encoding="utf-8")))) for path in sources
+        len(RAW_ADDRESS_RE.findall(strip_mojo_comments_and_strings(path.read_text(encoding="utf-8")))) for path in sources
     )
     if not sources or count == budget:
         return []
     advice = (
-        "derive the pointer from a typed accessor such as slab_header, RowSite or RelationStore.edges"
-        if count > budget else f"lower ECS_RAW_ADDRESS_BUDGET to {count}"
+        f"derive the pointer from a typed accessor such as {accessors}" if count > budget else f"lower {constant} to {count}"
     )
-    return [f"packages/ecs: {count} pointers made from a raw address, budget {budget}: {advice}"]
+    return [f"{scope}: {count} pointers made from a raw address, budget {budget}: {advice}"]
+
+
+def check_ecs_raw_addresses(root: Path, budget: int = ECS_RAW_ADDRESS_BUDGET) -> list[str]:
+    return _check_raw_addresses(
+        root, "packages/ecs", "ECS_RAW_ADDRESS_BUDGET", budget, "slab_header, RowSite or RelationStore.edges",
+    )
+
+
+def check_workbench_raw_addresses(root: Path, budget: int = WORKBENCH_RAW_ADDRESS_BUDGET) -> list[str]:
+    return _check_raw_addresses(
+        root, "runtime/workbench", "WORKBENCH_RAW_ADDRESS_BUDGET", budget, "LabelText, text_span, FrameState.io_table or free_pages",
+    )
 
 
 def check_clean_nomenclature(root: Path) -> tuple[int, list[str]]:
@@ -705,7 +718,7 @@ def main() -> int:
     layer_fails += check_project_imports(root)
     freestanding_fails = check_freestanding_core(root, mojo_files)
     boundary_checked, boundary_fails = check_safe_user_boundaries(root)
-    boundary_fails += check_ecs_raw_addresses(root)
+    boundary_fails += check_ecs_raw_addresses(root) + check_workbench_raw_addresses(root)
     links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
     module_metrics, total_metrics = collect_code_metrics(root, all_src_files)
