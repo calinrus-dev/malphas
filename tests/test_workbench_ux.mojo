@@ -407,6 +407,37 @@ def test_status_bar_shows_a_long_message_whole(mut state: EditorWorldState, mut 
     assert_true("Unsavededitsfromanearliersessionfoundforthisscene" in text.replace(" ", ""))
 
 
+def test_idle_frames_alternate_equal_ui_slices(mut state: EditorWorldState, mut frame: FrameState) raises:
+    var mem = _test_alloc_pages(16384 * 64, 64).value()
+    var slices = [frame.ui_primitives_ptr, UInt64(Int(mem))]
+    var counts = StaticTuple[UInt32, 2](fill=0)
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    frame.input_count = 0
+    for tick in range(9):
+        if tick == 4:
+            state.left_w += 40
+            ecs_set_local_pos(state.ecs, state.selected_entity_id, 3, 1, 2)  # The gizmo follows one tick later.
+            state.layout_dirty = 1
+        frame.frame_index = UInt64(tick)  # Frames 0 and 1 always build, so both slices start with the old layout.
+        var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(slices[tick & 1]))
+        if tick > 6:
+            prims[].glyph_or_tex_id = 99  # Both slices are current by now, so only a needless rebuild clears this mark.
+        frame.ui_primitive_count = step_workbench_world(
+            state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False
+        )
+        counts[tick & 1] = frame.ui_primitive_count
+        if tick > 4:
+            assert_equal(frame.request_idle_wait, UInt32(1))
+
+    assert_equal(counts[0], counts[1])
+    var a = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(slices[0]))
+    var b = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(slices[1]))
+    for i in range(Int(counts[0]) * 8):
+        assert_equal(a[unsafe_offset=i], b[unsafe_offset=i])
+    assert_equal(Pointer[UIPrimitive, ImmAnyOrigin](unsafe_from_address=Int(mem))[].glyph_or_tex_id, UInt32(99))
+    _test_free_pages(mem, 16384 * 64)
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -425,6 +456,7 @@ def main() raises:
     test_profiler_gpu_swarm_hud(state, frame)
     test_ai_panel_provider_controls(state, frame)
     test_status_bar_shows_a_long_message_whole(state, frame)
+    test_idle_frames_alternate_equal_ui_slices(state, frame)
 
     _ = io.audio_table_ptr
     editor_world_destroy(state, _test_free_pages)
