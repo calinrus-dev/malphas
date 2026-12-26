@@ -34,7 +34,7 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "nav": frozenset({"math", "nav"}),
     "hud": frozenset({"math", "hud"}),
     "tween": frozenset({"math", "tween"}),
-    "audio_spatial": frozenset({"math", "audio_spatial"}),
+    "foley": frozenset({"math", "foley"}),
     "behavior": frozenset({"math", "behavior"}),
     "net": frozenset({"math", "net"}),
     "procgen": frozenset({"math", "procgen"}),
@@ -42,7 +42,7 @@ LAYER_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "abi": frozenset({"abi"}),
     # modules/ (Opt-in engine modules — zero workbench dependency)
     "scene": frozenset({"math", "ecs", "scene"}),
-    "audio": frozenset({"abi", "math", "phx_audio", "audio"}),
+    "audio": frozenset({"abi", "math", "phx_audio", "foley", "audio"}),
     "renderer": frozenset({"abi", "math", "ecs", "sirius", "render_graph", "scene", "renderer"}),
     "gameplay": frozenset({"math", "physics", "gameplay"}),
     "anim_runtime": frozenset({"abi", "math", "ecs", "animation", "scene", "anim_runtime"}),

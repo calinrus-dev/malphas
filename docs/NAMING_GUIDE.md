@@ -21,11 +21,11 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, A* paths, crowd steering. |
 | `malphas_hud` | `packages/hud/` | **Game HUD** | `draw_*`, `hud_*` / type-led | Anchored 2D layout, bars, minimap, world markers, 5x7 ASCII text. |
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
-| `malphas_audio_spatial` | `packages/audio_spatial/` | **Spatial Audio & Foley** | *(type-led: `SpatialMixer`, `Foley*`, `Listener3D`)* | Procedural foley, distance rolloff, panning, Doppler, wall occlusion. |
+| `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees & Utility AI** | *(type-led: `Bt*`, `Blackboard`, `UtilitySelector`)* | Shared behavior trees, per-agent state, typed blackboards, utility scoring. |
 | `malphas_net` | `packages/net/` | **Rollback Networking** | *(type-led: `BitWriter`, `RollbackSession`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback. |
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
-| `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | 64-voice spatial audio world, PIE modal contacts, FDTD room IR calibration. |
+| `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 tone and 64 foley voices, PIE modal contacts, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
 | — | `runtime/workbench/` | **Malphas Workbench** | `editor_*`, `undo_*`, `pie_*` | Editor shell; never linked into player builds. |

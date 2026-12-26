@@ -162,7 +162,7 @@ All 17 Mojo packages compile independently with zero dependency on the editor or
 | `nav` | [`packages/nav/`](packages/nav/) | `math` | Walkable grid from AABB obstacles, integer A* with string pulling & crowd avoidance |
 | `hud` | [`packages/hud/`](packages/hud/) | `math` | Anchored layout, bars, minimap, world markers & 5x7 text as a bounded quad list |
 | `tween` | [`packages/tween/`](packages/tween/) | `math` | Easing curves, closed-form damped springs, fixed-capacity tween pool, hit stop & slow motion |
-| `audio_spatial` | [`packages/audio_spatial/`](packages/audio_spatial/) | `math` | Zero-heap 64-voice mixer: procedural footsteps, jumps, impacts & chimes with rolloff, panning, Doppler & wall occlusion |
+| `foley` | [`packages/foley/`](packages/foley/) | `math` | Zero-heap bank of 64 synthesized footsteps, jumps, landings, thuds & chimes with wall occlusion, one mono signal per voice |
 | `behavior` | [`packages/behavior/`](packages/behavior/) | `math` | Flat behavior trees with per-agent state, typed blackboards & utility scoring with hysteresis |
 | `net` | [`packages/net/`](packages/net/) | `math` | Bit packing, entity delta snapshots, interest areas & input rollback |
 | `procgen` | [`packages/procgen/`](packages/procgen/) | `math` | SIMD noise & fractals, terrain heightfields, Catmull-Rom splines & Poisson-disk scatter |

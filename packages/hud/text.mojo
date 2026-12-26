@@ -52,7 +52,10 @@ def draw_text_ascii(mut list: HudDrawList, text: StringSpan, x: Float32, y: Floa
 
 
 struct HudText[capacity: Int = 64](Copyable, Movable):
-    """ASCII text built without the heap, for labels with numbers. Characters past `capacity` are cut."""
+    """ASCII text built without the heap, for labels with numbers. Characters past `capacity` are cut.
+
+    Any other character is stored as `?`, one byte, so a cut never splits it.
+    """
 
     var _bytes: Array[UInt8, Self.capacity]
     var _count: Int
@@ -64,7 +67,8 @@ struct HudText[capacity: Int = 64](Copyable, Movable):
 
     def append(mut self, text: StringSpan):
         for byte in text.as_bytes():
-            self._append_byte(byte)
+            if not _is_continuation(byte):
+                self._append_byte(byte if byte < 128 else UInt8(63))
 
     def append_int(mut self, value: Int, min_digits: Int = 1):
         """Appends a decimal number with leading zeros up to `min_digits`."""

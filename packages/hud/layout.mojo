@@ -79,7 +79,11 @@ struct HudCanvas(TrivialRegisterPassable):
         width_px: Float32, height_px: Float32, user_scale: Float32 = 1.0,
         design_width: Float32 = 1920.0, design_height: Float32 = 1080.0,
     ) -> Self:
-        """Scales the design resolution to fit the viewport. `user_scale` multiplies in a DPI or accessibility factor."""
+        """Scales the design resolution to fit a viewport in framebuffer pixels.
+
+        `user_scale` is the size that the player chose. Do not multiply it by `dpi_scale`: the framebuffer already has
+        the pixels of the display, and the HUD would come out twice as large on a display at 200 %.
+        """
         var scale = min(width_px / design_width, height_px / design_height) * user_scale
         return Self(HudRect(0.0, 0.0, width_px, height_px), scale)
 

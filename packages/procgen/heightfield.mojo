@@ -53,7 +53,11 @@ struct Heightfield[origin: MutOrigin](ImplicitlyCopyable, Movable):
         return Self(heights, columns, rows, min_corner, cell_size)
 
     def generate(self, params: TerrainParams):
-        """Fills the grid. The height depends only on the world position, so chunks meet without cracks."""
+        """Fills the grid. The height depends only on the world position.
+
+        Chunks meet without cracks when `cell_size` is a power of two and their corners are multiples of it. Any other
+        size rounds the shared positions in a different way in each chunk.
+        """
         for row in range(self.rows):
             var z = TileF32(Float32(row).fma(self.cell_size, self.min_corner.y))
             for column in range(0, self.columns, TILE_WIDTH):

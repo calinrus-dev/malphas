@@ -86,7 +86,7 @@ MNAV_API int32_t    mnav_crowd_add(MnavCrowd* crowd, const float* pos3, float ra
 /* Searches a path from the agent to the goal, follows it and returns MNAV_PATH_*. Without a path
  * the agent idles. Call it again for an agent that the others pushed off its path. */
 MNAV_API int32_t    mnav_crowd_set_goal(MnavCrowd* crowd, MnavGrid* grid, uint32_t agent, const float* goal3);
-/* dt_seconds in [0.0001, 1]. Agents that overlap part faster than max_speed. */
+/* dt_seconds in [0.0001, 1]. No agent moves faster than max_speed, not even to part from one that it overlaps. */
 MNAV_API int32_t    mnav_crowd_step(MnavCrowd* crowd, const MnavGrid* grid, float dt_seconds);
 MNAV_API int32_t    mnav_crowd_view(const MnavCrowd* crowd, MnavCrowdView* out_view);
 

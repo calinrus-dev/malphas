@@ -18,7 +18,7 @@ enum NetStatus(TrivialRegisterPassable, Equatable):
     case ok
     case overflow  # The destination has no room.
     case truncated  # The packet ended early.
-    case malformed  # No encoder writes these bits.
+    case malformed  # No encoder writes these bits, or the ids of a snapshot to encode are out of order.
 
 
 struct BitWriter[o: MutOrigin](Movable):
@@ -31,12 +31,16 @@ struct BitWriter[o: MutOrigin](Movable):
         self.bit_count = 0
         self.status = NetStatus.ok
 
+    def fail(mut self, status: NetStatus):
+        if self.status == NetStatus.ok:
+            self.status = status
+
     @always_inline
     def write_bits[count: Int](mut self, value: UInt32):
         """Writes the low `count` bits of `value`, least significant first, or none if they do not fit."""
         comptime assert 1 <= count and count <= 32, "count must be in 1..32"
         if self.status != NetStatus.ok or self.bit_count + count > len(self.buf) * 8:
-            self.status = NetStatus.overflow
+            self.fail(NetStatus.overflow)
             return
         var used = self.bit_count & 7
         var first = self.bit_count >> 3
@@ -47,7 +51,7 @@ struct BitWriter[o: MutOrigin](Movable):
         self.bit_count += count
 
     def finish(self) -> Int:
-        """Returns the size in bytes, or 0 after an overflow. The bits after the last one are zeros."""
+        """Returns the size in bytes, or 0 after an error. The bits after the last one are zeros."""
         return (self.bit_count + 7) >> 3 if self.status == NetStatus.ok else 0
 
     def write_bool(mut self, value: Bool):

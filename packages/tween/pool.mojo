@@ -106,41 +106,41 @@ struct _TweenTile(TrivialRegisterPassable):
     var ping_pong: TileBool
 
 
-struct TweenPool[CAPACITY: Int](Movable, Sized):
-    """Up to `CAPACITY` running tweens, stored inline as tiles of 8 lanes."""
+struct TweenPool[capacity: Int](Movable, Sized):
+    """Up to `capacity` running tweens, stored inline as tiles of 8 lanes."""
 
-    var _tiles: Array[_TweenTile, Self.CAPACITY // TILE_WIDTH]
-    var _tag: Array[UInt32, Self.CAPACITY]
-    var _generation: Array[UInt32, Self.CAPACITY]
+    var _tiles: Array[_TweenTile, Self.capacity // TILE_WIDTH]
+    var _tag: Array[UInt32, Self.capacity]
+    var _generation: Array[UInt32, Self.capacity]
     """Odd while the slot is in use."""
-    var _free: Array[UInt32, Self.CAPACITY]
+    var _free: Array[UInt32, Self.capacity]
     var _free_count: Int
     var _used_tiles: Int
-    var _events: Array[TweenEvent, Self.CAPACITY]
+    var _events: Array[TweenEvent, Self.capacity]
     var _event_head: Int
     var _event_count: Int
     var dropped_events: Int
     """Events overwritten before they were read. Draining after every tick keeps it at 0."""
 
     def __init__(out self):
-        comptime assert Self.CAPACITY > 0 and Self.CAPACITY % TILE_WIDTH == 0, "CAPACITY must be a multiple of 8"
+        comptime assert Self.capacity > 0 and Self.capacity % TILE_WIDTH == 0, "capacity must be a multiple of 8"
         var off = TileBool(fill=False)
         var idle = _TweenTile(0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0, off, off, off)
-        self._tiles = Array[_TweenTile, Self.CAPACITY // TILE_WIDTH](fill=idle)
-        self._tag = Array[UInt32, Self.CAPACITY](fill=0)
-        self._generation = Array[UInt32, Self.CAPACITY](fill=0)
-        self._free = Array[UInt32, Self.CAPACITY](fill=0)
-        for i in range(Self.CAPACITY):
-            self._free[i] = UInt32(Self.CAPACITY - 1 - i)
-        self._free_count = Self.CAPACITY
+        self._tiles = Array[_TweenTile, Self.capacity // TILE_WIDTH](fill=idle)
+        self._tag = Array[UInt32, Self.capacity](fill=0)
+        self._generation = Array[UInt32, Self.capacity](fill=0)
+        self._free = Array[UInt32, Self.capacity](fill=0)
+        for i in range(Self.capacity):
+            self._free[i] = UInt32(Self.capacity - 1 - i)
+        self._free_count = Self.capacity
         self._used_tiles = 0
-        self._events = Array[TweenEvent, Self.CAPACITY](fill=TweenEvent(TweenHandle.INVALID, 0, 0.0))
+        self._events = Array[TweenEvent, Self.capacity](fill=TweenEvent(TweenHandle.INVALID, 0, 0.0))
         self._event_head = 0
         self._event_count = 0
         self.dropped_events = 0
 
     def __len__(self) -> Int:
-        return Self.CAPACITY - self._free_count
+        return Self.capacity - self._free_count
 
     def play(mut self, desc: TweenDesc) -> TweenHandle:
         """Starts a tween at `desc.start`. Returns `INVALID` if the pool is full or `desc` is not playable."""
@@ -169,7 +169,7 @@ struct TweenPool[CAPACITY: Int](Movable, Sized):
     def is_alive(self, handle: TweenHandle) -> Bool:
         """Whether the tween is running, delayed or paused."""
         var slot = Int(handle._slot)
-        return slot < Self.CAPACITY and handle._generation % 2 == 1 and self._generation[slot] == handle._generation
+        return slot < Self.capacity and handle._generation % 2 == 1 and self._generation[slot] == handle._generation
 
     def value(self, handle: TweenHandle) -> Optional[Float32]:
         """Current value, or `None` once the tween has ended."""
@@ -224,7 +224,7 @@ struct TweenPool[CAPACITY: Int](Movable, Sized):
         if self._event_count == 0:
             return None
         var event = self._events[self._event_head]
-        self._event_head = (self._event_head + 1) % Self.CAPACITY
+        self._event_head = (self._event_head + 1) % Self.capacity
         self._event_count -= 1
         return event
 
@@ -236,10 +236,10 @@ struct TweenPool[CAPACITY: Int](Movable, Sized):
         return True
 
     def _finish(mut self, slot: Int):
-        if self._event_count == Self.CAPACITY:
+        if self._event_count == Self.capacity:
             _ = self.pop_event()
             self.dropped_events += 1
-        self._events[(self._event_head + self._event_count) % Self.CAPACITY] = TweenEvent(
+        self._events[(self._event_head + self._event_count) % Self.capacity] = TweenEvent(
             TweenHandle(UInt32(slot), self._generation[slot]),
             self._tag[slot],
             self._tiles[slot // TILE_WIDTH].value[slot % TILE_WIDTH],
@@ -271,14 +271,16 @@ struct Timeline(TrivialRegisterPassable):
         self._group_start_s = start_s
         self.end_s = start_s
 
-    def append[N: Int](mut self, mut pool: TweenPool[N], desc: TweenDesc, gap_s: Float32 = 0.0) -> TweenHandle:
+    def append[capacity: Int](
+        mut self, mut pool: TweenPool[capacity], desc: TweenDesc, gap_s: Float32 = 0.0
+    ) -> TweenHandle:
         """Starts `desc` `gap_s` after everything so far. A negative gap overlaps."""
         if not isfinite(gap_s):
             return TweenHandle.INVALID
         self._group_start_s = max(self.end_s + gap_s, Float32(0.0))
         return self.join(pool, desc)
 
-    def join[N: Int](mut self, mut pool: TweenPool[N], desc: TweenDesc) -> TweenHandle:
+    def join[capacity: Int](mut self, mut pool: TweenPool[capacity], desc: TweenDesc) -> TweenHandle:
         """Starts `desc` together with the last appended tween."""
         var placed = desc
         placed.delay_s += self._group_start_s

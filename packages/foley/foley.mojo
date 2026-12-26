@@ -197,14 +197,14 @@ struct FoleyTile(TrivialRegisterPassable):
         self.duration[lane] = Int32(patch.duration_s * sample_rate)
 
     @always_inline
-    def begin_control_step(mut self, pitch: TileF32):
+    def begin_control_step(mut self):
         """Retunes the voices for the next `FOLEY_CONTROL_FRAMES` samples."""
         var struck = self.age.eq(self.tail_onset)
         self.tail.re = struck.select(self.tail_level, self.tail.re)
         self.env_slow = struck.select(self.noise_tail_level, self.env_slow)
         self.env_fast = struck.select(self.noise_tail_level, self.env_fast)
 
-        var scale = self.glide.fma(pitch, pitch)
+        var scale = self.glide + 1.0
         self.glide *= self.glide_decay
         self.body.tune(scale)
         self.tail.tune(scale)

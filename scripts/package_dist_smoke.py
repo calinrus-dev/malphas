@@ -32,7 +32,7 @@ from animation import AnimStateMachine, PoseBuffer, verify_anim_core_layouts
 from nav import NavAgentShape
 from hud import verify_hud_layouts
 from tween import TweenDesc, TweenPool
-from audio_spatial import SpatialMixer
+from foley import FoleyBank
 from behavior import Blackboard
 from net import RollbackSession
 from procgen import ValueNoise
@@ -64,7 +64,7 @@ def main() raises:
     _ = fsm.state_count + pose.bone_count + RollbackSession[UInt32, 2, 16]().current_frame
     var tweens = TweenPool[8]()
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
-    _ = SpatialMixer(48000).active_voices()
+    _ = FoleyBank(48000).active_voices()
     _ = Blackboard[]().scalar(0)
     _ = ValueNoise.eval(1, v.x, v.y)
     var probe = AcousticEnvProbe.default_room()

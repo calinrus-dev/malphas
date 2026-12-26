@@ -144,8 +144,8 @@ def nav_find_path(
 
 def _search(grid: NavGrid, mut scratch: NavScratch, source: Int, target: Int) -> Int:
     """Links every cell of a cheapest path from `target` back to `source`. Both lie in one region."""
-    var target_x = target % grid.cols
-    var target_z = target // grid.cols
+    var target_x = target % grid.columns
+    var target_z = target // grid.columns
     var expanded = 0
     # A new number invalidates every node of the previous query. The first query and a wrap clear them.
     scratch.open_count = 0
@@ -159,15 +159,15 @@ def _search(grid: NavGrid, mut scratch: NavScratch, source: Int, target: Int) ->
         expanded += 1
         if cell == target:
             break
-        var x = cell % grid.cols
-        var z = cell // grid.cols
+        var x = cell % grid.columns
+        var z = cell // grid.columns
         var links = grid.cells[cell] & 0xFF
         while links != 0:
             var d = Int(count_trailing_zeros(links))
             links &= links - 1
             var nx = x + Int(NAV_LINK_DX[d])
             var nz = z + Int(NAV_LINK_DZ[d])
-            var neighbor = nz * grid.cols + nx
+            var neighbor = nz * grid.columns + nx
             var next_cost = Int(scratch.nodes[cell].cost) + (_COST_STRAIGHT if d < 4 else _COST_DIAGONAL)
             # The heuristic is consistent, so a cell already expanded never gets cheaper.
             if scratch.nodes[neighbor].query == scratch.query and Int(scratch.nodes[neighbor].cost) <= next_cost:

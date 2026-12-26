@@ -44,14 +44,14 @@ struct Spline3D[points_origin: Origin, table_origin: MutOrigin](ImplicitlyCopyab
         return self._position(self._parameter(t))
 
     def tangent(self, t: Float32) -> Vec3f:
-        """Unit direction of travel, or +Z where the curve stands still."""
+        """Unit direction of travel, or -Z, forward, where the curve stands still."""
         return _unit(self._velocity(self._parameter(t)))
 
     def position_at(self, distance: Float32) -> Vec3f:
         return self._position(self._parameter_at(distance))
 
     def tangent_at(self, distance: Float32) -> Vec3f:
-        """Unit direction of travel, or +Z where the curve stands still."""
+        """Unit direction of travel, or -Z, forward, where the curve stands still."""
         return _unit(self._velocity(self._parameter_at(distance)))
 
     def _segments(self) -> Int:
@@ -145,4 +145,4 @@ def _norm(v: Vec3f) -> Float32:
 
 def _unit(v: Vec3f) -> Vec3f:
     var n = _norm(v)
-    return Vec3f(v.x / n, v.y / n, v.z / n) if n > 1e-12 else Vec3f(0.0, 0.0, 1.0)
+    return Vec3f(v.x / n, v.y / n, v.z / n) if n > 1e-12 else Vec3f(0.0, 0.0, -1.0)
