@@ -26,6 +26,7 @@ from workbench.commands import (
 )
 from workbench.documents import FILE_PROJECT, begin_file_dialog
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState, ui_label_bytes
+from workbench.state_fmt import text_ptr
 
 
 @always_inline
@@ -188,7 +189,7 @@ def draw_welcome_banner(
             var folder = state.recent_projects.folders[i]
             if folder.length <= 0:
                 continue
-            var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=folder.path)))
+            var p = text_ptr(folder.path)
             var b_start = 0
             var b_len = 0
             _recent_basename_slice(p, folder.length, b_start, b_len)

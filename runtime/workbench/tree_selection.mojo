@@ -1,9 +1,8 @@
 """Generation-safe ordered Workbench selection, allocated only on multi-select."""
-from std.memory import OpaquePointer
-
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import EcsWorld, ecs_is_alive
+from ecs.world_memory import free_pages
 
 
 struct TreeSelection(Copyable, Movable):
@@ -29,8 +28,7 @@ struct TreeSelection(Copyable, Movable):
         self.primary_slot = 0
 
     def release(mut self, free_fn: FreePagesFn):
-        if self.ptr != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.bytes)
+        free_pages(free_fn, self.ptr, self.bytes)
         self.ptr = 0
         self.bytes = 0
         self.clear()
@@ -45,12 +43,12 @@ struct TreeSelection(Copyable, Movable):
         var mem = alloc_fn(need, 64)
         if not mem:
             return False
-        var dst = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+        var dst = mem.value().unsafe_bitcast[UInt64]()
         if self.ptr != 0:
             var src = self.ids()
             for i in range(self.count):
                 dst[unsafe_offset=i] = src[unsafe_offset=i]
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.bytes)
+            free_pages(free_fn, self.ptr, self.bytes)
         self.ptr = UInt64(Int(mem.value()))
         self.bytes = need
         return True

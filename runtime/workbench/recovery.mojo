@@ -1,16 +1,16 @@
 """Recovery copies beside each scene file, and the editor side of close negotiation."""
 
-from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from ui.ui import UiRect, ui_id, ui_label, ui_panel, ui_toggle_pill
 from vfs.vfs import MsceneCamera, VFS_OK
 from workbench.documents import document_dirty, document_can_close
 from workbench.play_session import (
-    build_mscene_camera, camera_changed, content_dirty, read_file_hash, scene_load_mscene_path, scene_path,
+    build_mscene_camera, camera_changed, content_dirty, read_file_hash, scene_file, scene_load_mscene_path,
     scene_save_default, scene_save_mscene_path,
 )
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
+from workbench.state_fmt import LabelText, text_ptr
 from workbench.undo import current_revision
 
 
@@ -103,16 +103,13 @@ struct RecoverySession(Copyable, Movable):
         self.owns = True
 
     def path_ptr(self) -> Pointer[UInt8, ImmAnyOrigin]:
-        return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=self.path)))
+        return text_ptr(self.path)
 
     def retire(mut self, io_addr: UInt64):
         """Empty the copy. The host table has no delete."""
-        if io_addr != 0:
-            var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
-            var empty = UInt8(0)
-            var data = OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
-            _ = io.write_file_fn(self.path_ptr(), data, 0, 0)
-            _ = empty
+        var io = HostIoTable.at(io_addr)
+        if io:
+            _ = io.value().write_file(self.path_ptr(), StaticString("\0").as_bytes()[:0])
         self.owns = False
         self.pending = False
         self.captured = 0
@@ -142,24 +139,15 @@ struct RecoverySession(Copyable, Movable):
 
 def _recovery_path(state: EditorWorldState) -> Array[UInt8, 304]:
     """`<scene file>.recovery` beside the scene, so the path names the project and scene."""
-    var leaf = Array[UInt8, 48](fill=0)
-    var n = 0
+    var leaf = LabelText[48]()
     if state.document.untitled:
         # `+` is not a valid scene name, so no scene can own this file.
-        for c in StaticString("+untitled.mscene").as_bytes():
-            leaf[n] = c
-            n += 1
+        leaf.text("+untitled.mscene")
     else:
-        var file = scene_path(state)
-        while n < 39 and file[n] != 0:
-            leaf[n] = file[n]
-            n += 1
-    for c in StaticString(".recovery").as_bytes():
-        leaf[n] = c
-        n += 1
-    var path = state.document.project.path(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(leaf.unsafe_ptr())), n)
-    _ = leaf.unsafe_ptr()
-    return path^
+        var file = scene_file(state)
+        leaf.text(file.span())
+    leaf.text(".recovery")
+    return state.document.project.path(leaf.ptr(), leaf.length)
 
 
 def recovery_tick(
@@ -167,13 +155,13 @@ def recovery_tick(
     idle: Bool = False,
 ) -> Bool:
     """Write the recovery copy when due. Return whether one was written."""
-    if frame.io_table_ptr == 0 or state.mode != EDITOR_MODE_EDIT:
+    var io = frame.io_table()
+    if not io or state.mode != EDITOR_MODE_EDIT:
         return False
     var session = state.recovery.copy()
     session.track(state, frame.io_table_ptr, alloc_fn, free_fn)
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
     var saved = session.save_if_due(
-        state, frame, Float64(frame.time_seconds), io, session.path_ptr(), alloc_fn, free_fn, idle,
+        state, frame, Float64(frame.time_seconds), io.value(), session.path_ptr(), alloc_fn, free_fn, idle,
     )
     state.recovery = session^
     return saved
@@ -183,7 +171,8 @@ def draw_recovery_banner(
     mut state: EditorWorldState, mut frame: FrameState, vp: UiRect, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     """Non-modal offer. Ignoring it keeps the copy and pauses new ones for this scene."""
-    if not state.recovery.pending or state.mode != EDITOR_MODE_EDIT or frame.io_table_ptr == 0:
+    var io = frame.io_table()
+    if not state.recovery.pending or state.mode != EDITOR_MODE_EDIT or not io:
         return
     var th = state.ui_ctx.theme
     var width = min(th.scaled(468), vp.w - 2 * th.pad_md)
@@ -202,8 +191,7 @@ def draw_recovery_banner(
     y += 2 * row
     var session = state.recovery.copy()
     if ui_toggle_pill(state.ui_ctx, ui_id("recovery_open"), UiRect(x, y, bw, row), String("Recover"), True):
-        var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
-        if session.recover(state, frame, io, session.path_ptr(), alloc_fn, free_fn):
+        if session.recover(state, frame, io.value(), session.path_ptr(), alloc_fn, free_fn):
             state.tree_selection.clear()
             state.editor_ids.reconcile(state.ecs)
         state.recovery = session^

@@ -1,6 +1,5 @@
-from std.memory import OpaquePointer
 from std.math import cos, sin
-from abi.host import AllocPagesFn, FrameState, FreePagesFn, GpuTelemetry, HostIoTable
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
 from ecs.query import sincos_tile
 from math.vec import TileF32
 from renderer.planner import project_world_to_screen
@@ -37,7 +36,6 @@ from ui.ui import (
     ui_id_u64,
     ui_label,
     ui_measure_bytes_ctx,
-    ui_text_input,
     ui_line_2d,
     ui_next_rect,
     ui_panel,
@@ -75,14 +73,11 @@ from workbench.state import (
     EditorWorldState,
     ascii_contains_ci,
     editor_set_status,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
-    ui_label_bytes,
 )
 
 from workbench.glb_import import dropped_files
 from workbench.asset_catalog import ASSET_CATALOG_COUNT, ASSET_FAVORITES, ASSET_RECENT
+from workbench.state_fmt import LabelText, text_ptr, text_span, ui_label_span, ui_text_field
 
 comptime MPAK_SCAN_MAX_BYTES: UInt64 = 64 * 1024 * 1024
 comptime MPAK_KIND_MMESH: UInt32 = 1
@@ -142,37 +137,19 @@ def _try_scan_pak_path(
     path_str: StringSpan,
     display_name: StringSpan,
 ) -> Bool:
-    var pbuf = Array[UInt8, 96](fill=0)
-    var pw = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
-    var b = path_str.as_bytes()
-    var n = min(len(b), 95)
-    for i in range(n):
-        pw[unsafe_offset=i] = b[i]
-    pw[unsafe_offset=n] = 0
-    var cptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pbuf.unsafe_ptr()))
-
-    # Probe exact file size first via non-null 0-cap read (returns -2 with *out_size = fsz)
-    var fsz: UInt64 = 0
-    var dummy: UInt8 = 0
-    var probe_rc = io_tbl.read_file_fn(
-        cptr,
-        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=dummy))),
-        0,
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=fsz))),
-    )
-    _ = dummy
-    if (probe_rc != 0 and probe_rc != -2) or fsz < 64 or fsz > MPAK_SCAN_MAX_BYTES:
-        _ = pbuf.unsafe_ptr()
+    var path = LabelText[96]()
+    path.text(path_str)
+    var fsz = io_tbl.file_size(path.ptr())
+    if fsz < 64 or fsz > MPAK_SCAN_MAX_BYTES:
         return False
 
     var reader = MpakReader.empty()
     var alloc_ptr: UInt64 = 0
     var alloc_bytes: UInt64 = 0
     var rc = mpak_load_via_io(
-        io_tbl.read_file_fn, alloc_fn, free_fn, cptr, fsz,
+        io_tbl.read_file_fn, alloc_fn, free_fn, path.ptr(), fsz,
         reader, alloc_ptr, alloc_bytes,
     )
-    _ = pbuf.unsafe_ptr()
     if rc != VFS_OK:
         return False
 
@@ -217,9 +194,10 @@ def asset_browser_scan_pak(
     state.pak_total_bytes = 0
     _copy_pak_name(state, "procedural-pool")
 
-    if frame.io_table_ptr == 0:
+    var table = frame.io_table()
+    if not table:
         return
-    var io_tbl = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    ref io_tbl = table.value()
     if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "build/assets/showcase.mpak", "build/assets/showcase.mpak"):
         return
     if _try_scan_pak_path(state, io_tbl, alloc_fn, free_fn, "assets/showcase.mpak", "assets/showcase.mpak"):
@@ -319,11 +297,10 @@ def draw_asset_browser_body(
 
     # Keep search independent from the Scene panel and preserve original catalog indices.
     var search_w = min(th.scaled(240.0), max(rescan_r.x - fx - pad - th.scaled(120.0) - shelf_w, Float32(0)))
-    var query = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.asset_search_buf)))
     if search_w >= th.scaled(96.0):
-        var result = ui_text_input(
+        var result = ui_text_field(
             state.ui_ctx, ui_id("asset_search"), UiRect(fx, fy, search_w, fh),
-            query, state.asset_search_len, 64, String("Search assets"),
+            state.asset_search_buf, state.asset_search_len, String("Search assets"),
         )
         if result.changed or result.committed:
             state.asset_scroll.scroll_y = 0
@@ -331,7 +308,7 @@ def draw_asset_browser_body(
         fx += search_w + th.pad_xs
     if state.asset_search_len > 0 and fx + th.scaled(56.0) <= rescan_r.x:
         if ui_button(state.ui_ctx, ui_id("asset_clear"), UiRect(fx, fy, th.scaled(52.0), fh), String("Clear")):
-            query[] = 0
+            state.asset_search_buf[0] = 0
             state.asset_search_len = 0
             state.asset_scroll.scroll_y = 0
             state.layout_dirty = 1
@@ -348,9 +325,7 @@ def draw_asset_browser_body(
         state.asset_scroll.scroll_y = 0
 
     # Filter by stable prefab identity. A search never changes the spawn target.
-    var names = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.asset_shelf.names)))
     var vis_idx = Array[Int, ASSET_CATALOG_COUNT](fill=0)
-    var vptr = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=Int(vis_idx.unsafe_ptr()))
     var vis_cnt = 0
     var recent = state.asset_filter == ASSET_RECENT
     for rank in range(8 if recent else ASSET_CATALOG_COUNT):
@@ -370,62 +345,51 @@ def draw_asset_browser_body(
         elif not recent and state.asset_filter != ASSET_FILTER_ALL and sp.category != state.asset_filter:
             continue
         if state.asset_search_len > 0:
-            var slot = Int(sp.prefab_id) - 1
-            var length = Int(state.asset_shelf.lengths[slot])
-            var name = sp.name.as_bytes()
-            var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(names) + slot * 48 if length > 0 else Int(name.unsafe_ptr()))
-            if not ascii_contains_ci(ptr, length if length > 0 else len(name),
-                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(query)), Int(state.asset_search_len)):
+            var name = state.asset_shelf.name(sp.prefab_id)
+            var own = sp.name.as_bytes()
+            if not ascii_contains_ci(
+                name.unsafe_ptr() if len(name) > 0 else own.unsafe_ptr(), len(name) if len(name) > 0 else len(own),
+                text_ptr(state.asset_search_buf), Int(state.asset_search_len),
+            ):
                 continue
-        vptr[unsafe_offset=vis_cnt] = i
+        vis_idx[vis_cnt] = i
         vis_cnt += 1
 
     if fx + th.scaled(60) < rescan_r.x:
-        var count_buf = Array[UInt8, 24](fill=0)
-        var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(count_buf.unsafe_ptr()))
-        var cn = 0
-        fmt_u64(cp, cn, 24, UInt64(vis_cnt))
-        fmt_str(cp, cn, 24, " / ")
-        fmt_u64(cp, cn, 24, UInt64(ASSET_CATALOG_COUNT))
-        ui_label_bytes(state.ui_ctx, UiRect(fx, fy, th.scaled(56), fh),
-                       Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_secondary, th.font_sm, False, True)
-        _ = count_buf.unsafe_ptr()
+        var shown = LabelText[24]()
+        shown.u64(UInt64(vis_cnt))
+        shown.text(" / ")
+        shown.u64(UInt64(ASSET_CATALOG_COUNT))
+        ui_label_span(state.ui_ctx, UiRect(fx, fy, th.scaled(56), fh),
+                      shown.span(), th.text_secondary, th.font_sm, False, True)
         fx += th.scaled(60)
 
     # Skip metadata that cannot fit to avoid truncating pack paths and counts.
     var info_w = rescan_r.x - fx - pad
-    var ibuf = Array[UInt8, 128](fill=0)
-    var ip = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ibuf.unsafe_ptr()))
-    var in_len = 0
+    var info = LabelText[128]()
     if state.pak_ok != 0:
-        fmt_str(ip, in_len, 128, "VFS MPAK0001 | ")
-        var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.pak_name_buf)))
-        var pn = Int(state.pak_name_len)
-        for k in range(min(pn, 36)):
-            if in_len < 128:
-                ip[unsafe_offset=in_len] = p_im[unsafe_offset=k]
-                in_len += 1
-        fmt_str(ip, in_len, 128, " | ")
-        fmt_u64(ip, in_len, 128, UInt64(state.pak_entry_count))
-        fmt_str(ip, in_len, 128, " entries (")
-        fmt_u64(ip, in_len, 128, UInt64(state.pak_mesh_count)); fmt_str(ip, in_len, 128, "m ")
-        fmt_u64(ip, in_len, 128, UInt64(state.pak_tex_count)); fmt_str(ip, in_len, 128, "t) | ")
-        fmt_f32(ip, in_len, 128, Float32(state.pak_total_bytes) / Float32(1024.0), 1)
-        fmt_str(ip, in_len, 128, " KiB")
+        info.text("VFS MPAK0001 | ")
+        info.text(text_span(state.pak_name_buf, min(Int(state.pak_name_len), 36)))
+        info.text(" | ")
+        info.u64(UInt64(state.pak_entry_count))
+        info.text(" entries (")
+        info.u64(UInt64(state.pak_mesh_count)); info.text("m ")
+        info.u64(UInt64(state.pak_tex_count)); info.text("t) | ")
+        info.f32(Float32(state.pak_total_bytes) / Float32(1024.0), 1)
+        info.text(" KiB")
     else:
-        fmt_str(ip, in_len, 128, "VFS | Built-in Procedural Pool")
-    if frame.gpu_telemetry_ptr != 0:
-        var gt = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(frame.gpu_telemetry_ptr))[]
+        info.text("VFS | Built-in Procedural Pool")
+    var telemetry = frame.gpu_telemetry()
+    if telemetry:
+        ref gt = telemetry.value()
         if gt.mesh_count > 0:
-            fmt_str(ip, in_len, 128, " | GPU ")
-            fmt_u64(ip, in_len, 128, UInt64(gt.mesh_count)); fmt_str(ip, in_len, 128, "m ")
-            fmt_u64(ip, in_len, 128, UInt64(gt.material_count)); fmt_str(ip, in_len, 128, "mat ")
-            fmt_u64(ip, in_len, 128, UInt64(gt.pbr_tex_count)); fmt_str(ip, in_len, 128, "tex")
-    var info = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ip))
-    if ui_measure_bytes_ctx(state.ui_ctx, info, in_len, th.font_sm) <= info_w:
-        ui_label_bytes(state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h), info, in_len,
-                       th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False)
-    _ = ibuf.unsafe_ptr()
+            info.text(" | GPU ")
+            info.u64(UInt64(gt.mesh_count)); info.text("m ")
+            info.u64(UInt64(gt.material_count)); info.text("mat ")
+            info.u64(UInt64(gt.pbr_tex_count)); info.text("tex")
+    if ui_measure_bytes_ctx(state.ui_ctx, info.ptr(), info.length, th.font_sm) <= info_w:
+        ui_label_span(state.ui_ctx, UiRect(fx, bar_r.y, info_w, bar_h), info.span(),
+                      th.accent if state.pak_ok != 0 else th.text_muted, th.font_sm, True, False)
 
     # 2. Scrollable responsive card grid
     var grid_vp = UiRect(rect.x, rect.y + bar_h, rect.w, max(rect.h - bar_h, Float32(0.0)))
@@ -454,7 +418,7 @@ def draw_asset_browser_body(
             var k = row * cols + col
             if k >= vis_cnt:
                 break
-            var idx = vptr[unsafe_offset=k]
+            var idx = vis_idx[k]
             var spec = _asset_card_spec(idx)
             var cx = row_r.x + Float32(col) * (card_w + pad)
             var cr = UiRect(cx, row_r.y, card_w, card_h)
@@ -509,13 +473,12 @@ def draw_asset_browser_body(
                 var tw = max(cr.x1() - tx - pad, Float32(20.0))
                 var title_h = cr.h * Float32(0.52)
                 var title = UiRect(tx, cr.y + th.scaled(4), max(pin.x - tx - th.pad_xs, Float32(0)), title_h)
-                var slot = Int(spec.prefab_id) - 1
-                var length = Int(state.asset_shelf.lengths[slot])
-                if length > 0:
-                    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(names) + slot * 48), length, th.text_primary, th.font_sm)
+                var pack_name = state.asset_shelf.name(spec.prefab_id)
+                if len(pack_name) > 0:
+                    ui_label_span(state.ui_ctx, title, pack_name, th.text_primary, th.font_sm)
                 else:
                     ui_label(state.ui_ctx, title, spec.name, th.text_primary, th.font_sm)
-                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), String("Pack prefab") if length > 0 else spec.detail, th.text_muted, th.font_sm)
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), String("Pack prefab") if len(pack_name) > 0 else spec.detail, th.text_muted, th.font_sm)
                 if ui_toggle_pill(state.ui_ctx, ui_id_u64(cid, 1), pin, String("Pin"), state.asset_shelf.favorite(spec.prefab_id)):
                     state.asset_shelf.toggle(spec.prefab_id)
                     state.layout_dirty = 1
@@ -659,17 +622,14 @@ def asset_drag_interact_and_draw(
     var cl_b = state.ui_ctx.clip.current().intersect(br)
     var isz = th.scaled(14.0)
     _ = ui_emit_icon_ctx(state.ui_ctx, br.x + th.pad_sm, br.y + (bh - isz) * 0.5, isz, spec.icon_id, th.accent, cl_b)
-    var lbuf = Array[UInt8, 64](fill=0)
-    var lp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(lbuf.unsafe_ptr()))
-    var ln = 0
+    var label = LabelText[64]()
     if in_vp:
-        fmt_str(lp, ln, 64, "Drop (")
-        fmt_f32(lp, ln, 64, pos[0], 1); fmt_str(lp, ln, 64, ", ")
-        fmt_f32(lp, ln, 64, pos[2], 1); fmt_str(lp, ln, 64, ")")
+        label.text("Drop (")
+        label.f32(pos[0], 1); label.text(", ")
+        label.f32(pos[2], 1); label.text(")")
     else:
-        fmt_str(lp, ln, 64, "Drag to Viewport...")
-    ui_label_bytes(
+        label.text("Drag to Viewport...")
+    ui_label_span(
         state.ui_ctx, UiRect(br.x + th.pad_sm + isz + th.pad_xs, br.y, bw - isz - th.pad_md * 2.0, bh),
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(lp)), ln, th.text_primary, th.font_sm * Float32(0.90),
+        label.span(), th.text_primary, th.font_sm * Float32(0.90),
     )
-    _ = lbuf.unsafe_ptr()

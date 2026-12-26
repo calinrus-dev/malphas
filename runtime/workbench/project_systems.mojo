@@ -13,13 +13,26 @@ from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, e
 from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status
 
 
-def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+def _project_service(frame: FrameState) -> Optional[ProjectIo]:
+    """The table of the project launcher, which extends the I/O table of the frame."""
     comptime assert size_of[ProjectIo]() == 136
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
+        return None
+    return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+
+
+def _launched_root(service: ProjectIo) -> Pointer[UInt8, ImmAnyOrigin]:
+    """The folder of the launched project as a C string. Only while `root` is not 0."""
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+
+
+def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    var launched = _project_service(frame)
+    if not launched:
         return
-    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var service = launched.value()
     if frame.frame_index == 0:
-        var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+        var root = _launched_root(service)
         var cmd = EditorCommand.make(CMD_OPEN_PROJECT, CMD_SRC_HUMAN)
         while cmd.arg0 <= 240 and root[unsafe_offset=Int(cmd.arg0)] != 0:
             state.project_request[Int(cmd.arg0)] = root[unsafe_offset=Int(cmd.arg0)]
@@ -51,13 +64,14 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
 
 def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[ProjectIo]:
     """The module belongs only to the project selected when launching Workbench."""
-    if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
+    var launched = _project_service(frame)
+    if not launched:
         return None
-    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var service = launched.value()
     var n = Int(state.document.project.length)
     if service.root == 0 or n == 0:
         return None
-    var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+    var root = _launched_root(service)
     for i in range(n):
         if state.document.project.root[i] != root[unsafe_offset=i]: return None
     if root[unsafe_offset=n] != 0: return None
@@ -72,9 +86,10 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     state.play_keys.begin_frame(dt, frame.key_modifiers)
     if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
         state.play_keys.release_all()
-    elif frame.input_count > 0 and frame.input_events_ptr != 0:
-        var raw = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(frame.input_events_ptr))
-        state.play_keys.ingest_events(raw, min(Int(frame.input_count), 64))
+    else:
+        var events = frame.input_events()
+        if len(events) > 0:
+            state.play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     state.play_keys.evaluate(dt)
     sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(state.ecs, state.physics)

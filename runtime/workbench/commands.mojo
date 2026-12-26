@@ -1,6 +1,5 @@
 """Single Authoritative Bilingual Human + Agent Command Bus router."""
 
-from std.benchmark import keep
 from std.sys import size_of
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
@@ -104,6 +103,7 @@ from workbench.state import (
     EditorWorldState,
     editor_set_status,
 )
+from workbench.state_fmt import text_ptr
 from workbench.undo import (
     checkpoint_restore_by_id,
     checkpoint_save_named,
@@ -236,10 +236,9 @@ def editor_dispatch_command(
         var tbuf = cmd.tag
         var cid = checkpoint_save_named(
             state.checkpoints, state.ecs, state.selected_entity_id, state.view_mode, state.now_s,
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=tbuf))), tlen,
+            text_ptr(tbuf), tlen,
             alloc_fn, free_fn,
         )
-        keep(tbuf)
         guard cid != 0 else:
             return CommandResult.fail(CMD_ERR_FAILED)
         state.layout_dirty = 1

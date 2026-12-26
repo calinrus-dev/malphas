@@ -1,10 +1,10 @@
 """Workbench-only non-recycled monotonic EditorId registry (PAL-backed, excluded from state_hash)."""
 
-from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.world import EcsWorld, ecs_is_alive
+from ecs.world_memory import free_pages
 
 comptime EDITOR_ID_INVALID: UInt64 = 0
 comptime EDITOR_ID_SLOTS: Int = 4096
@@ -44,7 +44,7 @@ struct EditorIdTable(Copyable, Movable):
         var mem = alloc_fn(need, 64)
         guard mem else:
             return False
-        var slots = Pointer[EditorIdSlot, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+        var slots = mem.value().unsafe_bitcast[EditorIdSlot]()
         for i in range(cap):
             slots[unsafe_offset=i] = EditorIdSlot.empty()
         self.ptr = UInt64(Int(mem.value()))
@@ -56,8 +56,7 @@ struct EditorIdTable(Copyable, Movable):
         return True
 
     def release(mut self, free_fn: FreePagesFn):
-        if self.ptr != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.bytes)
+        free_pages(free_fn, self.ptr, self.bytes)
         self.ptr = 0
         self.bytes = 0
         self.cap = 0

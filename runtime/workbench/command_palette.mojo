@@ -37,7 +37,6 @@ from ui.ui import (
     ui_overlay_begin,
     ui_overlay_end,
     ui_panel,
-    ui_text_input,
 )
 from workbench.mesh_sources import floor_target, object_mesh
 from workbench.scene_icons import TREE_MESH, creation_item
@@ -63,6 +62,7 @@ from workbench.state import (
     ascii_contains_ci,
     editor_set_status,
 )
+from workbench.state_fmt import text_ptr, ui_text_field
 from workbench.welcome_banner import welcome_toggle
 
 
@@ -98,8 +98,7 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
 def _palette_matches(query_ptr: Pointer[UInt8, ImmAnyOrigin], query_len: Int, label: StringSpan) -> Bool:
     if query_len <= 0:
         return True
-    var lp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(label.unsafe_ptr()))
-    return ascii_contains_ci(lp, label.byte_length(), query_ptr, query_len)
+    return ascii_contains_ci(label.unsafe_ptr(), label.byte_length(), query_ptr, query_len)
 
 
 def draw_app_file_menu(
@@ -246,14 +245,13 @@ def draw_command_palette(
     ui_panel(state.ui_ctx, pr, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
 
     var sr = UiRect(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, th.scaled(30.0))
-    var q_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
     var field = ui_id("cmd_pal_search")
     if state.ui_ctx.input.focused_id != field:
         state.ui_ctx.input.focused_id = field
-        state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_mut)), Int(state.cmd_palette_len))
+        state.ui_ctx.input.text_edit.begin(field, text_ptr(state.cmd_palette_buf), Int(state.cmd_palette_len))
         state.palette_row = 0
         state.palette_first = 0
-    var s_res = ui_text_input(state.ui_ctx, ui_id("cmd_pal_search"), sr, q_mut, state.cmd_palette_len, 64, String("Type a command (spawn, light, camera, save, theme...)"))
+    var s_res = ui_text_field(state.ui_ctx, field, sr, state.cmd_palette_buf, state.cmd_palette_len, String("Type a command (spawn, light, camera, save, theme...)"))
     var inp = state.ui_ctx.input.copy()
     if s_res.changed:
         state.palette_row = 0
@@ -264,7 +262,7 @@ def draw_command_palette(
     if s_res.changed or s_res.committed:
         state.layout_dirty = 1
 
-    var q_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var q_im = text_ptr(state.cmd_palette_buf)
     var q_len = Int(state.cmd_palette_len)
     var ix = pr.x + th.pad_sm
     var iw = pr.w - th.pad_sm * 2.0

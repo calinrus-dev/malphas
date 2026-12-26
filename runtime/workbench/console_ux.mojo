@@ -19,7 +19,6 @@ from ui.ui import (
     ui_scroll_begin,
     ui_scroll_end,
     ui_splitter,
-    ui_text_input,
     ui_toggle_pill,
     ui_tooltip,
 )
@@ -37,11 +36,8 @@ from workbench.state import (
     ascii_contains_ci,
     editor_log_at,
     editor_log_count,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, text_ptr, text_span, ui_label_span, ui_text_field
 from workbench.ux_state import LogFilter
 
 
@@ -79,7 +75,7 @@ def console_line_matches(
     if query_len <= 0:
         return True
     return ascii_contains_ci(
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=line.text))),
+        text_ptr(line.text),
         Int(line.length),
         query_ptr,
         query_len,
@@ -92,7 +88,7 @@ def console_collect_filtered(
 ) -> Int:
     """Collects ring-buffer indices matching state.ux.log_filter and state.log_query."""
     var total = editor_log_count(state)
-    var q_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
+    var q_ptr = text_ptr(state.log_query)
     var q_len = Int(state.log_query_len)
     var hits = 0
     for i in range(total):
@@ -159,10 +155,9 @@ def _draw_console_filter_bar(
     var clear_w = th.scaled(64.0)
     var clear_r = UiRect(rect.x1() - th.pad_md - clear_w, by, clear_w, bh)
     var right_limit = clear_r.x - pad
-    var qp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.log_query)))
     var qw = min(th.scaled(220.0), right_limit - x)
     if qw >= th.scaled(72.0):
-        var search = ui_text_input(state.ui_ctx, ui_id("log_search"), UiRect(x, by, qw, bh), qp, state.log_query_len, 64, String("Find in console"))
+        var search = ui_text_field(state.ui_ctx, ui_id("log_search"), UiRect(x, by, qw, bh), state.log_query, state.log_query_len, String("Find in console"))
         if search.changed:
             state.console_scroll.scroll_y = 0.0
         x += qw + pad
@@ -235,29 +230,26 @@ def draw_console_panel(
         n = _draw_console_filter_bar(state, UiRect(rect.x, list_y, rect.w, flt_h), indices)
         list_y += flt_h
 
-    var cbuf = Array[UInt8, 40](fill=0)
-    var cp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(cbuf.unsafe_ptr()))
-    var cn = 0
+    var summary = LabelText[40]()
     if state.bottom_tab == BOTTOM_TAB_ASSETS:
-        fmt_str(cp, cn, 40, "Click to place or drag")
+        summary.text("Click to place or drag")
     elif state.bottom_tab == BOTTOM_TAB_HISTORY:
-        fmt_u64(cp, cn, 40, UInt64(max(0, Int(state.undo.cursor))))
-        fmt_str(cp, cn, 40, " undo   ")
-        fmt_u64(cp, cn, 40, UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
-        fmt_str(cp, cn, 40, " redo")
+        summary.u64(UInt64(max(0, Int(state.undo.cursor))))
+        summary.text(" undo   ")
+        summary.u64(UInt64(max(0, Int(state.undo.count - state.undo.cursor - 1))))
+        summary.text(" redo")
     else:
         var total = editor_log_count(state)
-        fmt_u64(cp, cn, 40, UInt64(n))
+        summary.u64(UInt64(n))
         if n != total:
-            fmt_str(cp, cn, 40, "/")
-            fmt_u64(cp, cn, 40, UInt64(total))
-        fmt_str(cp, cn, 40, " events")
+            summary.text("/")
+            summary.u64(UInt64(total))
+        summary.text(" events")
     if bx - tx > (th.scaled(160.0) if state.bottom_tab == BOTTOM_TAB_ASSETS else th.scaled(80.0)):
-        ui_label_bytes(
+        ui_label_span(
             state.ui_ctx, UiRect(tx, rect.y, max(bx - tx - pad, Float32(0.0)), hdr_h),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(cp)), cn, th.text_muted, th.font_sm,
+            summary.span(), th.text_muted, th.font_sm,
         )
-    _ = cbuf.unsafe_ptr()
 
     var list_vp = UiRect(rect.x, list_y, rect.w, max(rect.y1() - list_y, Float32(0.0)))
     if state.bottom_tab == BOTTOM_TAB_ASSETS:
@@ -285,22 +277,18 @@ def draw_console_panel(
         var dot = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.border)
         var ds = th.scaled(6.0)
         ui_panel(state.ui_ctx, UiRect(r.x + 2.0, r.y + (r.h - ds) * 0.5, ds, ds), dot, 0, UInt8(Int(ds * 0.5)), 0)
-        var tbuf = Array[UInt8, 24](fill=0)
-        var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
-        var tn = 0
-        fmt_f32(tp, tn, 24, ln.time_s, 2); fmt_str(tp, tn, 24, "s")
+        var stamp = LabelText[24]()
+        stamp.f32(ln.time_s, 2); stamp.text("s")
         var t_x = r.x + ds + pad
         var t_w = th.scaled(64.0)
-        ui_label_bytes(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm, True, False)
-        _ = tbuf.unsafe_ptr()
+        ui_label_span(state.ui_ctx, UiRect(t_x, r.y, t_w, r.h), stamp.span(), th.text_muted, th.font_sm, True, False)
         var lvl = String("ERR") if ln.level == LOG_ERR else (String("WARN") if ln.level == LOG_WARN else String("INFO"))
         var lvl_col = th.danger if ln.level == LOG_ERR else (th.warning if ln.level == LOG_WARN else th.text_muted)
         var l_x = t_x + t_w + pad
         ui_label(state.ui_ctx, UiRect(l_x, r.y, th.scaled(40.0), r.h), lvl, lvl_col, th.font_sm)
         var m_x = l_x + th.scaled(40.0)
-        ui_label_bytes(
-            state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h),
-            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=ln.text))), Int(ln.length),
+        ui_label_span(
+            state.ui_ctx, UiRect(m_x, r.y, max(r.x1() - m_x, Float32(0.0)), r.h), text_span(ln.text, Int(ln.length)),
             th.text_primary, th.font_sm,
         )
     if last_vis < n:

@@ -4,7 +4,8 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ui.ui import UiRect, ui_toggle_pill, ui_id, ui_id_u64, ui_next_rect, ui_hit_test
 from workbench.arrange import arrangement, CMD_ALIGN, CMD_DISTRIBUTE
 from workbench.commands import EditorCommand, editor_dispatch_command
-from workbench.state import EditorWorldState, fmt_str, fmt_u64, fmt_f32, ui_label_bytes
+from workbench.state import EditorWorldState
+from workbench.state_fmt import LabelText, ui_label_span
 from workbench.tree_selection import selection_count
 
 
@@ -15,12 +16,10 @@ def draw_selection_bar(
     if count < 2:
         return False
     var th = state.ui_ctx.theme
-    var buf = Array[UInt8, 80](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 0
+    var label = LabelText[80]()
     var title = ui_next_rect(state.ui_ctx, 0, th.scaled(20))
-    fmt_u64(p, n, 80, UInt64(count))
-    fmt_str(p, n, 80, " selected    Mixed")
+    label.u64(UInt64(count))
+    label.text(" selected    Mixed")
     var any_mixed = False
     var eligible = False
     var hint = 0
@@ -34,7 +33,7 @@ def draw_selection_bar(
         eligible = plan.valid
         if plan.valid and plan.low != plan.high:
             any_mixed = True
-            fmt_str(p, n, 80, " X" if axis == 0 else (" Y" if axis == 1 else " Z"))
+            label.text(" X" if axis == 0 else (" Y" if axis == 1 else " Z"))
             for k in range(2 if offer_space else 1):
                 var r = UiRect(row.x + Float32(axis) * (w + th.pad_xs), row.y if k == 0 else other.y, w, row.h)
                 if ui_hit_test(state.ui_ctx, r):
@@ -49,17 +48,16 @@ def draw_selection_bar(
                     _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
                     return True
     if not any_mixed:
-        n = 0
-        fmt_u64(p, n, 80, UInt64(count))
-        fmt_str(p, n, 80, " selected   Same position" if eligible else " selected   Select siblings to align")
-    ui_label_bytes(state.ui_ctx, title, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.accent, th.font_sm)
-    n = 0
+        label.length = 0
+        label.u64(UInt64(count))
+        label.text(" selected   Same position" if eligible else " selected   Select siblings to align")
+    ui_label_span(state.ui_ctx, title, label.span(), th.accent, th.font_sm)
+    label.length = 0
     if hint != 0:
-        fmt_str(p, n, 80, "Align to primary at " if hint == 1 else "Selection order, spacing ")
-        fmt_f32(p, n, 80, preview, 3)
+        label.text("Align to primary at " if hint == 1 else "Selection order, spacing ")
+        label.f32(preview, 3)
     else:
-        fmt_str(p, n, 80, "Properties below affect only the primary")
+        label.text("Properties below affect only the primary")
     var h = ui_next_rect(state.ui_ctx, 0, th.scaled(20))
-    ui_label_bytes(state.ui_ctx, h, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, th.text_secondary, th.font_sm)
-    _ = buf.unsafe_ptr()
+    ui_label_span(state.ui_ctx, h, label.span(), th.text_secondary, th.font_sm)
     return False

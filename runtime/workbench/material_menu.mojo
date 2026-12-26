@@ -8,8 +8,8 @@ from ui.ui import (
     ui_label, ui_next_rect, ui_toggle_pill, ui_tooltip,
 )
 from workbench.commands import CMD_CYCLE_MATERIAL, CMD_SET_SCENE_CHOICE, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
-from workbench.state import EditorWorldState, fmt_str, fmt_u64, ui_label_bytes
-from workbench.state_fmt import ui_label_span
+from workbench.state import EditorWorldState
+from workbench.state_fmt import LabelText, ui_label_span
 
 
 @always_inline
@@ -33,11 +33,9 @@ def _fallback_material(slot: UInt32, builtin: Bool) -> String:
 
 def _show_name(mut state: EditorWorldState, row: UiRect, index: Int):
     var th = state.ui_ctx.theme
-    var addr = Int(Pointer(to=state.materials.names)) + index * 48
-    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=addr)
     var inset = th.scaled(20.0)
     var rect = UiRect(row.x + inset, row.y, max(row.w - inset - th.pad_sm, Float32(0)), row.h)
-    ui_label_bytes(state.ui_ctx, rect, ptr, Int(state.materials.lengths[index]), th.text_primary, th.font_sm)
+    ui_label_span(state.ui_ctx, rect, state.materials.name(index), th.text_primary, th.font_sm)
 
 
 def draw_property_menu(
@@ -73,13 +71,10 @@ def draw_property_menu(
     if index_in_pack >= 0:
         _show_name(state, button, index_in_pack)
     if unknown:
-        var buf = Array[UInt8, 24](fill=0)
-        var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var n = 0
-        fmt_str(ptr, n, 24, "Unknown ")
-        fmt_u64(ptr, n, 24, UInt64(slot))
-        ui_label_bytes(state.ui_ctx, button.inset_xy(th.pad_sm, 0), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr)), n, th.warning, th.font_sm, True)
-        _ = buf.unsafe_ptr()
+        var label = LabelText[24]()
+        label.text("Unknown ")
+        label.u64(UInt64(slot))
+        ui_label_span(state.ui_ctx, button.inset_xy(th.pad_sm, 0), label.span(), th.warning, th.font_sm, True)
     if not state.mat_picker.open or state.mat_picker.owner_id != fid:
         return
     state.ui_ctx.input.keyboard_consumed = True

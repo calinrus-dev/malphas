@@ -11,7 +11,8 @@ from workbench.commands import (
     CMD_GROUP, CMD_UNGROUP, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
     CMD_SET_ANIM,
 )
-from workbench.state import EditorWorldState, UndoEntry, fmt_str, fmt_u64, ui_label_bytes
+from workbench.state import EditorWorldState, UndoEntry
+from workbench.state_fmt import LabelText, ui_label_span
 
 
 def describe_edit(action: UInt16) -> StaticString:
@@ -76,26 +77,23 @@ def draw_history(mut state: EditorWorldState, rect: UiRect):
             continue
         # A runtime index into a StaticTuple copies the whole tuple.
         ref item = Pointer(to=state.undo.entries).unsafe_bitcast[UndoEntry]()[unsafe_offset=i]
-        var buf = Array[UInt8, 96](fill=0)
-        var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-        var n = 0
+        var label = LabelText[96]()
         var active = i == Int(state.undo.cursor) and not state.undo.failed
         if active:
-            fmt_str(p, n, 96, "Current    ")
+            label.text("Current    ")
         elif i > Int(state.undo.cursor):
-            fmt_str(p, n, 96, "Redo    ")
+            label.text("Redo    ")
         if item.revision == 0:
-            fmt_str(p, n, 96, "Initial scene")
+            label.text("Initial scene")
         else:
-            fmt_str(p, n, 96, describe_edit(item.action))
+            label.text(describe_edit(item.action))
             if item.source == 1:
-                fmt_str(p, n, 96, "  [AI]")
+                label.text("  [AI]")
             if item.selected_eid != INVALID_ENTITY:
-                fmt_str(p, n, 96, "    Selection #")
-                fmt_u64(p, n, 96, UInt64(entity_index(item.selected_eid)))
+                label.text("    Selection #")
+                label.u64(UInt64(entity_index(item.selected_eid)))
             if not state.document.untitled and item.revision == state.document.saved:
-                fmt_str(p, n, 96, "    Saved")
+                label.text("    Saved")
         var color = th.accent if active else (th.text_muted if i > Int(state.undo.cursor) else th.text_primary)
-        ui_label_bytes(state.ui_ctx, row, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), n, color, th.font_sm)
-        _ = buf.unsafe_ptr()
+        ui_label_span(state.ui_ctx, row, label.span(), color, th.font_sm)
     ui_scroll_end(state.ui_ctx, state.history_scroll)

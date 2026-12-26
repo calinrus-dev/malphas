@@ -8,13 +8,14 @@ from ui.ui import (
     UI_KEY_ENTER, UI_KEY_ESC, UiColorPickerState, UiContext, UiRect, UiTheme,
     ui_button, ui_emit_icon_ctx, ui_format_f32_into, ui_format_hex_color,
     ui_hit_test, ui_hsv_to_rgba8, ui_id, ui_id_u64, ui_label, ui_next_rect,
-    ui_overlay_begin, ui_overlay_end, ui_panel, ui_parse_hex_color, ui_text_input, ui_tooltip,
+    ui_overlay_begin, ui_overlay_end, ui_panel, ui_parse_hex_color, ui_tooltip,
 )
 from workbench.commands import CMD_SET_COLOR, EditorCommand, editor_dispatch_command
 from workbench.scene_color import (
     COLOR_ALBEDO, COLOR_EMISSION, color_byte, linear_channel, preview_linear, scene_color,
 )
 from workbench.state import EditorWorldState, editor_set_status, ui_label_bytes
+from workbench.state_fmt import text_ptr, ui_text_field
 from workbench.undo import current_revision
 
 
@@ -146,10 +147,12 @@ def _pick(mut state: EditorWorldState, color: UInt32):
 
 
 def _edit_hex(mut state: EditorWorldState, rect: UiRect):
-    var ptr = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.inspector_input.picker.hex_buf)))
-    var result = ui_text_input(state.ui_ctx, ui_id("color_hex"), rect, ptr, state.inspector_input.picker.hex_len, 16, String("#RRGGBB"))
+    var result = ui_text_field(
+        state.ui_ctx, ui_id("color_hex"), rect, state.inspector_input.picker.hex_buf, state.inspector_input.picker.hex_len,
+        String("#RRGGBB"),
+    )
     if result.changed or result.committed:
-        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr))
+        var bytes = text_ptr(state.inspector_input.picker.hex_buf)
         var length = Int(state.inspector_input.picker.hex_len)
         var parsed: UInt32 = 0
         state.inspector_input.invalid_hex = length > 7 or not ui_parse_hex_color(bytes, length, parsed)

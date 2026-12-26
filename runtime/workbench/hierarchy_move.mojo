@@ -3,7 +3,6 @@
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, MAX_DEPTH_LEVELS, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_PREFAB, COMP_TRANSFORM, COMP_WORLD
-from ecs.sparse_rel import RelationEdge
 from ecs.world import (
     EcsWorld, ecs_basis_component, ecs_frame, ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_parent_frame,
     ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_reparent,
@@ -24,8 +23,8 @@ def tree_parent(world: EcsWorld, eid: UInt64) -> UInt64:
 @always_inline
 def parent_of_live(world: EcsWorld, index: Int) -> UInt64:
     """The visible parent of a live entity, once the relation store exists."""
-    var edges = Pointer[RelationEdge, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.edges_ptr))
-    var at = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.src_head_ptr))[unsafe_offset=index]
+    var edges = world.relations.edges()
+    var at = world.relations.src_heads()[unsafe_offset=index]
     while at >= 0:
         ref edge = edges[unsafe_offset=Int(at)]
         if edge.rel_id == world.childof_rel_id:
@@ -46,7 +45,7 @@ def _branch_fits(world: EcsWorld, child: UInt64, parent: UInt64) -> Bool:
     var cap = Int(world.relations.max_entities)
     if world.relations.worklist_ptr == 0 or world.childof_rel_id == 0:
         return False
-    var queue = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+    var queue = world.relations.worklist()
     queue[] = child
     var head = 0
     var tail = 1

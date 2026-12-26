@@ -65,7 +65,7 @@ def arrange_selection(
     if not mem:
         editor_set_status(state, "Not enough memory to arrange selection", LOG_ERR)
         return False
-    var old = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var old = mem.value().unsafe_bitcast[Float32]()
     var ids = state.tree_selection.ids()
     var applied = False
     for attempt in range(2):

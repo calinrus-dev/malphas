@@ -4,7 +4,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ui.input import UI_KEY_ENTER, UI_KEY_ESC
 from ui.ui import (
     ICON_CARET_RIGHT, ICON_OPEN, UiRect, ui_emit_icon_ctx, ui_id, ui_id_u64, ui_label, ui_measure_bytes_ctx, ui_panel,
-    ui_measure_text_ctx, ui_overlay_begin, ui_overlay_end, ui_text_input, ui_toggle_pill,
+    ui_measure_text_ctx, ui_overlay_begin, ui_overlay_end, ui_toggle_pill,
 )
 from workbench.project import valid_scene_name
 from workbench.project_systems import current_project_io
@@ -14,9 +14,9 @@ from workbench.commands import (
     CMD_ERR_SCENE_NAME, CMD_ERR_UNSAVED, CMD_FLAG_CREATE_ONLY, CMD_FLAG_REPLACE, CommandResult,
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
-from workbench.play_session import document_dirty, scene_path
+from workbench.play_session import document_dirty, scene_file, scene_path
 from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, LOG_WARN, EditorWorldState, editor_set_status
-from workbench.state_fmt import fmt_str, fmt_u64
+from workbench.state_fmt import LabelText, text_ptr, ui_text_field
 
 comptime FILE_SAVE_AS: UInt8 = 1
 comptime FILE_OPEN: UInt8 = 2
@@ -40,7 +40,7 @@ def begin_file_dialog(mut state: EditorWorldState, mode: UInt8):
     state.file_mode = mode
     var field = ui_id("project_file")
     state.ui_ctx.input.focused_id = field
-    state.ui_ctx.input.text_edit.begin(field, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf))), 0)
+    state.ui_ctx.input.text_edit.begin(field, text_ptr(state.cmd_palette_buf), 0)
 
 
 def run_file_action(
@@ -70,7 +70,7 @@ def submit_filename(
         open.arg0 = UInt32(n)
         finish_file_dialog(state)
         return editor_dispatch_command(state, frame, open, alloc_fn, free_fn).ok
-    var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
+    var ptr = text_ptr(state.cmd_palette_buf)
     if state.file_mode == 0 or not valid_scene_name(ptr, n):
         return False
     if state.file_mode == FILE_SAVE_AS:
@@ -170,9 +170,8 @@ def _recent_row(mut state: EditorWorldState, index: Int, r: UiRect) -> Bool:
                          th.font_sm, ICON_CARET_RIGHT, color, state.ui_ctx.clip.current().intersect(r))
     var start = r.x + th.pad_sm + th.font_md + th.pad_sm
     var label = UiRect(start, r.y, r.x1() - th.pad_sm * 2 - th.font_sm - start, r.h)
-    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.recent_projects.folders[index].path)))
-    var n = state.recent_projects.folders[index].length
-    _ = _draw_path_suffix(state, label, path, n, th.text_primary)
+    var folder = state.recent_projects.folders[index]
+    _ = _draw_path_suffix(state, label, text_ptr(folder.path), folder.length, th.text_primary)
     return clicked
 
 
@@ -235,19 +234,20 @@ def draw_file_dialog(
     ui_panel(state.ui_ctx, panel, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("Open project") if project else (String("Open scene") if opening else String("Save scene as")), th.text_primary, th.font_sm)
     y += row + th.pad_xs
-    var buf = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.cmd_palette_buf)))
-    if project:
-        buf = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.project_request)))
-    var input = ui_text_input(
-        state.ui_ctx, ui_id("project_file"), UiRect(x, y, inner if project else inner - th.scaled(62), row),
-        buf, state.cmd_palette_len, 256 if project else 64, String("Folder containing malphas.project") if project else String("Scene name"),
+    var field = ui_id("project_file")
+    var input = ui_text_field(
+        state.ui_ctx, field, UiRect(x, y, inner, row), state.project_request, state.cmd_palette_len,
+        String("Folder containing malphas.project"),
+    ) if project else ui_text_field(
+        state.ui_ctx, field, UiRect(x, y, inner - th.scaled(62), row), state.cmd_palette_buf, state.cmd_palette_len,
+        String("Scene name"),
     )
     if not project:
         ui_label(state.ui_ctx, UiRect(x + inner - th.scaled(56), y, th.scaled(56), row), String(".mscene"), th.text_secondary, th.font_sm)
     if input.changed and not opening:
         state.file_mode = FILE_SAVE_AS
     y += row + th.pad_xs
-    var valid = valid_scene_name(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf)), Int(state.cmd_palette_len))
+    var valid = valid_scene_name(text_ptr(state.cmd_palette_buf), Int(state.cmd_palette_len))
     if project: valid = state.cmd_palette_len > 0 and state.cmd_palette_len <= 240
     var confirm = state.file_mode == FILE_CONFIRM
     var hint = String("Use 1–31 letters, digits, _ or -")
@@ -283,13 +283,11 @@ def draw_file_dialog(
 
 def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiRect) -> Float32:
     var th = state.ui_ctx.theme
-    var buf = scene_path(state)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var n = 12 if state.document.name_len == 0 else Int(state.document.name_len) + 7
+    var label = LabelText[40]()
     if state.document.untitled:
-        n = 0
-        fmt_str(p, n, 40, "Untitled")
-    var label = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p))
+        label.text("Untitled")
+    else:
+        label = scene_file(state)
     var changed = document_dirty(state)
     var marker = th.scaled(14) if changed else Float32(0)
     var x = rect.x
@@ -310,13 +308,13 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
         else:
             systems = String("Systems active") if state.mode == EDITOR_MODE_PLAY else String("Systems ready")
             color = th.accent
-        var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.document.project.root)))
+        var root = text_ptr(state.document.project.root)
         while end > 1 and (root[unsafe_offset=end - 1] == 47 or root[unsafe_offset=end - 1] == 92): end -= 1
         var start = end - 1
         while start > 0 and root[unsafe_offset=start - 1] != 47 and root[unsafe_offset=start - 1] != 92: start -= 1
         var slash = th.scaled(14)
         available = max(Float32(0), available - ui_measure_text_ctx(state.ui_ctx, systems, th.font_sm) - th.pad_md - slash)
-        var scene_w = ui_measure_bytes_ctx(state.ui_ctx, label, n, th.font_sm)
+        var scene_w = ui_measure_bytes_ctx(state.ui_ctx, label.ptr(), label.length, th.font_sm)
         var limit = max(available - scene_w, available * Float32(0.38))
         var folder = _draw_path_suffix(state, UiRect(x, rect.y, limit, rect.h), root.unsafe_offset(start), end - start, th.text_secondary)
         x += folder
@@ -324,9 +322,9 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
         ui_label(state.ui_ctx, UiRect(x, rect.y, slash, rect.h), String("/"), th.text_muted, th.font_sm, False, True)
         x += slash
 
-    if not state.document.untitled and ui_measure_bytes_ctx(state.ui_ctx, label, n, th.font_sm) > available:
-        n -= 7  # Drop the common extension before shortening the basename.
-    x += _draw_path_suffix(state, UiRect(x, rect.y, available, rect.h), label, n, th.warning if changed else th.text_primary)
+    if not state.document.untitled and ui_measure_bytes_ctx(state.ui_ctx, label.ptr(), label.length, th.font_sm) > available:
+        label.length -= 7  # Drop the common extension before shortening the basename.
+    x += _draw_path_suffix(state, UiRect(x, rect.y, available, rect.h), label.ptr(), label.length, th.warning if changed else th.text_primary)
     if changed:
         ui_label(state.ui_ctx, UiRect(x, rect.y, marker, rect.h), String(" *"), th.warning, th.font_sm)
         x += marker
@@ -335,5 +333,4 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
         var width = min(ui_measure_text_ctx(state.ui_ctx, systems, th.font_sm), max(Float32(0), rect.x1() - x))
         ui_label(state.ui_ctx, UiRect(x, rect.y, width, rect.h), systems, color, th.font_sm)
         x += width
-    _ = buf.unsafe_ptr()
     return x - rect.x + th.pad_md

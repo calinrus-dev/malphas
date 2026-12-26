@@ -6,7 +6,8 @@ from abi.host import FrameState
 from ui.ui import UiRect, ui_id, ui_label, ui_overlay_begin, ui_overlay_end, ui_panel, ui_toggle_pill
 from workbench.play_session import document_dirty
 from workbench.project_systems import ProjectIo, current_project_io
-from workbench.state import EDITOR_MODE_EDIT, EditorWorldState, ui_label_bytes
+from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
+from workbench.state_fmt import text_span, ui_label_span
 
 comptime FILE_UPDATES: UInt8 = 5
 comptime PROJECT_UPDATES_FLAG: UInt32 = 32
@@ -90,14 +91,13 @@ def draw_updates(mut state: EditorWorldState, frame: FrameState, w: Float32, h: 
     ui_overlay_begin(state.ui_ctx)
     ui_panel(state.ui_ctx, panel, th.bg_overlay, th.border, th.radius_lg, th.border_px, th.shadow_px)
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("Updates"), th.text_primary, th.font_md)
-    var data = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=io[].lines)))
     for i in range(5):
         y += row
-        var line = data.unsafe_offset(i * 80)
+        var line = text_span(io[].lines)[i * 80 : (i + 1) * 80]
         var n = 0
-        while n < 80 and line[unsafe_offset=n] != 0: n += 1
+        while n < 80 and line[n] != 0: n += 1
         var color = th.warning if i == 2 or i == 4 else (th.text_secondary if i == 1 else th.text_primary)
-        ui_label_bytes(state.ui_ctx, UiRect(x, y, inner, row), line, n, color, th.font_sm)
+        ui_label_span(state.ui_ctx, UiRect(x, y, inner, row), line[:n], color, th.font_sm)
     y += row
     ui_label(state.ui_ctx, UiRect(x, y, inner, row), String("For engine updates, close Workbench and run pixi run update."), th.text_muted, th.font_sm)
     y += row

@@ -16,9 +16,11 @@ from scene.scene_prefabs import (
 from ui.ui import (
     UiContext,
     UiRect,
+    UiScrubResult,
     ui_emit_bytes_ctx,
     ui_format_f32_into,
     ui_measure_bytes_ctx,
+    ui_text_input,
 )
 
 
@@ -87,8 +89,7 @@ def fmt_i32(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, val
 def fmt_f32(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, val: Float32, decimals: Int = 2):
     if pos >= cap:
         return
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf) + pos)
-    pos += ui_format_f32_into(val, decimals, dst, cap - pos)
+    pos += ui_format_f32_into(val, decimals, buf.unsafe_offset(pos), cap - pos)
 
 
 @always_inline
@@ -147,7 +148,7 @@ def ui_label_bytes(
 
 
 struct LabelText[cap: Int](Movable):
-    """Inline ASCII text for one label, truncated at `cap` bytes."""
+    """Text in a buffer of its own: a label, a file name or a tool argument. Truncated at `cap` bytes."""
 
     var bytes: Array[UInt8, Self.cap]
     var length: Int
@@ -157,17 +158,23 @@ struct LabelText[cap: Int](Movable):
         self.length = 0
 
     def buffer(mut self) -> Pointer[UInt8, MutUntrackedOrigin]:
-        return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.bytes.unsafe_ptr()))
+        return self.bytes.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def ptr(self) -> Pointer[UInt8, ImmAnyOrigin]:
+        """The text for calls that also take its length. A C string while it is shorter than `cap`."""
+        return self.bytes.unsafe_ptr()
 
     def span(self) -> Span[UInt8, origin_of(self.bytes)]:
         return Span(self.bytes)[:self.length]
+
+    def __eq__(self, value: StringSpan) -> Bool:
+        return bytes_eq(self.ptr(), self.length, value)
 
     def text(mut self, value: StringSpan):
         fmt_str(self.buffer(), self.length, Self.cap, value)
 
     def text(mut self, value: Span[UInt8, _]):
-        var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(value.unsafe_ptr()))
-        fmt_bytes(self.buffer(), self.length, Self.cap, src, len(value))
+        fmt_bytes(self.buffer(), self.length, Self.cap, value.unsafe_ptr().as_imm(), len(value))
 
     def u64(mut self, value: UInt64):
         fmt_u64(self.buffer(), self.length, Self.cap, value)
@@ -181,9 +188,28 @@ struct LabelText[cap: Int](Movable):
 
 def ui_label_span(
     mut ctx: UiContext, rect: UiRect, text: Span[UInt8, _], color_rgba8: UInt32 = 0, font_size: Float32 = 0.0,
+    align_right: Bool = False, align_center: Bool = False,
 ):
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr()))
-    ui_label_bytes(ctx, rect, src, len(text), color_rgba8, font_size)
+    ui_label_bytes(ctx, rect, text.unsafe_ptr().as_imm(), len(text), color_rgba8, font_size, align_right, align_center)
+
+
+@always_inline
+def text_span[cap: Int](ref field: StaticTuple[UInt8, cap], length: Int = cap) -> Span[UInt8, origin_of(field)]:
+    """The first `length` bytes of a fixed-capacity text field."""
+    return Span(unsafe_ptr=Pointer(to=field).unsafe_bitcast[UInt8](), length=length)
+
+
+@always_inline
+def text_ptr[cap: Int](ref field: StaticTuple[UInt8, cap]) -> Pointer[UInt8, ImmAnyOrigin]:
+    """A fixed-capacity text field for calls that also take its length."""
+    return Pointer(to=field).as_imm().unsafe_bitcast[UInt8]()
+
+
+def ui_text_field[cap: Int](
+    mut ctx: UiContext, id: UInt64, rect: UiRect, mut field: StaticTuple[UInt8, cap], mut length: Int32, hint: String,
+) -> UiScrubResult:
+    """`ui_text_input` over a field of the state. The type of the field sets the capacity."""
+    return ui_text_input(ctx, id, rect, text_span(field).unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), length, cap, hint)
 
 
 @always_inline

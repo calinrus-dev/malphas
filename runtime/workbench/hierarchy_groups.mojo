@@ -1,5 +1,4 @@
 """Group sibling branches on an isolated candidate world, then publish one history step."""
-from std.memory import OpaquePointer
 
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -11,6 +10,7 @@ from ecs.world import (
     ecs_place_entity, ecs_propagate_waves, ecs_query_relation_sources, ecs_query_relation_targets, ecs_reparent, ecs_spawn_archetype,
     ecs_transition_component, ecs_world_destroy,
 )
+from ecs.world_memory import free_pages
 from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_state import scene_root, scene_set_root
 from workbench.hierarchy_move import _branch_fits, tree_parent
@@ -40,7 +40,7 @@ def can_ungroup(world: EcsWorld, eid: UInt64) -> Bool:
     for i in range(Int(world.sparse_pool_count)):
         if sparse_pool_get(world.sparse_pools()[unsafe_offset=i], Int(entity_index(eid))) != 0:
             return False
-    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(world.relations.worklist_ptr))
+    var p = world.relations.worklist()
     if ecs_query_relation_targets(world, eid, 0, p, 2) != 1:
         return False
     var capacity = Int(world.relations.max_entities)
@@ -92,7 +92,7 @@ def _edit_group(
         # The candidate owns a separate traversal queue. Keep the original child
         # list in the source queue while the candidate changes its own edges.
         var capacity = Int(state.ecs.relations.max_entities)
-        var kids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(state.ecs.relations.worklist_ptr))
+        var kids = state.ecs.relations.worklist()
         var n = ecs_query_relation_sources(world, world.childof_rel_id, primary, kids, capacity)
         for i in range(n):
             if not _attach(world, kids[unsafe_offset=i], parent, alloc_fn, free_fn):
@@ -151,7 +151,7 @@ def scene_group(
         return False
     var candidate = EcsWorld.empty()
     var ready = stage_snapshot(state.ecs, candidate, alloc_fn, free_fn, ptr, length)
-    free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), cap)
+    free_pages(free_fn, ptr, cap)
     if not ready:
         editor_set_status(state, "Could not stage group edit", LOG_ERR)
         return False

@@ -434,7 +434,7 @@ class MalphasMcpSessionTests(unittest.TestCase):
         names = set()
         for name in ("ai_bridge.mojo", "scene_tools.mojo"):
             text = (ROOT / "runtime" / "workbench" / name).read_text(encoding="utf-8")
-            names.update(re.findall(r'bytes_eq\((?:tim, tlen|tool, length), "(\w+)"', text))
+            names.update(re.findall(r'(?:bytes_eq\((?:tim, tlen|tool, length), |tool == )"(\w+)"', text))
         pal_tools = {"read_file", "list_files", "file_history"}
         self.assertEqual((self.mcp.HISTORY_TOOLS | self.mcp.VIEW_TOOLS) - names - pal_tools, set())
         may_edit = {"set_visibility", "set_animation", "new_scene", "open_project", "load_scene"}

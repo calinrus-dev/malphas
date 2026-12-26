@@ -2,6 +2,7 @@
 
 from std.utils import StaticTuple
 from scene.scene_prefabs import PREFAB_GOLD_ORB
+from workbench.state_fmt import text_span
 
 comptime ASSET_CATALOG_COUNT: Int = Int(PREFAB_GOLD_ORB)
 comptime ASSET_FAVORITES: UInt32 = 4
@@ -40,6 +41,11 @@ struct AssetShelf(Copyable, Movable):
 
     def invalidate_names(mut self):
         self.lengths = StaticTuple[UInt8, ASSET_CATALOG_COUNT](fill=0)
+
+    def name(self, prefab: UInt32) -> Span[UInt8, origin_of(self.names)]:
+        """The name that a pack gave to a catalog prefab. Empty for the ones that keep their own."""
+        var slot = Int(prefab) - 1
+        return text_span(self.names)[slot * 48 : slot * 48 + Int(self.lengths[slot])]
 
     def set_name(mut self, prefab: UInt32, name: StringSpan) -> Bool:
         """Accept only a resolved, spawnable prefab ID. Copy the name before the pack unloads."""
@@ -83,6 +89,9 @@ struct MaterialShelf(Copyable, Movable):
             if self.handles[i] == handle:
                 return i
         return -1
+
+    def name(self, index: Int) -> Span[UInt8, origin_of(self.names)]:
+        return text_span(self.names)[index * 48 : index * 48 + Int(self.lengths[index])]
 
     def bind(mut self, handle: UInt32, name: StringSpan) -> Bool:
         var bytes = name.as_bytes()

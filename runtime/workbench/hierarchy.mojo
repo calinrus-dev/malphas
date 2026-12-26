@@ -1,5 +1,4 @@
 """Scene traversal, filtering and keyboard selection for the Workbench."""
-from std.memory import OpaquePointer
 
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -7,6 +6,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.slab import COMP_PREFAB, COMP_RENDER, COMP_VELOCITY
 from ecs.world import EcsWorld, ecs_is_alive
+from ecs.world_memory import free_pages
 from workbench.mesh_sources import MeshSources
 from workbench.scene_icons import scene_symbol, symbol_glyph, symbol_name
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
@@ -21,8 +21,9 @@ from workbench.tree_selection import selection_count
 from workbench.state import (
     EDITOR_MODE_EDIT, EXPANDED_WORDS, LOG_ERR, TREE_FILTER_ALL, TREE_FILTER_CAM, TREE_FILTER_DYN,
     TREE_FILTER_LIGHT, TREE_FILTER_MESH, EditorWorldState, ascii_contains_ci,
-    editor_set_expanded, editor_set_status, ui_label_bytes, fmt_str, fmt_u64, prefab_display_name,
+    editor_set_expanded, editor_set_status, fmt_str, prefab_display_name,
 )
+from workbench.state_fmt import LabelText, ui_label_span
 
 comptime LAST_SIBLING: UInt32 = 1 << 31
 
@@ -88,8 +89,8 @@ struct _NameFilter:
         var kind = scene_symbol(world, cids, eid, meshes)
         var key = (UInt64(arch_idx) << 32 | UInt64(kind)) + 1
         var slot = Int((UInt32(arch_idx) * 7 + kind) % UInt32(Self.SLOTS))
-        var line = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(self.text.unsafe_ptr()) + slot * Self.CAP)
-        var chars = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(line))
+        var line = self.text.unsafe_ptr().unsafe_offset(slot * Self.CAP).unsafe_origin_cast[MutUntrackedOrigin]()
+        var chars = line.as_imm()
         if self.keys[slot] != key:
             ref arch = world.archetypes()[unsafe_offset=Int(arch_idx)]
             var prefab = pair_target_id(arch.prefab_pair)
@@ -165,9 +166,8 @@ def build_scene_tree_dfs(
 
     # Borrow the RelationStore traversal worklist (one UInt64 per entity)
     # only until this synchronous walk ends. No commands run during traversal.
-    var scratch = Int(world.relations.worklist_ptr)
-    var first = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch)
-    var sibling = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=scratch + lim * 4)
+    var first = world.relations.worklist().unsafe_bitcast[UInt32]()
+    var sibling = first.unsafe_offset(lim)
     # Whole tiles may run into sibling slots, all written before they are read.
     for i in range(0, lim, 8):
         first.unsafe_store(i, SIMD[DType.uint32, 8](0))
@@ -216,8 +216,7 @@ def ensure_tree_rows(mut state: EditorWorldState, count: Int, alloc_fn: AllocPag
     var new_rows = alloc_fn(need, 64)
     if not new_rows:
         return False
-    if state.tree_rows_ptr != 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr)), state.tree_rows_bytes)
+    free_pages(free_fn, state.tree_rows_ptr, state.tree_rows_bytes)
     state.tree_rows_ptr = UInt64(Int(new_rows.value()))
     state.tree_rows_bytes = need
     return True
@@ -343,13 +342,10 @@ def draw_selection_controls(
     var group = not ungroup and can_group(state)
     var action = UiRect(r.x1() - th.scaled(82.0), r.y, th.scaled(82.0), r.h)
     var label = UiRect(r.x, r.y, max(action.x - r.x - th.pad_xs, Float32(0)), r.h)
-    var buf = Array[UInt8, 32](fill=0)
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
-    var length = 0
-    fmt_u64(p, length, 32, UInt64(n))
-    fmt_str(p, length, 32, " selected")
-    ui_label_bytes(state.ui_ctx, label, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p)), length, th.text_primary, th.font_sm)
-    _ = buf.unsafe_ptr()
+    var summary = LabelText[32]()
+    summary.u64(UInt64(n))
+    summary.text(" selected")
+    ui_label_span(state.ui_ctx, label, summary.span(), th.text_primary, th.font_sm)
     if state.mode == EDITOR_MODE_EDIT and (ungroup or group):
         var title = String("Ungroup") if ungroup else String("Group")
         if ui_button(state.ui_ctx, ui_id("tree_group"), action, title):

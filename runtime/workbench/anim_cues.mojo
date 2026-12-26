@@ -1,7 +1,6 @@
 """PAL-backed timeline cue authoring bank, pre-wrap playback step hook, and inspector controls."""
 
 from std.math import isfinite
-from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
@@ -15,6 +14,7 @@ from animation.curves import WRAP_CLAMP, WRAP_LOOP, CurveWrap
 from ui.ui import UiContext, UiRect, ui_button, ui_id, ui_id_u64
 from workbench.command_types import CMD_ANIM_CUE, CMD_SRC_HUMAN, EditorCommand
 from workbench.state_fmt import LabelText, ui_label_span
+from ecs.world_memory import free_pages
 
 comptime ANIM_CUE_MAX_SLOTS: Int = SKIN_RUNTIME_MAX_SLOTS
 comptime ANIM_CUE_MAX_PER_SLOT: Int = 32
@@ -56,8 +56,7 @@ struct AnimCueBank(Copyable, Movable):
         return True
 
     def release(mut self, free_fn: FreePagesFn):
-        if self.ptr != 0 and self.cap > 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.ptr)), self.cap)
+        free_pages(free_fn, self.ptr, self.cap)
         self.ptr = 0
         self.cap = 0
         self.counts = StaticTuple[UInt16, ANIM_CUE_MAX_SLOTS](fill=0)
@@ -72,12 +71,9 @@ struct AnimCueBank(Copyable, Movable):
             return 0
         return Int(self.counts[slot])
 
-    def _slot_span(mut self, slot: Int) -> Span[AnimCue, MutUntrackedOrigin]:
-        var addr = Int(self.ptr) + slot * ANIM_CUE_MAX_PER_SLOT * size_of[AnimCue]()
-        return Span[AnimCue, MutUntrackedOrigin](
-            unsafe_ptr=Pointer[AnimCue, MutUntrackedOrigin](unsafe_from_address=addr),
-            length=ANIM_CUE_MAX_PER_SLOT,
-        )
+    def _slot_span(self, slot: Int) -> Span[AnimCue, MutUntrackedOrigin]:
+        var bank = Pointer[AnimCue, MutUntrackedOrigin](unsafe_from_address=Int(self.ptr))
+        return Span(unsafe_ptr=bank.unsafe_offset(slot * ANIM_CUE_MAX_PER_SLOT), length=ANIM_CUE_MAX_PER_SLOT)
 
     def clear_slot(mut self, slot: Int):
         if slot < 0 or slot >= ANIM_CUE_MAX_SLOTS:
@@ -118,8 +114,7 @@ struct AnimCueBank(Copyable, Movable):
             return AnimCue(0, 0.0, 0, 0, 0.0)
         if index < 0 or index >= Int(self.counts[slot]):
             return AnimCue(0, 0.0, 0, 0, 0.0)
-        var base = Pointer[AnimCue, ImmAnyOrigin](unsafe_from_address=Int(self.ptr))
-        return base[unsafe_offset=slot * ANIM_CUE_MAX_PER_SLOT + index]
+        return self._slot_span(slot)[index]
 
     def step_slot[oo: MutOrigin](
         mut self,

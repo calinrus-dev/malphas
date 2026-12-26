@@ -1,6 +1,7 @@
 """Top-level JSON argument lookup for Workbench commands."""
 
 from ui.ui import ui_parse_f32_bytes
+from workbench.state_fmt import LabelText
 
 
 @always_inline
@@ -189,6 +190,15 @@ def _json_get_str(
     return w
 
 
+def json_text[cap: Int](
+    ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, unique: Bool = False
+) -> LabelText[cap]:
+    """A string argument of fewer than `cap` bytes. Empty when it is absent or malformed."""
+    var text = LabelText[cap]()
+    text.length = max(_json_get_str(ptr, length, key, text.buffer(), cap, unique), 0)
+    return text^
+
+
 def _json_get_f32(
     ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, key: StringSpan, mut out_val: Float32
 ) -> Bool:
@@ -210,9 +220,9 @@ def _json_get_f32(
     if e <= p:
         return False
     if exp_pos < 0:
-        return ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), e - p, out_val)
+        return ui_parse_f32_bytes(ptr.unsafe_offset(p), e - p, out_val)
     var mant: Float32 = 0.0
-    if not ui_parse_f32_bytes(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ptr) + p), exp_pos - p, mant):
+    if not ui_parse_f32_bytes(ptr.unsafe_offset(p), exp_pos - p, mant):
         return False
     var ep = exp_pos + 1
     var neg_e = False

@@ -1,9 +1,9 @@
 """sRGB color controls for linear RGB triplets in the scene."""
 
 from std.math import exp2, log2
-from ecs.world import EcsWorld, ecs_get_planar_leaf_ptr
+from ecs.world import EcsWorld
 from scene.scene_components import SceneCompIds
-from workbench.inspector_values import finite_value, mark_field_dirty
+from workbench.inspector_values import component_leaf, finite_value, mark_field_dirty
 
 comptime COLOR_ALBEDO: UInt32 = 0
 comptime COLOR_EMISSION: UInt32 = 1
@@ -43,9 +43,9 @@ def preview_linear(
     """A no-op keeps the original linear component, including any HDR value."""
     if draft == previous:
         var triplet = _rgb_location(ids, target)
-        var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
-        if addr != 0:
-            return Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+        var stored = component_leaf[DType.float32](world, eid, triplet[0], triplet[1] + i)
+        if stored:
+            return stored.value()[]
     return linear_channel(color_byte(draft, i))
 
 
@@ -58,11 +58,10 @@ def scene_color(
     var triplet = _rgb_location(ids, target)
     var color: UInt32 = 255
     for i in range(3):
-        var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
-        if addr == 0:
+        var stored = component_leaf[DType.float32](world, eid, triplet[0], triplet[1] + i)
+        if not stored:
             return 0
-        var value = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
-        color |= UInt32(srgb_byte(value)) << UInt32(24 - 8 * i)
+        color |= UInt32(srgb_byte(stored.value()[])) << UInt32(24 - 8 * i)
     return color
 
 
@@ -75,8 +74,7 @@ def write_scene_color(
         return False
     var triplet = _rgb_location(ids, target)
     for i in range(3):
-        var addr = ecs_get_planar_leaf_ptr(world, eid, triplet[0], triplet[1] + i)
-        var channel = color_byte(color, i)
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = linear_channel(channel)
+        var stored = component_leaf[DType.float32](world, eid, triplet[0], triplet[1] + i)
+        stored.value()[] = linear_channel(color_byte(color, i))
     mark_field_dirty(world, eid, triplet[0])
     return True

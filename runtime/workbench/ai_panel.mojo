@@ -10,7 +10,6 @@ from abi.host import (
     AI_SUBMIT_HOST_OP,
     AI_SUBMIT_QUEUE,
     AI_SUBMIT_STEER,
-    AiBridgeTable,
     AllocPagesFn,
     FrameState,
     FreePagesFn,
@@ -47,7 +46,6 @@ from ui.ui import (
     ui_panel,
     ui_scroll_begin,
     ui_scroll_end,
-    ui_text_input,
 )
 from workbench.state import (
     AI_PROVIDER_ANTHROPIC,
@@ -71,11 +69,8 @@ from workbench.state import (
     ai_chat_count,
     editor_set_status,
     fmt_bytes,
-    fmt_f32,
-    fmt_str,
-    fmt_u64,
-    ui_label_bytes,
 )
+from workbench.state_fmt import LabelText, text_ptr, text_span, ui_label_span, ui_text_field
 
 
 def _set_buf[N: Int](mut dst: StaticTuple[UInt8, N], mut out_len: Int32, s: StringSpan):
@@ -175,9 +170,8 @@ def _cycle_model_preset(mut state: EditorWorldState):
 def _submit_prompt(mut state: EditorWorldState, frame: FrameState, mode: UInt32):
     if state.ai.prompt_len <= 0:
         return
-    var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.prompt_buf)))
     var n = Int(state.ai.prompt_len)
-    ai_chat_append_bytes(state, AI_ROLE_USER, p_im, n)
+    ai_chat_append_bytes(state, AI_ROLE_USER, text_ptr(state.ai.prompt_buf), n)
 
     # Save short preview when queued behind active work
     var qn = min(n, 120)
@@ -186,9 +180,10 @@ def _submit_prompt(mut state: EditorWorldState, frame: FrameState, mode: UInt32)
     state.ai.queued_preview[qn] = 0
     state.ai.queued_preview_len = Int32(qn)
 
-    if frame.ai_bridge_ptr != 0:
-        var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
-        _ = br.submit_prompt(br.ctx, p_im, UInt32(n), mode)
+    var bridge = frame.ai_bridge()
+    if bridge:
+        ref br = bridge.value()
+        _ = br.submit_prompt(br.ctx, text_ptr(state.ai.prompt_buf), UInt32(n), mode)
         editor_set_status(state, "AI steered immediately" if mode == AI_SUBMIT_STEER else "Prompt sent to AI")
     else:
         ai_chat_append_str(state, AI_ROLE_SYSTEM, "Host AI runtime offline (run via pal_posix).")
@@ -209,6 +204,7 @@ def draw_ai_panel(
     if rect.w <= 1.0 or rect.h <= 1.0:
         return
     var th = state.ui_ctx.theme
+    var bridge = frame.ai_bridge()
     ui_panel(state.ui_ctx, rect, th.bg_panel, 0, 0, 0)
     var pad = th.pad_sm
     var gap = th.pad_xs
@@ -238,9 +234,9 @@ def draw_ai_panel(
     if ui_icon_button(state.ui_ctx, ui_id("ai_clr_btn"), UiRect(bx, by, bsz, bsz), ICON_TRASH, False, 0, String("Clear chat & queue")):
         state.ai.msg_total = 0
         state.ai.queued_preview_len = 0
-        if frame.ai_bridge_ptr != 0:
-            var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
-            _ = br.submit_prompt(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.prompt_buf))), 0, AI_SUBMIT_CLEAR)
+        if bridge:
+            ref br = bridge.value()
+            _ = br.submit_prompt(br.ctx, text_ptr(state.ai.prompt_buf), 0, AI_SUBMIT_CLEAR)
         state.layout_dirty = 1
     bx += bsz + gap
     if ui_icon_button(state.ui_ctx, ui_id("ai_hide_btn"), UiRect(bx, by, bsz, bsz), ICON_CLOSE, False, 0, String("Hide AI  Ctrl+I")):
@@ -261,10 +257,9 @@ def draw_ai_panel(
         var mp_w = th.scaled(46.0)
         var mod_x = rect.x + pad + prov_w + gap
         var mod_w = max(inner_w - prov_w - mp_w - gap * 2.0, Float32(48.0))
-        var m_res = ui_text_input(
+        var m_res = ui_text_field(
             state.ui_ctx, ui_id("ai_model_in"), UiRect(mod_x, y, mod_w, row_h),
-            Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.model_buf))),
-            state.ai.model_len, 96, String("model-id"),
+            state.ai.model_buf, state.ai.model_len, String("model-id"),
         )
         if m_res.changed or m_res.committed:
             state.ai.config_dirty = 1
@@ -275,18 +270,15 @@ def draw_ai_panel(
     # 3. Token Usage + Cost + Queue Telemetry Strip
     var tok_r = UiRect(rect.x + pad, y, inner_w, th.scaled(20.0))
     ui_panel(state.ui_ctx, tok_r, th.bg_card, th.border_subtle, th.radius_sm, 1)
-    var tbuf = Array[UInt8, 96](fill=0)
-    var tp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(tbuf.unsafe_ptr()))
-    var tn = 0
-    fmt_str(tp, tn, 96, "TOK "); fmt_u64(tp, tn, 96, UInt64(state.ai.last_status.total_tokens))
-    fmt_str(tp, tn, 96, " ("); fmt_u64(tp, tn, 96, UInt64(state.ai.last_status.prompt_tokens))
-    fmt_str(tp, tn, 96, "/"); fmt_u64(tp, tn, 96, UInt64(state.ai.last_status.completion_tokens))
-    fmt_str(tp, tn, 96, ") | $")
+    var usage = LabelText[96]()
+    usage.text("TOK "); usage.u64(UInt64(state.ai.last_status.total_tokens))
+    usage.text(" ("); usage.u64(UInt64(state.ai.last_status.prompt_tokens))
+    usage.text("/"); usage.u64(UInt64(state.ai.last_status.completion_tokens))
+    usage.text(") | $")
     var dollars = Float32(state.ai.last_status.est_cost_microusd) / Float32(1000000.0)
-    fmt_f32(tp, tn, 96, dollars, 4)
-    fmt_str(tp, tn, 96, " | Q:"); fmt_u64(tp, tn, 96, UInt64(state.ai.last_status.queued_count))
-    ui_label_bytes(state.ui_ctx, tok_r.inset_xy(gap, 0.0), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(tp)), tn, th.text_muted, th.font_sm)
-    _ = tbuf.unsafe_ptr()
+    usage.f32(dollars, 4)
+    usage.text(" | Q:"); usage.u64(UInt64(state.ai.last_status.queued_count))
+    ui_label_span(state.ui_ctx, tok_r.inset_xy(gap, 0.0), usage.span(), th.text_muted, th.font_sm)
     y += tok_r.h + gap
 
     # 3b. Compact Safety & Time-Travel Bar: [Lock AI] [+Ckpt] [Revert AI] [File Undo]
@@ -316,10 +308,10 @@ def draw_ai_panel(
         _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     sx += bw4 + gap
     if ui_button(state.ui_ctx, ui_id("ai_file_undo"), UiRect(sx, y, bw4, bar_h), String("File Undo"), False):
-        if frame.ai_bridge_ptr != 0:
-            var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
+        if bridge:
+            ref br = bridge.value()
             var ob = StaticString('{"tool":"file_rollback"}').as_bytes()
-            _ = br.submit_prompt(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(ob.unsafe_ptr())), UInt32(len(ob)), AI_SUBMIT_HOST_OP)
+            _ = br.submit_prompt(br.ctx, ob.unsafe_ptr(), UInt32(len(ob)), AI_SUBMIT_HOST_OP)
             editor_set_status(state, "Requested RAM file rollback")
     y += bar_h + gap
 
@@ -331,18 +323,16 @@ def draw_ai_panel(
         var cy = cfg_r.y + gap
         var cw = inner_w - gap * 2.0
         if http:
-            var e_res = ui_text_input(
+            var e_res = ui_text_field(
                 state.ui_ctx, ui_id("ai_ep_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
-                Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.endpoint_buf))),
-                state.ai.endpoint_len, 128, String("API Endpoint URL"),
+                state.ai.endpoint_buf, state.ai.endpoint_len, String("API Endpoint URL"),
             )
             if e_res.changed or e_res.committed:
                 state.ai.config_dirty = 1
             cy += th.scaled(26.0)
-            var k_res = ui_text_input(
+            var k_res = ui_text_field(
                 state.ui_ctx, ui_id("ai_key_in"), UiRect(cfg_r.x + gap, cy, cw, th.scaled(22.0)),
-                Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.key_env_buf))),
-                state.ai.key_env_len, 64, String("API Key Env Var (e.g. OPENROUTER_API_KEY)"),
+                state.ai.key_env_buf, state.ai.key_env_len, String("API Key Env Var (e.g. OPENROUTER_API_KEY)"),
             )
             if k_res.changed or k_res.committed:
                 state.ai.config_dirty = 1
@@ -394,16 +384,14 @@ def draw_ai_panel(
             var role_lbl = String("YOU") if msg.role == AI_ROLE_USER else (String("TOOL") if msg.role == AI_ROLE_TOOL else (String("SYS") if msg.role == AI_ROLE_SYSTEM else String("AI")))
             ui_panel(state.ui_ctx, cr, th.bg_card, role_col, th.radius_md, 1)
             ui_label(state.ui_ctx, UiRect(cr.x + pad, cr.y + th.scaled(3.0), cr.w - pad * 2.0, th.scaled(16.0)), role_lbl, role_col, th.font_sm)
-            var base_ptr = Int(Pointer(to=msg.text))
             for li in range(n_lines):
                 var off = li * chars_per_line
                 var seg_n = min(chars_per_line, max(mlen - off, 0))
                 if seg_n > 0:
-                    ui_label_bytes(
+                    ui_label_span(
                         state.ui_ctx,
                         UiRect(cr.x + pad, cr.y + th.scaled(20.0) + Float32(li) * line_h, cr.w - pad * 2.0, line_h),
-                        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=base_ptr + off),
-                        seg_n, th.text_primary, th.font_sm,
+                        text_span(msg.text)[off : off + seg_n], th.text_primary, th.font_sm,
                     )
     ui_scroll_end(state.ui_ctx, state.ai.scroll)
 
@@ -411,10 +399,9 @@ def draw_ai_panel(
     var comp_r = UiRect(rect.x + pad, foot_y, inner_w, comp_h)
     ui_panel(state.ui_ctx, comp_r, th.bg_card, th.border, th.radius_md, 1)
     var in_r = UiRect(comp_r.x + gap, comp_r.y + gap, max(comp_r.w - gap * 2.0, Float32(40.0)), th.scaled(26.0))
-    var p_res = ui_text_input(
+    var p_res = ui_text_field(
         state.ui_ctx, ui_id("ai_prompt_in"), in_r,
-        Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=state.ai.prompt_buf))),
-        state.ai.prompt_len, 256, String("Command scene or ask AI..."),
+        state.ai.prompt_buf, state.ai.prompt_len, String("Command scene or ask AI..."),
     )
     if p_res.committed and state.ai.prompt_len > 0:
         var ctrl = (frame.key_modifiers & MOD_CTRL) != 0
@@ -433,9 +420,9 @@ def draw_ai_panel(
         _submit_prompt(state, frame, AI_SUBMIT_STEER)
     bx0 += st_w + gap
     if ui_icon_button(state.ui_ctx, ui_id("ai_stop_btn"), UiRect(bx0, btn_y, stop_w, btn_h), ICON_STOP, False, th.danger if ast == AI_STATE_THINKING else th.text_muted, String("Stop / Cancel AI")):
-        if frame.ai_bridge_ptr != 0:
-            var br = Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(frame.ai_bridge_ptr))[]
-            _ = br.submit_prompt(br.ctx, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=state.ai.prompt_buf))), 0, AI_SUBMIT_CANCEL)
+        if bridge:
+            ref br = bridge.value()
+            _ = br.submit_prompt(br.ctx, text_ptr(state.ai.prompt_buf), 0, AI_SUBMIT_CANCEL)
             state.layout_dirty = 1
     var hint_x = bx0 + stop_w + gap
     if comp_r.x1() - hint_x > th.scaled(44.0):

@@ -31,10 +31,8 @@ struct MeshSources(Copyable, Movable):
 
     def sync_builtin_pool(mut self, telemetry_ptr: UInt64) -> Bool:
         """Bind only the geometry installed by vk_mesh.c. Preserve explicit pack catalogs."""
-        var builtin = False
-        if telemetry_ptr != 0:
-            var gpu = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(telemetry_ptr))
-            builtin = gpu[].reserved0 == MESH_POOL_BUILTIN and gpu[].mesh_count >= 3
+        var gpu = GpuTelemetry.at(telemetry_ptr)
+        var builtin = Bool(gpu) and gpu.value().reserved0 == MESH_POOL_BUILTIN and gpu.value().mesh_count >= 3
         if builtin == self.builtin_pool:
             return False
         if not builtin:

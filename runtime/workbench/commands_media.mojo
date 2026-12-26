@@ -1,6 +1,6 @@
 """Camera, viewport/UI, Sirius GI, Phoenix audio, and animation command handlers."""
 
-from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
 from anim_runtime.skin_runtime import (
     skin_runtime_clear_ik,
@@ -284,9 +284,8 @@ def dispatch_media_command(
         editor_set_status(state, "Audio: Modal impact triggered")
         return CommandResult.success(INVALID_ENTITY, UInt32(m))
     if cmd.kind == CMD_AUDIO_BAKE_FDTD:
-        var aud_tbl_ptr: UInt64 = 0
-        if frame.io_table_ptr != 0:
-            aud_tbl_ptr = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[].audio_table_ptr
+        var io = frame.io_table()
+        var aud_tbl_ptr = io.value().audio_table_ptr if io else UInt64(0)
         var steps = Int(cmd.arg0) if cmd.arg0 >= 64 and cmd.arg0 <= 2048 else 512
         var brc = audio_bake_room_fdtd(state.audio, alloc_fn, free_fn, aud_tbl_ptr, 48, 48, 1, 24000, steps)
         guard brc == 0 else:

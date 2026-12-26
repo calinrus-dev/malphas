@@ -1,5 +1,4 @@
 from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
@@ -13,6 +12,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
+from ecs.world_memory import free_pages
 from scene.gpu_slots import scene_restore_draw_order
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_root, scene_set_camera, scene_set_root, scene_state_get, scene_state_set
@@ -155,20 +155,18 @@ def _capture_snapshot_into(
         var new_ptr = UInt64(Int(mem.value()))
         var written = ecs_world_snapshot_save(world, new_ptr, cap, True)
         if written > 0:
-            if buf_ptr != 0 and buf_cap > 0:
-                free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(buf_ptr)), buf_cap)
+            free_pages(free_fn, buf_ptr, buf_cap)
             buf_ptr = new_ptr
             buf_cap = cap
             out_len = written
             return True
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(new_ptr)), cap)
+        free_fn(mem.value(), cap)
         cap *= 2
     return False
 
 
 def _free_undo_entry(mut entry: UndoEntry, free_fn: FreePagesFn):
-    if entry.buf_ptr != 0 and entry.buf_cap > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(entry.buf_ptr)), entry.buf_cap)
+    free_pages(free_fn, entry.buf_ptr, entry.buf_cap)
     entry = UndoEntry.empty()
 
 
@@ -367,8 +365,7 @@ def undo_apply_redo(
 # Anchored 8-Slot RAM Checkpoint Bank (Slot 0 = Un-Evictable auto:pre-agent)
 # =========================================================================
 def _free_checkpoint(mut cp: CheckpointEntry, free_fn: FreePagesFn):
-    if cp.buf_ptr != 0 and cp.buf_cap > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(cp.buf_ptr)), cp.buf_cap)
+    free_pages(free_fn, cp.buf_ptr, cp.buf_cap)
     cp = CheckpointEntry.empty()
 
 
@@ -431,13 +428,9 @@ def checkpoint_save_pre_agent(
 ) -> UInt32:
     """Captures un-evictable Slot 0 ('auto:pre-agent') before an AI/IPC agent mutates the scene."""
     var b = StaticString("auto:pre-agent").as_bytes()
-    var cid = checkpoint_save_slot(
-        bank, 0, world, selected_eid, view_mode, time_s,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b.unsafe_ptr())), len(b),
-        alloc_fn, free_fn,
+    return checkpoint_save_slot(
+        bank, 0, world, selected_eid, view_mode, time_s, b.unsafe_ptr(), len(b), alloc_fn, free_fn,
     )
-    keep(b)
-    return cid
 
 
 def checkpoint_save_named(

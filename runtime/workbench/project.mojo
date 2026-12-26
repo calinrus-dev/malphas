@@ -1,9 +1,7 @@
 """Project paths are relative to the manifest. The editor never changes the process directory."""
-from std.memory import OpaquePointer
-
 from std.utils import StaticTuple
 from abi.host import HostIoTable
-from workbench.state_fmt import bytes_eq, fmt_bytes, fmt_str
+from workbench.state_fmt import LabelText, bytes_eq, text_span
 
 
 def valid_scene_name(ptr: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Bool:
@@ -42,14 +40,12 @@ struct ProjectSpec(TrivialRegisterPassable):
                     StaticTuple[UInt8, 32](fill=0), StaticTuple[UInt8, 32](fill=0), 0, 0)
 
     def path(self, file: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Array[UInt8, 304]:
-        var out_buf = Array[UInt8, 304](fill=0)
-        var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
-        var pos = 0
+        var full = LabelText[304]()
         if self.length > 0:
-            fmt_bytes(dst, pos, 303, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=self.root))), Int(self.length))
-            fmt_str(dst, pos, 303, "/")
-        fmt_bytes(dst, pos, 303, file, n)
-        return out_buf^
+            full.text(text_span(self.root, Int(self.length)))
+            full.text("/")
+        full.text(Span(unsafe_ptr=file, length=n))
+        return full.bytes.copy()
 
 
 def project_dimension(p: Pointer[UInt8, ImmAnyOrigin], n: Int) -> UInt32:
@@ -113,25 +109,16 @@ def parse_project(mut spec: ProjectSpec, data: Pointer[UInt8, ImmAnyOrigin], siz
 
 
 def read_project(mut spec: ProjectSpec, io_addr: UInt64, folder: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Bool:
-    if io_addr == 0 or n < 1 or n > 240: return False
+    var io = HostIoTable.at(io_addr)
+    if not io or n < 1 or n > 240: return False
     for i in range(n):
         var c = folder[unsafe_offset=i]
         if c < 32 or c == 127: return False
         spec.root[i] = c
     spec.length = Int32(n)
     var name = StaticString("malphas.project").as_bytes()
-    var path = spec.path(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(name.unsafe_ptr())), len(name))
+    var path = spec.path(name.unsafe_ptr(), len(name))
     var bytes = Array[UInt8, 4096](fill=0)
     var length = UInt64(0)
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
-    var rc = io.read_file_fn(
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.unsafe_ptr())),
-        OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), 4096,
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=length))),
-    )
-    var ok = rc == 0 and length <= 4096 and parse_project(
-        spec, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), Int(length)
-    )
-    _ = bytes.unsafe_ptr()
-    _ = path.unsafe_ptr()
-    return ok
+    var rc = io.value().read_file(path.unsafe_ptr().as_imm(), Span(bytes), length)
+    return rc == 0 and length <= 4096 and parse_project(spec, bytes.unsafe_ptr().as_imm(), Int(length))
