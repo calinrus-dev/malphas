@@ -56,7 +56,7 @@ It changes up to ten added lines, one at a time, in temporary clones of `HEAD` a
 | `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
 | `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |
 
-CI has no macOS job: hosted runners were not being assigned. The Cocoa and MoltenVK code is neither built nor tested. On a Mac, check it with `python3 scripts/verify_abi.py --compile-pal`.
+Hosted macOS runners are not always assigned, so no pull request waits for one. A [separate workflow](../.github/workflows/macos.yml) builds the Cocoa and MoltenVK PAL and runs the C gates on pushes to `main`, every night and on demand. On a Mac, run `python3 scripts/verify_abi.py --compile-pal`.
 
 For local Linux verification, initialize recursive submodules, run `pixi install --locked`, then `pixi run --frozen test`, `pixi run --frozen dist` and `pixi run --frozen package-sdk` in order. They share build paths. A cross-build still needs a device run for any hardware claim.
 

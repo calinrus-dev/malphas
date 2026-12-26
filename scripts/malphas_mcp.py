@@ -362,6 +362,8 @@ class MalphasMcpSession:
         if name == "malphas_scene_command":
             tool = str(arguments.get("tool", "")).strip()
             args = arguments.get("args", {})
+            if "tool" in args:  # It would replace the name checked below.
+                return self._text_result({"ok": False, "error": "unsupported_scene_argument", "argument": "tool"})
             # The PAL unescapes the name, so only plain names compare the same on both sides.
             if tool in BLOCKED_SCENE_TOOLS or not re.fullmatch(r"[a-z0-9_]{1,47}", tool):
                 return self._text_result(

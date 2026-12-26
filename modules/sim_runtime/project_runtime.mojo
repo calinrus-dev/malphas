@@ -33,6 +33,7 @@ from physics import (
     physics_set_angular_velocity, physics_set_orientation, physics_set_position, physics_spawn_body, physics_step,
     physics_world_destroy, physics_world_init,
 )
+from physics.snapshot import physics_world_grow
 from physics.solver import MAX_STEP
 from physics.world import body_handle_index, body_quat, load_vec3
 from scene.scene_components import (
@@ -215,6 +216,11 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int, mu
     var desc = _sim_body_desc(world, idx, ids)
     if not desc:
         return
+    var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
+    var free_fn = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
+    if physics.body_count == physics.capacity and world.free_fn_addr != 0:
+        # Slot 0 holds no entity, so `max_entities` leaves room for the ground.
+        _ = physics_world_grow(physics, alloc_fn, free_fn, min(2 * physics.capacity, Int(world.max_entities)))
     var body = physics_spawn_body(physics, desc.value())
     if body == INVALID_BODY:
         return
@@ -225,8 +231,6 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int, mu
     var eid = desc.value().user_entity_id
     if _sim_carried(world, eid):
         return
-    var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-    var free_fn = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
     if ecs_turn_children(world, alloc_fn, free_fn, eid, COMP_VELOCITY):
         var up = ecs_parent_frame(world, eid).turn
         _ = ecs_set_rotation(world, alloc_fn, free_fn, eid, up.conjugate().mul(body_quat(physics, body_handle_index(body))))

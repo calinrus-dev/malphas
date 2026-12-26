@@ -266,6 +266,7 @@ def _solve(
         joints_prepare(world, bank, h)
     else:
         bank.loose_trees = 0
+        bank.tile_link = 0
     var starts = GroupStarts(fill=0)
     color_patches(world, bank, patches_at(world, world.arrays.cache_b), patches, starts)
     var joined = joints > find_free_trees(world, bank)
@@ -382,7 +383,8 @@ def physics_step(
     if world.storage_ptr == 0 or world.body_count == 0 or not _f32_finite(dt) or dt <= Float32(0.0):
         return
     var step = min(max(dt, MIN_STEP), MAX_STEP)
-    var work = world.arrays.patch_count // PATCHES_PER_JOB + world.body_count // BODIES_PER_JOB + bank.joint_count // JOINTS_PER_JOB
+    # Of the joints, only those that trees solved in the last step. One thread sweeps those of loops.
+    var work = world.arrays.patch_count // PATCHES_PER_JOB + world.body_count // BODIES_PER_JOB + bank.tile_link // JOINTS_PER_JOB
     var jobs = min(work, MAX_JOBS)
     var alone = jobs < 2 or not dispatch_jobs
     var crew = StepCrew(world, bank, step, alone)

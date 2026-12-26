@@ -53,7 +53,7 @@ Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `render_graph`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. Neither does `render_graph`: only tests build the frame graph of `modules/renderer/graph.mojo`, and the renderer compiles its own in `pal/vk_graph.c`.
 
 ## Consuming Packages
 

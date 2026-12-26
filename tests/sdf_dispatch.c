@@ -49,11 +49,11 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < count; ++i) {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(list[i],&props);
-        if (props.apiVersion < VK_API_VERSION_1_3 || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+        if (props.apiVersion < VK_API_VERSION_1_3 || (gpu && props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)) continue;
         gpu = list[i];
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
     }
-    if (!gpu) { fputs("No Vulkan 1.3 GPU\n",stderr); return 2; }
+    if (!gpu) { fputs("No Vulkan 1.3 device\n",stderr); return 2; }
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu,&props);
     printf("GPU: %s\n",props.deviceName);

@@ -415,6 +415,12 @@ class MalphasMcpSessionTests(unittest.TestCase):
             self._tool(self.a, "malphas_workspace_read", path=path)
         self.assertEqual(len(self.srv.received), 3)
 
+    def test_an_argument_cannot_replace_the_checked_tool(self) -> None:
+        arguments = {"tool": "undo", "args": {"tool": "write_file", "path": "a.txt"}}
+        self.assertTrue(self.a.call_tool("malphas_scene_command", arguments)["isError"])
+        self.assertIn("error", self.a.handle_message(_call(1, "malphas_scene_command", arguments)))
+        self.assertEqual(self.srv.received, [])
+
     def test_missing_editor_and_bad_session_ids(self) -> None:
         lost = self.mcp.MalphasMcpSession(str(self.tmp / "none.sock"))
         for name, arguments in (("malphas_capture_viewport", {}), ("malphas_scene_command", {"tool": "undo"})):

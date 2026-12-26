@@ -38,5 +38,6 @@ pixi run test-wasm
 ## Limits
 
 - Single-threaded and 8-threaded stepping are bit-identical (`1T == 8T`).
-- Tall unbraced stacks (40-box column) still topple under current solver iterations, and a single large connected island (`870 Net`) does not scale across threads.
+- Contacts between moving bodies are springs of 60 Hz, on which a tall unbraced stack buckles. With sleep disabled, as in the [bench](../../bench/PHYSICS.md), a column of 40 boxes falls within 20 s, with 8, 16 or 32 substeps alike. With the default `sleep_delay_sec` it is asleep after 1 s and stands.
+- One thread solves the joints that close loops, so a single large net (`870 Net`) takes as long with eight threads as with one.
 - `PhysicsWorld` requires caller-allocated memory or explicit alloc/free callbacks; there is no hidden global allocator.

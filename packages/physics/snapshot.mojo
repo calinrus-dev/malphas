@@ -1,4 +1,5 @@
-"""Copies of a world and its joints, to go back to a moment and step again with the same bits.
+"""Copies of a world and its joints: to go back to a moment and step again with the same bits, or to go on in a
+larger world.
 
 A snapshot holds what a step reads from the one before: bodies, sleeping islands, the contact patches
 with their impulses, and the contact list with what its events need. The arrays a step fills for
@@ -10,8 +11,12 @@ from std.memory import Pointer
 from std.sys import size_of
 from .contact import ContactPatch
 from .joint_bank import JointDrive, JointState, PhysicsJoint, PhysicsJointBank
-from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, ContactManifold
-from .world import PhysicsWorld, _clear_state_row, _column_bytes, _round_tile
+from .types import (
+    BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, ContactManifold, PhysicsAllocFn, PhysicsFreeFn,
+)
+from .world import (
+    PhysicsWorld, _clear_state_row, _column_bytes, _round_tile, physics_world_destroy, physics_world_init,
+)
 
 comptime BytesPtr = Pointer[UInt8, MutUntrackedOrigin]
 comptime _CHUNK: Int = 64
@@ -45,13 +50,13 @@ struct _Tape:
         self.at += bytes
 
 
-def _pass_world(world: PhysicsWorld, mut tape: _Tape):
-    """The columns come first in the storage. All but the generations end at the last tile in use."""
+def _pass_world(world: PhysicsWorld, mut tape: _Tape, slots: Int):
+    """The columns come first in the storage. All but the generations, `slots` of them, end at the last tile in use."""
     var base = world.storage_ptr
     var contacts = Int(world.stats.contact_count)
     var rows = _round_tile(world.high_water)
     for off in range(0, world.off_entity, _column_bytes(world.capacity)):
-        tape.pass_over(base + off, (world.capacity if off == world.off_gen else rows) * 4)
+        tape.pass_over(base + off, (slots if off == world.off_gen else rows) * 4)
     tape.pass_over(base + world.off_entity, rows * 8)
     tape.pass_over(base + world.off_hull, rows * 8)
     tape.pass_over(base + world.off_free_stack, world.free_count * 4)
@@ -97,7 +102,7 @@ def physics_snapshot_save(world: PhysicsWorld, bank: PhysicsJointBank, buffer: B
     var tape = _Tape(Int(buffer), True)
     tape.pass_over(Int(Pointer(to=header)), size_of[_Header]())
     tape.pass_over(Int(Pointer(to=fields)), size_of[PhysicsWorld]())
-    _pass_world(world, tape)
+    _pass_world(world, tape, world.capacity)
     _pass_joints(bank, tape)
     _ = header.total
     _ = fields^
@@ -127,7 +132,7 @@ def physics_snapshot_load(
     world = fields^
     bank.joint_count = header.joint_count
     bank.last_h = header.last_h
-    _pass_world(world, tape)
+    _pass_world(world, tape, world.capacity)
     _pass_joints(bank, tape)
     # A step refills the solver rows of the bodies that move and relies on those of the fixed ones.
     # The pose of the others counts as new for a copy outside, such as `physics_sync_to_soa` keeps.
@@ -137,4 +142,36 @@ def physics_snapshot_load(
             _clear_state_row(world, i)
         if (flags[unsafe_offset=i] & (BODY_FLAG_DYNAMIC | BODY_FLAG_KINEMATIC)) != 0:
             flags[unsafe_offset=i] |= BODY_FLAG_DIRTY_OUT
+    return True
+
+
+def physics_world_grow(
+    mut world: PhysicsWorld, alloc_fn: PhysicsAllocFn, free_fn: PhysicsFreeFn, max_bodies: Int
+) -> Bool:
+    """Moves a world to storage with room for `max_bodies`, more than it has now. Its handles stay valid, and the next
+    step goes on from its contacts and sleeping islands. Returns False, and changes nothing, if there is no memory."""
+    var grown = PhysicsWorld.empty()
+    if physics_world_init(grown, alloc_fn, max_bodies) != 0:
+        return False
+    var bytes = physics_snapshot_bytes(world, PhysicsJointBank.empty())
+    var parts = alloc_fn(bytes, 64)
+    if not parts:
+        physics_world_destroy(grown, free_fn)
+        return False
+    grown.high_water = world.high_water; grown.body_count = world.body_count; grown.free_count = world.free_count
+    grown.plane_count = world.plane_count; grown.mesh_count = world.mesh_count; grown.stats = world.stats
+    grown.gravity_x = world.gravity_x; grown.gravity_y = world.gravity_y; grown.gravity_z = world.gravity_z
+    grown.solver_substeps = world.solver_substeps; grown.sleep_delay_sec = world.sleep_delay_sec
+    grown.sleep_lin_vel2 = world.sleep_lin_vel2; grown.sleep_ang_vel2 = world.sleep_ang_vel2
+    grown.arrays.patch_count = world.arrays.patch_count; grown.arrays.frozen_count = world.arrays.frozen_count
+    grown.arrays.thaw = world.arrays.thaw; grown.arrays.last_h = world.arrays.last_h
+    var save = _Tape(Int(parts.value()), True)
+    _pass_world(world, save, world.capacity)
+    var load = _Tape(Int(parts.value()), False)
+    _pass_world(grown, load, world.capacity)
+    for i in range(grown.high_water):  # A step fills these rows for the bodies that move and reads those of the rest
+        _clear_state_row(grown, i)
+    free_fn(parts.value(), bytes)
+    physics_world_destroy(world, free_fn)
+    world = grown^
     return True

@@ -56,7 +56,7 @@
         { "label": "visual-ci.yml", "path": ".github/workflows/visual-ci.yml" },
         { "label": "SIRIUS_CALIBRATION", "path": "docs/SIRIUS_CALIBRATION.md" }
       ],
-      "known_limit": "Thin-occluder SDF proxy fidelity and VK_KHR_opacity_micromap remain open; Tier-0 SDF lags hardware RT on narrow slits.",
+      "known_limit": "Tier 0 (SDF): thin-occluder proxy fidelity remains open and lags hardware RT on narrow slits. Tier 1 (HW RT): VK_EXT_opacity_micromap is wired, VK_KHR_opacity_micromap remains open.",
       "checks": {
         "file_exists": [
           "pal/vk_graph.c",
@@ -103,7 +103,7 @@
         { "label": "examples/sim_batch", "path": "examples/sim_batch/README.md" },
         { "label": "bench/PHYSICS", "path": "bench/PHYSICS.md" }
       ],
-      "known_limit": "Unbraced 40-box columns still topple (12311 mm drift); 8T single-island 870-net (0.616 ms) does not scale linearly across threads.",
+      "known_limit": "Unbraced 40-box columns topple with sleep disabled (12311 mm drift); one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T.",
       "checks": {
         "file_exists": [
           "packages/physics/world.mojo",
@@ -384,9 +384,10 @@
       "status": "Experimental",
       "evidence": [
         { "label": "pal_macos_win.c", "path": "pal/pal_macos_win.c" },
+        { "label": "macos.yml", "path": ".github/workflows/macos.yml" },
         { "label": "CI", "path": "docs/CI.md" }
       ],
-      "known_limit": "Not built or tested in CI; Cocoa/MoltenVK surface presentation and core loading require manual testing on Apple Silicon.",
+      "known_limit": "macos.yml builds the PAL and runs the C gates outside pull requests; Cocoa/MoltenVK surface presentation and core loading require manual testing on Apple Silicon.",
       "checks": {
         "file_exists": [
           "pal/pal_macos_win.c",

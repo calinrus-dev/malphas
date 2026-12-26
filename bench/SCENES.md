@@ -60,12 +60,12 @@ The SDF count records slots submitted to the builder. Disabled objects, editor g
 
 The GPU regression permutes matching boxes across mesh IDs 1, 5 and 6 at 16 and 17 instances and checks the explicit sphere and skylight flags.
 
-For the optional shader regression, use a Linux Vulkan 1.3 GPU with buffer device addresses, scalar layout, 64-bit shader integers, the Vulkan development headers and loader. From the repository root run
+[Visual CI](../.github/workflows/visual-ci.yml) runs this shader regression and the guide comparison below on Lavapipe. To run it elsewhere, use a Linux Vulkan 1.3 device with buffer device addresses, scalar layout, 64-bit shader integers, the Vulkan development headers and loader. From the repository root run
 
 ~~~sh
 pixi run build-shaders
 cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
-  tests/test_sdf_clipmap.c tests/sdf_dispatch.c -lvulkan -o build/verify-sdf
+  tests/test_sdf_clipmap.c tests/sdf_dispatch.c -lvulkan -lm -o build/verify-sdf
 build/verify-sdf build/shaders/sdf_clipmap.comp.spv
 ~~~
 
