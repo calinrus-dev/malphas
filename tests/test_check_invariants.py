@@ -150,6 +150,7 @@ class InvariantTest(unittest.TestCase):
         output = io.StringIO()
         with (
             mock.patch.multiple(gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts, VERSION_SITES={}),
+            mock.patch.object(gate, "check_reachability", return_value=[]),
             mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
         ):
@@ -167,19 +168,50 @@ class InvariantTest(unittest.TestCase):
         swapped = TYPES.replace("    var length: Int32\n    var kind: Int32\n", "    var kind: Int32\n    var length: Int32\n")
         field = ("    var ecs: EcsWorld\n", "    var ecs: EcsWorld\n    var open: UInt32\n")
         same_size = PLAYER.replace("show_guides: UInt32", "exposure: Float32")
-        cases = [
+
+        # Derive valid Mojo schema hashes from the base layout first.
+        gate.fix_schema_hashes(self.root)
+        derived_base = gate.derived_schema_hashes(self.root)
+        self.assertEqual(gate.check_derived_schema_hashes(self.root), [])
+        git(self.root, "commit", "-qam", "derive")
+
+        # ABI-001 derived Mojo hashes: comments leave hash unchanged; layout edits change hash and conflict across branches.
+        mojo_cases = [
             ("unchanged", {}, []),
-            ("new field", {state: STATE.replace(*field)}, ["WORKBENCH_SCHEMA_HASH"]),
-            ("new field and hash", {state: STATE.replace(*field).replace("0x10", "0x11")}, []),
-            ("nested reorder", {types: swapped}, ["WORKBENCH_SCHEMA_HASH"]),
-            ("nested reorder and hash", {types: swapped, state: STATE.replace("0x10", "0x11")}, []),
-            ("array capacity", {types: TYPES.replace("= 8", "= 16")}, ["WORKBENCH_SCHEMA_HASH"]),
             ("method and docstring", {state: STATE.replace("local = 0", "other = 1").replace("kept", "held")}, []),
             ("struct moved between files", {types: "", "runtime/workbench/log.mojo": TYPES}, []),
+            ("new field", {state: STATE.replace(*field)}, ["WORKBENCH_SCHEMA_HASH"]),
+            ("nested reorder", {types: swapped}, ["WORKBENCH_SCHEMA_HASH"]),
+            ("array capacity", {types: TYPES.replace("= 8", "= 16")}, ["WORKBENCH_SCHEMA_HASH"]),
             ("world field", {world: WORLD + "    var epoch: UInt64\n"}, ["ECS_WORLD_SCHEMA_HASH"]),
-            ("world field and hash", {world: WORLD.replace("0x20", "0x21") + "    var epoch: UInt64\n"}, []),
             ("Player field of the same size", {player: same_size}, ["PLAYER_SCHEMA_HASH"]),
-            ("Player field and hash", {player: same_size.replace("0x40", "0x41")}, []),
+        ]
+        for name, edits, constants in mojo_cases:
+            with self.subTest(name):
+                git(self.root, "checkout", "-q", "-f", "HEAD")
+                git(self.root, "clean", "-qfd")
+                write(self.root, edits)
+                if name in ("method and docstring", "struct moved between files"):
+                    gate.fix_schema_hashes(self.root)
+                    after = gate.derived_schema_hashes(self.root)
+                    self.assertEqual(after["EditorWorldState"][2], derived_base["EditorWorldState"][2])
+                else:
+                    errors = gate.check_derived_schema_hashes(self.root)
+                    self.assertEqual([e.split(": ")[1].split()[0] for e in errors], constants, errors)
+                    if constants:
+                        gate.fix_schema_hashes(self.root)
+                        self.assertEqual(gate.check_derived_schema_hashes(self.root), [])
+
+        # Two distinct edits to the same struct produce distinct hashes.
+        git(self.root, "checkout", "-q", "-f", "HEAD")
+        write(self.root, {state: STATE.replace(*field)})
+        hash_a = gate.derived_schema_hashes(self.root)["EditorWorldState"][2]
+        write(self.root, {state: STATE.replace("    var ecs: EcsWorld\n", "    var ecs: EcsWorld\n    var flags: UInt32\n")})
+        hash_b = gate.derived_schema_hashes(self.root)["EditorWorldState"][2]
+        self.assertNotEqual(hash_a, hash_b)
+
+        # C ABI structs in malphas_abi.h still compare against --base and require bumping MALPHAS_ABI_VERSION.
+        c_cases = [
             ("C field type", {header: HEADER.replace("uint64_t base", "uint32_t base")}, ["MALPHAS_ABI_VERSION"]),
             ("C array length", {header: HEADER.replace("SLOTS 4", "SLOTS 6")}, ["MALPHAS_ABI_VERSION"]),
             ("C field after a nested union", {header: HEADER.replace("uint32_t kind", "uint64_t kind")}, ["MALPHAS_ABI_VERSION"]),
@@ -189,18 +221,16 @@ class InvariantTest(unittest.TestCase):
             ("C comment", {header: HEADER.replace("bytes", "address")}, []),
             ("C field and version", {header: HEADER.replace("base;", "at;").replace("1u", "2u")}, []),
         ]
-        for name, edits, constants in cases:
+        for name, edits, constants in c_cases:
             with self.subTest(name):
                 git(self.root, "checkout", "-q", "-f", "HEAD")
                 write(self.root, edits)
                 errors = gate.check_schema_bumps(self.root, "HEAD")
                 self.assertEqual([e.split("Bump ")[1].split()[0] for e in errors], constants, errors)
 
-        write(self.root, FILES | {state: STATE.replace(*field)})
+        git(self.root, "checkout", "-q", "-f", "HEAD")
+        write(self.root, {header: HEADER.replace("uint64_t base", "uint32_t base")})
         git(self.root, "commit", "-qam", "edit")
-        errors = gate.check_schema_bumps(self.root, "HEAD^")
-        self.assertEqual((len(errors), "changed (EditorWorldState)." in errors[0]), (1, True), errors)
-
         for base, code in (("HEAD^", 1), ("HEAD", 0), ("missing", 2)):
             result, output = self.run_gate(base)
             self.assertEqual(result, code, output)
@@ -211,13 +241,39 @@ class InvariantTest(unittest.TestCase):
         world, state = "packages/physics/world.mojo", STATE.replace("    var ecs: EcsWorld\n", "    var physics: PhysicsWorld\n")
         player = PLAYER + "    var physics: PhysicsWorld\n"
         write(self.root, FILES | {world: physics, "runtime/workbench/state.mojo": state, "runtime/player/entry_player.mojo": player})
-        git(self.root, "init", "-q")
-        git(self.root, "add", ".")
-        git(self.root, "commit", "-qm", "base")
+        gate.fix_schema_hashes(self.root)
         write(self.root, {world: physics + "    var epoch: UInt64\n"})
-        errors = gate.check_schema_bumps(self.root, "HEAD")
+        errors = gate.check_derived_schema_hashes(self.root)
         constants = {"WORKBENCH_SCHEMA_HASH", "PLAYER_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"}
-        self.assertEqual({e.split("Bump ")[1].split()[0] for e in errors}, constants)
+        self.assertEqual({e.split(": ")[1].split()[0] for e in errors}, constants)
+
+    def test_reachability_rejects_orphans_stale_and_expired_exceptions(self):
+        write(self.root, {
+            "pixi.toml": '[workspace]\nversion = "0.2.1"\n',
+            "runtime/player/entry_player.mojo": "from ecs.core import tick\n",
+            "packages/ecs/core.mojo": "def tick(): pass\n",
+            "packages/ecs/orphan.mojo": "def idle(): pass\n",
+            "scripts/reach_exceptions.json": "{}\n",
+        })
+        errors = gate.check_reachability(self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("packages/ecs/orphan.mojo", errors[0])
+
+        write(self.root, {
+            "scripts/reach_exceptions.json": '{"packages/ecs/orphan.mojo": {"lines": 1, "until": "0.3.0", "issue": 0, "plan": "delete"}}\n',
+        })
+        self.assertEqual(gate.check_reachability(self.root), [])
+
+        write(self.root, {"pixi.toml": '[workspace]\nversion = "0.3.0"\n'})
+        self.assertIn("expired at 0.3.0", gate.check_reachability(self.root)[0])
+
+        write(self.root, {
+            "pixi.toml": '[workspace]\nversion = "0.2.1"\n',
+            "scripts/reach_exceptions.json": '{"packages/ecs/gone.mojo": {"lines": 1, "until": "0.3.0", "issue": 0, "plan": "delete"}}\n',
+        })
+        joined = "\n".join(gate.check_reachability(self.root))
+        self.assertIn("stale exception", joined)
+        self.assertIn("packages/ecs/orphan.mojo", joined)
 
     def test_api_breaks_require_a_migration_note(self):
         write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})
@@ -429,16 +485,16 @@ class InvariantTest(unittest.TestCase):
 
     def test_every_mojo_suite_has_a_runner(self):
         task = 'test-workbench = "mojo run tests/test_workbench.mojo"\n'
-        files = {"pixi.toml": task, "tests/test_workbench.mojo": "", "tests/test_sweep.mojo": ""}
+        files = {"pixi.toml": task, "tests/test_workbench.mojo": "", "tests/test_sweep.mojo": "", "tests/test_pal_probe.c": ""}
         cases = [
-            ("no runner", {}, 1),
-            ("pixi task", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep.mojo"\n'}, 0),
-            ("script", {"scripts/check_packages.py": 'SUITES = ("tests/test_sweep.mojo",)\n'}, 0),
-            ("Workbench entry", {"tests/test_workbench.mojo": "from test_sweep import main as check_sweep\n"}, 0),
-            ("Python test", {"tests/test_sweep_parity.py": 'COMMAND = ["mojo", "run", "tests/test_sweep.mojo"]\n'}, 0),
-            ("workflow", {".github/workflows/ci.yml": "run: mojo run tests/test_sweep.mojo\n"}, 0),
-            ("longer name", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep_fast.mojo"\n'}, 1),
-            ("document", {"docs/CI.md": "Run `tests/test_sweep.mojo`.\n"}, 1),
+            ("no runner", {}, 2),
+            ("pixi task", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep.mojo"\n', "tests/check.sh": "cc tests/test_pal_probe.c\n"}, 0),
+            ("script", {"scripts/check_packages.py": 'SUITES = ("tests/test_sweep.mojo", "tests/test_pal_probe.c")\n'}, 0),
+            ("Workbench entry", {"tests/test_workbench.mojo": "from test_sweep import main as check_sweep\n", "tests/test_pal_probe.c": "/* removed */"}, 1),
+            ("Python test", {"tests/test_sweep_parity.py": 'COMMAND = ["mojo", "run", "tests/test_sweep.mojo", "tests/test_pal_probe.c"]\n'}, 0),
+            ("workflow", {".github/workflows/ci.yml": "run: mojo run tests/test_sweep.mojo && cc tests/test_pal_probe.c\n"}, 0),
+            ("longer name", {"pixi.toml": task + 'test-sweep = "mojo run tests/test_sweep_fast.mojo && tests/test_pal_probe_fast.c"\n'}, 2),
+            ("document", {"docs/CI.md": "Run `tests/test_sweep.mojo` and `tests/test_pal_probe.c`.\n"}, 2),
         ]
         for name, edits, count in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
@@ -474,7 +530,13 @@ class InvariantTest(unittest.TestCase):
 
     def test_repository_is_clean(self):
         out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
-        self.assertEqual([*out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT), *gate.check_versions(ROOT)], [])
+        self.assertEqual(
+            [
+                *out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
+                *gate.check_versions(ROOT), *gate.check_derived_schema_hashes(ROOT), *gate.check_reachability(ROOT),
+            ],
+            [],
+        )
         self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
 
 
