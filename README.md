@@ -23,7 +23,7 @@
   <a href="#status">Status</a> |
   <a href="#benchmarks">Benchmarks</a> |
   <a href="#standalone-packages-17-packages">Packages</a> |
-  <a href="#platforms-and-known-limits">Platforms</a> |
+  <a href="#platforms">Platforms</a> |
   <a href="docs/GETTING_STARTED.md">Getting Started</a> |
   <a href="docs/ARCHITECTURE.md">Architecture</a> |
   <a href="docs/ROADMAP.md">Roadmap</a> |
@@ -58,6 +58,7 @@
 Prebuilt Linux x86-64 release archive ([releases](https://github.com/calinrus-dev/malphas/releases), [Getting Started](docs/GETTING_STARTED.md), Windows [`scripts/install.ps1`](scripts/install.ps1)). The engine cores need an `x86-64-v3` CPU, with AVX2, FMA and BMI2:
 
 ```bash
+curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.2.1/malphas-0.2.1-linux-x86_64.tar.gz
 mkdir malphas-0.2.1 && tar -xzf malphas-0.2.1-linux-x86_64.tar.gz -C malphas-0.2.1 --strip-components=1 && cd malphas-0.2.1
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL and cores
@@ -80,7 +81,15 @@ pixi run run-editor              # Malphas Workbench on packed Sanctum showcase
 
 Every standalone package compiles with zero dependency on Vulkan, the PAL, or Workbench ([full guide](docs/STANDALONE_PACKAGES.md)). For example, [`examples/sim_batch/`](examples/sim_batch/README.md) steps parallel `VectorizedWorld` physics environments from Python over zero-copy NumPy and DLPack arrays:
 
+```bash
+pixi run test-sim-batch          # build build/sim_batch/libsim_batch.so and verify NumPy/DLPack pointer identity
+pixi run test-standalone         # compile and test all 17 isolated Mojo packages
+pixi run test-sdk                # build and test libmalphas_ecs.so, libmalphas_physics.so, libmalphas_nav.so
+pixi run test-wasm               # build and test the standalone wasm32 ECS + physics C ABI
+```
+
 ```python
+# Run with NumPy and PYTHONPATH=examples/sim_batch after `pixi run test-sim-batch`
 import numpy as np
 from sim_batch import SimBatch
 
@@ -91,13 +100,6 @@ act[:, 0] = 8.0       # Force along X, in newtons
 sim.step(1 / 60)      # Writes obs in place and sets mask where an episode ended
 mask[3] = 1           # Host can also request a reset
 sim.reset()           # Restarts marked environments and clears mask
-```
-
-```bash
-pixi run test-sim-batch          # build libsim_batch.so and verify NumPy/DLPack pointer identity
-pixi run test-standalone         # compile and test all 17 isolated Mojo packages
-pixi run test-sdk                # build and test libmalphas_ecs.so, libmalphas_physics.so, libmalphas_nav.so
-pixi run test-wasm               # build and test the standalone wasm32 ECS + physics C ABI
 ```
 
 ---
@@ -136,8 +138,8 @@ Measured on `2026-12-26` at commit `dcb7fe74` on Linux x86-64 (kernel `7.4.0-3-c
 
 | Workload | Command | Measured Result | Disclosed Limits and Losses | Source |
 | --- | --- | --- | --- | --- |
-| Planar ECS (23 shared cases vs Flecs 4.2.0 and Bevy 0.20.1) | `pixi run --frozen python3 bench/run_all.py --full --seed 0` | `24/24` checksums PASS; lower median on `23/23` vs Bevy `0.20.1` and `20/23` vs Flecs `4.2.0` | Slower than Flecs on `3/23` cases (`03_simple_iter_10k` `2.34 vs 2.26 us`, `09_random_lookup_10k` `49.35 vs 41.02 us`, `15_scale_iter_100k` `60.84 vs 57.33 us`) and level with it on `16_scale_parallel_250k` (`18.79 vs 18.90 us`, `10/18` rounds). The inserts that `v0.2.0` slowed down take `104.85 us` (`01`, was `186.92`) and `19.21 us` (`02`, was `85.62`) | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| 3D Rigid-Body Physics (1T and 8T) | `taskset -c 4 bench/build/physics/scenes -r 6 -s ms` (1T) and `taskset -c 0-11 bench/build/physics/scenes -t 8 -r 6 -s ms` (8T) | 1T / 8T: `1000 Boxes` `2.877` / `1.217 ms`; `465 Pyramid` `1.059` / `0.564 ms`; `4096 Balls` `6.572` / `3.780 ms`; `2000 Pit` `3.778` / `2.141 ms` (worst step `4.207` / `2.935 ms`); `870 Net` `0.771` / `0.872 ms`; `4096 Free` `0.550` / `0.319 ms`; `1T == 8T` bit-identical in the pit | Box3D is faster on `465 Pyramid` (`0.369` / `0.209 ms`), `4096 Balls` (`5.211` / `1.638 ms`), `2000 Pit` (`2.248` / `0.899 ms`) and `4096 Free` (`0.499` / `0.182 ms`), and at 8T also on the worst step (`2.320 ms`). `870 Net` gains nothing from 8 threads: alone it takes `0.77 ms` with 1 or 8, and in the 8T run it is last of four engines. 40-box column topples (`12311 mm` drift vs Box3D `433.6 mm`). PhysX and MuJoCo were not built here | [`bench/PHYSICS.md`](bench/PHYSICS.md) |
+| Planar ECS (23 shared cases vs Flecs 4.2.0 and Bevy 0.20.1) | `pixi run --frozen python3 bench/run_all.py --full --seed 0` | `24/24` checksums PASS; lower median on `23/23` vs Bevy `0.20.1` and `20/23` vs Flecs `4.2.0` | Slower than Flecs on `3/23` cases (`03`, `09`, `15`) and level on `16` (`10/18` rounds). Inserts take `104.85 us` (`01`) and `19.21 us` (`02`); full breakdown in [`bench/RESULTS.md`](bench/RESULTS.md) | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| 3D Rigid-Body Physics (1T and 8T) | `taskset -c 4 bench/build/physics/scenes -r 6 -s ms` (1T) and `taskset -c 0-11 bench/build/physics/scenes -t 8 -r 6 -s ms` (8T) | 1T / 8T: `1000 Boxes` `2.877` / `1.217 ms`; `465 Pyramid` `1.059` / `0.564 ms`; `4096 Balls` `6.572` / `3.780 ms`; `2000 Pit` `3.778` / `2.141 ms` (worst step `4.207` / `2.935 ms`); `870 Net` `0.771` / `0.872 ms`; `4096 Free` `0.550` / `0.319 ms`; `1T == 8T` bit-identical in the pit | Box3D is faster on `4/7` scenes at 1T (`Pyramid`, `Balls`, `Pit`, `Free`) and `6/7` at 8T; `870 Net` gains nothing from 8T (`0.77 ms` alone) and is last of four at 8T. 40-box column topples (`12311 mm` drift); PhysX and MuJoCo not built here | [`bench/PHYSICS.md`](bench/PHYSICS.md) |
 | GPU Swarm + 4K VisBuffer + HW RT (100k / 1M entities) | `pixi run --frozen python3 bench/run_gpu_bench.py --headless` | Mean / p99 at `3840x2160`: 100k entities: 21.37 / 24.89 ms GPU; 1M entities: 39.62 / 54.04 ms GPU | `1M` runs at `25 FPS`. The scene alone takes `19.01 ms` with HW RT and `21.70 ms` with the SDF path, with p99 at `26.23` and `32.76 ms` | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
 | Bistro Exterior (2.83M tris, 1080p, T0 SDF & T1 HW RT) | `pixi run --frozen python3 bench/run_scene_suite.py --require-rt --write-md` | GPU means of 3 cameras: T1 `10.00-12.07 ms (HW RT)` (`83-100 FPS`, `824.2 MiB` VRAM); T0 `7.40-8.60 ms (SDF)` (`116-135 FPS`, `697.2 MiB` VRAM) | p99 reaches `21.25 ms` on T1 and `13.64 ms` on T0. T0 differs visibly in contact shadows, foliage and reflections, and `cam1_street` loses most of its sunlit pavement | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
 | Intel Sponza 2022 (3.75M tris, 1080p, T0 SDF & T1 HW RT) | `pixi run --frozen python3 bench/run_scene_suite.py --require-rt --write-md` | GPU means of 3 cameras: T1 `7.17-9.16 ms (HW RT)` (`109-140 FPS`, `613.5 MiB` VRAM); T0 `7.32-8.48 ms (SDF)` (`118-137 FPS`, `414.4 MiB` VRAM) | T0 is 7% and 2% faster than T1 in `cam1_atrium` and `cam2_colonnade`, and 2% slower in `cam3_balcony`. p99 reaches `18.20 ms` on T1 and `14.96 ms` on T0 | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
@@ -150,12 +152,12 @@ Measured on `2026-12-25` on Linux x86-64 (Mojo `1.3.0`, NVIDIA driver `580.82.07
 
 | Workload | Commit | Date | Command | Measured Result | Disclosed Limits and Losses |
 | --- | --- | --- | --- | --- | --- |
-| Planar ECS (23 shared cases, safe generic user API) | `72a1595` | `2026-12-25` | `taskset -c 16-23 pixi run --frozen python3 bench/run_all.py --engines malphas,flecs,bevy --trials 18 --seed 0 --skip-build --no-write` | `24/24` checksums PASS; lower median on `21/23` vs Bevy `0.20.1` and `15/23` vs Flecs `4.2.0` | Slower than Flecs on `8/23` cases (`02_batch_insert_10k` `45.21 vs 24.79 us`, `03_simple_iter_10k` `1.83 vs 1.56 us`, `05_heavy_math_10k` `6.97 vs 6.79 us`, `09_random_lookup_10k` `38.00 vs 34.17 us`, `10_parallel_iter_64k` `2.49 vs 1.94 us`, `15_scale_iter_100k` `23.78 vs 22.96 us`, `16_scale_parallel_250k` `9.13 vs 8.38 us`, `21_complex_entity_24comp_hot_cold_50k` `34.19 vs 31.37 us`) and slower than Bevy on `2/23` (`03_simple_iter_10k` `1.83 vs 1.75 us`, `04_frag_iter_26x64` `0.16 vs 0.13 us`) |
-| 3D Rigid-Body Physics (1T and 8T) | `72a1595` | `2026-12-25` | `taskset -c 16-23 bench/build/physics/scenes -r 18` (1T) and `-t 8 -r 6` (8T) | `1000 Boxes` `2.371 ms` (1T) / `0.635 ms` (8T); `2000 Pit` worst-step `3.092 ms` (avg `2.822` / `0.952 ms`); `870 Net` 1T `0.634 ms` (`0.028 mm` worst-joint error); `4096 Free` `0.405` / `0.162 ms`; `1T == 8T` bit-identical (`1.000`) | 40-box unbraced column topples (`12311 mm` drift vs Box3D `433.6 mm`, Rapier `433.8 mm`; Jolt `20991`, PhysX `35478`); 8T single-island `870 Net` (`0.616 ms`) is slower than Box3D (`0.191 ms`), Rapier (`0.208 ms`), Jolt (`0.271 ms`), and PhysX (`0.298 ms`); slower than Box3D in `465 Pyramid` (`0.884`/`0.290 ms`), `4096 Balls` (`4.652`/`1.744 ms`), `2000 Pit` avg, and `4096 Free` |
-| `VectorizedWorld` & `examples/sim_batch/` | `a81f58a` (`#506`), `1bb10d2` (`#507`) | `2026-12-25` | `pixi run test-physics-batch` & `pixi run test-sim-batch` (8 physical cores, `-O3 --Werror`) | `N=64`: `294,308` (`7.87x`), `N=256`: `295,406` (`7.94x`), `N=1024`: `284,898 env-steps/s` (`7.99x`), `1T == 8T` bit-identical; zero-copy NumPy/DLPack pointer identity at `N=1024`; `libmalphas_nav.so` `33.1 KiB` (`13` exports, `0` allocs) | 1 `env-step` = `10 bodies + ground, 46 contacts/world`; `examples/sim_batch/` uses ~1.1 MiB per environment; `libsim_batch.so` links `libKGENCompilerRTShared.so` |
-| Bistro Exterior (2.83M tris, 1080p, 3 cameras) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_bistro_bench.py` | T1 HW RT: `1.64 / 1.43 / 1.76 ms` (`609.4 / 700.7 / 567.3 FPS`, `818.0 MiB` VRAM); T0 SDF: `2.09 / 1.64 / 2.06 ms` (`478.2 / 609.4 / 485.7 FPS`, `697.2 MiB` VRAM) | Datacenter Blackwell 96 GB GPU (`dirty=1` run); see [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md#nvidia-rtx-pro-6000-blackwell-server-edition) for the committed `0b969b8` run |
-| 12-Scene Sirius Golden Master (128f) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_golden_master.py` | T1 HW RT: `28.83 dB` mean, `ROI_E 1.020`, `0.30 ms` (furnace `37.65 dB`); T0 SDF: `28.24 dB` mean, `ROI_E 1.005`, `0.54 ms` (furnace `36.71 dB`) | Narrow-slit color bleed remains weak (`06_color_bleed_corridor` `ROI_E 0.650` T1 / `0.487` T0); not comparable to `v0.1.0` scene lighting |
-| `showcase.mpak` bake & Cold Boot | `fe4f108` | `2026-12-25` | `pixi run bake-showcase` & cold-boot probe | Bake `0.2564 s`; Player cold boot `383.21 ms`; Editor cold boot `556.31 ms` | Datacenter EPYC + NVMe + Blackwell (`dirty=1` run) |
+| [Planar ECS](bench/RESULTS.md) (23 shared cases, safe generic user API) | `72a1595` | `2026-12-25` | `taskset -c 16-23 pixi run --frozen python3 bench/run_all.py --engines malphas,flecs,bevy --trials 18 --seed 0 --skip-build --no-write` | `24/24` checksums PASS; lower median on `21/23` vs Bevy `0.20.1` and `15/23` vs Flecs `4.2.0` | Slower than Flecs on `8/23` cases (`02` `45.21 vs 24.79`, `03` `1.83 vs 1.56`, `05` `6.97 vs 6.79`, `09` `38.00 vs 34.17`, `10` `2.49 vs 1.94`, `15` `23.78 vs 22.96`, `16` `9.13 vs 8.38`, `21` `34.19 vs 31.37 us`) and Bevy on `2/23` (`03` `1.83 vs 1.75`, `04` `0.16 vs 0.13 us`) |
+| [3D Rigid-Body Physics](bench/PHYSICS.md) (1T and 8T) | `72a1595` | `2026-12-25` | `taskset -c 16-23 bench/build/physics/scenes -r 18` (1T) and `-t 8 -r 6` (8T) | `1000 Boxes` `2.371` / `0.635 ms`; `2000 Pit` worst-step `3.092 ms` (avg `2.822` / `0.952 ms`); `870 Net` 1T `0.634 ms` (`0.028 mm` max error); `4096 Free` `0.405` / `0.162 ms`; `1T == 8T` bit-identical | 40-box column topples (`12311 mm` vs Box3D `433.6`, Rapier `433.8`); 8T `870 Net` (`0.616 ms`) trails Box3D (`0.191`), Rapier (`0.208`), Jolt (`0.271`), PhysX (`0.298`); slower than Box3D in `Pyramid`, `Balls`, `Pit` avg, and `Free` |
+| [`VectorizedWorld` & `examples/sim_batch/`](examples/sim_batch/README.md) | `a81f58a` (`#506`), `1bb10d2` (`#507`) | `2026-12-25` | `pixi run test-physics-batch` & `pixi run test-sim-batch` (8 physical cores, `-O3 --Werror`) | `N=64`: `294,308` (`7.87x`), `N=256`: `295,406` (`7.94x`), `N=1024`: `284,898 env-steps/s` (`7.99x`), `1T == 8T` bit-identical; zero-copy NumPy/DLPack pointer identity at `N=1024`; `libmalphas_nav.so` `33.1 KiB` (`13` exports, `0` allocs) | 1 `env-step` = `10 bodies + ground, 46 contacts/world`; `examples/sim_batch/` uses ~1.1 MiB per environment; `libsim_batch.so` links `libKGENCompilerRTShared.so` |
+| [Bistro Exterior](bench/BISTRO_RESULTS.md#nvidia-rtx-pro-6000-blackwell-server-edition) (2.83M tris, 1080p, 3 cameras) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_bistro_bench.py` | T1 HW RT: `1.64 / 1.43 / 1.76 ms` (`609.4 / 700.7 / 567.3 FPS`, `818.0 MiB` VRAM); T0 SDF: `2.09 / 1.64 / 2.06 ms` (`478.2 / 609.4 / 485.7 FPS`, `697.2 MiB` VRAM) | Datacenter Blackwell 96 GB GPU (`dirty=1` run); see [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md#nvidia-rtx-pro-6000-blackwell-server-edition) for the committed `0b969b8` run |
+| [12-Scene Sirius Golden Master](bench/GPU_RESULTS.md) (128f) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_golden_master.py` | T1 HW RT: `28.83 dB` mean, `ROI_E 1.020`, `0.30 ms` (furnace `37.65 dB`); T0 SDF: `28.24 dB` mean, `ROI_E 1.005`, `0.54 ms` (furnace `36.71 dB`) | Narrow-slit color bleed remains weak (`06_color_bleed_corridor` `ROI_E 0.650` T1 / `0.487` T0); not comparable to `v0.1.0` scene lighting |
+| [`showcase.mpak` bake & Cold Boot](bench/README.md) | `fe4f108` | `2026-12-25` | `pixi run bake-showcase` & cold-boot probe | Bake `0.2564 s`; Player cold boot `383.21 ms`; Editor cold boot `556.31 ms` | Datacenter EPYC + NVMe + Blackwell (`dirty=1` run) |
 
 ---
 
@@ -197,19 +199,16 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 
 ---
 
-## Platforms and Known Limits
+## Platforms
+
+Current subsystem limits are tracked in [Status](#status) (`docs/maturity.json`, enforced by CI). The matrix below separates automated CI coverage from checks that require physical hardware.
 
 | Platform | CI Coverage | Manual / Hardware Check Required |
 | --- | --- | --- |
-| Linux x86-64 | Full Mojo + C11 + ASan/UBSan + zero-RPATH archive + Player isolation + Lavapipe visual regression ([`ci.yml`](.github/workflows/ci.yml), [`visual-ci.yml`](.github/workflows/visual-ci.yml)) | Source build, Workbench, Player, playable slice and benchmarks verified on `RTX 3070 Ti Laptop 8 GB` (driver `620.85.02`); check the extracted Workbench on the target GPU |
+| Linux x86-64 | Full Mojo + C11 + ASan/UBSan + zero-RPATH archive + Player isolation + Lavapipe visual regression ([`ci.yml`](.github/workflows/ci.yml), [`visual-ci.yml`](.github/workflows/visual-ci.yml)) | Verify extracted Workbench and GPU benchmarks on target Vulkan hardware |
 | Windows x64 | Linux cross-compiles cores; Windows CI builds PAL with MSVC `/W4 /WX` and validates extracted ZIP (`malphas_core.dll`, `.spv`, `showcase.mpak`, `run-player.bat --check-player`) | Physical Windows 11 GPU host soak run |
 | Android ARM64 | Linux CI builds NDK API 31+ PAL with 16 KiB pages and links `libmalphas_android_pal.so` ([Adreno offscreen notes](bench/ANDROID.md)) | Physical device live surface, multitouch, suspend and resume |
 | macOS Apple Silicon | PAL build and C gates on pushes to `main` and nightly; no pull request waits for them ([`macos.yml`](.github/workflows/macos.yml)) | Verify Cocoa/MoltenVK presentation and core loading manually on Apple Silicon |
-
-Key current limits disclosed up front:
-- `packages/net`, `packages/procgen`, `NavCrowd` (inside `packages/nav`), and `AssetServer` (inside `packages/vfs`) are verified by standalone tests (and `libmalphas_nav.so` SDK tests) but do not yet have an engine-runtime consumer.
-- Release binaries are not code-signed, and extracted release archives cannot compile project Mojo systems or run `malphas pack` without a source checkout.
-- The audio listener currently tracks the camera target rather than the camera eye; Workbench keeps `15` `unsafe_from_address` sites (locked by `WORKBENCH_RAW_ADDRESS_BUDGET`) and Win32 assistant IPC remains open for `v0.3`.
 
 ---
 

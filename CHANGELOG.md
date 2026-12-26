@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+### Added
+- Navigation: `NavGrid.bake_heights` bakes terrain heightfields with slope and cliff rejection, `NavGrid.height_at` queries ground height, and `NavObstacles` adds refcounted dynamic box and circle obstacles over caller-owned storage (#535).
+- Networking: `packages/net` adds freestanding packet links (`NetLink`) with selective ACKs, sequence wrapping, and disconnect tracking (#536).
+
+### Changed
+- Networking: unified frame numbers onto `FrameNumber = UInt32` and `Optional` return types instead of `-1` sentinels (`docs/migration.d/net-frame-numbers.md`) (#536).
+- Workbench: routed text buffers and host tables through typed accessors, cutting `runtime/workbench/` `unsafe_from_address` sites from `326` to `15` (locked by `WORKBENCH_RAW_ADDRESS_BUDGET`) and Workbench `MOJO-001` allowlist entries from `63` to `0` (#537).
+- Workbench: broke the 21-module import cycle in `runtime/workbench/` and added a `graphlib` import-cycle gate to `scripts/check_hygiene.py` (#538).
+- Audio and Gameplay: replaced the single resonator per material with a 16-voice pooled spatial modal bank (`WORKBENCH_SCHEMA_HASH` bumped to `0x6D616C7068617328`), removed `--fp-mode contract=off` from gameplay tests, and retired the duplicate `ThirdPersonCameraRig` from `modules/sim_runtime/` (`docs/migration.d/third-person-camera-rig.md`) (#539).
+- ECS and Audio: made `EcsWorld` and `MalphasAudioWorld` move-only (`docs/migration.d/noncopyable-worlds.md`) (#540).
+
+### Fixed
+- Tier 0 rendering: traced sun shadows through the shared `sdf_trace` path (cutting mean sun-mask error across 8 views from 13.42% to 7.91%), bound the previous frame's written TAA slot for reflections, and added exterior-shell `MESH_HULL` entries to the far occluder tree for meshes too large for an SDF volume (#541).
+- PAL and Shaders: built replacement Vulkan pipelines alongside live ones during shader hot reload so corrupt SPIR-V keeps live rendering intact, accumulated elapsed `dt` for volumetric fog instead of `frame_index * dt`, and isolated assistant child processes in their own process group with a 1.5 s `SIGTERM` deadline before `SIGKILL` (#541).
+- Runtime and Modules: dispatched Workbench timeline cues during Play by `CueKind` (`audio`, `vfx`, `gameplay`), synced shared skin slots only from their single live owner, guarded `PlayerWorldState` hot reload under its own `PLAYER_SCHEMA_HASH`, clipped `hud_overlay` raster loops before iterating, and excluded `COMP_PREFAB` rows in the render planner (#542).
+
 ## [0.2.1] - 2026-12-26
 
 ### Changed
