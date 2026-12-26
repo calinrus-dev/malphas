@@ -47,7 +47,7 @@ Case 20 uses a native Malphas snapshot. Case 23 compares the Malphas SIMD animat
 
 | # | Benchmark | Malphas (µs) | Flecs v4.2.0 (µs) | Bevy ECS 0.20.1 (µs) | vs Flecs | vs Bevy | Wins vs Flecs | Wins vs Bevy | Checksum |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 20 | `20_snapshot_roundtrip_50k` | 660.86650 (3329.1 MB/s) | N/A* | N/A* | — | — | — | — | `25049499.4` (PASS) |
+| 20 | `20_snapshot_roundtrip_50k` | 660.86650 (3329.1 MB/s) | N/A* | N/A* | n/a | n/a | n/a | n/a | `25049499.4` (PASS) |
 | 23 | `23_skeletal_hierarchy_skinning_2k_rigs` | 403.64900 | 1440.25435 | 1540.06400 | **3.57x** | **3.82x** | 18/18 | 18/18 | `60793.0` (PASS) |
 
 ## Trial Spread (Min / Median / P95 in Microseconds)
@@ -89,3 +89,64 @@ Case 20 uses a native Malphas snapshot. Case 23 compares the Malphas SIMD animat
 - Case 22 includes grid queries. The overlap count, ID sum and sum of per-query XORs must each agree exactly.
 - Case 24 times CPU staging of aligned batches. It checks 2,100 packets and 168,000 bytes per frame and a sample of the last two buffers. GPU transfers are outside the measurement.
 - [Raw timings, round orders, checksums and SHA-256 digests](baseline_linux_x86_64.json)
+
+## AMD EPYC 9B45 (RTX PRO 6000 Blackwell host)
+
+2026-12-25 UTC, commit `0b969b8`, Malphas only. The host is a KVM guest with 48 logical CPUs and 176 GiB RAM, running Linux 6.6.159+ with driver 580.82.07, `Mojo 1.3.0 (421b1046)` and GCC 13.3.0. Flecs and Bevy were not run here, so this section makes no cross-engine claim.
+
+Each run takes the median of three trials pinned to CPUs 40-47 under a lock that serializes CPU benchmarks. Other jobs were active on the machine, and the lock does not reserve the SMT siblings of those CPUs. The two runs, a few minutes apart, show the resulting spread. All 24 checksums passed in both.
+
+| Benchmark | Run 1 (us) | Run 2 (us) | Run 1 / Run 2 |
+|---|---:|---:|---:|
+| `01_simple_insert_10k` | 220.11 | 136.24 | 1.62x |
+| `02_batch_insert_10k` | 63.25 | 45.38 | 1.39x |
+| `03_simple_iter_10k` | 2.20 | 1.90 | 1.16x |
+| `04_frag_iter_26x64` | 0.29 | 0.16 | 1.81x |
+| `05_heavy_math_10k` | 9.09 | 8.23 | 1.10x |
+| `06_sparse_changed_2rdrs` | 0.59 | 0.32 | 1.84x |
+| `07_hierarchy_4lvl_10k` | 4.30 | 3.25 | 1.32x |
+| `08_add_remove_10k` | 726.29 | 474.49 | 1.53x |
+| `09_random_lookup_10k` | 57.84 | 39.09 | 1.48x |
+| `10_parallel_iter_64k` | 3.06 | 2.55 | 1.20x |
+| `11_dynamic_blobs_10k` | 0.98 | 0.99 | 0.99x |
+| `12_sparse_dontfrag_10k` | 136.22 | 140.15 | 0.97x |
+| `13_mn_relations_10k` | 199.25 | 199.53 | 1.00x |
+| `14_deep_12lvl_dfs_10k` | 8.19 | 8.22 | 1.00x |
+| `15_scale_iter_100k` | 23.91 | 23.42 | 1.02x |
+| `16_scale_parallel_250k` | 11.31 | 9.08 | 1.25x |
+| `17_sparse_changed_uniform_1pct` | 1.85 | 1.84 | 1.01x |
+| `18_churn_spawn_despawn_50k` | 1157.11 | 1155.10 | 1.00x |
+| `19_mixed_frame_sim_50k` | 87.28 | 89.63 | 0.97x |
+| `20_snapshot_roundtrip_50k` | 502.04 | 503.43 | 1.00x |
+| `21_complex_entity_24comp_hot_cold_50k` | 35.52 | 35.43 | 1.00x |
+| `22_dirty_tile_broadphase_spatial_50k` | 293.44 | 288.44 | 1.02x |
+| `23_skeletal_hierarchy_skinning_2k_rigs` | 101.57 | 101.39 | 1.00x |
+| `24_ecs_to_gpu_scene_mirror_100k` | 33.82 | 34.98 | 0.97x |
+
+Reproduce one run on eight free logical CPUs:
+
+```sh
+taskset -c 40-47 python3 bench/run_all.py --engines malphas --trials 3 --no-write
+```
+
+### Startup and asset bake
+
+Process wall time in milliseconds, from launch to exit. The files were already in the page cache, so these are new processes, not first reads from disk. The player and editor rows render one 1920 x 1080 headless frame with `showcase.mpak` and include Vulkan setup and teardown. `--check-player` runs init, tick and shutdown without rendering.
+
+| Operation | Runs | First | Min | Median | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `malphas_baker.py --generate-showcase` | 5 | 2149.3 | 1994.9 | 2067.9 | 2407.6 |
+| Player, `--check-player` | 10 | 83.4 | 80.1 | 86.7 | 177.0 |
+| Player, one headless frame | 10 | 1816.3 | 1609.1 | 1628.0 | 2014.4 |
+| Editor, one headless frame | 10 | 1802.7 | 1791.8 | 1874.6 | 4438.2 |
+
+The bake writes 11 meshes, 10 materials and 20 textures (8,380,904 bytes).
+
+```sh
+python3 scripts/malphas_baker.py --generate-showcase
+build/verify/pal_posix --core build/host-player/libmalphas_core.so --check-player
+build/verify/pal_posix --core build/host-player/libmalphas_core.so --shaders build/shaders \
+  --pak build/assets/showcase.mpak --headless-render --width 1920 --height 1080 --max-frames 1
+```
+
+For the editor row, use `build/host-editor/libmalphas_core.so`.
