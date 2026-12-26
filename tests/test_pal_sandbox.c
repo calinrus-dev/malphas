@@ -1,13 +1,13 @@
 /* Workspace write sandbox, approval diff marks, staged libraries and project library reload (POSIX).
-   Built with -shared -DFIXTURE_VERSION=N, this file is the project library that the gate reloads. */
+   Built with -shared -DFIXTURE_VERSION=N, this file is the project library that the gate reloads and a core that does nothing. */
 #ifdef FIXTURE_VERSION
 #include <stdint.h>
 int32_t malphas_reload(void* host, uint64_t world) { (void)host; (void)world; return 0; }
 int32_t malphas_system_tick(uint64_t a, uint64_t b, uint32_t c, uint64_t d) {
     (void)a; (void)b; (void)c; (void)d; return FIXTURE_VERSION;
 }
-void malphas_init(void) {}
-void malphas_tick(void) {}
+int32_t malphas_init(void* host) { (void)host; return 0; }
+int32_t malphas_tick(void* host) { (void)host; return 0; }
 void malphas_shutdown(void) {}
 #else
 #define _DEFAULT_SOURCE

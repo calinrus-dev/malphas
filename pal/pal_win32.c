@@ -7,6 +7,7 @@
 #include <string.h>
 #include "malphas_abi.h"
 #include "pal_ai.h"
+#include "pal_args.h"
 #include "pal_audio.h"
 #include "pal_file.h"
 #include "pal_bench.h"
@@ -449,7 +450,11 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "Invalid value for %s\n", argv[i]);
                 return 2;
             }
-            if (!parsed) core_dll = argv[i];
+            if (!parsed) {
+                const int32_t option_rc = pal_unclaimed_arg(argv[i]);
+                if (option_rc >= 0) return option_rc;
+                core_dll = argv[i];
+            }
         }
     }
     max_frames = malphas_bench_frame_budget(&bench, max_frames);
@@ -544,12 +549,12 @@ int main(int argc, char** argv) {
     void* vk_renderer = NULL;
     int use_headless = 0;
 
+    if (vk_rc != 0) {
+        fprintf(stderr, "error: Malphas requires Vulkan 1.3: no loader, driver or device found (vk_rc=%d)\n", vk_rc);
+        exit_code = 3;
+        goto shutdown_core;
+    }
     if (headless_ren) {
-        if (vk_rc != 0) {
-            fprintf(stderr, "error: --headless-render requires Vulkan 1.3 (vk_probe rc=%d)\n", vk_rc);
-            exit_code = 3;
-            goto shutdown_core;
-        }
         const int32_t rrc = malphas_vk_renderer_create_headless(
             &vk_rt, &vk_caps, req_w, req_h, shader_dir, &vk_renderer
         );
@@ -575,7 +580,8 @@ int main(int argc, char** argv) {
             CW_USEDEFAULT, CW_USEDEFAULT, (int)req_w, (int)req_h, NULL, NULL, hinst, NULL
         );
         if (!hwnd) {
-            exit_code = 1;
+            fprintf(stderr, "error: cannot open a window (GetLastError=%lu)\n", (unsigned long)GetLastError());
+            exit_code = 3;
             goto shutdown_core;
         }
         g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
@@ -587,15 +593,13 @@ int main(int argc, char** argv) {
         if (last_w == 0u) last_w = req_w;
         if (last_h == 0u) last_h = req_h;
 
-        if (vk_rc == 0 && vk_rt.has_win32_surface) {
-            const int32_t rrc = malphas_vk_renderer_create_win32(
-                &vk_rt, &vk_caps, hinst, hwnd, last_w, last_h, shader_dir, &vk_renderer
-            );
-            if (rrc != 0 || !vk_renderer) {
-                fprintf(stderr, "error: Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
-                exit_code = 3;
-                goto shutdown_core;
-            }
+        const int32_t rrc = malphas_vk_renderer_create_win32(
+            &vk_rt, &vk_caps, hinst, hwnd, last_w, last_h, shader_dir, &vk_renderer
+        );
+        if (rrc != 0 || !vk_renderer) {
+            fprintf(stderr, "error: Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, shader_dir);
+            exit_code = 3;
+            goto shutdown_core;
         }
     }
 
@@ -627,7 +631,7 @@ int main(int argc, char** argv) {
     (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
     malphas_reloader_watch_project_stage(&asset_reloader, systems_stage, systems_lib);
 
-    MalphasAiRuntime* ai_rt = (strstr(core_dll, "player") != NULL) ? NULL : pal_ai_create(NULL, NULL);
+    MalphasAiRuntime* ai_rt = pal_core_is_player(core_dll) ? NULL : pal_ai_create(NULL, NULL);
     MalphasAiBridgeTable ai_bridge;
     memset(&ai_bridge, 0, sizeof(ai_bridge));
     if (ai_rt) {

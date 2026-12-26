@@ -37,6 +37,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         const int32_t rrc = malphas_vk_renderer_create_headless(
             d->vk_rt, d->vk_caps, d->req_w, d->req_h, d->shader_dir, &vk_renderer);
         if (rrc != 0) {
+            fprintf(stderr, "error: headless Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, d->shader_dir);
             if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
             return rrc;
         }
@@ -45,19 +46,23 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         have_window = 1;
         if (max_frames == 0u) max_frames = 3u;
     } else if (d->vk_rc == 0 && d->vk_rt->has_metal_surface != 0u) {
-        if (stolas_macos_open(&win, d->req_w, d->req_h, "Malphas — macOS (MoltenVK)") == STOLAS_OK) {
+        if (stolas_macos_open(&win, d->req_w, d->req_h, d->title) == STOLAS_OK) {
             const int32_t rrc = malphas_vk_renderer_create_metal(
                 d->vk_rt, d->vk_caps, win.metal_layer, win.width, win.height, d->shader_dir, &vk_renderer);
             if (rrc == 0 && vk_renderer) {
                 have_window = 1;
             } else {
+                fprintf(stderr, "error: Vulkan renderer init failed (rc=%d, shaders=%s)\n", rrc, d->shader_dir);
                 if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
                 stolas_macos_close(&win);
                 return rrc != 0 ? rrc : -2;
             }
         }
     }
-    if (!have_window || !vk_renderer) return -2;
+    if (!have_window || !vk_renderer) {
+        fprintf(stderr, "error: cannot open a window (has_metal_surface=%u)\n", d->vk_rt->has_metal_surface);
+        return -2;
+    }
 
     if (d->swarm_n > 0u) (void)malphas_vk_renderer_set_swarm(vk_renderer, d->swarm_n, d->swarm_mode);
     if (d->bench) {

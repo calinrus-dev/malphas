@@ -43,6 +43,9 @@ def main() -> None:
         create_project(project)
         (project / "systems" / "__init__.mojo").write_text(SYSTEMS, encoding="utf-8")
         (stage / "game_systems").symlink_to(project / "systems", target_is_directory=True)
+        broken = stage / "Broken Game"
+        create_project(broken)
+        (broken / "main.mscene").write_bytes(b"MSCENE01")
         build(stage, 1)
         ready = (stage / "ready").read_text(encoding="ascii").splitlines()
         if not ready or ready[0] != "1 0":
@@ -56,6 +59,7 @@ def main() -> None:
                 "tests/test_project_play_player_parity.mojo",
                 str(project),
                 str(stage / "systems-1.so"),
+                str(broken),
             ],
             cwd=ROOT,
             check=True,

@@ -20,6 +20,7 @@ typedef struct MalphasMacosRunDesc {
     const char*               shader_dir;
     const char*               pak_path;
     const char*               screenshot_ppm;
+    const char*               title;
     uint32_t                  req_w;
     uint32_t                  req_h;
     uint32_t                  max_frames;

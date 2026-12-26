@@ -533,6 +533,22 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             game = self._render(Path(tmp) / "game.ppm", {}, "--pak", "@builtin", "--project", str(project))
             self.assertLess(compare_images(demo, game).psnr, 30.0, "the Player drew its own scene")
 
+    def test_live_project_without_its_scene_stops_the_player(self) -> None:
+        assets = _live_render_assets()
+        if assets is None:
+            self.skipTest("live headless Vulkan artifacts not present in build/")
+        pal, core, shaders, _ = assets
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "game"
+            create_project(project)
+            (project / "main.mscene").unlink()
+            proc = subprocess.run([
+                str(pal), "--core", str(core), "--shaders", str(shaders), "--headless-render",
+                "--pak", "@builtin", "--project", str(project),
+            ], capture_output=True, text=True, timeout=180, check=False)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertIn("Cannot load the first scene of malphas.project", proc.stdout)
+
     def test_live_emitter_lights_the_side_of_its_winding(self) -> None:
         """Vertex normals that point to the back, or a mirrored instance, do not turn a light around."""
         if _live_render_assets() is None:

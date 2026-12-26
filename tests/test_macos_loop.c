@@ -26,6 +26,7 @@ typedef struct StubState {
     uint32_t create_headless_calls;
     uint32_t create_metal_calls;
     uint32_t open_window_calls;
+    const char* window_title;
     uint32_t close_window_calls;
     uint32_t drain_events_calls;
     uint32_t set_cursor_calls;
@@ -46,8 +47,8 @@ static void stub_reset(void) {
 }
 
 int32_t stolas_macos_open(StolasMacosWindow* out_win, uint32_t width, uint32_t height, const char* title) {
-    (void)title;
     g_stub.open_window_calls++;
+    g_stub.window_title = title;
     if (g_stub.open_window_rc != STOLAS_OK) return g_stub.open_window_rc;
     memset(out_win, 0, sizeof(*out_win));
     out_win->metal_layer = &g_stub.dummy_renderer;
@@ -159,7 +160,7 @@ static MalphasMacosRunDesc make_desc(
     rt->has_metal_surface = 1u;
     MalphasMacosRunDesc d = {
         host, io, rt, caps, frame, NULL, stub_tick,
-        "build/shaders", NULL, NULL, 640u, 360u, max_frames,
+        "build/shaders", NULL, NULL, "Malphas Player", 640u, 360u, max_frames,
         0u, 0u, headless, 0
     };
     return d;
@@ -293,6 +294,7 @@ int main(void) {
         MalphasMacosRunDesc d = make_desc(&host, &io, &rt, &caps, &frame, 2u, 0);
         CHECK(malphas_macos_run_workbench(&d) == 0);
         CHECK(g_stub.open_window_calls == 1u);
+        CHECK(strcmp(g_stub.window_title, "Malphas Player") == 0);
         CHECK(g_stub.create_metal_calls == 1u);
         CHECK(g_stub.draw_calls == 3u);
         CHECK(frame.frame_index == 2ULL);
