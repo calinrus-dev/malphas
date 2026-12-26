@@ -14,7 +14,7 @@
         {
           "label": "ECS & Data Plane",
           "short_lines": ["ECS & Data Plane"],
-          "next": "Bevy-style Plugins/States/Schedules, external Linux SDK soak, and standalone WASM target",
+          "next": "100% verified (Plugins/States/Schedules, external SDK soak and WASM target complete)",
           "criteria": [
             {
               "id": "planar_soa_slabs",
@@ -68,8 +68,12 @@
               "id": "wasm_and_ext_soak",
               "label": "Standalone WASM target & external SDK soak",
               "weight": 15,
-              "status": "planned",
-              "checks": {}
+              "status": "verified",
+              "checks": {
+                "file_exists": ["scripts/build_wasm.py", "sdk/tests/test_sdk_soak.c", "sdk/tests/test_sdk_soak.py"],
+                "test_file": ["tests/test_wasm_target.py"],
+                "pixi_task": ["test-sdk", "test-wasm"]
+              }
             }
           ]
         },

@@ -91,8 +91,9 @@ tests/test_core_reload.c -ldl -o build/verify/test_core_reload && \
 build/verify/test_core_reload player build/host-player/libmalphas_core.* && \
 build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", depends-on = ["build-player", "build-editor"] }
 test-sdk = "python3 scripts/build_sdk.py --test"
+test-wasm = "python3 -m unittest tests/test_wasm_target.py"
 # CI runs the two halves of `test` on separate machines.
-test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-core-reload"] }
+test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-standalone", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
 test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-mojo", "test-workbench", "test-export-profiles", "test-render-graph", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime"] }
 test = { depends-on = ["test-tools", "test-engine"] }
 

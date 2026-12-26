@@ -134,9 +134,10 @@ class StatusChartsTests(unittest.TestCase):
             self.assertEqual(snap_workbench, (work / "docs/assets/radar_workbench.svg").read_text(encoding="utf-8"))
             self.assertEqual(snap_readme, (work / "README.md").read_text(encoding="utf-8"))
 
-            # Flipping a planned criterion to verified without a check must fail schema validation
+            # Flipping a criterion to verified without a check must fail schema validation
             maturity = json.loads((work / "docs/maturity.json").read_text(encoding="utf-8"))
             maturity["charts"][0]["axes"][0]["criteria"][-1]["status"] = "verified"
+            maturity["charts"][0]["axes"][0]["criteria"][-1]["checks"] = {}
             (work / "docs/maturity.json").write_text(json.dumps(maturity, indent=2), encoding="utf-8")
             bad_schema = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", str(work), "--check", "--skip-probes"],
