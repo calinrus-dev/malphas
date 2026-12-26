@@ -545,6 +545,8 @@ def step_workbench_world(
         and not ecs_any_dirty_channel(state.ecs, 3)
         and frame.frame_index > 1
     )
+    var slice = Int(frame.frame_index & 1)
+    frame.request_idle_wait = 0
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
         rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
@@ -562,7 +564,8 @@ def step_workbench_world(
         if frame.dirty_packet_count == 0:
             workbench_layout_flush(state, frame)
             frame.request_idle_wait = 1
-            return frame.ui_primitive_count
+            if state.ui_counts[slice] != 0:
+                return state.ui_counts[slice]
 
     var ui_cap = min(max_prims, Int(frame.ui_primitive_capacity)) if frame.ui_primitive_capacity > 0 else max_prims
     var ev_opt = Optional[Pointer[UiInputEvent, ImmAnyOrigin]](
@@ -744,7 +747,6 @@ def step_workbench_world(
     else:
         frame.frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
 
-    frame.request_idle_wait = 0
     # Commands can change selection or values after the corresponding row was drawn.
     state.layout_dirty = 1 if (
         state.ui_ctx.input.mouse_released(UI_BTN_LEFT) or state.ui_ctx.input.keys_pressed_count != 0
@@ -752,7 +754,11 @@ def step_workbench_world(
     ) else 0
     ecs_clear_dirty_channel(state.ecs, 3)
     handle_close(state, frame, close_choice, alloc_fn, free_fn)
-    return ui_end_frame(state.ui_ctx)
+    var count = ui_end_frame(state.ui_ctx)
+    state.ui_counts[slice] = count if frame.request_idle_wait != 0 else 0
+    if frame.request_idle_wait == 0:
+        state.ui_counts[slice ^ 1] = 0
+    return count
 
 
 @always_inline

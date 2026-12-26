@@ -89,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617326
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6D616C7068617327
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x6869657261726304
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -228,6 +228,9 @@ struct EditorWorldState(Copyable, Movable):
     var selected_entity_id: UInt64
     var hovered_entity_id: UInt64
     var layout_dirty: UInt32
+    # Primitives in each slice of the double-buffered UI, 0 until a tick without changes builds it. A tick can only write
+    # the slice of its frame, and one that moves an object still draws the gizmo at the old position.
+    var ui_counts: StaticTuple[UInt32, 2]
     var atlas_uploaded: UInt32
     var ui_atlas_ptr: UInt64
     var ui_atlas_bytes: UInt64
@@ -403,6 +406,7 @@ struct EditorWorldState(Copyable, Movable):
         self.selected_entity_id = INVALID_ENTITY
         self.hovered_entity_id = INVALID_ENTITY
         self.layout_dirty = 1
+        self.ui_counts = StaticTuple[UInt32, 2](fill=0)
         self.atlas_uploaded = 0
         self.ui_atlas_ptr = 0
         self.ui_atlas_bytes = 0
