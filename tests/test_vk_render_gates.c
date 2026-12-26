@@ -130,7 +130,7 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
     if (strcmp(file, "sirius_light_tiles.comp.spv") == 0) return g_mod_tiles;
     if (strcmp(file, "sirius_restir.comp.spv") == 0) return g_mod_restir;
     if (strcmp(file, "sirius_temporal.comp.spv") == 0) return g_mod_temporal;
-    if (strcmp(file, "sirius_spatial.comp.spv") == 0) return g_mod_spatial;
+    if (strcmp(file, "sirius_spatial_rt.comp.spv") == 0) return g_mod_spatial;
     if (strcmp(file, "sirius_denoise.comp.spv") == 0) return g_mod_denoise;
     if (strcmp(file, "sirius_guide_commit.comp.spv") == 0) return g_mod_commit;
     return 0;

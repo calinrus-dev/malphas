@@ -48,7 +48,7 @@ Texture2D<uint2> g_vis_buffer;
 [[vk::binding(2, 0)]]
 Texture2D g_bindless_textures[];
 
-static const float LOG_LUM_MIN = -8.0f;
+static const float LOG_LUM_MIN = -12.0f; // about 5 of 255 on screen at EXPOSURE_MAX
 static const float LOG_LUM_MAX =  4.0f;
 static const float INV_LOG_RANGE = 1.0f / (LOG_LUM_MAX - LOG_LUM_MIN);
 
@@ -88,7 +88,7 @@ void cs_exposure_hist(uint3 tid : SV_DispatchThreadID, uint gidx : SV_GroupIndex
                 if (!any(isnan(hdr)) && !any(isinf(hdr))) {
                     float lum = dot(max(hdr, float3(0.0f, 0.0f, 0.0f)), float3(0.2126f, 0.7152f, 0.0722f));
                     uint bin = 0u;
-                    if (lum > 0.004f) {
+                    if (lum > exp2(LOG_LUM_MIN)) {
                         float t = saturate((log2(lum) - LOG_LUM_MIN) * INV_LOG_RANGE);
                         bin = min(1u + uint(t * 254.0f + 0.5f), 255u);
                     }

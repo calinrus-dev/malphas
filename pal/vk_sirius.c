@@ -115,7 +115,6 @@ int32_t malphas_vk_sirius_create_pipelines(MalphasVkRenderer* r, const MalphasVk
     if (!rst_cs) rst_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_restir.comp.spv");
     VkShaderModule tmp_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_temporal.comp.spv");
     VkShaderModule spa_cs = r->rt_enabled ? malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial_rt.comp.spv") : 0;
-    if (!spa_cs) spa_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_spatial.comp.spv");
     VkShaderModule den_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_denoise.comp.spv");
     VkShaderModule gcm_cs = malphas_vk_load_spv_module(r, shader_dir, "sirius_guide_commit.comp.spv");
 
@@ -441,8 +440,7 @@ void malphas_vk_sirius_record_passes(
     if (restir) {
         const uint32_t wg_x = (s->half_w + 7u) / 8u;
         const uint32_t wg_y = (s->half_h + 7u) / 8u;
-        /* Without ray queries the pass only copies its input. */
-        const uint32_t use_spatial = r->rt_enabled && s->spatial_pipe != 0 ? 1u : 0u;
+        const uint32_t use_spatial = s->spatial_pipe != 0 ? 1u : 0u; /* only with ray queries */
         const uint32_t curr_slot   = use_spatial ? 0u : (uint32_t)(frame->frame_index & 1ULL);
         const uint32_t prev_slot   = use_spatial ? 1u : (curr_slot ^ 1u);
 
