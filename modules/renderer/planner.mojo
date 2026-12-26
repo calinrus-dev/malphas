@@ -13,6 +13,7 @@ from ecs.slab import (
     COMP_WORLD,
     COMP_RENDER,
     COMP_DISABLED,
+    COMP_PREFAB,
     COL_WORLD_X,
     COL_WORLD_Y,
     COL_WORLD_Z,
@@ -490,7 +491,7 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     for a in range(arch_count):
         ref arch = archetypes[unsafe_offset=a]
         var renderable = (arch.comp_mask & req_mask) == req_mask
-        var hidden = (arch.comp_mask & COMP_DISABLED) != 0
+        var hidden = (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0
         var use_arr = arch.slab_ptrs_ptr != 0
         var n_s = Int(arch.slab_count)
         var cur = arch.head_slab_ptr

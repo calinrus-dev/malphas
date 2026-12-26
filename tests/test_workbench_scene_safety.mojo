@@ -69,7 +69,7 @@ def check_anim_cues(mut frame: FrameState) raises:
     # Unattached skin / missing render table must not fire authored cues.
     state.anim_cues.last_fired_count = 0
     state.anim_cues.last_fired_hash = 0
-    assert_equal(anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, Float32(0.5)), 0)
+    assert_equal(anim_cues_tick_with_skin(state.anim_cues, state.skin, state.audio, state.ecs, frame, 0.5, True), 0)
     assert_equal(state.anim_cues.last_fired_count, UInt32(0))
     assert_equal(state.anim_cues.last_fired_hash, UInt64(0))
 

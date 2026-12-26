@@ -3,14 +3,18 @@
 from std.math import isfinite
 from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, ParticleEmitter, host_emit_particles
 from anim_runtime.skin_anim_graph import skin_get_clip_desc
 from anim_runtime.skin_runtime import (
-    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_can_tick, skin_runtime_get_slot,
-    skin_runtime_slot_fsm_clock, skin_runtime_tick,
+    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_can_tick, skin_runtime_fsm_trigger, skin_runtime_get_slot,
+    skin_runtime_owner, skin_runtime_slot_fsm_clock, skin_runtime_tick,
 )
 from animation.cues import AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
 from animation.curves import WRAP_CLAMP, WRAP_LOOP, CurveWrap
+from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
+from ecs.archetype import INVALID_ENTITY
+from ecs.world import EcsWorld, ecs_get_telemetry
+from math.vec import Vec3f
 from ui.ui import UiContext, UiRect, ui_button, ui_id, ui_id_u64
 from workbench.command_types import CMD_ANIM_CUE, CMD_SRC_HUMAN, EditorCommand
 from workbench.state_fmt import LabelText, ui_label_span
@@ -143,13 +147,48 @@ struct AnimCueBank(Copyable, Movable):
         return fired
 
 
+def _cue_place(world: EcsWorld, slot: Int, listener: Vec3f) -> Vec3f:
+    """Where the entity that drives `slot` stands. The effects of a skin without one go to the listener."""
+    var owner = skin_runtime_owner(world, slot)
+    if owner == INVALID_ENTITY:
+        return listener
+    var pose = ecs_get_telemetry(world, owner)
+    return Vec3f(pose.world_x, pose.world_y, pose.world_z)
+
+
+def _fire_cue(
+    cue: AnimCue, slot: Int, at: Vec3f, mut skin: SkinRuntime, mut audio: MalphasAudioWorld, frame: FrameState,
+):
+    """Acts on a crossed cue at `at`. The cues of the Inspector have no payload, so 0 stands for a plain footstep."""
+    match CueKind.from_u32(cue.kind):
+        case CueKind.audio:  # Kind of foley, intensity
+            var level = min(cue.payload_f32, Float32(1.0)) if cue.payload_f32 > 0.0 else Float32(1.0)
+            _ = audio_play_foley(audio, foley_kind_from_u32(cue.payload_u32), at, level, UInt32(frame.frame_index))
+        case CueKind.vfx:  # Particles, m/s
+            var count = cue.payload_u32 if cue.payload_u32 != 0 else UInt32(60)
+            var speed = cue.payload_f32 if cue.payload_f32 > 0.0 else Float32(1.1)
+            var dust = ParticleEmitter(
+                at.x, at.y, at.z, 0.2, 0.0, 1.0, 0.0, speed, 0.9, 0.75, 0.55, 0.018,
+                0.75, 0.5, 3.0, 1.2, 0.4, at.y, 0.02, count,
+            )
+            var gpu = frame.gpu_telemetry()
+            _ = host_emit_particles(gpu.value().swarm_table_ptr if gpu else 0, dust)
+        case CueKind.gameplay:  # Trigger of the state machine of the slot
+            skin_runtime_fsm_trigger(skin, slot, cue.payload_u32)
+        case CueKind.custom:
+            pass  # Its tag is for the code of a project, which has no way to read it yet.
+
+
 def anim_cues_tick_with_skin(
     mut bank: AnimCueBank,
     mut skin: SkinRuntime,
+    mut audio: MalphasAudioWorld,
+    world: EcsWorld,
     frame: FrameState,
     dt: Float32,
+    in_play: Bool,
 ) -> Int:
-    """Ticks SkinRuntime while evaluating authored cues against pre-wrap playback times."""
+    """Ticks SkinRuntime while evaluating authored cues against pre-wrap playback times. Crossed cues act only in Play."""
     if bank.ptr == 0 or not skin_runtime_can_tick(skin, frame):
         return skin_runtime_tick(skin, frame, dt)
     var armed = StaticTuple[UInt8, ANIM_CUE_MAX_SLOTS](fill=0)
@@ -188,7 +227,11 @@ def anim_cues_tick_with_skin(
         if armed[i] == 0:
             continue
         var wrap = WRAP_LOOP if loops[i] != 0 else WRAP_CLAMP
-        _ = bank.step_slot(i, prev_t[i], prev_t[i] + dt * speeds[i], durs[i], wrap, out_span)
+        var fired = bank.step_slot(i, prev_t[i], prev_t[i] + dt * speeds[i], durs[i], wrap, out_span)
+        if in_play and fired > 0:
+            var at = _cue_place(world, i, audio.listener)
+            for cue in out_span[:fired]:
+                _fire_cue(cue, i, at, skin, audio, frame)
     return animated
 
 

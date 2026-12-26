@@ -1,10 +1,17 @@
-"""Animation commands last beyond their frame, and a paused Play frame neither advances the clip nor uploads a pose."""
+"""Animation commands last beyond their frame, and a paused Play frame neither advances the clip nor uploads a pose.
+Timeline cues act when the clip crosses them in Play."""
 
+from std.benchmark import keep
+from std.memory import OpaquePointer
 from std.testing import assert_almost_equal, assert_equal, assert_true
-from abi.host import FrameState, HostIoTable, VK_CAP_REBAR, VkCaps
-from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_release
-from ecs.planar_typed import ecs_get_typed
-from scene.scene_components import SceneAnimator, rhi_lookup_scene_comp_ids
+from abi.host import (
+    FrameState, GpuTelemetry, HostIoTable, ParticleEmitFn, ParticleEmitter, VK_CAP_REBAR, VkCaps,
+)
+from anim_runtime.skin_runtime import skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_release
+from animation.cues import CueKind
+from ecs.planar_typed import ecs_get_typed, ecs_set_typed
+from math.vec import Vec3f
+from scene.scene_components import ANIM_COMP_FLAG_FSM, SceneAnimator, rhi_lookup_scene_comp_ids
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
@@ -12,7 +19,9 @@ from test_skin_runtime import OFF_CALLS, STATE_BYTES, _make_frame, _make_mock_st
 from test_workbench_documents import agent_command, command
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_PLAY_STOP, CMD_PLAY_TOGGLE
+from workbench.commands import (
+    CMD_ANIM_CUE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SET_TRANSFORM, EditorCommand, editor_dispatch_command,
+)
 from workbench.state import EDITOR_MODE_PAUSED, EditorWorldState
 
 
@@ -47,6 +56,60 @@ def check_commands(mut s: EditorWorldState, mut f: FrameState) raises:
     s.ai.writes_locked = 0
 
 
+def _keep_burst(ctx: OpaquePointer[MutUntrackedOrigin], burst: Pointer[ParticleEmitter, ImmAnyOrigin]) abi("C") -> Int32:
+    ctx.unsafe_bitcast[List[ParticleEmitter]]()[].append(burst[])
+    return 0
+
+
+def check_cues(mut s: EditorWorldState, mut f: FrameState, place: Vec3f) raises:
+    """One cue of each kind at 0.53 s. They act at `place`, once per crossing, and only in Play."""
+    var bursts = List[ParticleEmitter]()
+    var emit: ParticleEmitFn = _keep_burst
+    # A `SwarmTable` without functions, whose last word leads to the `ParticleTable` behind it.
+    var tables: Array[UInt64, 7] = [
+        0, 0, 0, 32 << 32, UInt64(Int(Pointer(to=bursts))), Pointer(to=emit).unsafe_bitcast[UInt64]()[], 0,
+    ]
+    var gpu = GpuTelemetry.empty()
+    gpu.swarm_table_ptr = UInt64(Int(tables.unsafe_ptr()))
+    f.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gpu)))
+    for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay, CueKind.custom]:
+        var cue = EditorCommand.make(CMD_ANIM_CUE)
+        cue.f0 = 0.53
+        cue.f1 = Float32(kind.to_u32())
+        cue.f3 = 1.0 if kind == CueKind.gameplay else 0.0  # Trigger 1 leads to clip 1.
+        assert_true(editor_dispatch_command(s, f, cue, _test_alloc_pages, _test_free_pages).ok)
+
+    ref foley = s.audio.foley.value()[]
+    for _ in range(25):  # One loop of the clip
+        _ = draw(s, f)
+    assert_equal((foley.bank.active_voices(), len(bursts), skin_runtime_get_fsm_state(s.skin, 0)), (0, 0, 0))
+
+    # Nothing renders the sound here, so each voice that starts still plays at the end.
+    assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    for _ in range(25):
+        if foley.bank.active_voices() == 0:
+            _ = draw(s, f)
+    assert_equal((foley.bank.active_voices(), len(bursts)), (1, 1))
+    for at in [foley.positions[0], Vec3f(bursts[0].pos_x, bursts[0].pos_y, bursts[0].pos_z)]:
+        assert_equal((at.x, at.y, at.z), (place.x, place.y, place.z))
+    assert_true(bursts[0].count > 0 and bursts[0].lifetime > 0.0)
+
+    # The next step takes the trigger. Clip 1 starts over and gets to the same cues in 32 single steps.
+    assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    for _ in range(40):
+        assert_true(agent_command(s, f, '{"tool":"play_step"}'))
+        _ = draw(s, f)
+    assert_equal((foley.bank.active_voices(), len(bursts), skin_runtime_get_fsm_state(s.skin, 0)), (2, 2, 1))
+
+    assert_true(command(s, f, CMD_PLAY_STOP))
+    var clear = EditorCommand.make(CMD_ANIM_CUE)
+    clear.arg1 = 2
+    assert_true(editor_dispatch_command(s, f, clear, _test_alloc_pages, _test_free_pages).ok)
+    f.gpu_telemetry_ptr = 0
+    keep(gpu)
+    keep(tables)
+
+
 def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
@@ -61,6 +124,8 @@ def main() raises:
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     f.ui_primitives_ptr = UInt64(Int(mem))
     assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
+    s.audio.listener = Vec3f(0.0, 2.0, 0.0)
+    check_cues(s, f, s.audio.listener)  # No entity drives the skin yet.
     assert_true(agent_command(s, f, '{"tool":"add_animation"}'))
     check_commands(s, f)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
@@ -83,8 +148,16 @@ def main() raises:
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     assert_true(draw(s, f) > next_time)
     assert_true(command(s, f, CMD_PLAY_STOP))
+
+    var animator = SceneAnimator.default(0)
+    animator.flags = ANIM_COMP_FLAG_FSM
+    var animator_cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
+    assert_true(ecs_set_typed(s.ecs, _test_alloc_pages, _test_free_pages, s.selected_entity_id, animator_cid, animator))
+    assert_true(command(s, f, CMD_SET_TRANSFORM, x=3.0))
+    check_cues(s, f, Vec3f(3.0, 0.0, 0.0))
     skin_runtime_release(s.skin, f, _test_free_pages)
     editor_world_destroy(s, _test_free_pages)
+    keep(io)
     _test_free_pages(mem, 16384 * 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)

@@ -19,10 +19,11 @@ ABI_HEADER = "pal/malphas_abi.h"
 MIGRATION_NOTES = "docs/migration.d"
 
 # Structs that outlive or cross a library boundary, with the constant that rejects an old layout: the entries of
-# build_editor_schemas(), which survive a hot reload, and PhysicsWorld, which the systems module of a project reads.
-# Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
+# build_editor_schemas() and the state of the Player, which survive a hot reload, and PhysicsWorld, which the systems
+# module of a project reads. Every struct in ABI_HEADER is guarded by MALPHAS_ABI_VERSION in the same way.
 SCHEMA_GUARDS = {
     "EditorWorldState": "WORKBENCH_SCHEMA_HASH",
+    "PlayerWorldState": "PLAYER_SCHEMA_HASH",
     "EcsWorld": "ECS_WORLD_SCHEMA_HASH",
     "HierarchyNode": "HIERARCHY_SCHEMA_HASH",
     "PhysicsWorld": "PHYSICS_WORLD_SCHEMA_HASH",

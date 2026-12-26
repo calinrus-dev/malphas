@@ -499,49 +499,42 @@ def skin_runtime_get_slot(rt: SkinRuntime, slot: Int) -> SkinSlot:
     return _slots(rt)[slot]
 
 
-def skin_runtime_owner(world: EcsWorld, slot: Int) -> UInt64:
-    """Entity whose `SceneAnimator` drives `slot`, or INVALID_ENTITY. `skin_runtime_sync_ecs` copies it over the slot."""
-    var owner = INVALID_ENTITY
-    var cid = rhi_lookup_scene_comp_ids(world).animator_cid
-    if cid < 0:
-        return owner
+def _slot_owners(world: EcsWorld, animator_cid: Int) -> Array[UInt64, SKIN_RUNTIME_MAX_SLOTS]:
+    """The last live entity whose `SceneAnimator` names each slot, or INVALID_ENTITY."""
+    var owners = Array[UInt64, SKIN_RUNTIME_MAX_SLOTS](fill=INVALID_ENTITY)
     var animator = SceneAnimator.default(0)
     for idx in range(1, min(Int(world.next_entity_index), Int(world.max_entities))):
         var rec = world.entities()[unsafe_offset=idx]
         if not rec.is_alive():
             continue
-        if (world.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0:
+        ref arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+        if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(animator_cid):
             continue
         var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
-        if ecs_get_typed[SceneAnimator](world, eid, cid, animator) and Int(animator.skin_slot) == slot:
-            owner = eid
-    return owner
+        if ecs_get_typed[SceneAnimator](world, eid, animator_cid, animator) and Int(animator.skin_slot) < len(owners):
+            owners[Int(animator.skin_slot)] = eid
+    return owners^
+
+
+def skin_runtime_owner(world: EcsWorld, slot: Int) -> UInt64:
+    """Entity whose `SceneAnimator` drives `slot`, or INVALID_ENTITY. `skin_runtime_sync_ecs` copies it over the slot."""
+    var cid = rhi_lookup_scene_comp_ids(world).animator_cid
+    return _slot_owners(world, cid)[slot] if cid >= 0 else INVALID_ENTITY
 
 
 def skin_runtime_sync_ecs(mut world: EcsWorld, mut rt: SkinRuntime) -> Int:
-    """Syncs every alive ECS entity carrying `SceneAnimator` into its `SkinRuntime` slot."""
+    """Copies the `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner."""
     if rt.block_ptr == 0 or rt.slot_count == 0:
         return 0
     var cids = rhi_lookup_scene_comp_ids(world)
     if cids.animator_cid < 0:
         return 0
+    var owners = _slot_owners(world, cids.animator_cid)
     var synced = 0
     var a = SceneAnimator.default(0)
-    var ents = world.entities()
-    var archs = world.archetypes()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
-    for idx in range(1, lim):
-        var rec = ents[unsafe_offset=idx]
-        if not rec.is_alive():
-            continue
-        var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
-        if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(cids.animator_cid):
-            continue
-        var eid = UInt64(idx) | (UInt64(world.generation_of(idx)) << 32)
+    for slot in range(Int(rt.slot_count)):
+        var eid = owners[slot]
         if not ecs_get_typed[SceneAnimator](world, eid, cids.animator_cid, a):
-            continue
-        var slot = Int(a.skin_slot)
-        if slot >= Int(rt.slot_count):
             continue
 
         skin_runtime_set_playback(rt, slot, a.speed, a.playing != 0)

@@ -8,6 +8,16 @@ from phx_audio.ambisonics import FoaBus
 from .source_placement import distance_gain, encode_source
 
 
+def foley_kind_from_u32(code: UInt32) -> FoleyKind:
+    """Codes count the kinds in order from 0. Unknown ones sound like a footstep."""
+    match code:
+        case 1: return FoleyKind.jump
+        case 2: return FoleyKind.land
+        case 3: return FoleyKind.wall_thud
+        case 4: return FoleyKind.pickup_chime
+        case _: return FoleyKind.footstep
+
+
 struct FoleyVoices(Copyable, Movable):
     """About 12 KB. It lives in the audio arena, since the whole state of the Player must fit 16 KiB."""
 
