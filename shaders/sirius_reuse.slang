@@ -226,8 +226,10 @@ void cs_sirius_temporal(uint3 tid : SV_DispatchThreadID) {
     sirius_store_reservoir(rpc.bda_res_curr + idx, curr);
 }
 
+#ifdef USE_HW_RAY_QUERY
 // 4-Tap R2 Spatial Reuse with Exact Solid-Angle Jacobian |J|, Generalized Pairwise MIS,
 // Stochastic Zero-Culling, and RT Visibility for the winner and one neighbor's MIS share (reads prev, writes curr).
+// Tier 0 has no such pass: without a ray to check them, samples from neighbors spread light over the edges of shadows.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
@@ -237,10 +239,6 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.y * hw + tid.x;
 
     SiriusReservoir32 center = sirius_load_reservoir(rpc.bda_res_prev + idx);
-#ifndef USE_HW_RAY_QUERY
-    // Without a ray to check them, samples from neighbors spread light over the edges of shadows.
-    sirius_store_reservoir(rpc.bda_res_curr + idx, center);
-#else
     uint cm = min(center.m_and_flags & 0xFFFFu, 20u);
     if (cm == 0u) { sirius_store_reservoir(rpc.bda_res_curr + idx, center); return; }
 
@@ -404,5 +402,5 @@ void cs_sirius_spatial(uint3 tid : SV_DispatchThreadID) {
     }
 
     sirius_store_reservoir(rpc.bda_res_curr + idx, acc);
-#endif
 }
+#endif

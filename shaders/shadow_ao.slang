@@ -131,9 +131,10 @@ float trace_sun_vis_sdf(float3 p, float3 n, float3 rd, float3 u) {
         if (cas >= 3u) break;
         float eps = 0.025f * float(1u << cas);
         if (d <= eps) return 0.0f;
-        // A distance clamped to the range is only a lower bound and does not narrow the penumbra.
+        // 55 is about 1 / 0.018, so the penumbra is as wide as the sun disc that rd samples. A distance clamped to the
+        // range is only a lower bound and does not narrow it.
         float range = field.range_voxels * field.base_voxel * float(1u << cas);
-        if (d < range) vis = min(vis, saturate(8.0f * d / max(t, 0.1f)));
+        if (d < range) vis = min(vis, saturate(55.0f * d / max(t, 0.1f)));
         t += max(d, eps);
         if (t > 40.0f) break;
     }

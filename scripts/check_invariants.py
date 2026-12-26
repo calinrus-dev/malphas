@@ -43,6 +43,7 @@ VERSION_SITES = {
 }
 # Text that names release archives, and the families that scripts/package_dist.py and package_win64.py write.
 ARCHIVE_TEXT = ("README.md", "docs/*.md", "sdk/README.md", "scripts/install.*")
+ARCHIVE_HISTORY = "docs/MIGRATION.md"  # Each section keeps the archive names of its release.
 ARCHIVE_FAMILIES = frozenset({"", "player-", "libs-src-", "sdk-"})
 ARCHIVE_RE = re.compile(r"\bmalphas-((?:[a-z]+-)*)(\d+\.\d+\.\d+)")
 
@@ -354,7 +355,7 @@ def check_versions(root: Path, sites: dict[str, str] = VERSION_SITES) -> list[st
         if not found or found[1] != version:
             errors.append(f"VER-001 {rel}: {found[1] if found else 'no version'} where pixi.toml has {version}.")
     written = ", ".join(f"malphas-{family}{version}" for family in sorted(ARCHIVE_FAMILIES))
-    for path in sorted({p for pattern in ARCHIVE_TEXT for p in root.glob(pattern)}):
+    for path in sorted({p for pattern in ARCHIVE_TEXT for p in root.glob(pattern)} - {root / ARCHIVE_HISTORY}):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             errors += (
                 f"VER-001 {path.relative_to(root).as_posix()}:{number}: `{name[0]}` is no release archive. "

@@ -59,7 +59,6 @@ TARGETS = (
     ("shaders/sirius_restir.slang", "cs_sirius_restir", "compute", "sirius_restir.comp.spv", (), False),
     ("shaders/sirius_restir.slang", "cs_sirius_restir", "compute", "sirius_restir_rt.comp.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
     ("shaders/sirius_reuse.slang", "cs_sirius_temporal", "compute", "sirius_temporal.comp.spv", (), False),
-    ("shaders/sirius_reuse.slang", "cs_sirius_spatial", "compute", "sirius_spatial.comp.spv", (), False),
     ("shaders/sirius_reuse.slang", "cs_sirius_spatial", "compute", "sirius_spatial_rt.comp.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
     ("shaders/sirius_denoise.slang", "cs_sirius_denoise", "compute", "sirius_denoise.comp.spv", (), False),
     ("shaders/shadow_ao.slang", "cs_shadow_ao_trace", "compute", "shadow_ao.comp.spv", (), False),

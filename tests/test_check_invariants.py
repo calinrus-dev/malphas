@@ -452,6 +452,7 @@ class InvariantTest(unittest.TestCase):
             ("archive that no script writes", {"README.md": "malphas-engine-0.2.0-linux-x86_64.tar.gz\n"}, ["README.md:1"]),
             ("other archives", {"README.md": "malphas-libs-src-0.2.0.tar.gz malphas-sdk-0.2.0-alpha-linux-x86_64-v3.tar.gz\n"}, []),
             ("history", {"CHANGELOG.md": "malphas-0.1.0-linux-x86_64.tar.gz\n"}, []),
+            ("migration guide", {"docs/MIGRATION.md": "malphas-0.1.0-linux-x86_64.tar.gz\n"}, []),
         ]
         for name, edits, sites in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
