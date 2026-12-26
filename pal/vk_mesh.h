@@ -52,12 +52,13 @@ MALPHAS_STATIC_ASSERT(sizeof(GpuMaterial32) == 32, "GpuMaterial32 must be 32 byt
 
 #define MALPHAS_MESH_SPHERE_PROXY 4u
 #define MALPHAS_MESH_SKYLIGHT     8u
+#define MALPHAS_MESH_HULL         64u /* in open_faces: the box only encloses the mesh, so a ray inside it is free */
 
 typedef struct GpuMeshBounds32 {
     float min_p[3];
     uint32_t proxy_flags;
     float max_p[3];
-    uint32_t open_faces; /* faces of the bounds that a flat or open box lacks, as bits -x +x -y +y -z +z */
+    uint32_t open_faces; /* faces of the bounds that a flat or open box lacks, as bits -x +x -y +y -z +z, or MALPHAS_MESH_HULL */
 } GpuMeshBounds32;
 MALPHAS_STATIC_ASSERT(sizeof(GpuMeshBounds32) == 32, "GpuMeshBounds32 must be 32 bytes");
 

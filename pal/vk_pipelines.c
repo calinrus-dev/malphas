@@ -7,6 +7,7 @@
 
 #include "vk_internal.h"
 #include "pal_jobs.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -662,6 +663,44 @@ static int32_t malphas_vk_spv_file_valid(const char* dir, const char* file) {
     return (got == sizeof(hdr) && hdr[0] == 0x07230203u && hdr[4] == 0u) ? 1 : 0;
 }
 
+/* A reload creates every pipeline beside the one in use. Meanwhile these stand in for the create functions of the device
+ * and list each handle with the value it had. The pipeline jobs share the list. */
+typedef struct ReplacedHandle {
+    VkHandle64* at;
+    VkHandle64  old;
+    uint32_t    is_layout;
+} ReplacedHandle;
+
+static struct {
+    PFN_vkCreatePipelineLayout    create_layout;
+    PFN_vkCreateGraphicsPipelines create_gfx;
+    PFN_vkCreateComputePipelines  create_comp;
+    ReplacedHandle                list[128]; /* a renderer has about 60 */
+    atomic_uint                   count;
+} g_reload;
+
+static VkResult reload_note(VkHandle64* at, VkHandle64 old, uint32_t is_layout, VkResult res) {
+    if (res != VK_SUCCESS) *at = 0;
+    g_reload.list[atomic_fetch_add(&g_reload.count, 1u)] = (ReplacedHandle){ at, old, is_layout };
+    return res;
+}
+static VkResult VK_CALL reload_create_layout(VkDevice d, const VkPipelineLayoutCreateInfo* ci, const void* a, VkPipelineLayout* out) {
+    const VkHandle64 old = *out;
+    return reload_note(out, old, 1u, g_reload.create_layout(d, ci, a, out));
+}
+static VkResult VK_CALL reload_create_gfx(
+    VkDevice d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo* ci, const void* a, VkPipeline* out
+) {
+    const VkHandle64 old = *out;
+    return reload_note(out, old, 0u, g_reload.create_gfx(d, cache, n, ci, a, out));
+}
+static VkResult VK_CALL reload_create_comp(
+    VkDevice d, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo* ci, const void* a, VkPipeline* out
+) {
+    const VkHandle64 old = *out;
+    return reload_note(out, old, 0u, g_reload.create_comp(d, cache, n, ci, a, out));
+}
+
 int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r || !r->device || !shader_dir || !shader_dir[0]) return -1;
@@ -688,7 +727,31 @@ int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* 
                       : !malphas_vk_spv_file_valid(shader_dir, "sirius_guide.comp.spv")) {
         return -2;
     }
-    if (r->device_wait_idle) r->device_wait_idle(r->device);
-    malphas_vk_destroy_pipelines(r);
-    return malphas_vk_create_pipelines(r, caps, shader_dir);
+    const uint32_t rt_enabled = r->rt_enabled;
+    g_reload.create_layout = r->create_pipe_layout; r->create_pipe_layout = reload_create_layout;
+    g_reload.create_gfx    = r->create_gfx_pipes;   r->create_gfx_pipes   = reload_create_gfx;
+    g_reload.create_comp   = r->create_comp_pipes;  r->create_comp_pipes  = reload_create_comp;
+    atomic_store(&g_reload.count, 0u);
+    int32_t rc = malphas_vk_create_pipelines(r, caps, shader_dir);
+    r->create_pipe_layout = g_reload.create_layout;
+    r->create_gfx_pipes   = g_reload.create_gfx;
+    r->create_comp_pipes  = g_reload.create_comp;
+
+    /* At startup an effect may be missing, and ray tracing may turn off. A reload must not lose what there was. */
+    const uint32_t count = atomic_load(&g_reload.count);
+    for (uint32_t i = 0u; i < count && rc == 0; ++i) if (g_reload.list[i].old && !*g_reload.list[i].at) rc = -3;
+    if (rc == 0 && r->rt_enabled != rt_enabled) rc = -3;
+    r->rt_enabled = rt_enabled;
+    if (rc == 0) {
+        if (r->device_wait_idle) r->device_wait_idle(r->device);
+        r->rt_tlas_built = 0u; /* the new shaders may write other rows */
+    }
+    for (uint32_t i = count; i-- > 0u;) {
+        const ReplacedHandle* h = &g_reload.list[i];
+        const VkHandle64 dead = rc == 0 ? h->old : *h->at;
+        if (rc != 0) *h->at = h->old;
+        if (dead && h->is_layout) r->destroy_pipe_layout(r->device, dead, NULL);
+        else if (dead) r->destroy_pipe(r->device, dead, NULL);
+    }
+    return rc;
 }

@@ -30,6 +30,9 @@
   #include <sys/wait.h>
   #include <time.h>
   #include <unistd.h>
+  #if defined(__linux__)
+    #include <sys/prctl.h>
+  #endif
 #endif
 
 #define AI_QUEUE_CAP     16u
@@ -38,6 +41,7 @@
 #define AI_SCENE_CTX_MAX 8192u
 #define AI_TOOL_JSON_MAX 4096u
 #define AI_IPC_READ_MS   1000
+#define AI_KILL_MS       1500 /* what a cancelled provider gets between SIGTERM and SIGKILL */
 
 #if !defined(_WIN32)
 
@@ -71,7 +75,7 @@ struct MalphasAiRuntime {
     char            queue[AI_QUEUE_CAP][AI_PROMPT_MAX];
     uint32_t        q_head;
     uint32_t        q_count;
-    pid_t           active_child_pid;
+    pid_t           active_child_pid; /* leads its own process group */
     int             cancel_requested;
 
     MalphasAiStatus status;
@@ -106,7 +110,20 @@ static void ai_signal_wake(MalphasAiRuntime* rt) {
 
 static void ai_kill_active_locked(MalphasAiRuntime* rt) {
     rt->cancel_requested = 1;
-    if (rt->active_child_pid > 0) (void)kill(rt->active_child_pid, SIGTERM);
+    if (rt->active_child_pid > 0) (void)kill(-rt->active_child_pid, SIGTERM);
+}
+
+static int ai_cancelled(MalphasAiRuntime* rt) {
+    pthread_mutex_lock(&rt->mu);
+    const int cancelled = rt->cancel_requested || rt->shutdown;
+    pthread_mutex_unlock(&rt->mu);
+    return cancelled;
+}
+
+static int64_t ai_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static void ai_set_response_locked(MalphasAiRuntime* rt, const char* text, uint32_t st, uint32_t err) {
@@ -146,19 +163,23 @@ static int32_t run_child_capture(
         return -1;
     }
     if (pid == 0) {
+        (void)setpgid(0, 0);
+#if defined(__linux__)
+        (void)prctl(PR_SET_PDEATHSIG, SIGTERM); /* Ctrl-C in the terminal ends the editor, but not this group. */
+#endif
         if (in_p[0] >= 0) { dup2(in_p[0], STDIN_FILENO); close(in_p[0]); close(in_p[1]); }
         else { int dn = open("/dev/null", O_RDONLY); if (dn >= 0) { dup2(dn, STDIN_FILENO); close(dn); } }
         dup2(out_p[1], STDOUT_FILENO); dup2(out_p[1], STDERR_FILENO);
         close(out_p[0]); close(out_p[1]);
         execvp(argv[0], argv); _exit(127);
     }
+    (void)setpgid(pid, pid); /* here too, because either process may run first */
     close(out_p[1]);
     if (in_p[0] >= 0) close(in_p[0]);
     pthread_mutex_lock(&rt->mu);
     rt->active_child_pid = pid;
-    const int cancelled = rt->cancel_requested || rt->shutdown;
     pthread_mutex_unlock(&rt->mu);
-    if (cancelled) (void)kill(pid, SIGTERM);
+    if (ai_cancelled(rt)) (void)kill(-pid, SIGTERM);
     if (in_p[1] >= 0) {
         for (size_t off = 0u; off < stdin_len; ) {
             ssize_t w = write(in_p[1], stdin_data + off, stdin_len - off);
@@ -167,20 +188,31 @@ static int32_t run_child_capture(
         }
         close(in_p[1]);
     }
+    /* Until the output closes, which children of the provider may hold open, and the provider exits. */
+    struct pollfd pfd = { out_p[0], POLLIN, 0 };
+    int64_t kill_at = 0;
     for (size_t total = 0u; ; ) {
-        char tmp[1024];
-        ssize_t n = read(out_p[0], tmp, sizeof(tmp));
-        if (n < 0) { if (errno == EINTR) continue; break; }
-        if (n == 0) break;
-        if (total + 1u < out_cap) {
-            size_t cp = ((size_t)n < out_cap - 1u - total) ? (size_t)n : (out_cap - 1u - total);
-            memcpy(out_buf + total, tmp, cp); total += cp; out_buf[total] = '\0';
+        siginfo_t exited = { 0 };
+        /* WNOWAIT: once the provider is reaped, another process may take the ID of its group. */
+        if (pfd.fd < 0 && (waitid(P_PID, (id_t)pid, &exited, WEXITED | WNOHANG | WNOWAIT) != 0 || exited.si_pid == pid)) break;
+        if (poll(&pfd, 1, 20) > 0) {
+            char tmp[1024];
+            ssize_t n = read(out_p[0], tmp, sizeof(tmp));
+            if (n == 0 || (n < 0 && errno != EINTR)) pfd.fd = -1;
+            if (n > 0 && total + 1u < out_cap) {
+                size_t cp = ((size_t)n < out_cap - 1u - total) ? (size_t)n : (out_cap - 1u - total);
+                memcpy(out_buf + total, tmp, cp); total += cp; out_buf[total] = '\0';
+            }
         }
+        if (!ai_cancelled(rt)) continue;
+        if (kill_at == 0) kill_at = ai_now_ms() + AI_KILL_MS;
+        if (ai_now_ms() >= kill_at) break;
     }
     close(out_p[0]);
+    pthread_mutex_lock(&rt->mu); rt->active_child_pid = 0; pthread_mutex_unlock(&rt->mu);
+    if (ai_cancelled(rt)) (void)kill(-pid, SIGKILL);
     int wst = 0;
     while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
-    pthread_mutex_lock(&rt->mu); rt->active_child_pid = 0; pthread_mutex_unlock(&rt->mu);
     return WIFEXITED(wst) ? (int32_t)WEXITSTATUS(wst) : -2;
 }
 

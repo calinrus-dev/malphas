@@ -54,7 +54,7 @@ float3 instance_ray(GpuInstanceXform xf, float3 ro, float3 rd, out float3 lo, ou
 }
 
 // Where a ray in mesh space meets the box of a mesh, with the outward normal: the front of the face where it enters or,
-// if it starts inside or the mesh lacks that face, the back of the one where it leaves.
+// if it starts inside or the mesh lacks that face, the back of the one where it leaves. A hull has no back.
 bool mesh_box(GpuMeshBounds32 box, float3 lo, float3 ld, out float t, out float3 n) {
     float3 inv = 1.0f / select(abs(ld) > 1e-7f, ld, float3(1e-7f));
     float3 t0 = (box.min_p - lo) * inv, t1 = (box.max_p - lo) * inv;
@@ -63,7 +63,8 @@ bool mesh_box(GpuMeshBounds32 box, float3 lo, float3 ld, out float t, out float3
     t = 0.0f;
     n = float3(0.0f, 1.0f, 0.0f);
     if (leave < max(enter, 0.008f)) return false;
-    for (uint end = 0u; end < 2u; ++end) {
+    uint ends = (box.open_faces == MESH_HULL) ? 1u : 2u;
+    for (uint end = 0u; end < ends; ++end) {
         float3 at = (end == 0u) ? near_t : far_t;
         t = (end == 0u) ? enter : leave;
         uint k = (at.x == t) ? 0u : ((at.y == t) ? 1u : 2u);

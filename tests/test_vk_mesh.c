@@ -130,6 +130,34 @@ static int check_mesh_volumes(void) {
     return 0;
 }
 
+/* Past the clipmap only the solid tree blocks light. It holds what has no volume: a box, and a mesh too large for one. */
+static int check_solid_tree(void) {
+    static const float sizes[3][3] = { { 4.0f, 3.0f, 5.0f }, { 4.0f, 3.0f, 5.0f }, { 200.0f, 60.0f, 200.0f } };
+    static float pos[3][72];
+    static uint32_t idx[3][36];
+    static GpuMeshAsset assets[3];
+    static GpuMeshBounds32 bounds[3];
+    static MinstRecord64 insts[3];
+    static TempMesh meshes[3];
+    static MalphasVkRenderer r = { .buf_mesh_assets.mapped = assets, .buf_mesh_bounds.mapped = bounds, .mesh_bounds = bounds,
+                                   .mesh_count = 3u, .pak_insts = insts, .pak_inst_count = 3u };
+    for (uint32_t i = 0u; i < 3u; ++i) { /* the last two are rooms */
+        meshes[i] = (TempMesh){ .pos = pos[i], .idx = idx[i], .vcount = 24u, .icount = box_shell(sizes[i], i > 0u, pos[i], idx[i]) };
+        memcpy(bounds[i].max_p, sizes[i], sizeof(sizes[i]));
+        insts[i] = (MinstRecord64){ .world = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }, .mesh_id = i };
+    }
+    g_backed = 1;
+    build_mesh_volumes(&r, meshes, 3u);
+    const GuideNode32* tree = (const GuideNode32*)r.buf_solid_nodes.mapped;
+    CHECK(tree && tree[0].escape == 3u && tree[1].slot + tree[2].slot == 2u && tree[1].slot != 1u);
+    CHECK(assets[1].volume_bda && !assets[2].volume_bda);
+    CHECK(bounds[0].open_faces == 0u && bounds[1].open_faces == 0u && bounds[2].open_faces == MALPHAS_MESH_HULL);
+    BdaBuffer* const made[] = { &r.buf_solid_nodes, &r.buf_guide_nodes, &r.buf_mesh_volumes };
+    for (size_t i = 0u; i < 3u; ++i) malphas_vk_destroy_bda_buffer(&r, made[i]);
+    g_backed = 0;
+    return 0;
+}
+
 /* Two nodes share one triangle: a plain one, and one that mirrors, stretches and shears it. */
 static int check_glb_import(void) {
     static const float positions[9] = { 1.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 1.0f, 4.0f, 1.0f };
@@ -183,6 +211,7 @@ static int check_glb_import(void) {
 
 int main(void) {
     CHECK(check_mesh_volumes() == 0);
+    CHECK(check_solid_tree() == 0);
     CHECK(check_glb_import() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];

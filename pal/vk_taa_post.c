@@ -45,6 +45,7 @@ struct MalphasVkTaaPost {
     uint32_t         vol_w;
     uint32_t         vol_h;
     uint32_t         vol_init;
+    double           vol_seconds; /* moves the fog */
 
     BdaBuffer        buf_auto_exposure;
     uint32_t         exp_cleared;
@@ -381,6 +382,13 @@ uint32_t malphas_vk_taa_out_slot(const MalphasVkRenderer* r, uint64_t frame_inde
     return r->taa_post->taa_tex_slot[(uint32_t)(frame_index & 1ULL)];
 }
 
+uint32_t malphas_vk_taa_history_slot(const MalphasVkRenderer* r, uint64_t frame_index) {
+    if (!malphas_vk_taa_is_ready(r)) return malphas_vk_post_raw_hdr_slot(r);
+    const uint32_t prev = (uint32_t)(frame_index & 1ULL) ^ 1u;
+    if (r->taa_post->taa_layout[prev] == VK_IMAGE_LAYOUT_UNDEFINED) return MALPHAS_BINDLESS_INVALID_SLOT;
+    return r->taa_post->taa_tex_slot[prev];
+}
+
 uint32_t malphas_vk_taa_bloom_slot(const MalphasVkRenderer* r) {
     if (!r || !r->taa_post || !r->taa_post->bloom_down_pipe || !r->taa_post->bloom_up_pipe) {
         return MALPHAS_BINDLESS_INVALID_SLOT;
@@ -437,6 +445,8 @@ void malphas_vk_taa_record_volumetrics(
     tpc.flags        |= (tp->vol_init ? 4u : 0u);
     tpc.param0        = 0.0062f; /* default outdoor volumetric density */
     tpc.param1        = 0.72f;   /* Henyey-Greenstein g */
+    tpc.dt_seconds    = (float)tp->vol_seconds;
+    tp->vol_seconds  += (double)frame->dt_seconds;
 
     r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tp->vol_pipe);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tp->comp_layout, 0u, 1u, &r->desc_set, 0u, NULL);

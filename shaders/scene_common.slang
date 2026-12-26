@@ -113,7 +113,7 @@ struct GpuMeshBounds32 {
     float3 min_p;
     uint   proxy_flags;
     float3 max_p;
-    uint   open_faces; // bits -x +x -y +y -z +z
+    uint   open_faces; // bits -x +x -y +y -z +z, or MESH_HULL
 };
 
 struct GpuMaterialTexInfo16 {

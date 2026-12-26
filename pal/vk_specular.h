@@ -29,7 +29,7 @@ typedef struct SpecularPush128GPU {
     uint32_t half_wh_packed;
     uint32_t frame_index;
     uint32_t hiz_tex_slot;
-    uint32_t hiz_wh_packed;
+    uint32_t history_tex_slot; /* specular trace: the color that the last frame resolved */
     uint32_t src_img_slot;
     uint32_t dst_img_slot;
     float    sun_dir[3];

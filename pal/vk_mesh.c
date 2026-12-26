@@ -468,8 +468,9 @@ static void mesh_volume_fill_job(void* ctx, uint32_t begin, uint32_t end, uint32
 }
 
 /* Cells start at a voxel of the SDF clipmap and grow until all volumes fit the budget. A mesh that would need cells
- * above half a metre keeps its box. `scale` is the largest of its instances, 0 if only entities use the mesh. Those can
- * have any scale, now or later, so their volumes have cuts, as those of meshes with a stretched instance do. */
+ * above half a metre keeps its box as a hull: the box of a hill or a courtyard would shade everything in it. `scale` is
+ * the largest of its instances, 0 if only entities use the mesh. Those can have any scale, now or later, so their volumes
+ * have cuts, as those of meshes with a stretched instance do. */
 static uint64_t mesh_volume_plan(MeshVolume* volumes, uint32_t count) {
     uint64_t total = MESH_VOLUME_BUDGET + 1u;
     for (float cell = MALPHAS_SDF_BASE_VOXEL_M; total > MESH_VOLUME_BUDGET; cell *= 1.25f) {
@@ -483,7 +484,8 @@ static uint64_t mesh_volume_plan(MeshVolume* volumes, uint32_t count) {
             /* Without an instance to tell its size, a small mesh still gets 48 cells across. */
             const float local = v->scale > 0.0f ? cell / metres : fminf(cell, size / 48.0f);
             const uint64_t bytes = mesh_volume_layout(b, b + 3, local, v->scale == 0.0f || v->stretched, &v->header);
-            if (v->header.cell * metres > 0.5f) { v->header.cell = 0.0f; continue; }
+            *v->open_faces = v->header.cell * metres > 0.5f ? MALPHAS_MESH_HULL : 0u;
+            if (*v->open_faces) { v->header.cell = 0.0f; continue; }
             v->offset = total;
             total += bytes;
         }
@@ -517,8 +519,8 @@ static void build_mesh_volumes(MalphasVkRenderer* r, const TempMesh* meshes, uin
         }
         mesh_dispatch(mesh_volume_measure_job, volumes, count);
         total = mesh_volume_plan(volumes, count);
-        /* The measure clears the bounds of a mesh whose box or sphere is its shape. */
-        for (uint32_t i = 0u; i < count; ++i) group[i] = memcmp(volumes[i].bounds, (const float[6]){ 0.0f }, sizeof(volumes[i].bounds)) == 0;
+        /* A box or a sphere stands for a mesh without a volume, at any distance. */
+        for (uint32_t i = 0u; i < count; ++i) group[i] = volumes[i].header.cell == 0.0f;
         build_guide_index(r, &r->buf_solid_nodes, group);
         memset(group, 1, count);
     }
