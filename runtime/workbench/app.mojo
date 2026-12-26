@@ -515,7 +515,9 @@ def step_workbench_world(
     var skin_animated = 0
     if state.mode != EDITOR_MODE_PAUSED:
         _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        skin_animated = anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, frame.dt_seconds)
+        skin_animated = anim_cues_tick_with_skin(
+            state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, state.mode == EDITOR_MODE_PLAY,
+        )
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
         and scene_sim_running(state.ecs) == 0
@@ -681,7 +683,7 @@ def step_workbench_world(
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
         _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        _ = anim_cues_tick_with_skin(state.anim_cues, state.skin, frame, frame.dt_seconds)
+        _ = anim_cues_tick_with_skin(state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, True)
         scene_set_sim_running(state.ecs, 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:

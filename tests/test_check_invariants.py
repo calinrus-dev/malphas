@@ -26,6 +26,12 @@ struct EditorWorldState(Copyable, Movable):
 """
 TYPES = "comptime LOG_CAP = 8\nstruct LogLine(Copyable):\n    var length: Int32\n    var kind: Int32\n"
 WORLD = "comptime ECS_WORLD_SCHEMA_HASH: UInt64 = 0x20\nstruct EcsWorld(Copyable):\n    var count: UInt64\n"
+PLAYER = """comptime PLAYER_SCHEMA_HASH: UInt64 = 0x40
+struct PlayerWorldState(Movable):
+    var ecs: EcsWorld
+    var show_guides: UInt32
+    var project_mode: UInt32
+"""
 HEADER = """#define MALPHAS_ABI_VERSION 1u
 #define SLOTS 4
 typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
@@ -44,6 +50,7 @@ FILES = {
     "runtime/workbench/state_types.mojo": TYPES,
     "packages/ecs/world.mojo": WORLD,
     "pal/malphas_abi.h": HEADER,
+    "runtime/player/entry_player.mojo": PLAYER,
 }
 
 INIT, SHAPES, VIEWS = (f"packages/geo/{name}.mojo" for name in ("__init__", "shapes", "views"))
@@ -156,9 +163,10 @@ class InvariantTest(unittest.TestCase):
         git(self.root, "init", "-q")
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "base")
-        state, types, world, header = FILES
+        state, types, world, header, player = FILES
         swapped = TYPES.replace("    var length: Int32\n    var kind: Int32\n", "    var kind: Int32\n    var length: Int32\n")
         field = ("    var ecs: EcsWorld\n", "    var ecs: EcsWorld\n    var open: UInt32\n")
+        same_size = PLAYER.replace("show_guides: UInt32", "exposure: Float32")
         cases = [
             ("unchanged", {}, []),
             ("new field", {state: STATE.replace(*field)}, ["WORKBENCH_SCHEMA_HASH"]),
@@ -170,6 +178,8 @@ class InvariantTest(unittest.TestCase):
             ("struct moved between files", {types: "", "runtime/workbench/log.mojo": TYPES}, []),
             ("world field", {world: WORLD + "    var epoch: UInt64\n"}, ["ECS_WORLD_SCHEMA_HASH"]),
             ("world field and hash", {world: WORLD.replace("0x20", "0x21") + "    var epoch: UInt64\n"}, []),
+            ("Player field of the same size", {player: same_size}, ["PLAYER_SCHEMA_HASH"]),
+            ("Player field and hash", {player: same_size.replace("0x40", "0x41")}, []),
             ("C field type", {header: HEADER.replace("uint64_t base", "uint32_t base")}, ["MALPHAS_ABI_VERSION"]),
             ("C array length", {header: HEADER.replace("SLOTS 4", "SLOTS 6")}, ["MALPHAS_ABI_VERSION"]),
             ("C field after a nested union", {header: HEADER.replace("uint32_t kind", "uint64_t kind")}, ["MALPHAS_ABI_VERSION"]),
@@ -196,16 +206,18 @@ class InvariantTest(unittest.TestCase):
             self.assertEqual(result, code, output)
 
     def test_physics_layout_changes_every_constant_that_covers_it(self):
-        """Workbench holds a PhysicsWorld in its state, and a project reads one. Each has its own constant."""
+        """Workbench and the Player hold a PhysicsWorld in their state, and a project reads one. Each has its own constant."""
         physics = "comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0x30\nstruct PhysicsWorld(Copyable):\n    var count: Int\n"
         world, state = "packages/physics/world.mojo", STATE.replace("    var ecs: EcsWorld\n", "    var physics: PhysicsWorld\n")
-        write(self.root, FILES | {world: physics, "runtime/workbench/state.mojo": state})
+        player = PLAYER + "    var physics: PhysicsWorld\n"
+        write(self.root, FILES | {world: physics, "runtime/workbench/state.mojo": state, "runtime/player/entry_player.mojo": player})
         git(self.root, "init", "-q")
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "base")
         write(self.root, {world: physics + "    var epoch: UInt64\n"})
         errors = gate.check_schema_bumps(self.root, "HEAD")
-        self.assertEqual({e.split("Bump ")[1].split()[0] for e in errors}, {"WORKBENCH_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"})
+        constants = {"WORKBENCH_SCHEMA_HASH", "PLAYER_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"}
+        self.assertEqual({e.split("Bump ")[1].split()[0] for e in errors}, constants)
 
     def test_api_breaks_require_a_migration_note(self):
         write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})

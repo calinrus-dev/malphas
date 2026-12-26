@@ -94,6 +94,7 @@ from ecs.world import (
     ecs_get_planar_leaf_ptr,
     ecs_get_telemetry,
     ecs_has_component,
+    ecs_instantiate_prefab,
     ecs_is_alive,
     ecs_place_entity,
     ecs_propagate_waves,
@@ -107,6 +108,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
+from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh
 from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
@@ -149,7 +151,7 @@ from scene.scene_components import (
     rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
-from renderer.planner import build_camera_from_component
+from renderer.planner import DirtyXformPacket, build_camera_from_component, rhi_pack_dirty_xform_packets
 from audio import MalphasAudioWorld
 from math.vec import Vec3f
 from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
@@ -1257,6 +1259,33 @@ def test_scene_light_counts_and_gpu_capacity() raises:
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
+
+
+def test_planner_empties_the_gpu_slots_of_prefabs() raises:
+    comptime MESH = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 64, _tracked_free), Int32(0))
+    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, MESH, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var prefab = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, MESH | COMP_PREFAB, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
+    assert_equal(ecs_instantiate_prefab(w, _tracked_alloc, _tracked_free, prefab, 2), 2)
+    _ = ecs_propagate_waves(w, True)
+
+    # A slot shows the last entity that had it until a packet replaces the instance, so a prefab needs one too.
+    var left_behind = DirtyXformPacket(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
+    var instances = List[DirtyXformPacket](length=4, fill=left_behind)
+    var ring = List[DirtyXformPacket](length=4, fill=left_behind)
+    var sent = rhi_pack_dirty_xform_packets(
+        w.archetypes(), Int(w.archetype_count), ring.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 4, 4
+    )
+    keep(ring)
+    for i in range(Int(sent)):
+        instances[Int(ring[i].gpu_slot)] = ring[i]
+    assert_equal(scene_gpu_slot_count(w), UInt32(4))
+    for slot in range(4):
+        var shown = scene_gpu_slot_owner(w, slot) != prefab
+        assert_equal(instances[slot].sphere_r > 0.0, shown)
+        assert_equal(instances[slot].c0x, Float32(1.0) if shown else Float32(0.0))
+    ecs_world_destroy(w, _tracked_free)
 
 
 # ==============================================================================

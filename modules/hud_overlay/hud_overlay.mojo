@@ -1,6 +1,6 @@
 """Turns `HudQuad`s into primitives of the UI pass, moved to an area of the framebuffer and cut to it."""
 
-from std.math import ceil, isfinite
+from std.math import ceil, floor, isfinite
 from abi.host import FrameState
 from hud import HUD_SHAPE_GLYPH, HUD_SHAPE_RECT, HudQuad
 from ui.primitive import UIPrimitive, rgba8
@@ -80,12 +80,17 @@ def _draw_quad(quad: HudQuad, area: UiRect, target: MutSpan[UIPrimitive, _], fir
         rows = min(max(Int(ceil(min(h, Float32(_MAX_RASTER_CELLS)))), 1), _MAX_RASTER_CELLS)
     var cell_w = w / Float32(cols)
     var cell_h = h / Float32(rows)
+    # The cells in the clip and in the pixel around it, over which the UI shader fades the edge of a rect.
+    var first_col = Int(max(floor((clip_x0 - x - 1.0) / cell_w), 0.0))
+    var end_col = Int(min(ceil((clip_x1 - x + 1.0) / cell_w), Float32(cols)))
+    var first_row = Int(max(floor((clip_y0 - y - 1.0) / cell_h), 0.0))
+    var end_row = Int(min(ceil((clip_y1 - y + 1.0) / cell_h), Float32(rows)))
     var color = _ui_color(quad.color)
-    for row in range(rows):
+    for row in range(first_row, end_row):
         var top = y + Float32(row) * cell_h
         var run = 0
-        for col in range(cols + 1):
-            if col < cols and quad.covers((Float32(col) + 0.5) / Float32(cols), (Float32(row) + 0.5) / Float32(rows)):
+        for col in range(first_col, end_col + 1):
+            if col < end_col and quad.covers((Float32(col) + 0.5) / Float32(cols), (Float32(row) + 0.5) / Float32(rows)):
                 run += 1
             elif run > 0:
                 if used == len(target):

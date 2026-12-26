@@ -45,6 +45,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x706C617965727301
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -171,7 +172,7 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
-    var schema = ComponentSchema(ECS_WORLD_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
+    var schema = ComponentSchema(PLAYER_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
     var sref = Pointer(to=schema)
     var rc = host[].register_schema_fn(OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(sref)), 1)
     return -4 if sref[].schema_hash == 0 else rc

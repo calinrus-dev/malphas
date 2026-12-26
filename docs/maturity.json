@@ -140,7 +140,7 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "Audio listener tracks camera target rather than eye; timeline cue authoring UI and per-entity acoustic materials wait for v0.3.",
+      "known_limit": "Audio listener tracks camera target rather than eye; timeline cues act only in Workbench Play, and scenes do not store them; per-entity acoustic materials wait for v0.3.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",
