@@ -32,17 +32,21 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench_pbr_sirius.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench_sanctum_light.png" />
-    <img src="docs/assets/workbench_pbr_sirius.png" alt="Malphas Workbench rendering The Malphas Sanctum at 1080p with Sirius GI and Stolas SDF UI" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench_pbr_sirius.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench_sanctum_light.webp" />
+    <img src="docs/assets/workbench_pbr_sirius.webp" alt="Malphas Workbench rendering The Malphas Sanctum at 1080p with Sirius GI and Stolas SDF UI" width="100%" />
   </picture>
 </p>
 <p align="center">
+  <img src="docs/assets/playable_slice.webp" alt="Playable slice in the packaged Player: the avatar collects a beacon in a burst of GPU particles, with the patrol drone, the checkpoint pad and the HUD in view" width="49%" />
   <img src="docs/assets/bistro_exterior_rt1.jpg" alt="Bistro Exterior rendered with Vulkan 1.3 Visibility Buffer, Sirius GI, and hardware ray queries" width="49%" />
-  <img src="docs/assets/sponza2022_atrium_rt1.jpg" alt="Intel Sponza 2022 atrium rendered with Sirius GI and hardware ray queries" width="49%" />
 </p>
 <p align="center">
-  <sub><em>Vulkan 1.3 captures: Malphas Workbench (Sanctum), <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a>, and <a href="bench/SPONZA2022_RESULTS.md">Intel Sponza 2022</a>. See also <a href="bench/ZERODAY_RESULTS.md">Emissive Hall</a> and <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a>.</em></sub>
+  <img src="docs/assets/sponza2022_atrium_rt1.jpg" alt="Intel Sponza 2022 atrium rendered with Sirius GI and hardware ray queries" width="49%" />
+  <img src="docs/assets/bistro/cam3_intersection_rt.webp" alt="Bistro Exterior intersection camera rendered with Sirius GI and hardware ray queries" width="49%" />
+</p>
+<p align="center">
+  <sub><em>1080p frames of the <code>v0.2.0</code> build on an RTX 3070 Ti Laptop GPU with hardware ray queries and automatic exposure: Malphas Workbench (Sanctum), the <a href="samples/README.md">playable slice</a> during play, <a href="bench/BISTRO_RESULTS.md">Bistro Exterior</a> and <a href="bench/SPONZA2022_RESULTS.md">Intel Sponza 2022</a>. The Bistro report compares its cameras with the SDF path. See also <a href="bench/ZERODAY_RESULTS.md">Emissive Hall</a> and <a href="docs/ROADMAP.md#sdf-coverage-limits">SDF coverage limits</a>.</em></sub>
 </p>
 
 ---
@@ -128,27 +132,30 @@ Benchmarks are reported separately by hardware. Do not compare numbers or comput
 
 ### Local Desktop (`i7-12700H` + `RTX 3070 Ti Laptop 8 GB`)
 
-| Workload | Status | Command | Source |
-| --- | --- | --- | --- |
-| Planar ECS (23 shared cases vs Flecs 4.2.0 and Bevy 0.20.1) | Pending local v0.2.0 verification | `pixi run --frozen python3 bench/run_all.py --full --seed 0` | [`bench/RESULTS.md`](bench/RESULTS.md) |
-| 3D Rigid-Body Physics (1T and 8T) | Pending local v0.2.0 verification | `bench/build/physics/scenes -r 18` and `-t 8 -r 6` | [`bench/PHYSICS.md`](bench/PHYSICS.md) |
-| GPU Swarm + 4K VisBuffer + HW RT (100k / 1M entities) | Pending local v0.2.0 verification | `pixi run --frozen python3 bench/run_gpu_bench.py` | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
-| Bistro Exterior (2.83M tris, 1080p, T0 SDF & T1 HW RT) | Pending local v0.2.0 verification | `pixi run --frozen python3 bench/run_bistro_bench.py` | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
-| Intel Sponza 2022 (3.75M tris, 1080p, T0 SDF & T1 HW RT) | Pending local v0.2.0 verification | `pixi run --frozen python3 bench/run_sponza2022_bench.py` | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
-| `showcase.mpak` bake & Player / Editor cold boot | Pending local v0.2.0 verification | `pixi run --frozen test-baker` & cold-boot probe | [`bench/README.md`](bench/README.md) |
+Measured on `2026-12-26` at commit `b4a43936` on Linux x86-64 (kernel `7.4.0-3-cachyos`, Mojo `1.3.0`, NVIDIA driver `620.85.02`). The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU, which stays at its power limit under load (`97-104 W`).
+
+| Workload | Command | Measured Result | Disclosed Limits and Losses | Source |
+| --- | --- | --- | --- | --- |
+| Planar ECS (23 shared cases vs Flecs 4.2.0 and Bevy 0.20.1) | `pixi run --frozen python3 bench/run_all.py --full --seed 0` | `24/24` checksums PASS; lower median on `23/23` vs Bevy `0.20.1` and `19/23` vs Flecs `4.2.0` | Slower than Flecs on `4/23` cases (`02_batch_insert_10k` `85.62 vs 38.43 us`, `03_simple_iter_10k` `2.30 vs 2.26 us`, `09_random_lookup_10k` `49.35 vs 41.05 us`, `15_scale_iter_100k` `60.85 vs 57.14 us`). Inserts are slower than on `2026-12-22` at `3e5f705` (`01` `186.92 vs 98.83 us`, `02` `85.62 vs 19.67 us`) since entity generations went from 16 to 31 bits | [`bench/RESULTS.md`](bench/RESULTS.md) |
+| 3D Rigid-Body Physics (1T and 8T) | `taskset -c 4 bench/build/physics/scenes -r 6 -s ms` (1T) and `taskset -c 0-11 bench/build/physics/scenes -t 8 -r 6 -s ms` (8T) | 1T / 8T: `1000 Boxes` `2.875` / `1.267 ms`; `465 Pyramid` `1.062` / `0.566 ms`; `4096 Balls` `6.715` / `3.737 ms`; `2000 Pit` `3.765` / `2.597 ms` (worst step `4.272` / `2.975 ms`); `870 Net` `0.769` / `1.107 ms`; `4096 Free` `0.550` / `0.312 ms`; `1T == 8T` bit-identical in the pit | Box3D is faster on `465 Pyramid` (`0.370` / `0.223 ms`), `4096 Balls` (`5.112` / `1.606 ms`), `2000 Pit` (`2.246` / `1.146 ms`) and `4096 Free` (`0.501` / `0.185 ms`). `870 Net` is slower with 8 threads than with 1, and last of four engines at 8T. 40-box column topples (`12311 mm` drift vs Box3D `433.6 mm`). PhysX and MuJoCo were not built here | [`bench/PHYSICS.md`](bench/PHYSICS.md) |
+| GPU Swarm + 4K VisBuffer + HW RT (100k / 1M entities) | `pixi run --frozen python3 bench/run_gpu_bench.py --headless` | Mean / p99 at `3840x2160`: 100k entities: 21.37 / 24.89 ms GPU; 1M entities: 39.62 / 54.04 ms GPU | `1M` runs at `25 FPS`. The scene alone takes `19.01 ms` with HW RT and `21.70 ms` with the SDF path, with p99 at `26.23` and `32.76 ms` | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
+| Bistro Exterior (2.83M tris, 1080p, T0 SDF & T1 HW RT) | `pixi run --frozen python3 bench/run_scene_suite.py --require-rt --write-md` | GPU means of 3 cameras: T1 `10.10-12.01 ms (HW RT)` (`83-99 FPS`, `824.2 MiB` VRAM); T0 `8.53-10.19 ms (SDF)` (`98-117 FPS`, `697.2 MiB` VRAM) | p99 reaches `19.19 ms` on T1 and `17.50 ms` on T0. T0 differs visibly in contact shadows, foliage and reflections | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
+| Intel Sponza 2022 (3.75M tris, 1080p, T0 SDF & T1 HW RT) | `pixi run --frozen python3 bench/run_scene_suite.py --require-rt --write-md` | GPU means of 3 cameras: T1 `7.22-9.12 ms (HW RT)` (`110-139 FPS`, `613.5 MiB` VRAM); T0 `8.40-9.66 ms (SDF)` (`104-119 FPS`, `414.4 MiB` VRAM) | T0 is slower than T1 in all 3 cameras on this GPU, and p99 reaches `17.06` and `18.27 ms` | [`bench/SPONZA2022_RESULTS.md`](bench/SPONZA2022_RESULTS.md) |
+| 12-Scene Sirius Golden Master (128f, 960x540) | `python3 bench/run_golden_master.py --frames 128` and with `--disable-rt` | T1 HW RT: `28.80 dB` mean, `ROI_E 1.021`, `1.23 ms` (furnace `37.55 dB`); T0 SDF: `28.26 dB` mean, `ROI_E 1.004`, `1.95 ms` (furnace `36.70 dB`) | Narrow-slit color bleed remains weak (`06_color_bleed_corridor` `ROI_E 0.657` T1 / `0.506` T0), and `03_slit_aperture_indirect` is too bright (`1.181` / `1.192`) | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md#sirius-reference-scenes-on-nvidia-geforce-rtx-3070-ti-laptop-gpu) |
+| `showcase.mpak` bake & Player / Editor cold boot | `python3 scripts/malphas_baker.py --generate-showcase` and `--headless-render --max-frames 1` at 1080p, median of 5 | Bake `0.526 s`; Player cold boot `693.5 ms`; Editor cold boot `874.9 ms` | Files are in the page cache. With an empty driver shader cache, as after an install, Player and Editor take `3.55` and `3.74 s` | [`bench/RESULTS.md`](bench/RESULTS.md#startup-and-asset-bake-on-the-rtx-3070-ti-laptop) |
 
 ### Datacenter (`AMD EPYC 9B45`, 8 physical cores + `RTX PRO 6000 Blackwell 96 GB`)
 
-Measured on `2026-12-25` on Linux x86-64 (Mojo `1.3.0`, NVIDIA driver `580.82.07`, CPU benchmarks pinned to physical cores `16..23`, `0` competing workers). Run #20 GPU/boot rows were captured on a `dirty=1` working tree at `fe4f108` and must be re-checked on clean local desktop before tagging `v0.2.0`.
+Measured on `2026-12-25` on Linux x86-64 (Mojo `1.3.0`, NVIDIA driver `580.82.07`, CPU benchmarks pinned to physical cores `16..23`, `0` competing workers). The `fe4f108` GPU and boot rows come from a modified working tree (`dirty=1`).
 
 | Workload | Commit | Date | Command | Measured Result | Disclosed Limits and Losses |
 | --- | --- | --- | --- | --- | --- |
 | Planar ECS (23 shared cases, safe generic user API) | `72a1595` | `2026-12-25` | `taskset -c 16-23 pixi run --frozen python3 bench/run_all.py --engines malphas,flecs,bevy --trials 18 --seed 0 --skip-build --no-write` | `24/24` checksums PASS; lower median on `21/23` vs Bevy `0.20.1` and `15/23` vs Flecs `4.2.0` | Slower than Flecs on `8/23` cases (`02_batch_insert_10k` `45.21 vs 24.79 us`, `03_simple_iter_10k` `1.83 vs 1.56 us`, `05_heavy_math_10k` `6.97 vs 6.79 us`, `09_random_lookup_10k` `38.00 vs 34.17 us`, `10_parallel_iter_64k` `2.49 vs 1.94 us`, `15_scale_iter_100k` `23.78 vs 22.96 us`, `16_scale_parallel_250k` `9.13 vs 8.38 us`, `21_complex_entity_24comp_hot_cold_50k` `34.19 vs 31.37 us`) and slower than Bevy on `2/23` (`03_simple_iter_10k` `1.83 vs 1.75 us`, `04_frag_iter_26x64` `0.16 vs 0.13 us`) |
 | 3D Rigid-Body Physics (1T and 8T) | `72a1595` | `2026-12-25` | `taskset -c 16-23 bench/build/physics/scenes -r 18` (1T) and `-t 8 -r 6` (8T) | `1000 Boxes` `2.371 ms` (1T) / `0.635 ms` (8T); `2000 Pit` worst-step `3.092 ms` (avg `2.822` / `0.952 ms`); `870 Net` 1T `0.634 ms` (`0.028 mm` worst-joint error); `4096 Free` `0.405` / `0.162 ms`; `1T == 8T` bit-identical (`1.000`) | 40-box unbraced column topples (`12311 mm` drift vs Box3D `433.6 mm`, Rapier `433.8 mm`; Jolt `20991`, PhysX `35478`); 8T single-island `870 Net` (`0.616 ms`) is slower than Box3D (`0.191 ms`), Rapier (`0.208 ms`), Jolt (`0.271 ms`), and PhysX (`0.298 ms`); slower than Box3D in `465 Pyramid` (`0.884`/`0.290 ms`), `4096 Balls` (`4.652`/`1.744 ms`), `2000 Pit` avg, and `4096 Free` |
 | `VectorizedWorld` & `examples/sim_batch/` | `a81f58a` (`#506`), `1bb10d2` (`#507`) | `2026-12-25` | `pixi run test-physics-batch` & `pixi run test-sim-batch` (8 physical cores, `-O3 --Werror`) | `N=64`: `294,308` (`7.87x`), `N=256`: `295,406` (`7.94x`), `N=1024`: `284,898 env-steps/s` (`7.99x`), `1T == 8T` bit-identical; zero-copy NumPy/DLPack pointer identity at `N=1024`; `libmalphas_nav.so` `33.1 KiB` (`13` exports, `0` allocs) | 1 `env-step` = `10 bodies + ground, 46 contacts/world`; `examples/sim_batch/` uses ~1.1 MiB per environment; `libsim_batch.so` links `libKGENCompilerRTShared.so` |
-| Bistro Exterior (2.83M tris, 1080p, 3 cameras) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_bistro_bench.py` | T1 HW RT: `1.64 / 1.43 / 1.76 ms` (`609.4 / 700.7 / 567.3 FPS`, `818.0 MiB` VRAM); T0 SDF: `2.09 / 1.64 / 2.06 ms` (`478.2 / 609.4 / 485.7 FPS`, `697.2 MiB` VRAM) | Datacenter Blackwell 96 GB GPU (`dirty=1` run); see [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) for committed `0b969b8` captures |
+| Bistro Exterior (2.83M tris, 1080p, 3 cameras) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_bistro_bench.py` | T1 HW RT: `1.64 / 1.43 / 1.76 ms` (`609.4 / 700.7 / 567.3 FPS`, `818.0 MiB` VRAM); T0 SDF: `2.09 / 1.64 / 2.06 ms` (`478.2 / 609.4 / 485.7 FPS`, `697.2 MiB` VRAM) | Datacenter Blackwell 96 GB GPU (`dirty=1` run); see [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md#nvidia-rtx-pro-6000-blackwell-server-edition) for the committed `0b969b8` run |
 | 12-Scene Sirius Golden Master (128f) | `fe4f108` | `2026-12-25` | `pixi run --frozen python3 bench/run_golden_master.py` | T1 HW RT: `28.83 dB` mean, `ROI_E 1.020`, `0.30 ms` (furnace `37.65 dB`); T0 SDF: `28.24 dB` mean, `ROI_E 1.005`, `0.54 ms` (furnace `36.71 dB`) | Narrow-slit color bleed remains weak (`06_color_bleed_corridor` `ROI_E 0.650` T1 / `0.487` T0); not comparable to `v0.1.0` scene lighting |
-| `showcase.mpak` bake & Cold Boot | `fe4f108` | `2026-12-25` | `pixi run bake-showcase` & cold-boot probe | Bake `0.2564 s`; Player cold boot `383.21 ms`; Editor cold boot `556.31 ms` | Datacenter EPYC + NVMe + Blackwell (`dirty=1` run); local desktop cold boot pending |
+| `showcase.mpak` bake & Cold Boot | `fe4f108` | `2026-12-25` | `pixi run bake-showcase` & cold-boot probe | Bake `0.2564 s`; Player cold boot `383.21 ms`; Editor cold boot `556.31 ms` | Datacenter EPYC + NVMe + Blackwell (`dirty=1` run) |
 
 ---
 
@@ -194,7 +201,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 
 | Platform | CI Coverage | Manual / Hardware Check Required |
 | --- | --- | --- |
-| Linux x86-64 | Full Mojo + C11 + ASan/UBSan + zero-RPATH archive + Player isolation + Lavapipe visual regression ([`ci.yml`](.github/workflows/ci.yml), [`visual-ci.yml`](.github/workflows/visual-ci.yml)) | Verify extracted Workbench and local desktop benchmarks on target GPU (`RTX 3070 Ti` verification pending before `v0.2.0` tag) |
+| Linux x86-64 | Full Mojo + C11 + ASan/UBSan + zero-RPATH archive + Player isolation + Lavapipe visual regression ([`ci.yml`](.github/workflows/ci.yml), [`visual-ci.yml`](.github/workflows/visual-ci.yml)) | Source build, Workbench, Player, playable slice and benchmarks verified on `RTX 3070 Ti Laptop 8 GB` (driver `620.85.02`); check the extracted Workbench on the target GPU |
 | Windows x64 | Linux cross-compiles cores; Windows CI builds PAL with MSVC `/W4 /WX` and validates extracted ZIP (`malphas_core.dll`, `.spv`, `showcase.mpak`, `run-player.bat --check-player`) | Physical Windows 11 GPU host soak run |
 | Android ARM64 | Linux CI builds NDK API 31+ PAL with 16 KiB pages and links `libmalphas_android_pal.so` ([Adreno offscreen notes](bench/ANDROID.md)) | Physical device live surface, multitouch, suspend and resume |
 | macOS Apple Silicon | Not built or tested in CI (`pal/pal_macos_win.c`) | Build and verify Cocoa/MoltenVK presentation and core loading manually on Apple Silicon |
@@ -202,6 +209,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 Key current limits disclosed up front:
 - `packages/net`, `packages/procgen`, `NavCrowd` (inside `packages/nav`), and `AssetServer` (inside `packages/vfs`) are verified by standalone tests (and `libmalphas_nav.so` SDK tests) but do not yet have an engine-runtime consumer.
 - Release binaries are not code-signed, and extracted release archives cannot compile project Mojo systems or run `malphas pack` without a source checkout.
+- Packaged builds do not ship the sampling tables of `assets/luts/`. They log six warnings at startup and use procedural noise instead, which moves the Golden Master mean by less than `0.1 dB`.
 - The audio listener currently tracks the camera target rather than the camera eye; Workbench keeps `326` `unsafe_from_address` sites and Win32 assistant IPC remains open for `v0.3`.
 
 ---
@@ -258,7 +266,7 @@ Drop a `.glb` directly onto the Workbench window to inspect without baking. Stat
 | [`sdk/`](sdk/) | C11 headers (`malphas_ecs.h`, `malphas_physics.h`, `malphas_nav.h`), Python/Rust examples, and [`sdk/wasm/`](sdk/wasm/README.md) |
 | [`assets/`](assets/) & [`scripts/`](scripts/) | [Showcase GLB](assets/malphas_sanctum.glb), LUTs, acoustics tables, `malphas` CLI, baker, builds and packaging |
 | [`bench/`](bench/README.md) | Reproducible CPU, physics, GPU and scene benchmarks plus [regression checks](bench/checks/) |
-| Docs | [Getting Started](docs/GETTING_STARTED.md) \| [Standalone Packages](docs/STANDALONE_PACKAGES.md) \| [Setup](docs/SETUP.md) \| [Workbench](docs/WORKBENCH.md) \| [Architecture](docs/ARCHITECTURE.md) \| [API Policy](docs/API_POLICY.md) \| [Android](docs/ANDROID.md) \| [Visual CI](docs/VISUAL_TESTING.md) \| [Updates](docs/UPDATE.md) \| [Naming](docs/NAMING_GUIDE.md) \| [Standards](docs/ENGINEERING_STANDARDS.md) \| [CI](docs/CI.md) |
+| Docs | [Getting Started](docs/GETTING_STARTED.md) \| [Standalone Packages](docs/STANDALONE_PACKAGES.md) \| [Setup](docs/SETUP.md) \| [Workbench](docs/WORKBENCH.md) \| [Architecture](docs/ARCHITECTURE.md) \| [API Policy](docs/API_POLICY.md) \| [Migration](docs/MIGRATION.md) \| [Android](docs/ANDROID.md) \| [Visual CI](docs/VISUAL_TESTING.md) \| [Updates](docs/UPDATE.md) \| [Naming](docs/NAMING_GUIDE.md) \| [Standards](docs/ENGINEERING_STANDARDS.md) \| [CI](docs/CI.md) |
 
 </details>
 

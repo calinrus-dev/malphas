@@ -7,11 +7,11 @@ Player. A faster CPU staging loop alone says little about frame delivery.
 | Question | Run or read | Recorded results |
 | --- | --- | --- |
 | How long does an ECS operation take? | [CPU protocol](#cpu-comparison) · [24 cases](#cpu-workloads) | [CPU report](RESULTS.md) · [Linux x86-64 trial data](baseline_linux_x86_64.json) |
-| How close is Sirius GI to path-traced references? | `bench/run_golden_master.py` with a local reference cache | [12 scenes on RTX PRO 6000 Blackwell](GPU_RESULTS.md#sirius-reference-scenes-on-nvidia-rtx-pro-6000-blackwell-server-edition) |
+| How close is Sirius GI to path-traced references? | `bench/run_golden_master.py` with a local reference cache | 12 scenes on [RTX 3070 Ti Laptop](GPU_RESULTS.md#sirius-reference-scenes-on-nvidia-geforce-rtx-3070-ti-laptop-gpu) and [RTX PRO 6000 Blackwell](GPU_RESULTS.md#sirius-reference-scenes-on-nvidia-rtx-pro-6000-blackwell-server-edition) |
 | What does a larger GPU swarm cost? | [Swarm and visibility](#swarm-and-visibility) | [GPU frame and pass timings](GPU_RESULTS.md) |
 | How do camera position and scene geometry affect frame time? | [Ten-camera suite](#ten-camera-scene-suite) · [Scene preparation and coverage](SCENES.md) | [Bistro](BISTRO_RESULTS.md) · [Sponza](SPONZA2022_RESULTS.md) · [Emissive hall](ZERODAY_RESULTS.md) |
 | What does the local light loop cost? | [Point lights](#point-lights) | [Light measurements and separate shadow checks](LIGHTS.md) |
-| How do the physics compare with other engines? | [Scenes, method and limits](PHYSICS.md) | One recorded run against Box3D, Jolt, Rapier, PhysX and MuJoCo |
+| How do the physics compare with other engines? | [Scenes, method and limits](PHYSICS.md) | A cloud Xeon against Box3D, Jolt, Rapier, PhysX and MuJoCo, and an i7-12700H against the first three |
 | Can an Android device render the showcase offscreen? | [Android device check](ANDROID.md) | One device and driver, with two rendering paths. This checks rendering and teardown only. |
 
 Run commands from the **repository root**. The recipes below keep new
@@ -254,9 +254,10 @@ last-slot pixel controls, shadow checks and the earlier live-exposure data.
 
 All paths below are relative to `bench/` unless specified. The cache and
 build directories are ignored by Git. Copy the evidence you want to keep
-before reusing an output path. The RTX PRO 6000 Blackwell sections in
-`RESULTS.md`, `GPU_RESULTS.md` and `BISTRO_RESULTS.md` are added by hand,
-so any command below that replaces one of those files drops its section.
+before reusing an output path. The RTX PRO 6000 Blackwell sections, the
+startup tables of `RESULTS.md`, the reference scenes of `GPU_RESULTS.md` and
+the host notes and captures of the scene reports are added by hand, so any
+command below that replaces one of those files drops them.
 
 | Command from the repository root | Output and replacement behavior |
 | --- | --- |

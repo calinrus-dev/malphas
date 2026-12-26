@@ -50,9 +50,36 @@ All but MuJoCo, which did not end, give the same bits in the pit with one and ei
 
 Box3D is the fastest on most scenes, by 3.8 times on the pyramid and 1.9 in the pit, with half the substeps. Joints that close loops cost Malphas about five times as much as the other game engines. Jolt solves the packed block in 60 % of the time, with 15 times the drift. A column of 40 boxes falls in Malphas and stands in Box3D and Rapier.
 
+## Results on an i7-12700H
+
+Recorded on 26 December 2026 with Malphas at `b4a43936` and the same revisions of Box3D, Jolt and Rapier. PhysX and MuJoCo were not built there. Laptop on AC power, Linux 7.4.0-3-cachyos, `Mojo 1.3.0`, GCC 16.2.1. A time is the best of six rounds, taken in turns.
+
+The processor mixes P-cores and E-cores, and Linux started the unpinned process on an E-core, where the pyramid takes 3.03 ms instead of 1.06 ms. The single thread is therefore pinned to a P-core, and the eight threads share the twelve hardware threads of the six P-cores.
+
+| | Malphas 1T | Box3D 1T | Jolt 1T | Rapier 1T | Malphas 8T | Box3D 8T | Jolt 8T | Rapier 8T |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Block of 1000 boxes, ms | 2.875 | 5.094 | 3.827 | 6.548 | 1.267 | 3.659 | 1.451 | 1.970 |
+| Pyramid of 465 boxes, ms | 1.062 | 0.370 | 1.232 | 0.758 | 0.566 | 0.223 | 0.704 | 0.640 |
+| Pile of 4096 balls, ms | 6.715 | 5.112 | 12.0 | 11.6 | 3.737 | 1.606 | 4.168 | 3.771 |
+| 2000 mixed bodies in a pit, ms | 3.765 | 2.246 | 7.028 | 4.619 | 2.597 | 1.146 | 3.777 | 1.916 |
+| Their worst step as they fall in, ms | 4.272 | 5.230 | 9.530 | 8.890 | 2.975 | 2.202 | 4.446 | 4.485 |
+| Net of 870 balls and 1711 joints, ms | 0.769 | 0.993 | 0.844 | 1.050 | 1.107 | 0.431 | 0.608 | 0.519 |
+| 4096 boxes that touch nothing, ms | 0.550 | 0.501 | 1.064 | 1.496 | 0.312 | 0.185 | 0.677 | 1.575 |
+
+With one thread Malphas is the fastest of the four on the block, the net and the worst step of the pit. Box3D is 2.9 times faster on the pyramid, 1.7 in the pit, 1.3 on the pile and 1.1 on the free boxes, and Rapier also beats Malphas on the pyramid. With eight threads Malphas leads only on the block, and it is the slowest on the net, which takes longer than with one thread.
+
+The accuracy rows of the other three engines repeat the table above, except for the energy of the elastic boxes in Jolt, 0.897. In Malphas the worst joint of the net is now off by 0.028 mm, the chain stretches by less than 0.001 mm with 100 and with 1000 times its weight, and the top sinks 0.29 mm. The column of 40 boxes still falls, with a drift of 12,311 mm against 434 mm in Box3D and Rapier. The pit gives the same bits with one and eight threads.
+
+```sh
+bash bench/physics/build.sh malphas box3d jolt rapier
+cd bench/build/physics
+taskset -c 4 ./scenes -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
+taskset -c 0-11 ./scenes -t 8 -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
+```
+
 ## Limits
 
-- One machine in the cloud and one operating system. Compare columns, not milliseconds with other machines.
+- Two machines and one operating system. Compare columns, not milliseconds with other machines.
 - The adapters use the public interface of each engine as its documentation shows it. An expert in one of them may get more out of it.
 - MuJoCo is made for robots. It keeps all contacts and joints in one system, which is exact and slow for a pile.
 - No scene has meshes, vehicles or cloth.

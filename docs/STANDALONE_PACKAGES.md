@@ -116,7 +116,7 @@ All three buffers are 64-byte aligned, C-contiguous, and share the exact pointer
 
 ## Measured Datacenter Standalone Performance
 
-Measurements below were collected on a single datacenter host (`AMD EPYC 9B45`, 8 physical cores pinned to `16..23`, Linux x86-64, Mojo `1.3.0`, `-O3 --Werror`) on `2026-12-25`. Local desktop (`i7-12700H`) v0.2.0 re-verification is pending before tagging.
+Measurements below were collected on a single datacenter host (`AMD EPYC 9B45`, 8 physical cores pinned to `16..23`, Linux x86-64, Mojo `1.3.0`, `-O3 --Werror`) on `2026-12-25`. The [README](../README.md#benchmarks) lists the local desktop runs (`i7-12700H`) of the ECS and rigid-body rows. The `VectorizedWorld` throughput was not repeated there.
 
 | Workload | Commit | Command | Result | Disclosed Limits |
 | --- | --- | --- | --- | --- |
@@ -127,4 +127,4 @@ Measurements below were collected on a single datacenter host (`AMD EPYC 9B45`, 
 
 ## API Stability
 
-See [`docs/API_POLICY.md`](API_POLICY.md) for what constitutes a public symbol, how `scripts/check_invariants.py` (`API-001`) checks changes against `origin/main`, and how breaking changes are recorded in [`docs/migration.d/`](migration.d/).
+See [`docs/API_POLICY.md`](API_POLICY.md) for what constitutes a public symbol, how `scripts/check_invariants.py` (`API-001`) checks changes against `origin/main`, and how breaking changes are recorded in [`docs/migration.d/`](migration.d/). [`docs/MIGRATION.md`](MIGRATION.md) collects them per release.

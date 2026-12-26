@@ -42,7 +42,7 @@ It can also ask for a note when existing calls still compile, for example after 
 
 ## Cut a release
 
-In the release commit, move the notes to `docs/MIGRATION.md` under a heading with the version, above the older ones, and delete the fragments:
+In the release commit, move the notes to [MIGRATION.md](MIGRATION.md) under a heading with the version, above the older ones, and delete the fragments:
 
 ```bash
 cat docs/migration.d/[!_]*.md
