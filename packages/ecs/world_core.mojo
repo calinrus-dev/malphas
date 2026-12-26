@@ -283,20 +283,18 @@ def ecs_world_init(
     max_entities: Int = DEFAULT_MAX_ENTITIES,
     free_fn: Optional[FreePagesFn] = None,
 ) -> Int32:
-    """Initializes a lean, pay-for-what-you-use EcsWorld with zero leaks on partial init failure."""
+    """Initializes a lean, pay-for-what-you-use EcsWorld."""
     var cap = (max(max_entities, 1024) + 1) & ~1
     var ent_bytes = _round_page_4k(UInt64(cap * (size_of[EntityRecord]() + 4)))
     var aux_bytes = _round_page_4k(UInt64(cap * 4 + 128 + MAX_SLAB_SCRATCH * 8))
 
-    var ep = _alloc_raw(alloc_fn, ent_bytes)
-    var ap = _alloc_raw(alloc_fn, POOL_ARCHETYPES_BYTES)
-    var xp = _alloc_raw(alloc_fn, aux_bytes)
-    if ep == 0 or ap == 0 or xp == 0:
-        if free_fn:
-            free_pages(free_fn.value(), ep, ent_bytes)
-            free_pages(free_fn.value(), ap, POOL_ARCHETYPES_BYTES)
-            free_pages(free_fn.value(), xp, aux_bytes)
+    # One block, because glibc trims its heap at twice the largest block it has unmapped. Split in three, the
+    # tables of a destroyed world pull its chunks over that limit and the next world faults every page in again.
+    var ep = _alloc_raw(alloc_fn, ent_bytes + POOL_ARCHETYPES_BYTES + aux_bytes)
+    if ep == 0:
         return -1
+    var ap = ep + ent_bytes
+    var xp = ap + POOL_ARCHETYPES_BYTES
 
     _zero_raw_bytes(ep, Int(ent_bytes))
     _zero_raw_bytes(ap + UInt64(OFF_WORLD_HOOKS), OFF_QUERY_SCRATCH - OFF_WORLD_HOOKS)
@@ -439,9 +437,13 @@ def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
         for sp in range(Int(world.sparse_pool_count)):
             sparse_pool_destroy(pools[unsafe_offset=sp], free_fn)
     relation_store_destroy(world.relations, free_fn)
-    free_pages(free_fn, world.entities_ptr, world.entities_bytes)
-    free_pages(free_fn, world.archetypes_ptr, POOL_ARCHETYPES_BYTES)
-    free_pages(free_fn, world.aux_ptr, world.aux_bytes)
+    var pool = world.entities_ptr + world.entities_bytes
+    if world.archetypes_ptr == pool and world.aux_ptr == pool + POOL_ARCHETYPES_BYTES:
+        free_pages(free_fn, world.entities_ptr, world.entities_bytes + POOL_ARCHETYPES_BYTES + world.aux_bytes)
+    else:  # A live reload handed over a world from a core that allocated the tables apart.
+        free_pages(free_fn, world.entities_ptr, world.entities_bytes)
+        free_pages(free_fn, world.archetypes_ptr, POOL_ARCHETYPES_BYTES)
+        free_pages(free_fn, world.aux_ptr, world.aux_bytes)
     free_pages(free_fn, world.wave_slots_ptr, _round_page_4k(UInt64(world.max_entities) * 4))
     free_pages(free_fn, world.wave_plan_ptr, world.wave_plan_bytes)
     free_pages(free_fn, world.cmds_ptr, POOL_CMDS_BYTES)
