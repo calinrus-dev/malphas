@@ -8,7 +8,7 @@ changed fields. A clear bit ends the list.
 
 from math import Quat, Vec3f
 from std.math import floor
-from .bitstream import PACKED_QUAT_IDENTITY, BitReader, BitWriter, NetStatus, pack_quat, unpack_quat
+from .bitstream import PACKED_QUAT_IDENTITY, BitReader, BitWriter, FrameNumber, NetStatus, pack_quat, unpack_quat
 
 # Position xyz, rotation, velocity xyz, user data.
 comptime _Fields = SIMD[DType.int32, 8]
@@ -65,13 +65,16 @@ struct NetEntityState(Equatable, TrivialRegisterPassable):
 
 
 def encode_snapshot(
-    mut w: BitWriter, frame: UInt32, baseline_frame: UInt32,
+    mut w: BitWriter, frame: FrameNumber, baseline_frame: FrameNumber,
     baseline: Span[NetEntityState, _], current: Span[NetEntityState, _],
 ) -> NetStatus:
     """Writes what turns `baseline` into `current`. For a full snapshot pass `frame` twice and an empty baseline.
 
-    Returns the status of `w`. It is `malformed` from the first id that repeats or breaks the order in either span.
+    Returns the status of `w`. It is `malformed` if the baseline is newer than the frame, and from the first id that
+    repeats or breaks the order in either span.
     """
+    if baseline_frame > frame:
+        w.fail(NetStatus.malformed)
     w.write_bits[32](frame)
     w.write_varuint(frame - baseline_frame)
     var b = 0
@@ -111,10 +114,17 @@ def encode_snapshot(
     return w.status
 
 
-def read_snapshot_header(mut r: BitReader) -> Tuple[UInt32, UInt32]:
-    """Returns the frame and its baseline frame, which are equal if `decode_snapshot` needs an empty baseline."""
+def read_snapshot_header(mut r: BitReader) -> Tuple[FrameNumber, FrameNumber]:
+    """Returns the frame and its baseline frame, which are equal if `decode_snapshot` needs an empty baseline.
+
+    They are also equal after an error. A baseline from before frame 0 is `malformed`.
+    """
     var frame = r.read_bits[32]()
-    return (frame, frame - r.read_varuint())
+    var age = r.read_varuint()
+    if age > frame:
+        r.fail(NetStatus.malformed)
+        age = 0
+    return (frame, frame - age)
 
 
 def decode_snapshot[od: MutOrigin](

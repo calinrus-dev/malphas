@@ -11,6 +11,8 @@ It also keeps the local inputs that a peer has not acknowledged, which can be ol
 in use makes the next `take_rollback` run that frame again.
 """
 
+from .bitstream import FrameNumber
+
 
 enum InputResult(TrivialRegisterPassable, Equatable):
     case accepted
@@ -27,83 +29,96 @@ enum ChecksumResult(TrivialRegisterPassable, Equatable):
     case expired  # The ring no longer holds the frame.
 
 
+def _last_of(count: FrameNumber) -> Optional[FrameNumber]:
+    """The last of the frames from 0 to `count`, exclusive, or None if there are none."""
+    if count == 0:
+        return None
+    return count - 1
+
+
 struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable, players: Int, capacity: Int](Movable):
     """Inline ring of `capacity` frames from the newest confirmed one, so any input that can roll back has a slot."""
 
-    var current_frame: Int  # The next frame to simulate.
+    var current_frame: FrameNumber  # The next frame to simulate.
     var _simulating: Bool  # From `begin_frame` to `end_frame`, while the inputs of `current_frame` are in use.
     var _inputs: Array[Self.Input, Self.players * Self.capacity]
-    var _received: Array[Int, Self.players * Self.capacity]  # The frame whose input arrived in this slot.
-    var _received_through: Array[Int, Self.players]
-    var _rollback_frame: Int  # The first mispredicted frame, or Int.max.
+    var _received: Array[Optional[FrameNumber], Self.players * Self.capacity]  # The frame whose input arrived here.
+    var _received_count: Array[FrameNumber, Self.players]  # Frames from 0 on with no missing input.
+    var _rollback_frame: Optional[FrameNumber]  # The first mispredicted frame.
     var _checksums: Array[UInt64, Self.capacity]
-    var _checksum_frames: Array[Int, Self.capacity]
+    var _checksum_frames: Array[Optional[FrameNumber], Self.capacity]
 
     def __init__(out self):
         comptime assert Self.capacity > 1 and Self.capacity & (Self.capacity - 1) == 0, "capacity must be a power of two"
         self.current_frame = 0
         self._simulating = False
         self._inputs = Array[Self.Input, Self.players * Self.capacity](fill=Self.Input())
-        self._received = Array[Int, Self.players * Self.capacity](fill=-1)
-        self._received_through = Array[Int, Self.players](fill=-1)
-        self._rollback_frame = Int.max
+        self._received = Array[Optional[FrameNumber], Self.players * Self.capacity](fill=None)
+        self._received_count = Array[FrameNumber, Self.players](fill=0)
+        self._rollback_frame = None
         self._checksums = Array[UInt64, Self.capacity](fill=0)
-        self._checksum_frames = Array[Int, Self.capacity](fill=-1)
+        self._checksum_frames = Array[Optional[FrameNumber], Self.capacity](fill=None)
 
     @staticmethod
-    def _slot(player: Int, frame: Int) -> Int:
-        return player * Self.capacity + (frame & (Self.capacity - 1))
+    def _slot(player: Int, frame: FrameNumber) -> Int:
+        return player * Self.capacity + (Int(frame) & (Self.capacity - 1))
 
-    def received_through(self, player: Int) -> Int:
-        """The last frame with no missing input before it, or -1. Send it to `player` as the acknowledgement."""
-        if player < 0 or player >= Self.players:
-            return -1
-        return self._received_through[player]
+    @staticmethod
+    def _in_ring(frame: FrameNumber, oldest: FrameNumber) -> Bool:
+        return Int(frame - oldest) < Self.capacity and frame != FrameNumber.max
 
-    def confirmed_frame(self) -> Int:
-        """The last frame simulated with the real input of every player, or -1. It never rolls back."""
-        var frame = min(self.current_frame, self._rollback_frame) - 1
+    def _confirmed_count(self) -> FrameNumber:
+        var count = self._rollback_frame.or_else(self.current_frame)
         for p in range(Self.players):
-            frame = min(frame, self._received_through[p])
-        return frame
+            count = min(count, self._received_count[p])
+        return count
 
-    def add_input(mut self, player: Int, frame: Int, input: Self.Input) -> InputResult:
+    def received_through(self, player: Int) -> Optional[FrameNumber]:
+        """The last frame with no missing input before it, or None. Send it to `player` as the acknowledgement."""
+        if player < 0 or player >= Self.players:
+            return None
+        return _last_of(self._received_count[player])
+
+    def confirmed_frame(self) -> Optional[FrameNumber]:
+        """The last frame simulated with the real input of every player, or None. It never rolls back."""
+        return _last_of(self._confirmed_count())
+
+    def add_input(mut self, player: Int, frame: FrameNumber, input: Self.Input) -> InputResult:
         """Stores a local or remote input. Inputs can arrive early, late, repeated and in any order."""
         if player < 0 or player >= Self.players:
             return InputResult.unknown_player
-        var confirmed = self.confirmed_frame()
-        if frame < confirmed or frame < 0:
+        var oldest = self.confirmed_frame().or_else(0)
+        if frame < oldest:
             return InputResult.duplicate
-        if frame - max(confirmed, 0) >= Self.capacity:
+        if not Self._in_ring(frame, oldest):
             return InputResult.too_far_ahead
         var slot = Self._slot(player, frame)
         var differs = self._inputs[slot] != input
         if self._received[slot] == frame:
             return InputResult.conflict if differs else InputResult.duplicate
-        if differs and frame < self.current_frame + Int(self._simulating):
-            self._rollback_frame = min(self._rollback_frame, frame)
+        if differs and frame < self.current_frame + FrameNumber(self._simulating):
+            self._rollback_frame = min(self._rollback_frame.or_else(frame), frame)
         self._inputs[slot] = input
         self._received[slot] = frame
-        var through = self._received_through[player]
-        while self._received[Self._slot(player, through + 1)] == through + 1:
-            through += 1
-        self._received_through[player] = through
+        ref count = self._received_count[player]
+        while self._received[Self._slot(player, count)] == count:
+            count += 1
         return InputResult.accepted
 
     def take_rollback(mut self) -> Int:
         """Rewinds `current_frame` to the first mispredicted frame and returns how many to simulate again, or 0."""
-        var replay_count = self.current_frame - self._rollback_frame
-        if replay_count <= 0:  # The frame in progress is not over yet, so its misprediction stays noted.
+        var replay_count = self.current_frame - self._rollback_frame.or_else(self.current_frame)
+        if replay_count == 0:  # The frame in progress is not over yet, so its misprediction stays noted.
             return 0
         self.current_frame -= replay_count
-        self._rollback_frame = Int.max
+        self._rollback_frame = None
         self._simulating = False
-        return replay_count
+        return Int(replay_count)
 
     def begin_frame(mut self) -> Optional[Array[Self.Input, Self.players]]:
         """Returns the inputs of `current_frame`, or None if the ring is full. A missing input repeats the last one."""
         var frame = self.current_frame
-        if frame - max(self.confirmed_frame(), 0) >= Self.capacity:
+        if not Self._in_ring(frame, self.confirmed_frame().or_else(0)):
             return None
         var inputs = Array[Self.Input, Self.players](fill=Self.Input())
         for p in range(Self.players):
@@ -116,17 +131,17 @@ struct RollbackSession[Input: Defaultable & Equatable & TrivialRegisterPassable,
 
     def end_frame(mut self, checksum: UInt64):
         """Records the checksum of the state after `current_frame` and moves to the next frame."""
-        var slot = self.current_frame & (Self.capacity - 1)
+        var slot = Self._slot(0, self.current_frame)
         self._checksums[slot] = checksum
         self._checksum_frames[slot] = self.current_frame
         self.current_frame += 1
         self._simulating = False
 
-    def compare_checksum(self, frame: Int, checksum: UInt64) -> ChecksumResult:
+    def compare_checksum(self, frame: FrameNumber, checksum: UInt64) -> ChecksumResult:
         """Compares the state after a confirmed frame with the checksum that a peer sent for it."""
-        if frame > self.confirmed_frame():
+        if frame >= self._confirmed_count():
             return ChecksumResult.not_confirmed
-        var slot = frame & (Self.capacity - 1)
-        if frame < 0 or self._checksum_frames[slot] != frame:
+        var slot = Self._slot(0, frame)
+        if self._checksum_frames[slot] != frame:
             return ChecksumResult.expired
         return ChecksumResult.equal if self._checksums[slot] == checksum else ChecksumResult.desync
