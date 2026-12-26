@@ -23,8 +23,8 @@ from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
 from audio import (
-    MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_reset_playback, audio_tick_host,
-    audio_world_destroy, audio_world_init, verify_audio_layouts,
+    MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_orbit_listener_pos,
+    audio_reset_playback, audio_tick_host, audio_world_destroy, audio_world_init, verify_audio_layouts,
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
 from renderer.planner import rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
@@ -307,7 +307,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         var audio_active = (not restarted and cur_running != 0) or wp[].audio.active_voice_count > 0
         if audio_active or wp[].audio.stream_opened != 0:
             var cam_st = scene_state_get(wp[].ecs)
-            var lpos = Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z)
+            var lpos = audio_orbit_listener_pos(
+                cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
+                Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z),
+            )
             _ = audio_tick_host(
                 wp[].audio, fp[], lpos, cam_st.cam_yaw, cam_st.cam_pitch,
                 paused=restarted or cam_st.sim_running == 0 or not audio_active,

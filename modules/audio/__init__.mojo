@@ -8,6 +8,7 @@ from .audio import (
     AudioVoice3D,
     MalphasAudioWorld,
     audio_bake_room_fdtd,
+    audio_orbit_listener_pos,
     audio_play_foley,
     audio_render_block,
     audio_reset_playback,

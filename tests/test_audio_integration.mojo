@@ -13,6 +13,7 @@ from audio import (
     AUDIO_SAMPLE_RATE,
     MalphasAudioWorld,
     audio_bake_room_fdtd,
+    audio_orbit_listener_pos,
     audio_play_foley,
     audio_render_block,
     audio_trigger_modal_impact,
@@ -167,6 +168,43 @@ def test_sources_pan_to_the_side_the_camera_shows() raises:
         var lean = (right - left) / (right + left)
         assert_true(lean > 0.1 if sides[c] > 0 else (lean < -0.1 if sides[c] < 0 else abs(lean) < 0.01), String(c) + ": " + String(lean))
         audio_world_destroy(world, _test_free)
+
+
+def test_orbit_listener_pos_matches_camera_eye() raises:
+    var target = Vec3f(1.0, 2.0, -3.0)
+    var eye0 = audio_orbit_listener_pos(Float32(0.0), Float32(0.0), Float32(6.0), target)
+    assert_almost_equal(eye0.x, Float32(1.0), atol=1e-5)
+    assert_almost_equal(eye0.y, Float32(2.0), atol=1e-5)
+    assert_almost_equal(eye0.z, Float32(3.0), atol=1e-5)
+
+    var clamped = audio_orbit_listener_pos(Float32(0.0), Float32(0.0), Float32(0.05), target)
+    assert_almost_equal(clamped.z, target.z + Float32(0.2), atol=1e-5)
+
+    var quarter = Float32(1.5707963)
+    var eye_q = audio_orbit_listener_pos(quarter, Float32(0.0), Float32(4.0), Vec3f(0.0, 0.0, 0.0))
+    assert_almost_equal(eye_q.x, Float32(4.0), atol=1e-4)
+    assert_almost_equal(eye_q.z, Float32(0.0), atol=1e-4)
+
+    # A source near the camera eye must sound much louder than one at the orbit target.
+    var w_eye = _dry_world()
+    var w_tgt = _dry_world()
+    var src = Vec3f(0.0, 0.0, 5.5)
+    var cam_eye = audio_orbit_listener_pos(Float32(0.0), Float32(0.0), Float32(6.0), Vec3f(0.0, 0.0, 0.0))
+    _ = audio_spawn_voice_3d(w_eye, 1, src, Float32(600.0), Float32(0.25), Float32(0.0), True)
+    _ = audio_spawn_voice_3d(w_tgt, 1, src, Float32(600.0), Float32(0.25), Float32(0.0), True)
+    var out = Array[Float32, AUDIO_BLOCK_FRAMES * 2](fill=0.0)
+    var e_eye: Float64 = 0.0
+    var e_tgt: Float64 = 0.0
+    for _ in range(16):
+        _ = audio_render_block(w_eye, cam_eye, Float32(0.0), Float32(0.0), Int(out.unsafe_ptr()), AUDIO_BLOCK_FRAMES)
+        for i in range(AUDIO_BLOCK_FRAMES * 2):
+            e_eye += Float64(out[i]) ** 2
+        _ = audio_render_block(w_tgt, Vec3f(0.0, 0.0, 0.0), Float32(0.0), Float32(0.0), Int(out.unsafe_ptr()), AUDIO_BLOCK_FRAMES)
+        for i in range(AUDIO_BLOCK_FRAMES * 2):
+            e_tgt += Float64(out[i]) ** 2
+    assert_true(e_eye > 8.0 * e_tgt, String(e_eye) + " vs " + String(e_tgt))
+    audio_world_destroy(w_eye, _test_free)
+    audio_world_destroy(w_tgt, _test_free)
 
 
 def _dry_world() raises -> MalphasAudioWorld:

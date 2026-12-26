@@ -21,7 +21,10 @@ from abi.host import (
     MOD_CTRL,
     MOD_SHIFT,
 )
-from audio import ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_tick_host, audio_world_destroy, audio_world_init
+from audio import (
+    ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_orbit_listener_pos,
+    audio_tick_host, audio_world_destroy, audio_world_init,
+)
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
 from ecs.world_memory import free_pages
@@ -697,7 +700,10 @@ def step_workbench_world(
     var audio_active = state.mode == EDITOR_MODE_PLAY or state.audio.active_voice_count > 0
     if audio_active or state.audio.stream_opened != 0:
         var aud_st = scene_state_get(state.ecs)
-        var lpos = Vec3f(aud_st.cam_target_x, aud_st.cam_target_y, aud_st.cam_target_z)
+        var lpos = audio_orbit_listener_pos(
+            aud_st.cam_yaw, aud_st.cam_pitch, aud_st.cam_dist,
+            Vec3f(aud_st.cam_target_x, aud_st.cam_target_y, aud_st.cam_target_z),
+        )
         _ = audio_tick_host(
             state.audio, frame, lpos, aud_st.cam_yaw, aud_st.cam_pitch,
             paused=state.mode == EDITOR_MODE_PAUSED or single_step or not audio_active,

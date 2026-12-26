@@ -642,6 +642,25 @@ def audio_render_block(
     return Int32(n)
 
 
+def audio_orbit_listener_pos(
+    yaw: Float32,
+    pitch: Float32,
+    distance: Float32,
+    target: Vec3f,
+) -> Vec3f:
+    """Computes the world-space orbit camera eye position matching `build_orbit_camera_gpu`."""
+    var sp = sin(pitch)
+    var cp = cos(pitch)
+    var sy = sin(yaw)
+    var cy = cos(yaw)
+    var dist = max(distance, Float32(0.2))
+    return Vec3f(
+        target.x + dist * cp * sy,
+        target.y + dist * sp,
+        target.z + dist * cp * cy,
+    )
+
+
 def audio_tick_host(
     mut world: MalphasAudioWorld,
     frame: FrameState,
