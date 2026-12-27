@@ -38,6 +38,7 @@
 #include "pal_bench.h"
 #include "pal_jobs.h"
 #include "pal_posix_host.h"
+#include "pal_project.h"
 #if defined(__APPLE__)
   #include "pal_macos_win.h"
 #endif
@@ -45,7 +46,6 @@
 
 #if defined(__linux__)
 
-#include "pal_project.h"
 #include "pal_asset_reload.h"
 #include "pal_gamepad.h"
 
@@ -105,7 +105,15 @@ static int pump_ai_capture(MalphasAiRuntime* ai_rt, void* renderer, const Malpha
     return 1;
 }
 
-#endif /* __linux__ */
+#elif defined(__APPLE__)
+
+/* The window loop in pal_macos_win.c only knows a tick function. main sets what it needs to reach the project. */
+static ProjectHost*  g_project;
+static MalphasTickFn g_core_tick;
+
+static int32_t macos_tick(MalphasHostTable* host) { return project_tick(g_project, g_core_tick, host, 0u); }
+
+#endif
 
 int main(int argc, char** argv) {
     (void)signal(SIGPIPE, SIG_IGN);
@@ -122,14 +130,7 @@ int main(int argc, char** argv) {
     const char* env_fail_draw = getenv("MALPHAS_TEST_FAIL_DRAW_FRAME");
     if (env_fail_draw && env_fail_draw[0] != '\0') fail_draw_frame = (uint32_t)strtoul(env_fail_draw, NULL, 10);
 
-#if defined(__linux__)
-    ProjectIo project = {0};
-    int updates_fd = -1;
-    const char* stage = NULL;
-    const char* systems_lib = NULL;
-    void* systems = NULL;
-    uint64_t systems_lib_mtime = 0ULL, systems_lib_size = 0ULL;
-#endif
+    ProjectHost project = { .updates_fd = -1 };
     const char* core_lib = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless-check") == 0) headless = 1;
@@ -140,12 +141,10 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
         else if (strcmp(argv[i], "--resource-dir") == 0 && i + 1 < argc) resource_dir = argv[++i];
-#if defined(__linux__)
-        else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.root = argv[++i];
-        else if (strcmp(argv[i], "--updates-fd") == 0 && i + 1 < argc) updates_fd = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) stage = argv[++i];
-        else if (strcmp(argv[i], "--systems-lib") == 0 && i + 1 < argc) systems_lib = argv[++i];
-#endif
+        else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project.io.root = argv[++i];
+        else if (strcmp(argv[i], "--updates-fd") == 0 && i + 1 < argc) project.updates_fd = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--systems-stage") == 0 && i + 1 < argc) project.stage = argv[++i];
+        else if (strcmp(argv[i], "--systems-lib") == 0 && i + 1 < argc) project.systems_lib = argv[++i];
         else if (strcmp(argv[i], "--pak") == 0 && i + 1 < argc) pak_path = argv[++i];
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot_ppm = argv[++i];
@@ -258,15 +257,13 @@ int main(int argc, char** argv) {
         frame.dt_seconds = 1.0f / 60.0f;
         frame.fb_width = req_w;
         frame.fb_height = req_h;
-#if defined(__linux__)
-        if (project.root) {
-            if (systems_lib && project_load_library(&project, systems_lib, &systems, &host) != 0) result = 4;
-            else if (stage) project_refresh(&project, stage, &systems, &host);
-            project.base = io_table;
-            frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
+        if (project.io.root) {
+            if (project.systems_lib && project_load_library(&project.io, project.systems_lib, &project.systems, &host) != 0) result = 4;
+            else if (project.stage) project_refresh(&project.io, project.stage, &project.systems, &host);
+            project.io.base = io_table;
+            frame.io_table_ptr = (uint64_t)(uintptr_t)&project.io;
             frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
         }
-#endif
         if (!result && (!frame.world_state_ptr || core.tick_fn(&host) != 0)) result = 3;
         if (!result) {
             frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
@@ -276,10 +273,8 @@ int main(int argc, char** argv) {
                 result = 5;
             }
         }
-#if defined(__linux__)
         frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
         frame.frame_flags &= ~MALPHAS_FRAME_FLAG_PROJECT;
-#endif
         goto shutdown;
     }
     if (vk_rc != 0) {
@@ -362,19 +357,19 @@ int main(int argc, char** argv) {
         PosixAssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
         MalphasAssetReloader asset_reloader;
         const MalphasAssetReloaderConfig reload_cfg = {
-            shader_dir, resource_dir, g_resources.pak, project.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
+            shader_dir, resource_dir, g_resources.pak, project.io.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
         };
         const MalphasAssetReloadCallbacks reload_cbs = {
             &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL
         };
         (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
-        malphas_reloader_watch_project_stage(&asset_reloader, stage, systems_lib);
-        if (project.root && stage && inotify_fd >= 0) (void)inotify_add_watch(inotify_fd, stage, IN_MOVED_TO);
+        malphas_reloader_watch_project_stage(&asset_reloader, project.stage, project.systems_lib);
+        if (project.io.root && project.stage && inotify_fd >= 0) (void)inotify_add_watch(inotify_fd, project.stage, IN_MOVED_TO);
         if (wake_mux_fd >= 0) {
-            if (updates_fd >= 0 && project.root && stage) {
-                struct epoll_event ev = { EPOLLIN, { .fd = updates_fd } };
-                if (epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, updates_fd, &ev) == 0) project.busy = 1;
-                else project_update_error(&project, &updates_fd);
+            if (project.updates_fd >= 0 && project.io.root && project.stage) {
+                struct epoll_event ev = { EPOLLIN, { .fd = project.updates_fd } };
+                if (epoll_ctl(wake_mux_fd, EPOLL_CTL_ADD, project.updates_fd, &ev) == 0) project.io.busy = 1;
+                else project_update_error(&project.io, &project.updates_fd);
             }
             if (inotify_fd >= 0) {
                 struct epoll_event ev = { EPOLLIN, { .fd = inotify_fd } };
@@ -515,41 +510,12 @@ int main(int argc, char** argv) {
             frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
             frame.dirty_packet_count    = 0u;
 
-            if (project.root) {
-                if (updates_fd >= 0) {
-                    project_receive(&project, &updates_fd);
-                    frame.frame_flags |= PROJECT_UPDATES_FLAG;
-                }
-                if (systems_lib) {
-                    if (!systems || (asset_reloaded & MALPHAS_RELOAD_SYSTEM) != 0u) {
-                        struct stat sbs;
-                        if (stat(systems_lib, &sbs) == 0 && sbs.st_size > 0) {
-                            const uint64_t mt = (uint64_t)sbs.st_mtime;
-                            const uint64_t sz = (uint64_t)sbs.st_size;
-                            if (!systems || mt != systems_lib_mtime || sz != systems_lib_size) {
-                                if (project_load_library(&project, systems_lib, &systems, &host) == 0) {
-                                    systems_lib_mtime = mt;
-                                    systems_lib_size = sz;
-                                }
-                            }
-                        }
-                    }
-                } else if (stage && ((asset_reloaded & MALPHAS_RELOAD_SYSTEM) != 0u || frame.request_idle_wait || frame.frame_index % 12u == 0)) {
-                    project_refresh(&project, stage, &systems, &host);
-                }
-                project.base = io_table;
-                frame.io_table_ptr = (uint64_t)(uintptr_t)&project;
-                frame.frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
-            }
-            const int32_t tick_rc = core.tick_fn(&host);
-            frame.io_table_ptr = (uint64_t)(uintptr_t)&io_table;
+            const int32_t tick_rc = project_tick(&project, core.tick_fn, &host, asset_reloaded & MALPHAS_RELOAD_SYSTEM);
             if (tick_rc != 0) {
                 fprintf(stderr, "error: malphas_tick failed (rc=%d)\n", tick_rc);
                 result = 3;
                 break;
             }
-            if (updates_fd >= 0) project_request(&project, &updates_fd);
-            frame.frame_flags &= ~(MALPHAS_FRAME_FLAG_PROJECT | PROJECT_UPDATES_FLAG);
             if (bench.hide_ui) { frame.ui_primitive_count = 0u; frame.vp_x = 0u; frame.vp_y = 0u; frame.vp_w = win_w; frame.vp_h = win_h; }
             if (bench.cam_override != 0u && frame.camera_gpu_ptr != 0ULL) {
                 malphas_bench_write_camera(&bench, frame.vp_w ? frame.vp_w : win_w, frame.vp_h ? frame.vp_h : win_h, (void*)(uintptr_t)frame.camera_gpu_ptr);
@@ -695,7 +661,7 @@ int main(int argc, char** argv) {
         malphas_reloader_destroy(&asset_reloader);
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
-        if (systems) dlclose(systems);
+        if (project.systems) dlclose(project.systems);
         io_table.render_table_ptr = 0ULL; malphas_vk_renderer_destroy(vk_renderer);
         if (!use_headless) {
             if (use_wayland) pal_wl_close(&wl_win);
@@ -708,14 +674,17 @@ int main(int argc, char** argv) {
         result = 3;
     }
 #elif defined(__APPLE__)
+    g_project = &project;
+    g_core_tick = core.tick_fn;
     const MalphasMacosRunDesc md = {
-        &host, &io_table, &vk_rt, &vk_caps, &frame, &bench, core.tick_fn,
+        &host, &io_table, &vk_rt, &vk_caps, &frame, &bench, macos_tick,
         shader_dir, pak_path, screenshot_ppm, pal_window_title(core_lib), req_w, req_h, max_frames,
         swarm_n, swarm_mode, headless_ren, vk_rc
     };
     if (malphas_macos_run_workbench(&md) != 0) result = 3;
+    if (project.systems) dlclose(project.systems);
 #else
-    core.tick_fn(&host);
+    (void)project_tick(&project, core.tick_fn, &host, 0u);
 #endif
 
 shutdown:

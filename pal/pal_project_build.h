@@ -3,7 +3,7 @@
 
 /*
  * Builds a project's Mojo systems without Python and hands each library to the loaders in
- * pal_project.h and pal_win32_project.h through `<stage>/systems-<gen>.{so,dll}` and `<stage>/ready`.
+ * pal_project.h and pal_win32_project.h through `<stage>/systems-<gen>.{so,dylib,dll}` and `<stage>/ready`.
  *
  * Single-threaded: the host calls start on a source change and poll once per frame. A failed build leaves
  * `ready` alone, so the host reports it from `message` and `diagnostic`.
@@ -28,7 +28,11 @@
   #include <sys/types.h>
   #include <sys/wait.h>
   #include <unistd.h>
-  #define PAL_PROJECT_LIB_SUFFIX ".so"
+  #if defined(__APPLE__)
+    #define PAL_PROJECT_LIB_SUFFIX ".dylib"
+  #else
+    #define PAL_PROJECT_LIB_SUFFIX ".so"
+  #endif
 #endif
 
 #define PAL_PROJECT_MANIFEST_MAX   4096u

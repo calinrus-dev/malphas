@@ -40,6 +40,8 @@ When launching the workbench (`pal_posix`), `MalphasAssetReloader` automatically
 - `--pak <file>` / `MALPHAS_PAK` parent directory and `--resource-dir <dir>` -> `MALPHAS_WATCH_KIND_ASSET`
 - `--project <root>` -> watches `<root>`, `<root>/systems` (`MALPHAS_WATCH_KIND_SYSTEM`), `<root>/scenes`, and `<root>/assets` (`MALPHAS_WATCH_KIND_ASSET`)
 
+The macOS host watches nothing. It checks the project launcher for new systems every 12 frames and after an idle wait, and loads `--systems-lib` once. Restart it after rebuilding shaders, a pack or the core.
+
 ## What a Change Reloads
 
 The host loads results and compiles nothing:

@@ -78,17 +78,18 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
     StolasInputEvent events[64];
     uint32_t win_w = use_headless ? d->req_w : win.width;
     uint32_t win_h = use_headless ? d->req_h : win.height;
-    double t_prev = macos_monotonic_sec();
+    const double t_start = macos_monotonic_sec();
+    double t_prev = t_start;
     uint32_t rendered = 0u;
     int32_t run_rc = 0;
-    int running = 1;
 
-    while (running) {
+    for (;;) {
         uint32_t need_resize = 0u, closed = 0u, ev_count = 0u;
         if (!use_headless) {
             const int idle = (d->frame->request_idle_wait != 0u && d->frame->pick_drain_frames == 0u && max_frames == 0u);
             ev_count = stolas_macos_drain_events(&win, events, 64u, &need_resize, &closed, idle);
-            if (closed) { running = 0; break; }
+            if (idle) t_prev = macos_monotonic_sec() - 1.0 / 60.0; /* The wait counts as one frame at 60 Hz. */
+            if (closed) d->frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
             win_w = win.width; win_h = win.height;
             d->frame->dpi_scale     = win.dpi_scale > 0.5f ? win.dpi_scale : 1.0f;
             d->frame->mouse_x       = win.mouse_x;
@@ -101,7 +102,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
         t_prev = t_now;
 
         d->frame->dt_seconds       = (float)dt_sec;
-        d->frame->time_seconds    += d->frame->dt_seconds;
+        d->frame->time_seconds     = (float)(t_now - t_start);
         d->frame->fb_width         = win_w;
         d->frame->fb_height        = win_h;
         d->frame->input_count      = ev_count;
@@ -134,6 +135,7 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
             run_rc = trc;
             break;
         }
+        if (d->frame->frame_flags & MALPHAS_FRAME_FLAG_CLOSE_APPROVED) break;
         if (!use_headless) stolas_macos_set_cursor(&win, d->frame->cursor_shape);
         if (d->bench && d->bench->hide_ui) {
             d->frame->ui_primitive_count = 0u;

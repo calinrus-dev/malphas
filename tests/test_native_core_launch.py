@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -117,6 +119,28 @@ class NativeCoreLaunchTests(unittest.TestCase):
         self.assertIn("build/host-editor/libmalphas_core.so", linux_cmd)
         expected_ext = ".dylib" if platform.system() == "Darwin" else ".so"
         self.assertIn(f"build/host-editor/libmalphas_core{expected_ext}", project_editor.EDITOR)
+
+    def test_darwin_project_launch(self) -> None:
+        """The launcher and the host agree on the staged library, and the host gets no socket that macOS cannot create."""
+        for header in ("pal_project.h", "pal_project_build.h"):
+            text = (ROOT / "pal" / header).read_text(encoding="utf-8")
+            suffixes = re.findall(r'PAL_PROJECT_LIB_SUFFIX "(\.\w+)"', text)
+            self.assertEqual(suffixes[-2:], [build_core.host_core_ext("Darwin"), build_core.host_core_ext("Linux")], header)
+
+        with tempfile.TemporaryDirectory(prefix="malphas_darwin_") as td:
+            stage, capture = Path(td), Path(td) / "args.json"
+            (stage / "game_systems").mkdir()
+            host = f"import json, sys; open({str(capture)!r}, 'w').write(json.dumps(sys.argv[1:])); sys.exit(7)"
+            built = subprocess.CompletedProcess([], 0, "", "")
+            with (
+                mock.patch.object(platform, "system", return_value="Darwin"),
+                mock.patch.object(project_editor, "EDITOR", [sys.executable, "-c", host]),
+                mock.patch.object(project_editor, "build_project_systems", return_value=built) as compiler,
+            ):
+                self.assertEqual(project_editor.run_editor(Path("My Game"), stage, None), 7)
+            compiler.assert_called_once_with(stage, stage / "systems-1.dylib")
+            self.assertEqual(json.loads(capture.read_text(encoding="utf-8")),
+                             ["--project", "My Game", "--systems-stage", str(stage)])
 
     def test_pixi_tasks_do_not_hardcode_linux_core_so(self) -> None:
         with (ROOT / "pixi.toml").open("rb") as fh:

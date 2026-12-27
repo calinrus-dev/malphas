@@ -17,7 +17,7 @@ static inline int32_t pal_unclaimed_arg(const char* arg) {
         "usage: malphas_pal [options] [core library]\n"
         "\n"
         "  --core FILE          core library to run, Workbench or Player\n"
-        "  --project DIR        folder with malphas.project (Linux, Windows)\n"
+        "  --project DIR        folder with malphas.project\n"
         "  --shaders DIR        compiled SPIR-V modules\n"
         "  --pak FILE           scene pack, or @builtin\n"
         "  --resource-dir DIR   folder that holds assets/\n"

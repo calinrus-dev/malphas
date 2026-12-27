@@ -6,15 +6,15 @@ import tempfile
 
 from build_core import build_project_systems
 from new_project import TEMPLATES, create_project
-from project_editor import ROOT, build, fingerprint
+from project_editor import ROOT, build, fingerprint, staged_library
 
 
 def scaffold(stage: Path, template: str) -> Path:
-    """Creates a project and builds its systems into `systems-1.so`."""
+    """Creates a project and builds its systems as generation 1."""
     project = stage / "Test Game"
     create_project(project, template)
     (stage / "game_systems").symlink_to(project / "systems", target_is_directory=True)
-    job = build_project_systems(stage, stage / "systems-1.so")
+    job = build_project_systems(stage, staged_library(stage, 1))
     if job.returncode != 0:
         raise AssertionError(f"The systems of the {template} template do not compile:\n{job.stderr or job.stdout}")
     return project
@@ -34,13 +34,13 @@ def play_blank(stage: Path, project: Path) -> None:
         raise AssertionError("Build did not publish the edited module")
     gameplay.write_text(code)
     subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", str(project),
-                    "tests/test_project_systems.mojo", str(stage / "systems-1.so"),
-                    str(stage / "systems-2.so")], cwd=ROOT, check=True)
+                    "tests/test_project_systems.mojo", str(staged_library(stage, 1)),
+                    str(staged_library(stage, 2))], cwd=ROOT, check=True)
 
 
 def play_third_person(stage: Path, project: Path) -> None:
     subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
-                    "tests/test_project_third_person.mojo", str(stage / "systems-1.so"),
+                    "tests/test_project_third_person.mojo", str(staged_library(stage, 1)),
                     str(project / "main.mscene")], cwd=ROOT, check=True)
 
 
