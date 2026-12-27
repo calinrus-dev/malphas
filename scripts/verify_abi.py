@@ -105,9 +105,12 @@ class GateQueue:
         self.obj_dir = obj_dir
         self.pool = compiler_pool()
         self.steps: list[Callable[[], object]] = []
+        self.built: set[str] = set()
+        self.ran: set[str] = set()
 
     def compile(self, cmd: list[str]) -> None:
         """Splits a compile-and-link command (flags, sources, libraries, `-o` output) into one job per source."""
+        self.built.add(Path(cmd[-1]).name)
         obj_dir = self.obj_dir / Path(cmd[-1]).name
         obj_dir.mkdir(parents=True, exist_ok=True)
         objects = {arg: str(obj_dir / f"{Path(arg).stem}.o") for arg in cmd if arg.endswith(".c")}
@@ -119,12 +122,20 @@ class GateQueue:
         self.then(report, cmd, [*compiles, linked])
 
     def run(self, cmd: list[str], **kwargs: object) -> None:
+        self.ran.add(Path(cmd[0]).name)
         self.then(subprocess.run, cmd, **kwargs)
 
     def then(self, step: Callable[..., object], *args: object, **kwargs: object) -> None:
         self.steps.append(functools.partial(step, *args, **kwargs))
 
     def finish(self) -> None:
+        idle = sorted(
+            name for name in self.built - self.ran
+            if name.startswith("test_") and not name.endswith((".so", ".dylib", ".o", ".dll"))
+        )
+        if idle:
+            self.pool.shutdown(cancel_futures=True)
+            raise SystemExit(f"EXEC-001 compiled but never run: {', '.join(idle)}")
         try:
             for step in self.steps:
                 step()

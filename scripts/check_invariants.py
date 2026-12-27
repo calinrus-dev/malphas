@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import subprocess
 import sys
 import tomllib
+from collections import defaultdict
 from pathlib import Path
 
 from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
@@ -17,6 +20,14 @@ ROOT = Path(__file__).resolve().parent.parent
 MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
 ABI_HEADER = "pal/malphas_abi.h"
 MIGRATION_NOTES = "docs/migration.d"
+REACH_EXCEPTIONS_FILE = "scripts/reach_exceptions.json"
+REACH_ROOTS = ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")
+REACH_PRODUCTS = (
+    "runtime/player/entry_player.mojo", "runtime/workbench/entry_editor.mojo",
+    "sdk/capi", "samples", "examples", "scripts/project_module.mojo",
+)
+REACH_FROM_RE = re.compile(r"^\s*from\s+([.\w]+)\s+import\s+(.*)$")
+REACH_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
 
 # Structs that outlive or cross a library boundary, with the constant that rejects an old layout: the entries of
 # build_editor_schemas() and the state of the Player, which survive a hot reload, and PhysicsWorld, which the systems
@@ -136,16 +147,79 @@ def sources_since(root: Path, base: str, *scope: str) -> tuple[dict[str, str], d
     return {p: git(root, "show", f"{base}:{p}") if p in changed else new[p] for p in before}, new
 
 
+def _schema_files(root: Path) -> dict[str, str]:
+    files = {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+        for top in ("packages", "modules", "runtime")
+        for p in sorted((root / top).rglob("*.mojo"))
+    }
+    abi_path = root / ABI_HEADER
+    if abi_path.is_file():
+        files[ABI_HEADER] = abi_path.read_text(encoding="utf-8")
+    return files
+
+
+def derived_schema_hashes(root: Path) -> dict[str, tuple[str, str, str]]:
+    """Derives each SCHEMA_GUARDS constant from its layout and returns struct -> (constant, declared, derived)."""
+    files = _schema_files(root)
+    defs = layout_definitions(files)
+    stop = frozenset(SCHEMA_GUARDS) - {"PhysicsWorld"}
+    constants = set(SCHEMA_GUARDS.values())
+    out: dict[str, tuple[str, str, str]] = {}
+    for struct, constant in SCHEMA_GUARDS.items():
+        if struct not in defs:
+            continue
+        layout = {k: sorted(v) for k, v in layout_of(struct, defs, stop).items() if k not in constants}
+        want = "0x" + hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest()[:16].upper()
+        pattern = re.compile(rf"^comptime {constant}\b[^=\n]*=\s*(?:UInt64\()?(0x[0-9A-Fa-f]+)", re.MULTILINE)
+        have = next((m[1] for text in files.values() if (m := pattern.search(text))), "missing")
+        out[struct] = (constant, have, want)
+    return out
+
+
+def check_derived_schema_hashes(root: Path) -> list[str]:
+    """Requires every SCHEMA_GUARDS constant to match the hash derived from its struct layout."""
+    errors = []
+    for struct, (constant, have, want) in derived_schema_hashes(root).items():
+        if have.lower() != want.lower():
+            errors.append(
+                f"ABI-001 {struct}: {constant} is {have}, layout hash is {want}. "
+                "Run `python3 scripts/check_invariants.py --fix-schema`."
+            )
+    return errors
+
+
+def fix_schema_hashes(root: Path) -> int:
+    """Rewrites stale SCHEMA_GUARDS constants in place to their layout-derived hashes."""
+    derived = derived_schema_hashes(root)
+    changed = 0
+    for struct, (constant, have, want) in derived.items():
+        if have.lower() == want.lower():
+            continue
+        pattern = re.compile(
+            rf"(^comptime {constant}\b[^=\n]*=\s*(?:UInt64\()?)(0x[0-9A-Fa-f]+)",
+            re.MULTILINE,
+        )
+        for top in ("packages", "modules", "runtime"):
+            for path in sorted((root / top).rglob("*.mojo")):
+                text = path.read_text(encoding="utf-8")
+                updated, count = pattern.subn(rf"\g<1>{want}", text, count=1)
+                if count:
+                    path.write_text(updated, encoding="utf-8")
+                    print(f"FIXED {path.relative_to(root).as_posix()}: {constant} {have} -> {want}")
+                    changed += 1
+    return changed
+
+
 def check_schema_bumps(root: Path, base: str) -> list[str]:
-    """Compares guarded layouts in the working tree with the merge base of `base` and HEAD."""
+    """Compares ABI header layouts in the working tree with the merge base of `base` and HEAD."""
     old_files, new_files = sources_since(root, base, "packages", "modules", "runtime", ABI_HEADER)
     if old_files == new_files:
         return []
     old, new = layout_definitions(old_files), layout_definitions(new_files)
 
     abi_structs = {name for name, _ in c_aggregates(strip_c_comments_and_strings(old_files.get(ABI_HEADER, "")))}
-    guards = SCHEMA_GUARDS | dict.fromkeys(sorted(abi_structs), "MALPHAS_ABI_VERSION")
-    # A reload does not compare the hash of PhysicsWorld, so a state that holds one changes with it.
+    guards = dict.fromkeys(sorted(abi_structs), "MALPHAS_ABI_VERSION")
     stop = frozenset(SCHEMA_GUARDS) - {"PhysicsWorld"}
     errors = []
     for struct, constant in guards.items():
@@ -293,18 +367,113 @@ def check_packages(root: Path) -> list[str]:
 
 
 def check_test_suites(root: Path) -> list[str]:
-    """Requires a task, script, workflow or other test to name each Mojo suite in tests/."""
+    """Requires a task, script, workflow or other test to name each Mojo or C suite in tests/."""
     tests = root / "tests"
     runners = [
-        root / "pixi.toml", tests / "test_workbench.mojo", *tests.glob("test_*.py"), *(root / "scripts").rglob("*.py"),
-        *(root / ".github/workflows").glob("*.yml"),
+        root / "pixi.toml", tests / "test_workbench.mojo", *tests.glob("test_*.py"), *tests.glob("*.sh"),
+        *(root / "scripts").rglob("*.py"), *(root / ".github/workflows").glob("*.yml"),
     ]
     named = {name for p in runners if p.is_file() for name in re.findall(r"\btest_\w+", p.read_text(encoding="utf-8"))}
+    suites = sorted([*tests.glob("test_*.mojo"), *tests.glob("test_*.c")])
     return [
-        f"TEST-001 tests/{p.name}: nothing runs this suite. Add it to a task in pixi.toml, to PACKAGES in "
-        "scripts/check_standalone_packages.py or to tests/test_workbench.mojo."
-        for p in sorted(tests.glob("test_*.mojo")) if p.stem not in named
+        f"TEST-001 tests/{p.name}: nothing runs this suite. Add it to a task in pixi.toml, "
+        "scripts/check_standalone_packages.py, scripts/verify_abi.py, tests/test_workbench.mojo or a test script."
+        for p in suites if p.stem not in named
     ]
+
+
+def _reach_imports(path: Path, mod: str = ""):
+    buf, depth = "", 0
+    for line in strip_mojo_comments_and_strings(path.read_text(encoding="utf-8")).splitlines():
+        buf = f"{buf} {line.strip()}" if buf else line
+        depth += line.count("(") - line.count(")")
+        if depth > 0:
+            continue
+        stmt, buf, depth = buf, "", 0
+        if match := REACH_FROM_RE.match(stmt):
+            spec = match[1]
+            if spec.startswith("."):
+                dots = len(spec) - len(spec.lstrip("."))
+                pkg = mod.split(".") if path.name == "__init__.mojo" else mod.split(".")[:-1]
+                spec = ".".join([*pkg[:len(pkg) - dots + 1], *filter(None, [spec[dots:]])])
+            for name in filter(None, (n.strip() for n in match[2].strip(" ()").split(","))):
+                sym, _, alias = name.partition(" as ")
+                yield spec, sym.strip(), (alias or sym).strip()
+        elif match := REACH_PLAIN_RE.match(stmt):
+            yield from ((part.split()[0], "", "") for part in match[1].split(",") if part.split())
+
+
+def check_reachability(root: Path) -> list[str]:
+    """Requires every first-party Mojo module to be reachable from a product entry point or carry a dated exception."""
+    allow_file = root / REACH_EXCEPTIONS_FILE
+    if not allow_file.is_file() and not any((root / e).exists() for e in REACH_PRODUCTS):
+        return []
+    mods: dict[str, Path] = {}
+    for base in REACH_ROOTS:
+        top = root / base
+        if not top.is_dir():
+            continue
+        for path in top.rglob("*.mojo"):
+            parts = list(path.relative_to(top).with_suffix("").parts)
+            mods[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = path
+
+    exports = {
+        name: {alias: (spec, sym) for spec, sym, alias in _reach_imports(path, name)}
+        for name, path in mods.items() if path.name == "__init__.mojo"
+    }
+
+    def origin(spec: str, sym: str) -> str | None:
+        seen: set[tuple[str, str]] = set()
+        while sym in exports.get(spec, {}) and (spec, sym) not in seen:
+            seen.add((spec, sym))
+            spec, sym = exports[spec][sym]
+        if f"{spec}.{sym}" in mods:
+            return f"{spec}.{sym}"
+        return spec if spec in mods else None
+
+    graph: dict[str, set[str]] = defaultdict(set)
+    for name, path in mods.items():
+        if path.name != "__init__.mojo":
+            graph[name] = {o for spec, sym, _ in _reach_imports(path, name) if (o := origin(spec, sym))}
+
+    todo: list[str] = []
+    for entry in REACH_PRODUCTS:
+        target = root / entry
+        if not target.exists():
+            continue
+        files = [target] if entry.endswith(".mojo") else sorted(target.rglob("*.mojo"))
+        for path in files:
+            todo += [o for spec, sym, _ in _reach_imports(path) if (o := origin(spec, sym))]
+
+    live: set[str] = set()
+    while todo:
+        mod = todo.pop()
+        if mod not in live:
+            live.add(mod)
+            todo += graph[mod]
+
+    entries = {root / e for e in REACH_PRODUCTS}
+    dead = {
+        path.relative_to(root).as_posix(): len(path.read_text(encoding="utf-8").splitlines())
+        for name, path in mods.items()
+        if path.name != "__init__.mojo" and name not in live and path not in entries and not path.is_relative_to(root / "deps")
+    }
+    allowed = json.loads(allow_file.read_text(encoding="utf-8")) if allow_file.is_file() else {}
+    version = tuple(map(int, tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"].split(".")))
+    errors = [
+        f"REACH-001 {path}: {lines} lines that only tests or benches import. Wire a consumer or delete it."
+        for path, lines in sorted(dead.items()) if path not in allowed
+    ]
+    errors += [
+        f"REACH-001 {path}: stale exception, the module is used or gone. Remove it."
+        for path in sorted(set(allowed) - set(dead))
+    ]
+    errors += [
+        f"REACH-001 {path}: exception for {meta['until']} expired at {'.'.join(map(str, version))}."
+        for path, meta in sorted(allowed.items())
+        if path in dead and tuple(map(int, meta["until"].split("."))) <= version
+    ]
+    return errors
 
 
 def check_versions(root: Path, sites: dict[str, str] = VERSION_SITES) -> list[str]:
@@ -330,14 +499,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument("--base", help="Git ref to compare layouts with (default: origin/main when it exists)")
+    parser.add_argument("--fix-schema", action="store_true", help="Rewrite stale SCHEMA_GUARDS constants to derived hashes")
     args = parser.parse_args()
     root = args.root.resolve()
+
+    if args.fix_schema:
+        fixed = fix_schema_hashes(root)
+        print(f"SCHEMA | updated={fixed}")
+        return 0
 
     out_params, stale_params = check_out_params(root, OUT_PARAM_ALLOWED)
     cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
     errors = [
         *out_params, *cpu_counts, *check_packages(root), *check_test_suites(root),
-        *check_versions(root, VERSION_SITES),
+        *check_versions(root, VERSION_SITES), *check_derived_schema_hashes(root),
+        *check_reachability(root),
         *(f"MOJO-001 {site}: needs no exception. Remove it from OUT_PARAM_ALLOWED." for site in stale_params),
         *(f"PAL-001 {site}: needs no exception. Remove it from CPU_COUNT_ALLOWED." for site in stale_counts),
     ]

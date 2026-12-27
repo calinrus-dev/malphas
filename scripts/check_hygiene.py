@@ -113,10 +113,41 @@ ECS_PUBLIC_API_FILES: tuple[str, ...] = (
 ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("untracked mutable origin in public signature", re.compile(r"\bMutUntracked" + r"Origin\b")),
 )
-# Pointers that packages/ecs/ makes from an address, one inside each typed accessor. Lower it with every site removed.
-ECS_RAW_ADDRESS_BUDGET = 48
-# The same count for runtime/workbench/, which reaches the host through the accessors of runtime/abi/host.mojo.
-WORKBENCH_RAW_ADDRESS_BUDGET = 15
+# Per-directory budgets for pointers created via unsafe_from_address. Lower with every site removed.
+RAW_ADDRESS_BUDGETS: dict[str, int] = {
+    "packages/animation": 17,
+    "packages/behavior": 0,
+    "packages/ecs": 48,
+    "packages/foley": 0,
+    "packages/hud": 0,
+    "packages/input": 0,
+    "packages/math": 0,
+    "packages/nav": 0,
+    "packages/net": 0,
+    "packages/physics": 60,
+    "packages/procgen": 0,
+    "packages/render_graph": 0,
+    "packages/sirius": 0,
+    "packages/tween": 0,
+    "packages/vfs": 31,
+    "modules/anim_runtime": 7,
+    "modules/audio": 13,
+    "modules/gameplay": 0,
+    "modules/hud_overlay": 2,
+    "modules/renderer": 4,
+    "modules/scene": 10,
+    "modules/sim_runtime": 12,
+    "runtime/abi": 7,
+    "runtime/player": 15,
+    "runtime/workbench": 15,
+    "sdk": 38,
+}
+ECS_RAW_ADDRESS_BUDGET = RAW_ADDRESS_BUDGETS["packages/ecs"]
+WORKBENCH_RAW_ADDRESS_BUDGET = RAW_ADDRESS_BUDGETS["runtime/workbench"]
+# Known import cycles that predate the repo-wide graphlib check. Lower as cycles are broken; never raise.
+IMPORT_CYCLE_ALLOWED: dict[str, int] = {
+    "packages/physics": 4,
+}
 RAW_ADDRESS_RE = re.compile(r"\bunsafe_from_" + r"address\b")
 SAFE_API_TEST_FILES: tuple[str, ...] = ("tests/test_ecs_api.mojo",)
 SAFE_API_TEST_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -390,24 +421,71 @@ def check_import_layering(root: Path, mojo_files: list[Path]) -> tuple[list[str]
     return warnings, failures
 
 
-def check_workbench_import_cycles(root: Path) -> list[str]:
-    """Rejects import cycles between the modules of runtime/workbench/, and prints one in import order."""
-    sources = {path.stem: path for path in sorted((root / "runtime/workbench").glob("*.mojo"))}
+def _find_import_cycles(directory: Path, pkg: str) -> list[list[str]]:
+    sources = {path.stem: path for path in sorted(directory.glob("*.mojo")) if path.name != "__init__.mojo"}
+    if not sources:
+        return []
+    pkg_re = re.compile(rf"^\s*from\s+(?:{re.escape(pkg)}|\.)\s+import\s+(\([^)]*\)|.+)", re.MULTILINE)
     graph: dict[str, list[str]] = {}
     for name, path in sources.items():
-        targets = [mod.lstrip(".").removeprefix("workbench.").split(".")[0] for _, mod in _imports(path)]
+        targets = [mod.lstrip(".").removeprefix(f"{pkg}.").split(".")[0] for _, mod in _imports(path)]
         cleaned = strip_mojo_comments_and_strings(path.read_text(encoding="utf-8"))
-        for names in WORKBENCH_PACKAGE_IMPORT_RE.findall(cleaned):
+        for names in pkg_re.findall(cleaned):
             targets += (part.split()[0] for part in names.strip("()").split(",") if part.strip())
         graph[name] = sorted((sources.keys() & targets) - {name})
-    try:
-        TopologicalSorter(graph).prepare()
-    except CycleError as error:
-        return [
-            f"runtime/workbench: import cycle {' -> '.join(reversed(error.args[1]))}. "
-            "Move what they share to command_types or state_types"
-        ]
-    return []
+    cycles: list[list[str]] = []
+    while True:
+        try:
+            TopologicalSorter(graph).prepare()
+            return cycles
+        except CycleError as error:
+            cycle = list(reversed(error.args[1]))
+            cycles.append(cycle)
+            a, b = cycle[0], cycle[1]
+            if b in graph.get(a, []):
+                graph[a].remove(b)
+            elif a in graph.get(b, []):
+                graph[b].remove(a)
+            else:
+                return cycles
+
+
+def check_import_cycles(root: Path, allowed: dict[str, int] = IMPORT_CYCLE_ALLOWED) -> list[str]:
+    """Rejects import cycles inside every package, module and runtime root, allowing only grandfathered counts."""
+    failures: list[str] = []
+    for top in MOJO_SOURCE_ROOTS:
+        base = root / top
+        if not base.is_dir():
+            continue
+        for directory in sorted(p for p in base.iterdir() if p.is_dir()):
+            rel = directory.relative_to(root).as_posix()
+            cycles = _find_import_cycles(directory, directory.name)
+            budget = allowed.get(rel, 0)
+            if len(cycles) > budget:
+                sample = " -> ".join(cycles[0])
+                hint = "Move what they share to a leaf module"
+                if rel == "runtime/workbench":
+                    hint = "Move what they share to command_types or state_types"
+                failures.append(f"{rel}: {len(cycles)} import cycle(s), budget {budget} ({sample}). {hint}")
+            elif len(cycles) < budget:
+                failures.append(
+                    f"{rel}: {len(cycles)} import cycle(s), budget {budget}: lower IMPORT_CYCLE_ALLOWED[{rel!r}] to {len(cycles)}"
+                )
+    return failures
+
+
+def check_workbench_import_cycles(root: Path) -> list[str]:
+    """Rejects import cycles between the modules of runtime/workbench/, and prints one in import order."""
+    directory = root / "runtime/workbench"
+    if not directory.is_dir():
+        return []
+    cycles = _find_import_cycles(directory, "workbench")
+    if not cycles:
+        return []
+    return [
+        f"runtime/workbench: import cycle {' -> '.join(cycles[0])}. "
+        "Move what they share to command_types or state_types"
+    ]
 
 
 def check_freestanding_core(root: Path, mojo_files: list[Path]) -> list[str]:
@@ -531,6 +609,26 @@ def _check_raw_addresses(root: Path, scope: str, constant: str, budget: int, acc
         f"derive the pointer from a typed accessor such as {accessors}" if count > budget else f"lower {constant} to {count}"
     )
     return [f"{scope}: {count} pointers made from a raw address, budget {budget}: {advice}"]
+
+
+def check_raw_address_budgets(root: Path, budgets: dict[str, int] = RAW_ADDRESS_BUDGETS) -> list[str]:
+    """Enforces per-directory unsafe_from_address budgets across packages/, modules/, runtime/ and sdk/."""
+    scopes: list[str] = []
+    for top in MOJO_SOURCE_ROOTS:
+        base = root / top
+        if base.is_dir():
+            scopes.extend(sorted(p.relative_to(root).as_posix() for p in base.iterdir() if p.is_dir()))
+    if (root / "sdk").is_dir():
+        scopes.append("sdk")
+    failures: list[str] = []
+    for scope in scopes:
+        budget = budgets.get(scope, 0)
+        failures.extend(
+            _check_raw_addresses(
+                root, scope, f"RAW_ADDRESS_BUDGETS[{scope!r}]", budget, "a typed accessor or Span/Pointer",
+            )
+        )
+    return failures
 
 
 def check_ecs_raw_addresses(root: Path, budget: int = ECS_RAW_ADDRESS_BUDGET) -> list[str]:
@@ -738,10 +836,10 @@ def main() -> int:
         root, all_src_files, args.warn_lines, args.max_lines
     )
     layer_warns, layer_fails = check_import_layering(root, mojo_files)
-    layer_fails += check_project_imports(root) + check_workbench_import_cycles(root)
+    layer_fails += check_project_imports(root) + check_import_cycles(root)
     freestanding_fails = check_freestanding_core(root, mojo_files)
     boundary_checked, boundary_fails = check_safe_user_boundaries(root)
-    boundary_fails += check_ecs_raw_addresses(root) + check_workbench_raw_addresses(root)
+    boundary_fails += check_raw_address_budgets(root)
     links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
     module_metrics, total_metrics = collect_code_metrics(root, all_src_files)

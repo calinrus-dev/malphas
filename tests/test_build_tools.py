@@ -171,6 +171,19 @@ class BuildToolsTest(unittest.TestCase):
                 gates.run([str(exe)], check=True)
             gates.finish()
 
+    def test_gate_queue_rejects_compiled_test_that_never_runs(self):
+        cc = shutil.which("cc", path=os.defpath)
+        if cc is None:
+            self.skipTest("no system C compiler")
+        src, exe = self.root / "test_idle.c", self.root / "test_idle"
+        src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, PATH=os.defpath):
+            gates = verify_abi.GateQueue(self.root / "objects")
+            gates.compile([cc, "-std=c11", str(src), "-o", str(exe)])
+            with self.assertRaises(SystemExit) as err:
+                gates.finish()
+        self.assertIn("EXEC-001 compiled but never run: test_idle", str(err.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

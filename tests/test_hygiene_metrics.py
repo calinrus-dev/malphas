@@ -63,13 +63,19 @@ class HygieneMetrics(unittest.TestCase):
         self.write("shaders/pass.slang", "/* pass */\nfloat shade() {\n    return 1.0;\n}\n")
 
         metrics_path = self.root / "out" / "metrics.json"
+        runner = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import check_hygiene; "
+            "check_hygiene.RAW_ADDRESS_BUDGETS.clear(); "
+            "sys.argv = ['check_hygiene.py', '--root', sys.argv[2], '--metrics-json', sys.argv[3]]; "
+            "raise SystemExit(check_hygiene.main())"
+        )
         result = subprocess.run(
             [
                 sys.executable,
-                check_hygiene.__file__,
-                "--root",
+                "-c",
+                runner,
+                str(Path(check_hygiene.__file__).parent),
                 str(self.root),
-                "--metrics-json",
                 str(metrics_path),
             ],
             cwd=self.root,
@@ -264,6 +270,15 @@ class HygieneMetrics(unittest.TestCase):
             with self.subTest(line):
                 self.write("runtime/workbench/types.mojo", line + "\n")
                 self.assertIn("types -> undo", "".join(check_hygiene.check_workbench_import_cycles(self.root)))
+
+    def test_repo_wide_raw_address_and_cycle_budgets(self):
+        site = "var p = Pointer[Int, ImmAnyOrigin](" + "unsafe_from_" + "address=1)\n"
+        self.write("packages/nav/path.mojo", site)
+        self.assertIn("packages/nav: 1 pointers made from a raw address, budget 0", check_hygiene.check_raw_address_budgets(self.root)[0])
+        self.write("packages/physics/a.mojo", "from physics.b import b\n")
+        self.write("packages/physics/b.mojo", "from physics.a import a\n")
+        self.assertIn("packages/physics: 1 import cycle(s), budget 0", check_hygiene.check_import_cycles(self.root, {})[0])
+        self.assertIn("lower IMPORT_CYCLE_ALLOWED", check_hygiene.check_import_cycles(self.root, {"packages/physics": 2})[0])
 
     def test_bench_malphas_anti_smoke_guard(self):
         self.write(
