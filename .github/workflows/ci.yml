@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
@@ -56,9 +56,22 @@ jobs:
           python3 -m unittest discover -s tests -p test_status_charts.py
           python3 scripts/repo_footprint.py --check
           python3 -m unittest discover -s tests -p test_repo_footprint.py
-          python3 scripts/audit_engine.py --check --base HEAD^1
           python3 -m unittest discover -s tests -p test_audit_engine.py
           python3 -m unittest discover -s tests -p test_preflight.py
+      - name: Check continuous audit ratchet against base ref (PR)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/audit_engine.py --check --base HEAD^1 --pr-body-env PR_BODY
+      - name: Check continuous audit against checked-in baseline (push)
+        if: github.event_name != 'pull_request'
+        run: python3 scripts/audit_engine.py --check
+      - name: Check PR Consumer reachability and SCOPE-001 product line cap
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/preflight.py --pr-governance --base HEAD^1 --max-lines 600
       - name: Run declared PR oracle on base vs HEAD (Python gates and unit tests)
         if: github.event_name == 'pull_request'
         env:
