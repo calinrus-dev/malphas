@@ -89,6 +89,73 @@ class AuditEngineTest(unittest.TestCase):
         current = audit_engine.collect_audit(ROOT)
         self.assertEqual(audit_engine.check_against_baseline(current, baseline), [])
 
+    def test_base_ratchet_blocks_self_certified_baseline_inflation(self):
+        """A PR cannot hide a metric regression by inflating scripts/audit_baseline.json in HEAD."""
+        base_audit = {
+            "schema": 1,
+            "metrics": {
+                **{k: (10 if k in audit_engine.LOWER_IS_BETTER else 50) for k in (*audit_engine.LOWER_IS_BETTER, *audit_engine.HIGHER_IS_BETTER)},
+                "total_mojo_suites": 80,
+            },
+            "pillars": {
+                "physics": {"R": 7.9, "Q": 8.0, "gap": 0.1, "symbols": 400, "prod_symbols": 350},
+            },
+        }
+        regressed_audit = copy.deepcopy(base_audit)
+        regressed_audit["metrics"]["demo_only_symbols"] = 14
+
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            bpath = repo / audit_engine.BASELINE_PATH
+            bpath.parent.mkdir(parents=True)
+            bpath.write_text(json.dumps(base_audit), encoding="utf-8")
+            subprocess.run(["git", *identity, "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", *identity, "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", *identity, "commit", "-qm", "base"], cwd=repo, check=True)
+
+            # PR inflates its own audit_baseline.json to match the regressed metric (single-PR bypass).
+            bpath.write_text(json.dumps(regressed_audit), encoding="utf-8")
+            subprocess.run(["git", *identity, "commit", "-qam", "inflate baseline"], cwd=repo, check=True)
+
+            with mock.patch.object(audit_engine, "collect_audit", return_value=regressed_audit):
+                rc_fail = audit_engine.main(["--root", str(repo), "--check", "--base", "HEAD~1"])
+                self.assertEqual(rc_fail, 1)
+
+                with mock.patch.dict(
+                    audit_engine.os.environ,
+                    {"TEST_PR_BODY": "Audit-regression: demo_only_symbols removed fake DAG revealing 4 schedule symbols\n"},
+                ):
+                    rc_ok = audit_engine.main(
+                        ["--root", str(repo), "--check", "--base", "HEAD~1", "--pr-body-env", "TEST_PR_BODY"]
+                    )
+                    self.assertEqual(rc_ok, 0)
+
+            # Two-PR sandbagging: PR inflates audit_baseline.json WITHOUT regressing current code.
+            with mock.patch.object(audit_engine, "collect_audit", return_value=base_audit):
+                rc_sandbag = audit_engine.main(["--root", str(repo), "--check", "--base", "HEAD~1"])
+                self.assertEqual(rc_sandbag, 1)
+
+            # Lowering pillar R in baseline JSON must fail integrity check.
+            lowered_r = copy.deepcopy(base_audit)
+            lowered_r["pillars"]["physics"]["R"] = 5.0
+            bpath.write_text(json.dumps(lowered_r), encoding="utf-8")
+            with mock.patch.object(audit_engine, "collect_audit", return_value=base_audit):
+                self.assertEqual(audit_engine.main(["--root", str(repo), "--check", "--base", "HEAD~1"]), 1)
+
+            # Deleting a metric key or pillar from baseline JSON must fail integrity check.
+            dropped_key = copy.deepcopy(base_audit)
+            del dropped_key["metrics"]["demo_only_symbols"]
+            bpath.write_text(json.dumps(dropped_key), encoding="utf-8")
+            with mock.patch.object(audit_engine, "collect_audit", return_value=base_audit):
+                self.assertEqual(audit_engine.main(["--root", str(repo), "--check", "--base", "HEAD~1"]), 1)
+
+            dropped_pillar = copy.deepcopy(base_audit)
+            del dropped_pillar["pillars"]["physics"]
+            bpath.write_text(json.dumps(dropped_pillar), encoding="utf-8")
+            with mock.patch.object(audit_engine, "collect_audit", return_value=base_audit):
+                self.assertEqual(audit_engine.main(["--root", str(repo), "--check", "--base", "HEAD~1"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

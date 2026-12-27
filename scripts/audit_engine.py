@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -324,20 +325,75 @@ def collect_audit(root: Path) -> dict:
     return {"schema": 1, "metrics": metrics, "pillars": pillars}
 
 
-def check_against_baseline(current: dict, baseline: dict) -> list[str]:
+AUDIT_REGRESSION_RE = re.compile(r"^[ \t]*Audit-regression:[ \t]*([a-z0-9_]+)[ \t]+([^\r\n]+?)[ \t]*$", re.MULTILINE)
+
+
+def extract_allowed_regressions(pr_body: str) -> dict[str, str]:
+    """Parses explicit `Audit-regression: <metric> <reason>` lines for known ratcheted metrics."""
+    valid = set(LOWER_IS_BETTER) | set(HIGHER_IS_BETTER)
+    allowed: dict[str, str] = {}
+    for match in AUDIT_REGRESSION_RE.finditer(pr_body or ""):
+        metric, reason = match[1].strip(), match[2].strip()
+        if metric in valid and reason:
+            allowed[metric] = reason
+    return allowed
+
+
+def load_baseline_from_ref(root: Path, base_ref: str, rel_path: Path = BASELINE_PATH) -> dict | None:
+    """Loads baseline JSON from `base_ref` so a PR cannot self-certify regressions by editing its own file."""
+    spec = f"{base_ref}:{rel_path.as_posix()}"
+    res = subprocess.run(
+        ["git", "show", spec], cwd=root, capture_output=True, text=True, check=False
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    return json.loads(res.stdout)
+
+
+def check_against_baseline(
+    current: dict, baseline: dict, allowed_regressions: set[str] | None = None
+) -> list[str]:
     """Returns monotonic ratchet errors comparing `current` against `baseline`."""
+    allowed = allowed_regressions or set()
     errors: list[str] = []
     cur_m = current["metrics"]
     base_m = baseline["metrics"]
     for key in LOWER_IS_BETTER:
-        if cur_m[key] > base_m[key]:
+        if key in cur_m and key in base_m and cur_m[key] > base_m[key] and key not in allowed:
             errors.append(
                 f"AUDIT-001 {key}: regressed from {base_m[key]} to {cur_m[key]} (lower is better)."
             )
     for key in HIGHER_IS_BETTER:
-        if cur_m[key] < base_m[key]:
+        if key in cur_m and key in base_m and cur_m[key] < base_m[key] and key not in allowed:
             errors.append(
                 f"AUDIT-001 {key}: regressed from {base_m[key]} to {cur_m[key]} (higher is better)."
+            )
+    return errors
+
+
+def check_baseline_integrity(current: dict, head_baseline: dict, base_baseline: dict, allowed: set[str]) -> list[str]:
+    """Rejects two-PR baseline sandbagging: HEAD's baseline JSON cannot drop keys/pillars or loosen metrics/R."""
+    errors = check_against_baseline(head_baseline, base_baseline, allowed_regressions=allowed)
+    head_m = head_baseline.get("metrics", {})
+    base_m = base_baseline.get("metrics", {})
+    for key in (*LOWER_IS_BETTER, *HIGHER_IS_BETTER):
+        if key in base_m and key not in head_m:
+            errors.append(f"AUDIT-001 {key}: metric removed from baseline JSON.")
+    cur_pillars = current.get("pillars", {})
+    head_pillars = head_baseline.get("pillars", {})
+    base_pillars = base_baseline.get("pillars", {})
+    for pillar, base_p in base_pillars.items():
+        head_p = head_pillars.get(pillar)
+        cur_p = cur_pillars.get(pillar)
+        if head_p is None:
+            errors.append(f"AUDIT-001 pillar.{pillar}: pillar removed from baseline JSON.")
+            continue
+        if cur_p is None:
+            continue
+        if head_p.get("R", 0.0) < min(base_p.get("R", 0.0), cur_p.get("R", 0.0)):
+            errors.append(
+                f"AUDIT-001 pillar.{pillar}.R: baseline lowered to {head_p['R']:.2f} below actual {cur_p['R']:.2f} "
+                f"and base {base_p['R']:.2f}."
             )
     return errors
 
@@ -418,7 +474,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root")
     parser.add_argument("--baseline", type=Path, default=None, help="Baseline JSON path")
     parser.add_argument("--check", action="store_true", help="Fail if any metric regressed or CATH-001 triggers")
-    parser.add_argument("--base", help="Git ref for CATH-001 diff check (used with --check)")
+    parser.add_argument("--base", help="Git ref for base baseline and CATH-001 diff check (used with --check)")
+    parser.add_argument("--allow-regression", action="append", default=[], help="Allow a specific metric regression")
+    parser.add_argument("--pr-body-env", help="Env var holding PR body text to scan for Audit-regression: lines")
     parser.add_argument("--update-baseline", action="store_true", help="Write current audit to baseline JSON")
     parser.add_argument("--json", action="store_true", help="Print canonical deterministic JSON")
     parser.add_argument("--markdown", action="store_true", help="Print deterministic Markdown summary")
@@ -442,8 +500,12 @@ def main(argv: list[str] | None = None) -> int:
         if not baseline_path.is_file():
             print(f"FAIL AUDIT-001: missing baseline {baseline_path}", file=sys.stderr)
             return 1
-        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-        errors = check_against_baseline(current, baseline)
+        head_baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        allowed = {m.strip() for m in args.allow_regression if m.strip()}
+        if args.pr_body_env:
+            allowed.update(extract_allowed_regressions(os.environ.get(args.pr_body_env, "")).keys())
+
+        errors = check_against_baseline(current, head_baseline)
         if args.base:
             try:
                 subprocess.check_output(
@@ -452,7 +514,15 @@ def main(argv: list[str] | None = None) -> int:
             except subprocess.CalledProcessError:
                 print(f"SKIP CATH-001: unknown base {args.base!r}")
             else:
-                errors.extend(check_cathedral_gate(root, args.base, current, baseline))
+                base_baseline = None
+                if args.baseline is None:
+                    base_baseline = load_baseline_from_ref(root, args.base)
+                if base_baseline is not None:
+                    for err in check_against_baseline(current, base_baseline, allowed_regressions=allowed):
+                        errors.append(f"{err} (vs {args.base}; declare `Audit-regression: <metric> <reason>` if intentional)")
+                    for err in check_baseline_integrity(current, head_baseline, base_baseline, allowed):
+                        errors.append(f"{err} (baseline file vs {args.base})")
+                errors.extend(check_cathedral_gate(root, args.base, current, base_baseline or head_baseline))
         for error in errors:
             print(f"FAIL {error}", file=sys.stderr)
         m = current["metrics"]

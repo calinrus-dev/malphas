@@ -31,8 +31,14 @@ SAFE_GATE_SCRIPTS = frozenset({
     "scripts/audit_engine.py",
 })
 SHELL_META_RE = re.compile(r"[;&|`$<>\\(){}\[\]\n\r]")
-ORACLE_LINE_RE = re.compile(r"^\s*Oracle:\s*(.+?)\s*$", re.MULTILINE)
-CONSUMER_LINE_RE = re.compile(r"^\s*Consumer:\s*(\S+)\s*$", re.MULTILINE)
+ORACLE_LINE_RE = re.compile(r"^[ \t]*Oracle:[ \t]*([^\r\n]+?)[ \t]*$", re.MULTILINE)
+CONSUMER_LINE_RE = re.compile(r"^[ \t]*Consumer:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+SCOPE_EXCEPTION_RE = re.compile(r"^[ \t]*Scope-exception:[ \t]*([^\r\n]+?)[ \t]*$", re.MULTILINE)
+FEAT_TITLE_RE = re.compile(r"^\s*feat(?:\([^)]+\))?!?:", re.IGNORECASE)
+PRODUCT_MAX_ADDED_LINES = 600
+NON_PRODUCT_PREFIXES = ("tests/", "docs/", "bench/")
+NON_PRODUCT_FILES = frozenset({"README.md", "CHANGELOG.md", "AGENTS.md", "CLAUDE.md", "pixi.lock"})
+MOJO_PRODUCT_PREFIXES = ("packages/", "modules/", "runtime/", "sdk/")
 GENERATED_DIFF_PATHS = frozenset({
     "docs/REPO_FOOTPRINT.md",
     "docs/assets/repo_footprint.svg",
@@ -103,7 +109,138 @@ def extract_oracle_command(pr_body: str) -> str | None:
 
 
 def extract_consumers(pr_body: str) -> list[str]:
-    return [m[1].strip().strip("`") for m in CONSUMER_LINE_RE.finditer(pr_body)]
+    return [m[1].strip().strip("`") for m in CONSUMER_LINE_RE.finditer(pr_body or "")]
+
+
+def extract_scope_exception(pr_body: str) -> str | None:
+    match = SCOPE_EXCEPTION_RE.search(pr_body or "")
+    return match[1].strip() if match else None
+
+
+def is_product_diff_path(path: str) -> bool:
+    if path in GENERATED_DIFF_PATHS or path in NON_PRODUCT_FILES:
+        return False
+    if path.startswith(NON_PRODUCT_PREFIXES) or path.endswith((".md", ".svg")):
+        return False
+    return True
+
+
+def diff_product_added_lines(root: Path, base_ref: str) -> int:
+    """Counts added lines in product files only (excludes tests, docs, generated files, and deletions)."""
+    out = subprocess.check_output(["git", "diff", "--numstat", "-z", base_ref, "HEAD"], cwd=root, text=True)
+    tokens = out.split("\0")
+    total = 0
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry:
+            continue
+        parts = entry.split("\t")
+        if len(parts) < 3:
+            continue
+        added_s, _, path = parts[0], parts[1], parts[2]
+        if path == "":
+            # Rename entry in `-z`: next two NUL tokens are old_path and new_path.
+            if i + 1 < len(tokens):
+                path = tokens[i + 1]
+                i += 2
+            else:
+                break
+        if added_s == "-" or not is_product_diff_path(path):
+            continue
+        total += int(added_s)
+    return total
+
+
+def changed_diff_files(root: Path, base_ref: str) -> set[str]:
+    out = subprocess.check_output(["git", "diff", "--name-only", base_ref, "HEAD"], cwd=root, text=True)
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def has_mojo_product_changes(root: Path, base_ref: str) -> bool:
+    return any(
+        path.startswith(MOJO_PRODUCT_PREFIXES) and path.endswith(".mojo")
+        for path in changed_diff_files(root, base_ref)
+    )
+
+
+def _symbol_touched_in_diff(root: Path, base_ref: str, target: str) -> bool:
+    """True if `target` (`path:Symbol`) is in a PR-modified file and added/changed code touches it or its body."""
+    path = target.split(":", 1)[0].strip()
+    if path not in changed_diff_files(root, base_ref):
+        return False
+    sym = target.split(":", 1)[1].strip() if ":" in target else ""
+    if not sym:
+        return True
+    leaf = sym.rsplit(".", 1)[-1]
+    patch = subprocess.check_output(["git", "diff", "-U0", base_ref, "HEAD", "--", path], cwd=root, text=True)
+    pat = re.compile(rf"\b{re.escape(leaf)}\b")
+    hunk_header_matches = False
+    for line in patch.splitlines():
+        if line.startswith("@@ "):
+            hunk_header_matches = bool(pat.search(line.split("@@", 2)[-1]))
+        elif line.startswith("+") and not line.startswith("+++"):
+            body = line[1:]
+            code = body.split("#", 1)[0]
+            if pat.search(code):
+                return True
+            if hunk_header_matches and body[:1] in (" ", "\t") and code.strip():
+                return True
+            if body and body[0] not in (" ", "\t"):
+                hunk_header_matches = False
+    return False
+
+
+def check_pr_governance(
+    root: Path,
+    base_ref: str,
+    pr_title: str,
+    pr_body: str,
+    max_product_lines: int = PRODUCT_MAX_ADDED_LINES,
+) -> dict:
+    """Checks SCOPE-001 product added-line cap and CONSUMER-001 reachability for PRs."""
+    errors: list[str] = []
+    consumers = extract_consumers(pr_body)
+    scope_exc = extract_scope_exception(pr_body)
+    product_added = diff_product_added_lines(root, base_ref)
+    if max_product_lines > 0 and product_added > max_product_lines and not scope_exc:
+        errors.append(
+            f"SCOPE-001: PR adds +{product_added} product lines (> {max_product_lines}); "
+            "split the PR or declare `Scope-exception: <reason>`."
+        )
+
+    touches_mojo = has_mojo_product_changes(root, base_ref)
+    is_feat = bool(FEAT_TITLE_RE.match(pr_title or ""))
+    if is_feat and touches_mojo and not consumers:
+        errors.append(
+            "CONSUMER-001: `feat` PR touching Mojo product code must declare at least one `Consumer: <path>:<symbol>` line."
+        )
+
+    consumer_results: list[dict] = []
+    any_touched = False
+    if consumers:
+        prog = symbol_reach.Program(root)
+        for target in consumers:
+            kind, chain = prog.explain(target)
+            touched = _symbol_touched_in_diff(root, base_ref, target)
+            any_touched = any_touched or touched
+            consumer_results.append({"target": target, "kind": kind, "touched": touched, "chain": chain})
+            if kind != "product":
+                errors.append(f"CONSUMER-001: `{target}` is {kind}, expected product")
+        if is_feat and touches_mojo and not any_touched:
+            errors.append(
+                "CONSUMER-001: at least one declared `Consumer:` must reference a symbol added or modified by this PR."
+            )
+
+    return {
+        "ok": len(errors) == 0,
+        "product_added_lines": product_added,
+        "max_product_lines": max_product_lines,
+        "scope_exception": scope_exc,
+        "consumers": consumer_results,
+        "errors": errors,
+    }
 
 
 def run_oracle_check(root: Path, base_ref: str, cmd_text: str) -> dict:
@@ -184,12 +321,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--oracle", help="Safe single-line oracle command to verify on base vs HEAD")
     parser.add_argument("--oracle-from-pr-body-env", help="Env var holding PR body text to scan for `Oracle:`")
     parser.add_argument("--oracle-only", action="store_true", help="Run only the oracle check (skip fast gates)")
+    parser.add_argument("--pr-governance", action="store_true", help="Check SCOPE-001 and Consumer: reachability from PR env")
+    parser.add_argument("--pr-title-env", default="PR_TITLE", help="Env var holding PR title (used with --pr-governance)")
+    parser.add_argument("--pr-body-env", default="PR_BODY", help="Env var holding PR body (used with --pr-governance)")
     parser.add_argument("--consumer", action="append", default=[], help="Verify `<path>:<symbol>` reaches a product")
-    parser.add_argument("--max-lines", type=int, default=0, help="Fail if authored diff lines exceed this cap (0=info)")
+    parser.add_argument("--max-lines", type=int, default=0, help="Fail if product added lines exceed this cap (0=info)")
     parser.add_argument("--out", type=Path, default=None, help="Output JSON path (default build/preflight.json)")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
+    if args.pr_governance:
+        cap = args.max_lines if args.max_lines > 0 else PRODUCT_MAX_ADDED_LINES
+        gov = check_pr_governance(
+            root,
+            args.base,
+            os.environ.get(args.pr_title_env, ""),
+            os.environ.get(args.pr_body_env, ""),
+            max_product_lines=cap,
+        )
+        for err in gov["errors"]:
+            print(f"FAIL {err}", file=sys.stderr)
+        status = "PASS" if gov["ok"] else "FAIL"
+        print(
+            f"{status} GOVERNANCE | product_added=+{gov['product_added_lines']}/{cap} "
+            f"consumers={len(gov['consumers'])} errors={len(gov['errors'])}"
+        )
+        return 0 if gov["ok"] else 1
     t0 = time.perf_counter()
     oracle_cmd = args.oracle
     if not oracle_cmd and args.oracle_from_pr_body_env:

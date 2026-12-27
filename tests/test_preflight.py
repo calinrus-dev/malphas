@@ -93,10 +93,85 @@ class PreflightOracleTest(unittest.TestCase):
             "Fix bug.\n\n"
             "Oracle: python3 -m unittest tests/test_contribution_docs.py\n"
             "Consumer: packages/physics/world.mojo:PhysicsWorld\n"
+            "Scope-exception: split would leave half-wired ABI\n"
         )
         self.assertEqual(preflight.extract_oracle_command(body), "python3 -m unittest tests/test_contribution_docs.py")
         self.assertEqual(preflight.extract_consumers(body), ["packages/physics/world.mojo:PhysicsWorld"])
+        self.assertEqual(preflight.extract_scope_exception(body), "split would leave half-wired ABI")
         self.assertIsNone(preflight.extract_oracle_command("Oracle:\n- prose bullet without command\n"))
+
+    def test_pr_governance_scope_and_consumer_gates(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            (repo / "packages" / "demo").mkdir(parents=True)
+            (repo / "runtime" / "player").mkdir(parents=True)
+            (repo / "tests").mkdir(parents=True)
+            (repo / "docs").mkdir(parents=True)
+            (repo / "packages" / "demo" / "a.mojo").write_text("def helper():\n    pass\n", encoding="utf-8")
+            (repo / "runtime" / "player" / "entry_player.mojo").write_text(
+                "from demo.a import helper\ndef main():\n    helper()\n", encoding="utf-8"
+            )
+            _git(repo, "init", "-q")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-qm", "base")
+
+            # Add 700 lines of tests and docs (ignored by SCOPE-001) + orphan function without touching helper.
+            (repo / "tests" / "test_big.py").write_text("\n".join(f"x_{i} = {i}" for i in range(400)) + "\n", encoding="utf-8")
+            (repo / "docs" / "NOTES.md").write_text("\n".join(f"line {i}" for i in range(400)) + "\n", encoding="utf-8")
+            (repo / "packages" / "demo" / "a.mojo").write_text(
+                "def helper():\n    pass\ndef orphan():\n    pass\n", encoding="utf-8"
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-qam", "feat small product + big tests")
+
+            # Missing Consumer: on feat touching Mojo fails.
+            miss = preflight.check_pr_governance(repo, "HEAD~1", "feat(demo): add helper", "Summary.", max_product_lines=10)
+            self.assertFalse(miss["ok"])
+            self.assertEqual(miss["product_added_lines"], 2)
+            self.assertTrue(any("CONSUMER-001" in e for e in miss["errors"]), miss)
+
+            # Orphan Consumer: fails.
+            bad_c = preflight.check_pr_governance(
+                repo, "HEAD~1", "feat(demo): add orphan", "Consumer: packages/demo/a.mojo:orphan\n", max_product_lines=10
+            )
+            self.assertFalse(bad_c["ok"])
+            self.assertTrue(any("CONSUMER-001" in e for e in bad_c["errors"]), bad_c)
+
+            # Citing an untouched existing product symbol on feat fails.
+            stale_c = preflight.check_pr_governance(
+                repo, "HEAD~1", "feat(demo): add orphan", "Consumer: packages/demo/a.mojo:helper\n", max_product_lines=10
+            )
+            self.assertFalse(stale_c["ok"])
+            self.assertTrue(any("CONSUMER-001" in e for e in stale_c["errors"]), stale_c)
+
+            # Wiring a touched product function passes (tests and docs do not trip SCOPE-001).
+            (repo / "packages" / "demo" / "a.mojo").write_text(
+                "def helper():\n    wired()\ndef wired():\n    pass\n", encoding="utf-8"
+            )
+            _git(repo, "commit", "-qam", "wire new product symbol")
+            ok_c = preflight.check_pr_governance(
+                repo, "HEAD~1", "feat(demo): wire symbol", "Consumer: packages/demo/a.mojo:wired\n", max_product_lines=10
+            )
+            self.assertTrue(ok_c["ok"], ok_c)
+
+            # Empty Scope-exception: must not swallow the next line.
+            self.assertIsNone(preflight.extract_scope_exception("Scope-exception:\n## Next Heading\n"))
+
+            # Exceeding product cap without Scope-exception fails; with Scope-exception passes.
+            (repo / "packages" / "demo" / "a.mojo").write_text(
+                "def helper():\n" + "".join(f"    var v{i} = {i}\n" for i in range(20)), encoding="utf-8"
+            )
+            _git(repo, "commit", "-qam", "big product")
+            over = preflight.check_pr_governance(
+                repo, "HEAD~1", "fix(demo): grow helper", "Summary.", max_product_lines=10
+            )
+            self.assertFalse(over["ok"])
+            self.assertTrue(any("SCOPE-001" in e for e in over["errors"]), over)
+
+            exc = preflight.check_pr_governance(
+                repo, "HEAD~1", "fix(demo): grow helper", "Scope-exception: single atomic state change\n", max_product_lines=10
+            )
+            self.assertTrue(exc["ok"], exc)
 
 
 if __name__ == "__main__":
