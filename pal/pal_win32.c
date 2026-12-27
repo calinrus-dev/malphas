@@ -311,11 +311,8 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_CHAR: {
             g_win32.mod_bits = win32_query_mods();
-            const uint32_t chord = g_win32.mod_bits & (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT);
-            /* AltGr reports Ctrl and Alt together. */
-            if (wp >= 32u && wp <= 126u && (chord == 0u || chord == (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT))) {
-                win32_push_ev(MALPHAS_EVENT_TEXT_CHAR, (uint32_t)wp, g_win32.mouse_x, g_win32.mouse_y);
-            }
+            const uint32_t ch = win32_text_char((uint32_t)wp, g_win32.mod_bits);
+            if (ch) win32_push_ev(MALPHAS_EVENT_TEXT_CHAR, ch, g_win32.mouse_x, g_win32.mouse_y);
             return 0;
         }
 
@@ -330,7 +327,7 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         default:
             break;
     }
-    return DefWindowProcA(hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 /* =========================================================================
@@ -580,17 +577,18 @@ int main(int argc, char** argv) {
         use_headless = 1;
         if (max_frames == 0u) max_frames = 3u;
     } else {
-        WNDCLASSEXA wc;
+        /* WM_CHAR brings UTF-16. An ANSI class would get the bytes of UTF-8 one by one, the code page of the manifest. */
+        WNDCLASSEXW wc;
         memset(&wc, 0, sizeof(wc));
         wc.cbSize        = sizeof(wc);
         wc.lpfnWndProc   = malphas_wndproc;
         wc.hInstance     = hinst;
-        wc.lpszClassName = "MalphasWindowClass";
-        RegisterClassExA(&wc);
+        wc.lpszClassName = L"MalphasWindowClass";
+        RegisterClassExW(&wc);
         win32_enable_dpi_awareness();
 
-        hwnd = CreateWindowExA(
-            0, wc.lpszClassName, "Malphas", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        hwnd = CreateWindowExW(
+            0, wc.lpszClassName, L"Malphas", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT, CW_USEDEFAULT, (int)req_w, (int)req_h, NULL, NULL, hinst, NULL
         );
         if (!hwnd) {
@@ -680,10 +678,10 @@ int main(int argc, char** argv) {
         g_win32.ev_count = 0u;
         if (!use_headless) {
             MSG msg;
-            while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
                 if (msg.message == WM_QUIT) g_win32.running = 0;
                 TranslateMessage(&msg);
-                DispatchMessageA(&msg);
+                DispatchMessageW(&msg);
             }
             if (!g_win32.running) break;
             g_win32.ev_count += stolas_gamepad_poll(

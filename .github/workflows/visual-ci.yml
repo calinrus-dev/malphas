@@ -37,6 +37,7 @@ on:
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
+      - "tests/test_text_latin1.py"
       - "tests/test_viewport_capture.py"
       - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
@@ -75,6 +76,7 @@ on:
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
+      - "tests/test_text_latin1.py"
       - "tests/test_viewport_capture.py"
       - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
@@ -147,6 +149,9 @@ jobs:
 
       - name: Capture the live Workbench through the MCP server
         run: python3 -m unittest -v tests/test_viewport_capture.py
+
+      - name: Draw Latin-1 text in the HUD of a project and in the live Workbench
+        run: python3 -m unittest -v tests/test_text_latin1.py
 
       - name: Import a textured .glb into the live Workbench
         run: python3 -m unittest -v tests/test_glb_textures.py

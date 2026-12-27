@@ -13,7 +13,8 @@ from scene.scene_prefabs import PREFAB_EMERALD
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.state import EditorWorldState
+from workbench.state import EditorWorldState, editor_log_at, editor_log_count, editor_set_status
+from workbench.state_fmt import LabelText, text_span
 from workbench.asset_catalog import ASSET_FAVORITES, ASSET_RECENT
 
 
@@ -44,10 +45,13 @@ def main() raises:
     click(state, frame, 360, 569)
     assert_true(not state.asset_shelf.set_name(999, "Missing"))
     assert_true(not state.asset_shelf.set_name(PREFAB_EMERALD, ""))
-    assert_true(state.asset_shelf.set_name(PREFAB_EMERALD, "Scene Torus"))
-    var query = String("TORUS")
-    for ch in query.as_bytes():
-        send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
+    for name in ["Euro \u20ac", "Control \u0085", "Tab\t"]:
+        assert_true(not state.asset_shelf.set_name(PREFAB_EMERALD, name))
+    # The keyboard sends codepoints and the field keeps UTF-8.
+    assert_true(state.asset_shelf.set_name(PREFAB_EMERALD, "\u00bfToro da\u00f1ado?"))
+    for code in [0xBF, 0x54, 0x4F, 0x52, 0x4F, 0x20, 0x44, 0x41, 0xF1]:
+        send(state, frame, EVENT_TEXT_CHAR, UInt32(code))
+    assert_equal(String(from_utf8_lossy=text_span(state.asset_search_buf, Int(state.asset_search_len))), "\u00bfTORO DA\u00f1")
     var before = state.ecs.entity_count()
     click(state, frame, 228, 607)
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
@@ -80,7 +84,8 @@ def main() raises:
     assert_true(not state.materials.bind(18, ""))
     assert_true(state.materials.bind(420, "Slate"))
     assert_true(not state.materials.bind(420, "Duplicate"))
-    assert_true(state.materials.bind(17, "Oak"))
+    assert_true(not state.materials.bind(17, "Oak \u20ac"))
+    assert_true(state.materials.bind(17, "Casta\u00f1o"))
     material.arg0 = 18
     assert_true(not editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)
     material.arg0 = 420
@@ -101,6 +106,17 @@ def main() raises:
     assert_equal(state.materials.resolve(17, 420), UInt32(0))
     assert_true(state.materials.bind(420, "Slate"))
     assert_equal(state.materials.find(420), 1)
+    # Text that is cut at the size of its buffer keeps whole characters. This one starts each at an odd byte.
+    var long = String("x")
+    for _ in range(120):
+        long += "\u00e1"
+    editor_set_status(state, long)
+    assert_equal(state.status_len, Int32(95))
+    assert_equal(editor_log_at(state, editor_log_count(state) - 1).length, UInt8(79))
+    var label = LabelText[32]()
+    label.text(long)
+    label.text(long)
+    assert_equal(label.length, 32)
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])

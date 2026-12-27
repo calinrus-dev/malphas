@@ -32,7 +32,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | Package (`import`) | Source | Requires | Guide | Targets | Scope |
 | --- | --- | --- | --- | --- | --- |
 | `malphas_foley` (`foley`) | [`packages/foley/`](../packages/foley/) | `math` | [README](../packages/foley/README.md) | Mojo | Zero-heap 64-voice mono procedural foley synthesizer with occlusion filtering |
-| `malphas_hud` (`hud`) | [`packages/hud/`](../packages/hud/) | `math` | [README](../packages/hud/README.md) | Mojo | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and 5x7 ASCII text as a quad list |
+| `malphas_hud` (`hud`) | [`packages/hud/`](../packages/hud/) | `math` | [README](../packages/hud/README.md) | Mojo | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and 5x7 ASCII and Latin-1 text as a quad list |
 | `malphas_sirius` (`sirius`) | [`packages/sirius/`](../packages/sirius/) | `math` | [`packages/sirius/`](../packages/sirius/) | Mojo | Light-guide cell layout and spatial key helpers |
 | `stolas_ui` (`ui`) | [Stolas](https://github.com/calinrus-dev/stolas) (`deps/stolas/src`) | none | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Mojo | SDF UI primitives, layout, clipping and tool widgets (submodule) |
 | `phoenix_audio` (`phx_audio`) | [Phoenix](https://github.com/calinrus-dev/phoenix) (`deps/phoenix/src`) | none | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Mojo | FOA/HRTF spatializer, modal synthesis, FDTD room response and true-peak limiter (submodule) |

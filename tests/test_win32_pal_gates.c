@@ -830,6 +830,33 @@ static int test_raw_mouse_motion(void) {
 }
 
 /* =========================================================================
+ * Text Input
+ * ========================================================================= */
+static int test_text_input(void) {
+    enum { CTRL = MALPHAS_MOD_CTRL, ALT = MALPHAS_MOD_ALT };
+    static const struct { uint32_t first, last, mods; int32_t typed; } ranges[] = {
+        { 0x00u,   0x1Fu,   0u,         0 },
+        { 0x20u,   0x7Eu,   0u,         1 },
+        { 0x7Fu,   0x9Fu,   0u,         0 }, /* Delete and the C1 controls */
+        { 0xA0u,   0xFFu,   0u,         1 },
+        { 0x100u,  0xFFFFu, 0u,         0 }, /* The euro sign, and both halves of a surrogate pair */
+        { 0xE1u,   0xE1u,   CTRL,       0 },
+        { 0xE1u,   0xE1u,   ALT,        0 },
+        { 0xE1u,   0xE1u,   CTRL | ALT, 1 }, /* AltGr */
+    };
+    for (size_t i = 0u; i < sizeof(ranges) / sizeof(ranges[0]); ++i) {
+        for (uint32_t unit = ranges[i].first; unit <= ranges[i].last; ++unit) {
+            CHECK(win32_text_char(unit, ranges[i].mods) == (ranges[i].typed ? unit : 0u), "WM_CHAR types ASCII and Latin-1");
+        }
+    }
+    static const uint16_t spanish[] = { 0xE1u, 0xE9u, 0xEDu, 0xF3u, 0xFAu, 0xF1u, 0xBFu, 0xA1u };
+    for (size_t i = 0u; i < sizeof(spanish) / sizeof(spanish[0]); ++i) {
+        CHECK(win32_text_char(spanish[i], 0u) == spanish[i], "Spanish letters and marks");
+    }
+    return 0;
+}
+
+/* =========================================================================
  * Host Arguments
  * ========================================================================= */
 static int test_host_arguments(void) {
@@ -920,12 +947,13 @@ int main(void) {
     if (test_win32_project_refresh_stage() != 0) return 1;
     if (test_win32_asset_reload_dispatch() != 0) return 1;
     if (test_raw_mouse_motion() != 0) return 1;
+    if (test_text_input() != 0) return 1;
     if (test_host_arguments() != 0) return 1;
     if (test_resource_candidates() != 0) return 1;
 #if defined(_WIN32)
     if (test_win32_reads_from_the_resource_folder() != 0) return 1;
     if (test_win32_page_leaks() != 0) return 1;
 #endif
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, raw mouse motion, host arguments & #328 resource lookup OK");
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, raw mouse motion, text input, host arguments & #328 resource lookup OK");
     return 0;
 }

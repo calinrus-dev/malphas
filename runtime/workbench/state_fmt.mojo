@@ -21,15 +21,16 @@ from ui.ui import (
     ui_measure_bytes_ctx,
     ui_text_input,
 )
+from ui.utf8 import utf8_fit
 
 
 # =========================================================================
-# Freestanding Zero-Alloc ASCII Formatting & Label Helpers
+# Freestanding Zero-Alloc Text Formatting & Label Helpers
 # =========================================================================
 @always_inline
 def fmt_str(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, s: StringSpan):
     var b = s.as_bytes()
-    var n = min(len(b), max(cap - pos, 0))
+    var n = utf8_fit(b.unsafe_ptr(), len(b), max(cap - pos, 0))
     for i in range(n):
         buf[unsafe_offset=pos + i] = b[i]
     pos += n
@@ -40,7 +41,7 @@ def fmt_bytes(
     buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int,
     src: Pointer[UInt8, ImmAnyOrigin], src_len: Int,
 ):
-    var n = min(max(src_len, 0), max(cap - pos, 0))
+    var n = utf8_fit(src, max(src_len, 0), max(cap - pos, 0))
     for i in range(n):
         buf[unsafe_offset=pos + i] = src[unsafe_offset=i]
     pos += n
