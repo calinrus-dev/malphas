@@ -31,8 +31,8 @@ from input import (
 )
 from math.vec import Vec3f
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
-from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, SceneAnimator, rhi_register_scene_components
-from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick
+from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, rhi_register_scene_components
+from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_register_level_hull, sim_set_joint
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from ui.ui import UIPrimitive, rgba8
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -445,6 +445,23 @@ def main() raises:
             assert_equal(wp[].show_guides, UInt32(0))
             assert_equal(pf.ui_primitive_count, UInt32(2))
 
+    # R with a damaged snapshot leaves the game running, and the log says it once.
+    var snapshot = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(wp[].authored_snap_ptr))
+    snapshot[] ^= 1
+    var r_key = Press(InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0), False, 0.0, 0.0)
+    for down in [True, False]:
+        var turned = _yaw(wp[].ecs, cube)
+        var evs = [r_key.edge(down)]
+        pf.input_count = 1
+        pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr()))
+        assert_equal(malphas_tick(hptr), Int32(0))
+        keep(evs)
+        assert_true(_yaw(wp[].ecs, cube) != turned)
+        assert_true(wp[].physics.storage_ptr != 0)
+        assert_equal(_logged()[], UInt64(1))
+    snapshot[] ^= 1
+    _logged()[] = 0
+
     # Restart Player via R key (paused on restart tick with dt=0 -> original authored state + zero audio voices)
     var rev = List[InputEvent]()
     rev.append(InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0))
@@ -459,6 +476,12 @@ def main() raises:
     assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wp[].audio)
     assert_equal(pf.ui_primitive_count, UInt32(0))
+
+    # Shutdown has to free a hull and the joint that the next ticks build. The tracker compares every page at the end.
+    var cloud: Array[Vec3f, 4] = [Vec3f(0.5, 0.5, 0.5), Vec3f(-0.5, -0.5, 0.5), Vec3f(-0.5, 0.5, -0.5), Vec3f(0.5, -0.5, -0.5)]
+    assert_true(sim_register_level_hull(wp[].ecs, cloud.unsafe_ptr().as_imm(), 4) > 0)
+    _ = cloud[0]
+    assert_true(sim_set_joint(wp[].ecs, dropper, Joint.distance(cube, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0)))
 
     # A module that refuses the host leaves the game without systems, and the log says it once.
     assert_equal(_logged()[], UInt64(0))

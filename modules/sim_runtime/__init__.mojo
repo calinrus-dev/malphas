@@ -51,5 +51,6 @@ from .project_runtime import (
     sim_restart_authored,
     sim_step_physics_with_audio,
     sim_tick_project_systems,
+    sim_world_destroy,
 )
 from .scene_ids import match_scene_components
