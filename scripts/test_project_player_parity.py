@@ -8,7 +8,7 @@ import tempfile
 
 from new_project import create_project
 from package_project_player import build_project_player_bundle, verify_project_player_bundle
-from project_editor import ROOT, build
+from project_editor import ROOT, build, staged_library
 
 
 # The template with a HUD that leaves the screen on the right and two sounds in each tick.
@@ -58,7 +58,7 @@ def main() -> None:
                 "-I", "deps/stolas/src", "-I", "deps/phoenix/src",
                 "tests/test_project_play_player_parity.mojo",
                 str(project),
-                str(stage / "systems-1.so"),
+                str(staged_library(stage, 1)),
                 str(broken),
             ],
             cwd=ROOT,

@@ -145,7 +145,9 @@ class GateQueue:
 
 def check_host_exit(pal: Path, core: Path | None = None) -> None:
     """Checks the exit code and message of a host that stops before its first frame. `core` runs without a display."""
-    cases = [(["--help"], 0, "usage: "), (["--no-such-option"], 2, "error: unknown option")]
+    project = ["--project", "game", "--systems-stage", "stage", "--systems-lib", "lib"]
+    cases = [(["--help"], 0, "usage: "), (["--no-such-option"], 2, "error: unknown option"),
+             ([*project, "--headless-check"], 0, "PAL=")]
     if core:
         cases.append((["--core", str(core)], 3, "error: (Malphas requires Vulkan|cannot open a window)"))
     env = {key: value for key, value in os.environ.items() if key not in ("DISPLAY", "WAYLAND_DISPLAY")}

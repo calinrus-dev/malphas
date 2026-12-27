@@ -1,7 +1,21 @@
 /* Exercise pal/pal_macos_win.c frame accounting and failure propagation on Linux and macOS. */
+#define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define MALPHAS_TEST_MACOS_PAL 1
 
+#include <time.h>
+
+/* The loop reads this clock, which moves only while the loop waits for an event. */
+#define IDLE_WAIT_SEC 600
+static time_t g_clock_sec;
+
+static int stub_clock_gettime(clockid_t id, struct timespec* ts) {
+    (void)id;
+    *ts = (struct timespec){ .tv_sec = g_clock_sec };
+    return 0;
+}
+
+#define clock_gettime stub_clock_gettime
 #include "pal_macos_win.c"
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +36,12 @@ typedef struct StubState {
     int32_t  tick_rc;
     int32_t  draw_statuses[16];
     uint32_t draw_status_count;
+    uint32_t close_on_drain;  /* drain call that reports a click on the close button, or 0 */
+    uint32_t approve_on_tick; /* tick in which the core approves the close, or 0 */
 
+    float    longest_dt;
+    uint32_t close_requests;
+    uint32_t request_tick;
     uint32_t create_headless_calls;
     uint32_t create_metal_calls;
     uint32_t open_window_calls;
@@ -62,10 +81,11 @@ uint32_t stolas_macos_drain_events(
     StolasMacosWindow* win, StolasInputEvent* out_events, uint32_t max_events,
     uint32_t* out_resized, uint32_t* out_closed, int32_t wait_idle
 ) {
-    (void)win; (void)out_events; (void)max_events; (void)wait_idle;
+    (void)win; (void)out_events; (void)max_events;
+    if (wait_idle) g_clock_sec += IDLE_WAIT_SEC;
     g_stub.drain_events_calls++;
     if (out_resized) *out_resized = 0u;
-    if (out_closed) *out_closed = 0u;
+    if (out_closed) *out_closed = g_stub.drain_events_calls == g_stub.close_on_drain;
     return 0u;
 }
 
@@ -141,9 +161,18 @@ void malphas_vk_renderer_destroy(void* r) {
     g_stub.destroy_calls++;
 }
 
+/* Consumes each close request once, as both cores do. A loop that ignores the approval ends with an error. */
 static int32_t stub_tick(MalphasHostTable* host) {
-    (void)host;
-    g_stub.tick_calls++;
+    MalphasFrameState* frame = host->frame_state;
+    if (++g_stub.tick_calls > 16u) return -9;
+    if (frame->dt_seconds > g_stub.longest_dt) g_stub.longest_dt = frame->dt_seconds;
+    if (frame->frame_flags & MALPHAS_FRAME_FLAG_CLOSE_REQUEST) {
+        frame->frame_flags &= ~MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
+        g_stub.close_requests++;
+        g_stub.request_tick = g_stub.tick_calls;
+    }
+    if (g_stub.tick_calls == g_stub.approve_on_tick) frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_APPROVED;
+    frame->request_idle_wait = 1u;
     return g_stub.tick_rc;
 }
 
@@ -315,6 +344,30 @@ int main(void) {
         CHECK(g_stub.draw_calls == 0u);
     }
 
-    puts("PASS MACOS LOOP | tick/draw errors, retry accounting, headless startup propagation");
+    /* 11. The close button only asks the core. The window goes away once the core approves, with or without a click. */
+    static const struct { uint32_t close_on_drain, approve_on_tick, max_frames, requests, ticks, draws; } closes[] = {
+        { 2u, 2u, 0u, 1u, 2u, 1u }, /* nothing to save */
+        { 2u, 5u, 0u, 1u, 5u, 4u }, /* the save prompt stays open for three frames */
+        { 0u, 3u, 0u, 0u, 3u, 2u }, /* the core ends the session by itself */
+        { 1u, 0u, 3u, 1u, 3u, 3u }, /* cancelled: the session goes on and the request is not repeated */
+    };
+    for (size_t i = 0u; i < sizeof(closes) / sizeof(closes[0]); ++i) {
+        stub_reset();
+        g_stub.close_on_drain = closes[i].close_on_drain;
+        g_stub.approve_on_tick = closes[i].approve_on_tick;
+        MalphasMacosRunDesc d = make_desc(&host, &io, &rt, &caps, &frame, closes[i].max_frames, 0);
+        CHECK(malphas_macos_run_workbench(&d) == 0);
+        CHECK(g_stub.close_requests == closes[i].requests);
+        CHECK(g_stub.request_tick == closes[i].close_on_drain); /* ticked before the loop can wait for another event */
+        CHECK(g_stub.tick_calls == closes[i].ticks);
+        CHECK(g_stub.draw_calls == closes[i].draws);
+        CHECK(g_stub.close_window_calls == 1u);
+        CHECK(g_stub.destroy_calls == 1u);
+        /* Every tick but the first follows a wait, which advances the clock but not the simulation. */
+        CHECK(g_stub.longest_dt < 0.02f);
+        CHECK(frame.time_seconds == (closes[i].max_frames ? 0.0f : (float)(IDLE_WAIT_SEC * (closes[i].ticks - 1u))));
+    }
+
+    puts("PASS MACOS LOOP | tick/draw errors, retry accounting, headless startup, close protocol, idle time");
     return 0;
 }

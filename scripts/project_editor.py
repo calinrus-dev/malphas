@@ -1,16 +1,17 @@
-"""Launch Linux Workbench, optionally with one trusted project's Mojo systems."""
+"""Launch Workbench, optionally with one trusted project's Mojo systems."""
 
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import platform
 import socket
 import subprocess
 import sys
 import tempfile
 from threading import Thread
 
-from build_core import build_project_systems, host_core_lib
+from build_core import build_project_systems, host_core_ext, host_core_lib
 from project_update import _scene_pack, read_manifest
 from workbench_updates import serve
 
@@ -33,9 +34,14 @@ def editor_command(system: str | None = None) -> list[str]:
 EDITOR = editor_command()
 
 
+def staged_library(stage: Path, generation: int) -> Path:
+    """The path that project_refresh in pal/pal_project.h loads."""
+    return stage / f"systems-{generation}{host_core_ext()}"
+
+
 def build(stage: Path, generation: int) -> None:
     try:
-        job = build_project_systems(stage, stage / f"systems-{generation}.so")
+        job = build_project_systems(stage, staged_library(stage, generation))
         output = job.stderr or job.stdout
         if output:
             print(output, file=sys.stderr, flush=True)
@@ -61,14 +67,33 @@ def fingerprint(source: Path) -> bytes | None:
     return digest.digest()
 
 
-def run_editor(folder: Path, stage: Path, scene_pack: str | None) -> int:
-    source = stage / "game_systems"
-    current = fingerprint(source)
+def rebuild_until_exit(editor: subprocess.Popen, stage: Path, current: bytes | None) -> int:
+    """Builds the systems again whenever their sources change. Returns the exit code of the editor."""
     generation = 1
-    build(stage, generation)
+    try:
+        while True:
+            try:
+                return editor.wait(timeout=0.4)
+            except subprocess.TimeoutExpired:
+                updated = fingerprint(stage / "game_systems")
+                if updated is not None and updated != current:
+                    current = updated
+                    generation += 1
+                    build(stage, generation)
+    finally:
+        if editor.poll() is None:
+            editor.terminate()
+
+
+def run_editor(folder: Path, stage: Path, scene_pack: str | None) -> int:
+    current = fingerprint(stage / "game_systems")
+    build(stage, 1)
     cmd = [*EDITOR, "--project", str(folder), "--systems-stage", str(stage)]
     if scene_pack:
         cmd += ["--pak", str(folder / scene_pack)]  # The host keeps the last one.
+    if platform.system() == "Darwin":  # Its local sockets have no SOCK_SEQPACKET, so the update panel stays out.
+        with subprocess.Popen(cmd, cwd=ROOT) as editor:
+            return rebuild_until_exit(editor, stage, current)
     launcher, native = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     cmd += ["--updates-fd", str(native.fileno())]
     with launcher, native, subprocess.Popen(cmd, cwd=ROOT, pass_fds=(native.fileno(),)) as editor:
@@ -76,18 +101,8 @@ def run_editor(folder: Path, stage: Path, scene_pack: str | None) -> int:
         worker = Thread(target=serve, args=(launcher, folder))
         worker.start()
         try:
-            while True:
-                try:
-                    return editor.wait(timeout=0.4)
-                except subprocess.TimeoutExpired:
-                    updated = fingerprint(source)
-                    if updated is not None and updated != current:
-                        current = updated
-                        generation += 1
-                        build(stage, generation)
+            return rebuild_until_exit(editor, stage, current)
         finally:
-            if editor.poll() is None:
-                editor.terminate()
             worker.join()
 
 

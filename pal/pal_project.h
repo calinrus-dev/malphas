@@ -3,6 +3,13 @@
 
 #define PROJECT_UPDATES_FLAG 32u
 
+/* Suffix of the staged libraries, the same as in pal_project_build.h and host_core_ext() of scripts/build_core.py. */
+#if defined(__APPLE__)
+  #define PAL_PROJECT_LIB_SUFFIX ".dylib"
+#else
+  #define PAL_PROJECT_LIB_SUFFIX ".so"
+#endif
+
 typedef struct {
     uint8_t can_apply;
     uint8_t notice;
@@ -21,6 +28,17 @@ typedef struct {
     uint8_t changed;
     ProjectUpdateResult updates;
 } ProjectIo;
+
+/* What the command line says about the project, and the systems library in use. */
+typedef struct {
+    ProjectIo   io;
+    const char* stage;       /* folder where a launcher publishes each build */
+    const char* systems_lib; /* or one prebuilt library */
+    void*       systems;
+    uint64_t    lib_mtime;
+    uint64_t    lib_size;
+    int         updates_fd;  /* socket of the update panel, or -1 */
+} ProjectHost;
 
 _Static_assert(offsetof(ProjectIo, request) == 144, "Editor project table prefix");
 _Static_assert(sizeof(ProjectUpdateResult) == 402 && sizeof(ProjectIo) == 552, "Editor update layout");
@@ -73,7 +91,7 @@ static void project_refresh(ProjectIo* io, const char* stage, void** active, Mal
     if (status != 0) return;
 
     io->status = -2;
-    if (snprintf(path, sizeof(path), "%s/systems-%u.so", stage, generation) >= (int)sizeof(path)) return;
+    if (snprintf(path, sizeof(path), "%s/systems-%u" PAL_PROJECT_LIB_SUFFIX, stage, generation) >= (int)sizeof(path)) return;
     void* next = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!next) {
         fprintf(stderr, "Project load failed: %s\n", dlerror());
@@ -122,4 +140,39 @@ static int project_load_library(ProjectIo* io, const char* lib_path, void** acti
     io->tick = tick;
     io->status = 0;
     return 0;
+}
+
+/* Ticks the core. With --project, the core sees the project table during the tick, and systems that changed are loaded
+ * first. `changed` reports a file event. A host without a file watch passes 0 and still finds a new build in the stage
+ * every 12 frames and after an idle wait. */
+static int32_t project_tick(ProjectHost* p, MalphasTickFn tick, MalphasHostTable* host, uint32_t changed) {
+    if (!p->io.root) return tick(host);
+    MalphasFrameState* frame = host->frame_state;
+    const uint64_t io_table_ptr = frame->io_table_ptr;
+    if (p->updates_fd >= 0) {
+        project_receive(&p->io, &p->updates_fd);
+        frame->frame_flags |= PROJECT_UPDATES_FLAG;
+    }
+    if (p->systems_lib) {
+        struct stat st;
+        if ((!p->systems || changed) && stat(p->systems_lib, &st) == 0 && st.st_size > 0) {
+            const uint64_t mtime = (uint64_t)st.st_mtime;
+            const uint64_t size = (uint64_t)st.st_size;
+            if ((!p->systems || mtime != p->lib_mtime || size != p->lib_size) &&
+                project_load_library(&p->io, p->systems_lib, &p->systems, host) == 0) {
+                p->lib_mtime = mtime;
+                p->lib_size = size;
+            }
+        }
+    } else if (p->stage && (changed || frame->request_idle_wait || frame->frame_index % 12u == 0u)) {
+        project_refresh(&p->io, p->stage, &p->systems, host);
+    }
+    p->io.base = *(const MalphasHostIoTable*)(uintptr_t)io_table_ptr;
+    frame->io_table_ptr = (uint64_t)(uintptr_t)&p->io;
+    frame->frame_flags |= MALPHAS_FRAME_FLAG_PROJECT;
+    const int32_t rc = tick(host);
+    frame->io_table_ptr = io_table_ptr;
+    frame->frame_flags &= ~(MALPHAS_FRAME_FLAG_PROJECT | PROJECT_UPDATES_FLAG);
+    if (rc == 0 && p->updates_fd >= 0) project_request(&p->io, &p->updates_fd);
+    return rc;
 }

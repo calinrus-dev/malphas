@@ -42,6 +42,24 @@ static int copy_file(const char* src, const char* dst) {
     return ok;
 }
 
+/* Publishes a build in the working directory, as scripts/project_editor.py does. */
+static int publish(const char* lib, uint32_t generation) {
+    char name[32];
+    snprintf(name, sizeof(name), "systems-%u" PAL_PROJECT_LIB_SUFFIX, generation);
+    FILE* ready = copy_file(lib, name) ? fopen("ready", "wb") : NULL;
+    if (!ready) return 0;
+    fprintf(ready, "%u 0\n\n", generation);
+    return fclose(ready) == 0;
+}
+
+/* A core that runs the systems it finds in the project table. */
+static int32_t core_tick(MalphasHostTable* host) {
+    const MalphasFrameState* frame = host->frame_state;
+    if (!(frame->frame_flags & MALPHAS_FRAME_FLAG_PROJECT)) return 0;
+    const ProjectIo* io = (const ProjectIo*)(uintptr_t)frame->io_table_ptr;
+    return io->tick ? io->tick(0u, 0u, 0u, 0u) : -1;
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) { fprintf(stderr, "usage: %s <library returning 1> <library returning 2>\n", argv[0]); return 2; }
     char ws[] = "/tmp/malphas_sandbox_XXXXXX";
@@ -130,6 +148,25 @@ int main(int argc, char** argv) {
     }
     if (active) dlclose(active);
     unlink("lib.so");
+
+    /* Without a file watch, the host looks for a new build every 12 frames and after an idle wait. */
+    MalphasHostIoTable plain = {0};
+    frame.io_table_ptr = (uint64_t)(uintptr_t)&plain;
+    ProjectHost project = { .stage = ws, .updates_fd = -1 };
+    CHECK(project_tick(&project, core_tick, &host, 0u) == 0, "a run without a project keeps the plain table");
+    project.io.root = ws;
+    static const struct { uint32_t build, idle; uint64_t frame; int32_t runs; } ticks[] = {
+        { 1u, 0u, 11u, -1 }, { 1u, 0u, 12u, 1 }, { 2u, 0u, 13u, 1 }, { 2u, 1u, 14u, 2 },
+    };
+    for (uint32_t i = 0u; i < sizeof(ticks) / sizeof(ticks[0]); ++i) {
+        if (i == 0u || ticks[i].build != ticks[i - 1u].build) CHECK(publish(argv[ticks[i].build], ticks[i].build), "publish a build");
+        frame.frame_index = ticks[i].frame;
+        frame.request_idle_wait = ticks[i].idle;
+        CHECK(project_tick(&project, core_tick, &host, 0u) == ticks[i].runs, "the core runs the newest build that was looked up");
+        CHECK(frame.io_table_ptr == (uint64_t)(uintptr_t)&plain && frame.frame_flags == 0u, "the tick leaves the plain table");
+    }
+    if (project.systems) dlclose(project.systems);
+    unlink("ready"); unlink("systems-1" PAL_PROJECT_LIB_SUFFIX); unlink("systems-2" PAL_PROJECT_LIB_SUFFIX);
 
     unlink(rel); unlink("core"); unlink("victim"); unlink("hk"); unlink("meta"); unlink("ctl.txt"); unlink(".git/config");
     rmdir(".git/hooks"); rmdir(".git");
