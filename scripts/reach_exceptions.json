@@ -29,93 +29,15 @@
     "plan": "wire|delete",
     "until": "0.3.0"
   },
-  "packages/ecs/plugins.mojo": {
-    "issue": 0,
-    "lines": 150,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/ecs/states.mojo": {
-    "issue": 0,
-    "lines": 295,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "packages/input/replay.mojo": {
     "issue": 0,
     "lines": 402,
     "plan": "wire|delete",
     "until": "0.3.0"
   },
-  "packages/nav/obstacles.mojo": {
-    "issue": 0,
-    "lines": 174,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/net/bitstream.mojo": {
-    "issue": 0,
-    "lines": 192,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/net/rollback.mojo": {
-    "issue": 0,
-    "lines": 147,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/net/snapshot_delta.mojo": {
-    "issue": 0,
-    "lines": 233,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/net/transport.mojo": {
-    "issue": 0,
-    "lines": 337,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "packages/physics/spatial.mojo": {
     "issue": 0,
     "lines": 799,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/fractal.mojo": {
-    "issue": 0,
-    "lines": 98,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/heightfield.mojo": {
-    "issue": 0,
-    "lines": 146,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/noise.mojo": {
-    "issue": 0,
-    "lines": 276,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/random.mojo": {
-    "issue": 0,
-    "lines": 42,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/scatter.mojo": {
-    "issue": 0,
-    "lines": 103,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/procgen/spline.mojo": {
-    "issue": 0,
-    "lines": 148,
     "plan": "wire|delete",
     "until": "0.3.0"
   },
