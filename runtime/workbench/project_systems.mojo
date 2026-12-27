@@ -15,7 +15,7 @@ from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, Vi
 
 def _project_service(frame: FrameState) -> Optional[ProjectIo]:
     """The table of the project launcher, which extends the I/O table of the frame."""
-    comptime assert size_of[ProjectIo]() == 136
+    comptime assert size_of[ProjectIo]() == 144
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
         return None
     return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]

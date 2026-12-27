@@ -233,6 +233,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_audio.c"),
+                str(ROOT / "pal" / "pal_stream.c"),
                 str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
@@ -378,6 +379,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "pal_ai.c"}" '
             f'"{ROOT / "pal" / "pal_ai_tools.c"}" '
             f'"{ROOT / "pal" / "pal_audio.c"}" '
+            f'"{ROOT / "pal" / "pal_stream.c"}" '
             f'"{stolas_pal / "stolas_os.c"}" '
             f'"{stolas_pal / "stolas_jobs.c"}" '
             f'"{stolas_pal / "stolas_kgen_shim.c"}" '
@@ -502,6 +504,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(ROOT / "pal" / "pal_audio.c"),
+                str(ROOT / "pal" / "pal_stream.c"),
                 str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
                 str(stolas_pal / "stolas_xcb.c"),

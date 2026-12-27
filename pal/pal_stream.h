@@ -41,6 +41,7 @@ typedef struct MalphasStreamCompletion {
 MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamCompletion) == 24, "MalphasStreamCompletion must be 24 bytes");
 
 typedef struct MalphasStreamQueue MalphasStreamQueue;
+typedef struct MalphasStreamHost  MalphasStreamHost;
 
 MalphasStreamQueue* malphas_stream_create(uint32_t ring_depth);
 void                malphas_stream_destroy(MalphasStreamQueue* q);
@@ -48,6 +49,13 @@ const char*         malphas_stream_backend_name(const MalphasStreamQueue* q);
 int32_t             malphas_stream_submit(MalphasStreamQueue* q, const MalphasStreamReadDesc* desc);
 uint32_t            malphas_stream_poll(MalphasStreamQueue* q, MalphasStreamCompletion* out_items, uint32_t max_items);
 uint32_t            malphas_stream_wait(MalphasStreamQueue* q, MalphasStreamCompletion* out_items, uint32_t max_items);
+
+/* Allocates async streaming host bridge (depth 16) and binds io_table->stream_table_ptr. */
+MalphasStreamHost*        pal_stream_attach(MalphasHostIoTable* io_table);
+/* Drains any active async reads and frees all stream host memory cleanly (0 leaks). */
+void                      pal_stream_detach(MalphasStreamHost* host);
+/* Returns the bound 40-byte MalphasStreamTable pointer for direct C tests. */
+const MalphasStreamTable* pal_stream_table(const MalphasStreamHost* host);
 
 #ifdef __cplusplus
 }

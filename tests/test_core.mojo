@@ -703,7 +703,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_almost_equal(ecs_get_telemetry(state.ecs, orig_sel).local_x, authored_x, atol=1e-5)
 
     # 4. .mscene Save/Load via mock HostIoTable (exact handles + camera + Sirius flags)
-    var io_tbl = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    var io_tbl = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io_tbl)))
     ecs_set_local_pos(state.ecs, orig_sel, 7.25, 2.5, -1.5)
     var st_save = scene_state_get(state.ecs)

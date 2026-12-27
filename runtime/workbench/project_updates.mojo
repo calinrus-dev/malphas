@@ -27,7 +27,7 @@ struct ProjectUpdateIo(TrivialRegisterPassable):
 
 
 def update_io(frame: FrameState) -> Pointer[ProjectUpdateIo, MutUntrackedOrigin]:
-    comptime assert size_of[ProjectUpdateIo]() == 544
+    comptime assert size_of[ProjectUpdateIo]() == 552
     return Pointer[ProjectUpdateIo, MutUntrackedOrigin](unsafe_from_address=Int(frame.io_table_ptr))
 
 

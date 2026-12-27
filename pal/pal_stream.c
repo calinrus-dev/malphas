@@ -496,3 +496,60 @@ uint32_t malphas_stream_wait(MalphasStreamQueue* q, MalphasStreamCompletion* out
 }
 
 #endif
+
+struct MalphasStreamHost {
+    MalphasStreamQueue* queue;
+    MalphasStreamTable  table;
+};
+
+static int32_t pal_stream_submit_cb(void* ctx, const void* read_desc_40b) {
+    return malphas_stream_submit((MalphasStreamQueue*)ctx, (const MalphasStreamReadDesc*)read_desc_40b);
+}
+
+static uint32_t pal_stream_poll_cb(void* ctx, void* out_completions_24b, uint32_t max_items) {
+    return malphas_stream_poll((MalphasStreamQueue*)ctx, (MalphasStreamCompletion*)out_completions_24b, max_items);
+}
+
+static uint32_t pal_stream_wait_cb(void* ctx, void* out_completions_24b, uint32_t max_items) {
+    return malphas_stream_wait((MalphasStreamQueue*)ctx, (MalphasStreamCompletion*)out_completions_24b, max_items);
+}
+
+static uint32_t pal_stream_backend_kind(const MalphasStreamQueue* q) {
+    if (!q) return MALPHAS_STREAM_BACKEND_NONE;
+#if defined(_WIN32)
+    return MALPHAS_STREAM_BACKEND_WIN32;
+#else
+    return q->use_uring ? MALPHAS_STREAM_BACKEND_IO_URING : MALPHAS_STREAM_BACKEND_POSIX;
+#endif
+}
+
+MalphasStreamHost* pal_stream_attach(MalphasHostIoTable* io_table) {
+    const uint32_t depth = 16u;
+    MalphasStreamHost* h = (MalphasStreamHost*)calloc(1u, sizeof(MalphasStreamHost));
+    if (!h) return NULL;
+    h->queue = malphas_stream_create(depth);
+    if (!h->queue) {
+        free(h);
+        return NULL;
+    }
+    h->table.ctx          = h->queue;
+    h->table.submit       = pal_stream_submit_cb;
+    h->table.poll         = pal_stream_poll_cb;
+    h->table.wait         = pal_stream_wait_cb;
+    h->table.ring_depth   = depth;
+    h->table.backend_kind = pal_stream_backend_kind(h->queue);
+    if (io_table) {
+        io_table->stream_table_ptr = (uint64_t)(uintptr_t)&h->table;
+    }
+    return h;
+}
+
+void pal_stream_detach(MalphasStreamHost* host) {
+    if (!host) return;
+    malphas_stream_destroy(host->queue);
+    free(host);
+}
+
+const MalphasStreamTable* pal_stream_table(const MalphasStreamHost* host) {
+    return host ? &host->table : NULL;
+}

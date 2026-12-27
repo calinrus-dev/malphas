@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 1u
+#define MALPHAS_ABI_VERSION 2u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u
@@ -248,16 +248,39 @@ typedef struct MalphasComponentSchema {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasComponentSchema) == 32, "MalphasComponentSchema must be 32 bytes");
 
-/* 32-byte host binary file I/O, audio & render service table (pointed to by frame_state->io_table_ptr) */
+/* 40-byte Host -> Core async streaming bridge table (pointed to by io_table->stream_table_ptr) */
+#define MALPHAS_STREAM_BACKEND_NONE     0u
+#define MALPHAS_STREAM_BACKEND_IO_URING 1u
+#define MALPHAS_STREAM_BACKEND_POSIX    2u
+#define MALPHAS_STREAM_BACKEND_WIN32    3u
+
+typedef int32_t  (*MalphasStreamSubmitFn)(void* ctx, const void* read_desc_40b);
+typedef uint32_t (*MalphasStreamPollFn)(void* ctx, void* out_completions_24b, uint32_t max_items);
+typedef uint32_t (*MalphasStreamWaitFn)(void* ctx, void* out_completions_24b, uint32_t max_items);
+
+typedef struct MALPHAS_ALIGN(8) MalphasStreamTable {
+    void*                 ctx;
+    MalphasStreamSubmitFn submit;
+    MalphasStreamPollFn   poll;
+    MalphasStreamWaitFn   wait;
+    uint32_t              ring_depth;
+    uint32_t              backend_kind;
+} MalphasStreamTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamTable) == 40 || sizeof(void*) != 8,
+                      "MalphasStreamTable must be 40 bytes on 64-bit targets");
+
+/* 40-byte host binary file I/O, audio, render & stream service table (pointed to by frame_state->io_table_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostIoTable {
     MalphasReadFileFn  read_file;
     MalphasWriteFileFn write_file;
     uint64_t           audio_table_ptr;
     uint64_t           render_table_ptr; /* MalphasHostRenderTable*, 0 until a renderer exists */
+    uint64_t           stream_table_ptr; /* MalphasStreamTable*, 0 when host has no async streaming */
 } MalphasHostIoTable;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 32 || sizeof(void*) != 8,
-                      "MalphasHostIoTable must be 32 bytes on 64-bit targets");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 40 || sizeof(void*) != 8,
+                      "MalphasHostIoTable must be 40 bytes on 64-bit targets");
 
 /* 40-byte read-only descriptor of one baked animation clip (pointed to by MalphasSkinDesc.clips_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasAnimClipDesc {

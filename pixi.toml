@@ -83,6 +83,13 @@ MALPHAS_AUDIO_BACKEND=null mojo run -O3 -I packages -I modules -I runtime -I tes
 -Xlinker build/test_audio_host.so tests/test_audio_host.mojo && \
 MALPHAS_AUDIO_BACKEND=null mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src \
 -Xlinker build/test_audio_host.so tests/test_audio_host.mojo"""
+test-stream-host = """
+mkdir -p build && cc -std=c11 -O2 -shared -fPIC -Ipal -Ideps/stolas/pal \
+pal/pal_stream.c -lpthread -o build/test_stream_host.so && \
+mojo run -O3 -I packages -I runtime -I tests \
+-Xlinker build/test_stream_host.so tests/test_stream_host.mojo && \
+MALPHAS_DISABLE_IO_URING=1 mojo run -O0 -I packages -I runtime -I tests \
+-Xlinker build/test_stream_host.so tests/test_stream_host.mojo"""
 test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-core-reload = { cmd = """
 mkdir -p build/verify && cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal \

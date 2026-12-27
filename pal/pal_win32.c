@@ -9,6 +9,7 @@
 #include "pal_ai.h"
 #include "pal_args.h"
 #include "pal_audio.h"
+#include "pal_stream.h"
 #include "pal_file.h"
 #include "pal_bench.h"
 #include "pal_import.h"
@@ -477,6 +478,7 @@ int main(int argc, char** argv) {
     io_table.read_file  = host_read_file;
     io_table.write_file = malphas_write_file;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
+    MalphasStreamHost* stream_host = pal_stream_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;
 
@@ -497,6 +499,7 @@ int main(int argc, char** argv) {
                host.abi_version, vk_rc,
                vk_rc == 0 ? vk_rt.device_name : "none",
                vk_caps.hw_ray_query, vk_caps.subgroup_size, vk_rt.has_win32_surface);
+        pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return 0;
@@ -511,6 +514,7 @@ int main(int argc, char** argv) {
     const int32_t load_rc = win32_core_load_initial(&core, core_dll, &host, &g_win32_core_ops, g_win32_core_stem);
     if (load_rc != 0) {
         fprintf(stderr, "error: failed to load or initialize core '%s' (rc=%d)\n", core_dll, load_rc);
+        pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return (load_rc <= -4) ? 2 : 1;
@@ -536,6 +540,7 @@ int main(int argc, char** argv) {
         core.shutdown_fn(&host);
         if (exit_code == 0 && frame.world_state_ptr != 0ULL) exit_code = 4;
         win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
+        pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         if (exit_code == 0) puts("PASS PLAYER | init tick shutdown");
@@ -761,6 +766,7 @@ shutdown_core:
     if (core.shutdown_fn) core.shutdown_fn(&host);
     io_table.render_table_ptr = 0ULL;
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
+    pal_stream_detach(stream_host);
     pal_audio_detach(audio_host);
     win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
     if (hwnd) DestroyWindow(hwnd);

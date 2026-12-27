@@ -165,7 +165,7 @@ def main() raises:
     keep(sys_path); keep(sym_name)
     assert_true(tick_addr != 0)
 
-    var io_base = HostIoTable(_posix_read_file, _posix_write_file, 0, 0)
+    var io_base = HostIoTable(_posix_read_file, _posix_write_file, 0, 0, 0)
     var pio = ProjectIo(
         io_base,
         UInt64(Int(proj_cstr.as_bytes().unsafe_ptr())),

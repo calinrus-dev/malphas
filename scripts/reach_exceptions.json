@@ -23,18 +23,6 @@
     "plan": "wire|delete",
     "until": "0.3.0"
   },
-  "packages/vfs/asset_server.mojo": {
-    "issue": 0,
-    "lines": 510,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/vfs/pak_stream.mojo": {
-    "issue": 0,
-    "lines": 401,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "runtime/workbench/export_profiles.mojo": {
     "issue": 0,
     "lines": 475,

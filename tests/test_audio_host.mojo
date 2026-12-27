@@ -25,7 +25,7 @@ def _fail_stats(ctx: OpaquePointer[MutUntrackedOrigin], dst: OpaquePointer[MutUn
 
 def main() raises:
     for rate, cap in [(120, 4), (60, 8), (30, -1), (60, -1), (120, -1)]:
-        var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+        var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
         var io_ptr = Pointer(to=io)
         var host = external_call["pal_audio_attach", Int](io_ptr)
         assert_true(host != 0)

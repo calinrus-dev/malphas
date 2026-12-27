@@ -152,7 +152,7 @@ def x_pos(s: EditorWorldState) -> Float32:
     return ecs_get_telemetry(s.ecs, scene_root(s.ecs)).local_x
 
 def check_round_trip() raises:
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     var f = _make_empty_frame()
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var s = EditorWorldState()
@@ -232,7 +232,7 @@ def check_agent_files() raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
     s.ai.writes_locked = 1
@@ -243,7 +243,7 @@ def check_agent_files() raises:
     assert_true(command(s, f, CMD_SET_TRANSFORM, 7))
     assert_true(agent_command(s, f, '{"tool":"save_scene","name":"B"}'))
     assert_true(command(s, f, CMD_SET_TRANSFORM, 9))
-    var legacy = HostIoTable(read_mem, legacy_save_mem, 0, 0)
+    var legacy = HostIoTable(read_mem, legacy_save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=legacy)))
     assert_true(not agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
     assert_true(document_dirty(s) and scene_path(s)[0] == 66)
@@ -288,7 +288,7 @@ def check_new_scene() raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages, 8), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     s.ai.writes_locked = 1
     assert_true(not agent_command(s, f, '{"tool":"new_scene"}'))
@@ -346,7 +346,7 @@ def check_new_scene() raises:
 def check_reopened_scene() raises:
     """A scene that two sessions edited loads in the Player, whatever ids its components were saved with."""
     comptime EXTRA: UInt64 = 0x7E57  # A component that this version does not have
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     var name = String("A\0")
     var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(name.as_bytes().unsafe_ptr()))
     for shifted in [False, True]:
@@ -407,7 +407,7 @@ def check_primitive_parent(empty: Bool) raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     if empty:
         assert_true(command(s, f, CMD_NEW_SCENE))
@@ -469,7 +469,7 @@ def check_named_history() raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(read_mem, save_mem, 0, 0)
+    var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(command(s, f, CMD_SET_TRANSFORM, 22))
     file(s, f, FILE_SAVE_AS, 66)
@@ -640,7 +640,7 @@ def check_projects() raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(project_read, save_mem, 0, 0)
+    var io = HostIoTable(project_read, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(command(s, f, CMD_SET_TRANSFORM, 7))
     assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
@@ -718,7 +718,7 @@ def check_recent_projects() raises:
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
-    var io = HostIoTable(recent_read, recent_write, 0, 0)
+    var io = HostIoTable(recent_read, recent_write, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(agent_command(s, f, '{"tool":"save_scene","name":"A"}'))
     for folder in ["A", "B", "C", "D", "E", "C"]:
@@ -760,7 +760,7 @@ def check_recent_projects() raises:
         if h == 480: editor_world_destroy(s, _test_free_pages)
 
     # Read-only and unrecognized preference files never block opening a project.
-    var ro = HostIoTable(recent_read, save_mem, 0, 0)
+    var ro = HostIoTable(recent_read, save_mem, 0, 0, 0)
     f.io_table_ptr = UInt64(Int(Pointer(to=ro)))
     assert_true(agent_command(s, f, '{"tool":"open_project","path":"A"}'))
     assert_equal(s.recent_projects.folders[0].path[0], UInt8(65))
@@ -806,7 +806,7 @@ def main() raises:
 
     assert_true(not file_command(state, frame, CMD_SAVE_SCENE))
     assert_true(not file_command(state, frame, CMD_LOAD_SCENE))
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     frame.ui_primitives_ptr = UInt64(Int(mem))
