@@ -182,7 +182,7 @@ def main() raises:
     var s2 = EditorWorldState()
     assert_equal(editor_world_init(s2, _test_alloc_pages, _test_free_pages), Int32(0))
     var f2 = _make_empty_frame()
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     f2.io_table_ptr = UInt64(Int(Pointer(to=io)))
     assert_true(editor_dispatch_command(s2, f2, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
     s2.meshes.begin_pack()

@@ -33,6 +33,7 @@
 #include "pal_ai.h"
 #include "pal_args.h"
 #include "pal_audio.h"
+#include "pal_stream.h"
 #include "pal_file.h"
 #include "pal_bench.h"
 #include "pal_jobs.h"
@@ -201,6 +202,7 @@ int main(int argc, char** argv) {
     io_table.read_file  = host_read_file;
     io_table.write_file = malphas_write_file;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
+    MalphasStreamHost* stream_host = pal_stream_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;
     frame.dpi_scale     = 1.0f;
 
@@ -229,6 +231,7 @@ int main(int argc, char** argv) {
                (unsigned long long)(vk_caps.vram_bytes / (1024ULL * 1024ULL)),
                vk_caps.transfer_caps, vk_caps.max_gpu_instances,
                vk_rt.has_wayland_surface, vk_rt.has_xcb_surface);
+        pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
         malphas_vk_unload(&vk_rt);
         return 0;
@@ -238,14 +241,14 @@ int main(int argc, char** argv) {
     else (void)core_boot_load(&core_boot);
     if (core_boot.rc != 0) {
         fprintf(stderr, "error: failed to load freestanding core '%s'\n", core_lib);
-        pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
+        pal_stream_detach(stream_host); pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
         return 1;
     }
     CoreModule core = core_boot.module;
 
     if (core.init_fn(&host) != 0) {
         fprintf(stderr, "error: malphas_init failed\n");
-        core_unload(&core); pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
+        core_unload(&core); pal_stream_detach(stream_host); pal_audio_detach(audio_host); malphas_vk_unload(&vk_rt);
         return 2;
     }
 
@@ -713,6 +716,7 @@ shutdown:
     core.shutdown_fn(&host);
     if (check_player && frame.world_state_ptr) result = 4;
     core_unload(&core);
+    pal_stream_detach(stream_host);
     pal_audio_detach(audio_host);
     malphas_job_pool_shutdown();
     malphas_vk_unload(&vk_rt);

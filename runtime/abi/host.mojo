@@ -3,7 +3,7 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
 
-comptime MALPHAS_ABI_VERSION: UInt32 = 1
+comptime MALPHAS_ABI_VERSION: UInt32 = 2
 comptime MESH_POOL_BUILTIN: UInt32 = 1  # GpuTelemetry.reserved0, independent of telemetry_valid
 comptime PLATFORM_WIN64: UInt32 = 1
 comptime PLATFORM_LINUX: UInt32 = 2
@@ -95,6 +95,26 @@ comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
 comptime RegisterSchemaFn = def(OpaquePointer[ImmAnyOrigin], UInt32) thin abi("C") -> Int32
 comptime LogMsgFn = def(UInt32, Pointer[UInt8, ImmAnyOrigin], UInt32) thin abi("C") -> None
+comptime STREAM_BACKEND_NONE: UInt32 = 0
+comptime STREAM_BACKEND_IO_URING: UInt32 = 1
+comptime STREAM_BACKEND_POSIX: UInt32 = 2
+comptime STREAM_BACKEND_WIN32: UInt32 = 3
+
+comptime StreamSubmitFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[ImmAnyOrigin],
+) thin abi("C") -> Int32
+comptime StreamPollFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+) thin abi("C") -> UInt32
+comptime StreamWaitFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    OpaquePointer[MutUntrackedOrigin],
+    UInt32,
+) thin abi("C") -> UInt32
+
 comptime ReadFileFn = def(
     Pointer[UInt8, ImmAnyOrigin],
     OpaquePointer[MutUntrackedOrigin],
@@ -224,19 +244,87 @@ struct ComponentSchema(TrivialRegisterPassable):
     var reserved: UInt64
 
 
+@always_inline
+def _struct_at[T: TrivialRegisterPassable](addr: UInt64) -> Optional[T]:
+    guard addr != 0 else:
+        return None
+    return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+
+
+@fieldwise_init
+struct StreamReadDesc(TrivialRegisterPassable):
+    """40-byte async read request descriptor (mirrors MalphasStreamReadDesc)."""
+    var path_ptr: UInt64
+    var dst_buf: OpaquePointer[MutUntrackedOrigin]
+    var file_offset: UInt64
+    var byte_count: UInt64
+    var user_tag: UInt64
+
+
+@fieldwise_init
+struct StreamCompletion(TrivialRegisterPassable):
+    """24-byte async read completion record (mirrors MalphasStreamCompletion)."""
+    var user_tag: UInt64
+    var bytes_read: UInt64
+    var status: Int32
+    var reserved: UInt32
+
+    @staticmethod
+    @always_inline
+    def empty() -> Self:
+        return Self(0, 0, 0, 0)
+
+
+@fieldwise_init
+struct StreamTable(TrivialRegisterPassable):
+    """40-byte host async streaming bridge table (mirrors MalphasStreamTable)."""
+    var ctx: OpaquePointer[MutUntrackedOrigin]
+    var submit_fn: StreamSubmitFn
+    var poll_fn: StreamPollFn
+    var wait_fn: StreamWaitFn
+    var ring_depth: UInt32
+    var backend_kind: UInt32
+
+    @staticmethod
+    def at(addr: UInt64) -> Optional[Self]:
+        return _struct_at[Self](addr)
+
+    def submit(self, desc: StreamReadDesc) -> Int32:
+        var copy = desc
+        var res = self.submit_fn(self.ctx, Pointer(to=copy).unsafe_bitcast[NoneType]().as_imm())
+        keep(copy)
+        return res
+
+    def poll[o: MutOrigin](self, dst: Span[StreamCompletion, o]) -> UInt32:
+        if len(dst) == 0:
+            return 0
+        return self.poll_fn(
+            self.ctx, dst.unsafe_ptr().unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](), UInt32(len(dst)),
+        )
+
+    def wait[o: MutOrigin](self, dst: Span[StreamCompletion, o]) -> UInt32:
+        if len(dst) == 0:
+            return 0
+        return self.wait_fn(
+            self.ctx, dst.unsafe_ptr().unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](), UInt32(len(dst)),
+        )
+
+
 @fieldwise_init
 struct HostIoTable(TrivialRegisterPassable):
     var read_file_fn: ReadFileFn
     var write_file_fn: WriteFileFn
     var audio_table_ptr: UInt64
     var render_table_ptr: UInt64
+    var stream_table_ptr: UInt64
 
     @staticmethod
     def at(addr: UInt64) -> Optional[Self]:
         """The table behind `FrameState.io_table_ptr`, or None on a host without file access."""
-        guard addr != 0 else:
-            return None
-        return Pointer[Self, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+        return _struct_at[Self](addr)
+
+    def stream_table(self) -> Optional[StreamTable]:
+        return StreamTable.at(self.stream_table_ptr)
 
     def read_file(self, path: Pointer[UInt8, ImmAnyOrigin], dst: Span[mut=True, UInt8, _], mut size: UInt64) -> Int32:
         """Reads the file at a C string path. `size` receives its length, also with -2 when `dst` is too small."""
@@ -613,9 +701,7 @@ struct GpuTelemetry(TrivialRegisterPassable):
     @staticmethod
     def at(addr: UInt64) -> Optional[Self]:
         """The counters behind `FrameState.gpu_telemetry_ptr`, or None on a host without a GPU."""
-        guard addr != 0 else:
-            return None
-        return Pointer[Self, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
+        return _struct_at[Self](addr)
 
 
 @fieldwise_init
@@ -666,9 +752,7 @@ struct FrameState(TrivialRegisterPassable):
 
     def ai_bridge(self) -> Optional[AiBridgeTable]:
         """The agent services of the host, or None on a host without them."""
-        guard self.ai_bridge_ptr != 0 else:
-            return None
-        return Pointer[AiBridgeTable, ImmAnyOrigin](unsafe_from_address=Int(self.ai_bridge_ptr))[]
+        return _struct_at[AiBridgeTable](self.ai_bridge_ptr)
 
     def input_events(self) -> Span[InputEvent, ImmAnyOrigin]:
         """The input since the previous frame, oldest first."""
@@ -696,7 +780,10 @@ struct HostTable(TrivialRegisterPassable):
 def verify_abi_sizes():
     comptime assert size_of[InputEvent]() == 16, "InputEvent must be 16 bytes"
     comptime assert size_of[ComponentSchema]() == 32, "ComponentSchema must be 32 bytes"
-    comptime assert size_of[HostIoTable]() == 32, "HostIoTable must be 32 bytes"
+    comptime assert size_of[StreamReadDesc]() == 40, "StreamReadDesc must be 40 bytes"
+    comptime assert size_of[StreamCompletion]() == 24, "StreamCompletion must be 24 bytes"
+    comptime assert size_of[StreamTable]() == 40, "StreamTable must be 40 bytes"
+    comptime assert size_of[HostIoTable]() == 40, "HostIoTable must be 40 bytes"
     comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
     comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
     comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"

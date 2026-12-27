@@ -194,7 +194,7 @@ def check_resealed() raises:
         ("count=1", "count=17"), ("count=1", "count="), ("target=android_arm64", "target=wasm"),
         ("mode=release", "mode=fast"), ("name=p", "name="), ("dist/game", "../evil"), ("dist/game", "/etc/passwd"),
         ("dist/game", "a;id"), ("dist/game", "d" * 129), ("main.mscene", ""), ("com.studio.game", "nodot"),
-        ("sign_release=0", "sign_release=2"), ("abi=1", "abi=4294967296"), ("abi=1", "abi=-1"), ("abi=1\n", ""),
+        ("sign_release=0", "sign_release=2"), ("abi=2", "abi=4294967296"), ("abi=2", "abi=-1"), ("abi=2\n", ""),
         ("name=p\noutput=dist/game", "output=dist/game\nname=p"), ("\n", "\r\n"),
     ]:
         var changed = text.replace(edit[0], edit[1])

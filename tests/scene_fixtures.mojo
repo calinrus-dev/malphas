@@ -59,7 +59,7 @@ def disk_io() -> HostIoTable:
     # The counters share the tracker block with the one-file mock, so clear its bytes.
     disk_counter(WRITE_ATTEMPTS)[] = 0
     disk_counter(WRITE_FAILS)[] = 0
-    return HostIoTable(_read, _write, 0, 0)
+    return HostIoTable(_read, _write, 0, 0, 0)
 
 
 def disk_temp_dir() raises -> String:

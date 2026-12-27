@@ -70,7 +70,7 @@ def main() raises:
         buffer, mock_slot_count, mock_describe, mock_set_palette, 0,
         mock_set_morph_weights, UInt64(Int(buffer)), UInt64(SURFACE_BYTES),
     )
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, UInt64(Int(Pointer(to=table))))
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, UInt64(Int(Pointer(to=table))), 0)
     frame.camera_gpu_ptr = UInt64(Int(camera))
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mask = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buffer))

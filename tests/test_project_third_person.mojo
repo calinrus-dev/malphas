@@ -58,7 +58,7 @@ def main() raises:
     var tick = module.get_symbol[UInt8]("malphas_system_tick").value()
 
     var world = EcsWorld.empty()
-    var io = HostIoTable(_read, _write, 0, 0)
+    var io = HostIoTable(_read, _write, 0, 0, 0)
     var scene = String(argv()[2]) + "\0"
     var camera = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     var flags: UInt32 = 0

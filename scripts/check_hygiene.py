@@ -135,7 +135,7 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "modules/renderer": 4,
     "modules/scene": 10,
     "modules/sim_runtime": 12,
-    "runtime/abi": 7,
+    "runtime/abi": 5,
     "runtime/player": 15,
     "runtime/workbench": 15,
     "sdk": 38,

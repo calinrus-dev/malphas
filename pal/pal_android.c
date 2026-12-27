@@ -14,6 +14,7 @@
 
 #include "pal_android.h"
 #include "pal_audio.h"
+#include "pal_stream.h"
 #include "pal_file.h"
 #include "pal_jobs.h"
 
@@ -26,6 +27,7 @@ struct MalphasAndroidApp {
     MalphasHostIoTable io_table;
     MalphasVkRuntime   vk_rt;
     MalphasAudioHost*  audio_host;
+    MalphasStreamHost* stream_host;
     void*              vk_renderer;
     void*              core_dl;
     MalphasInitFn      init_fn;
@@ -195,6 +197,7 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
     app->io_table.write_file = malphas_write_file;
     malphas_job_pool_init();
     app->audio_host = pal_audio_attach(&app->io_table);
+    app->stream_host = pal_stream_attach(&app->io_table);
 
     const int32_t probe_rc = android_init_host(&app->host, &app->vk_caps, &app->frame, &app->vk_rt);
     app->frame.io_table_ptr = (uint64_t)(uintptr_t)&app->io_table;
@@ -441,6 +444,7 @@ MALPHAS_EXPORT void malphas_android_destroy(MalphasAndroidApp* app) {
     if (!app) return;
     if (app->shutdown_fn) app->shutdown_fn(&app->host);
     if (app->vk_renderer) malphas_vk_renderer_destroy(app->vk_renderer);
+    if (app->stream_host) pal_stream_detach(app->stream_host);
     if (app->audio_host)  pal_audio_detach(app->audio_host);
     malphas_job_pool_shutdown();
     if (app->core_dl)     dlclose(app->core_dl);

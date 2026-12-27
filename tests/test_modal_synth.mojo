@@ -89,7 +89,7 @@ def _read_file_bytes(path: String) raises -> List[UInt8]:
 def _mounted_world() raises -> MalphasAudioWorld:
     var world = MalphasAudioWorld.empty()
     assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
-    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0)
+    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0, 0)
     var mask = audio_mount_default_acoustics(
         world, UInt64(Int(Pointer(to=io))), _test_alloc, _test_free, ROOM_SANCTUM_CHAMBER
     )
@@ -306,7 +306,7 @@ def main() raises:
     assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, Vec3f(-1.0, 0.0, -1.5), Float32(0.9), Float32(1.0)), AUDIO_MAT_WOOD)
 
     # Verify freestanding HostIoTable startup mount loads both FEM modal & FDTD early-reflection banks cleanly
-    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0)
+    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0, 0)
     var mounted_mask = audio_mount_default_acoustics(
         world, UInt64(Int(Pointer(to=io))), _test_alloc, _test_free, ROOM_SANCTUM_CHAMBER
     )

@@ -170,7 +170,7 @@ def main() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
     var frame = _make_empty_frame()
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     var path = String("test-recovery.mscene\0")
     var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
     var session = RecoverySession()

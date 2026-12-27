@@ -33,7 +33,7 @@ def main() raises:
 
     assert_true(not file_command(state, frame, CMD_SAVE_SCENE))
     assert_true(not file_command(state, frame, CMD_LOAD_SCENE))
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0)
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     frame.ui_primitives_ptr = UInt64(Int(mem))

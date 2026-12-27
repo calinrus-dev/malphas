@@ -158,6 +158,8 @@ jobs:
           LD_LIBRARY_PATH="$PWD/build/host-player" build/verify/test_player_lifecycle
       - name: Check Workbench audio delivery with the Linux null backend
         run: pixi run --frozen test-audio-host
+      - name: Check async asset streaming bridge over pal_stream (ABI v2)
+        run: pixi run --frozen test-stream-host
       - name: Upload Win64 Player staging inputs
         uses: actions/upload-artifact@v7
         with:

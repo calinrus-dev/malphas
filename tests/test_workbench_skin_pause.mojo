@@ -118,7 +118,7 @@ def main() raises:
     var tbl = 0
     var addr = 0
     _ = _make_frame(mock, tbl, addr)
-    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, UInt64(tbl))
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, UInt64(tbl), 0)
     var f = _make_empty_frame()
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()

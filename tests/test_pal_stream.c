@@ -145,6 +145,29 @@ int main(void) {
     }
 
     malphas_stream_destroy(q);
+
+    /* Verify ABI v2 host bridge attach/submit/poll/wait/detach through MalphasHostIoTable. */
+    CHECK(MALPHAS_ABI_VERSION == 2u, "MALPHAS_ABI_VERSION must be 2");
+    MalphasHostIoTable io_table;
+    memset(&io_table, 0, sizeof(io_table));
+    MalphasStreamHost* sh = pal_stream_attach(&io_table);
+    CHECK(sh != NULL && io_table.stream_table_ptr != 0ULL, "pal_stream_attach binds io_table");
+    const MalphasStreamTable* st = pal_stream_table(sh);
+    CHECK(st != NULL && io_table.stream_table_ptr == (uint64_t)(uintptr_t)st, "table pointer matches");
+    CHECK(st->ring_depth == 16u && st->backend_kind != MALPHAS_STREAM_BACKEND_NONE, "stream table metadata valid");
+    uint8_t* bridge_dst = (uint8_t*)calloc(1u, pak_sz);
+    CHECK(bridge_dst != NULL, "calloc bridge dst");
+    MalphasStreamReadDesc bd = { tmp_path, bridge_dst, 0ULL, (uint64_t)pak_sz, 777ULL };
+    CHECK(st->submit(st->ctx, &bd) == MALPHAS_STREAM_OK, "bridge submit ok");
+    MalphasStreamCompletion bc;
+    uint32_t bn = st->poll(st->ctx, &bc, 1u);
+    if (bn == 0u) bn = st->wait(st->ctx, &bc, 1u);
+    CHECK(bn == 1u && bc.status == MALPHAS_STREAM_OK && bc.user_tag == 777ULL && bc.bytes_read == (uint64_t)pak_sz,
+          "bridge completion valid");
+    CHECK(memcmp(bridge_dst, ref_pak, pak_sz) == 0, "bridge streamed bytes bit-identical");
+    free(bridge_dst);
+    pal_stream_detach(sh);
+
     free(ref_pak);
     (void)remove(tmp_path);
 
