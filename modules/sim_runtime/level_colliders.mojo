@@ -230,7 +230,15 @@ def sim_level_shape(
 ) -> Optional[Pointer[LevelShape, MutUntrackedOrigin]]:
     """The hull or the triangle mesh of a registered geometry at a scale, built for the first body that asks for it."""
     var found = _bank_of(ecs)
-    if not found or shape_id == 0 or shape_id > found.value()[].count or not isfinite(scale.x + scale.y + scale.z):
+    if (
+        not found
+        or shape_id == 0
+        or shape_id > found.value()[].count
+        or not isfinite(scale.x + scale.y + scale.z)
+        or scale.x <= 0.0
+        or scale.y <= 0.0
+        or scale.z <= 0.0
+    ):
         return None
     ref geometry = found.value()[].table.value()[unsafe_offset=Int(shape_id - 1)]
     if kind == SHAPE_MESH and geometry.triangle_count == 0:

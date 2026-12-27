@@ -1,6 +1,6 @@
 """Import a .glb through a stand-in host, keep it in the project, take it back, and leave the scene alone when it fails."""
 
-from std.ffi import external_call
+from std.os import mkdir
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
@@ -89,8 +89,7 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     """The project gets a copy of each file once, and a scene finds the meshes again in another session."""
     var dir = disk_temp_dir()
     for folder in ["/game", "/game/assets", "/game/assets/props"]:
-        var path = dir + folder + "\0"
-        assert_equal(external_call["mkdir", Int32](path.as_bytes().unsafe_ptr(), UInt32(493)), 0)
+        mkdir(dir + folder)
     disk_write(dir + "/Old Chair.v2.glb", [1, 2, 3, 4])
     disk_write(dir + "/game/assets/props/chair 1.glb", [1, 2, 3, 4])
     var s = EditorWorldState()

@@ -209,7 +209,7 @@ from sim_runtime import (
     sim_world_destroy,
     translate,
 )
-from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address
+from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address, sim_level_shape
 from vfs.scene_fmt import MsceneCamera
 
 
@@ -2063,6 +2063,8 @@ def test_level_collider_scale() raises:
         assert_equal(sim_body_of(physics, floor), INVALID_BODY)
         assert_true(track[] - track[unsafe_offset=1] < live)
     set_scale(w, Entity.from_raw(floor), Vec3f(4.0, 5.0, 2.0))
+    assert_true(sim_level_shape(w, slab, SHAPE_MESH, Vec3f(4.0, -1.0, 2.0)) is None)
+    assert_true(sim_level_shape(w, slab, SHAPE_MESH, Vec3f(4.0, 0.0, 2.0)) is None)
     _settle(w, physics, 1)
     assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, floor)], SHAPE_MESH)
 
