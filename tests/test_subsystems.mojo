@@ -1583,7 +1583,7 @@ def test_scene_gives_a_body_to_every_spawn() raises:
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
     assert_equal(physics.capacity, 256)
     var boxes = List[UInt64]()
-    for step in range(120):
+    for _ in range(120):
         for _ in range(min(1023 - len(boxes), 32)):
             var n = len(boxes)
             boxes.append(ecs_spawn_archetype(
