@@ -68,7 +68,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 ## 4. Files and Directories
 
-- Keep each local library in its own directory under `packages/`. Public facades include `packages/ecs/world.mojo`, `packages/sirius/sirius.mojo` and `packages/vfs/vfs.mojo`. The external UI facade is `deps/stolas/src/ui/ui.mojo`.
+- Keep each local library in its own directory under `packages/`. Public facades include `packages/ecs/world.mojo`, `packages/sirius/light_guide.mojo` and `packages/vfs/vfs.mojo`. The external UI facade is `deps/stolas/src/ui/ui.mojo`.
 - Name files after what they contain (`world_snapshot.mojo`, `vk_renderer.c`), never after a version, milestone, or date (`*_v2.mojo`, `*_new.c`, `test_<milestone>_*.mojo`).
 - Tests are named for the library or behavior they cover: `tests/test_ecs_standalone.mojo`, `tests/test_subsystems.mojo`.
 

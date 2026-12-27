@@ -2,6 +2,7 @@
 """Check repository Markdown links, heading anchors and Pixi examples offline."""
 
 import argparse
+import ast
 import html
 import re
 import shlex
@@ -22,6 +23,176 @@ SHELL = {"sh", "bash", "shell", "console", "zsh", "powershell", "pwsh"}
 # These tools can be present in Pixi or on another target but absent on a CI host.
 TOOLS = {"bash", "sh", "mojo", "python", "python3", "clang", "cc",
          "rustc", "slangc", "spirv-opt", "spirv-val"}
+# History, generated reports, and historical check logs are excluded from live-truth DOCS-001 checks.
+DOCS_TRUTH_EXCLUDED = frozenset({"CHANGELOG.md", "docs/MIGRATION.md", "docs/REPO_FOOTPRINT.md"})
+REPO_PATH_PREFIXES = (
+    "packages/", "modules/", "runtime/", "pal/", "shaders/", "scripts/", "tests/",
+    "samples/", "examples/", "docs/", "sdk/", "bench/", "assets/", ".github/",
+)
+GENERATED_PATH_PREFIXES = ("bench/.cache/", "bench/build/", "assets/shaders/")
+PKG_COUNT_RE = re.compile(
+    r"`?(\d+)(?:/\1)?`?\s+(?:standalone\s+(?:\.mojoc\s+|Mojo\s+(?:[\d.]+\s+)?)?|isolated\s+(?:Mojo\s+)?)packages\b"
+    r"|Standalone Packages\s*\((\d+)"
+    r"|\bAll\s+(\d+)\s+packages\b",
+    re.IGNORECASE,
+)
+IO_TABLE_SIZE_RE = re.compile(r"\b(\d+)(?:-byte|\s*B)\s+(?:I/O|IO)\s+table\b", re.IGNORECASE)
+ABI_STRUCT_SIZE_RE = re.compile(r"`(Malphas\w+)`\s*\((\d+)\s*(?:B|bytes?)\)")
+MCP_COUNT_RE = re.compile(r"\b(\d+)\s+(?:stdio\s+)?MCP\s+tools?\b")
+CLI_SHELL_RE = re.compile(r"(?:^|[;&|]\s*|\$\s+)malphas\s+([a-z][a-z0-9_-]*)\b")
+CLI_INLINE_RE = re.compile(r"^malphas\s+([a-z][a-z0-9_-]*)\b")
+
+
+def _extract_source_facts(root: Path) -> dict:
+    """Derives live counts, ABI sizes, CLI subcommands, and MCP tool names from repository sources."""
+    facts: dict = {"package_count": None, "abi_sizes": {}, "cli_commands": set(), "mcp_tools": set()}
+
+    pkg_dist = root / "scripts/package_dist.py"
+    if pkg_dist.is_file():
+        tree = ast.parse(pkg_dist.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "STANDALONE_PACKAGES":
+                if isinstance(node.value, (ast.Tuple, ast.List)):
+                    facts["package_count"] = len(node.value.elts)
+            elif isinstance(node, ast.Assign) and isinstance(node.value, (ast.Tuple, ast.List)):
+                if any(isinstance(t, ast.Name) and t.id == "STANDALONE_PACKAGES" for t in node.targets):
+                    facts["package_count"] = len(node.value.elts)
+
+    abi_header = root / "pal/malphas_abi.h"
+    if abi_header.is_file():
+        abi_text = abi_header.read_text(encoding="utf-8")
+        facts["abi_sizes"] = {m[1]: int(m[2]) for m in re.finditer(r"sizeof\((\w+)\)\s*==\s*(\d+)", abi_text)}
+
+    cli_file = root / "scripts/malphas_cli.py"
+    if cli_file.is_file():
+        cli_tree = ast.parse(cli_file.read_text(encoding="utf-8"))
+        for node in ast.walk(cli_tree):
+            if isinstance(node, ast.FunctionDef) and node.name == "build_parser":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "add_parser":
+                        if sub.args and isinstance(sub.args[0], ast.Constant) and isinstance(sub.args[0].value, str):
+                            facts["cli_commands"].add(sub.args[0].value)
+                    elif isinstance(sub, ast.For) and isinstance(sub.iter, (ast.Tuple, ast.List)):
+                        for elt in sub.iter.elts:
+                            if isinstance(elt, ast.Tuple) and elt.elts and isinstance(elt.elts[0], ast.Constant):
+                                if isinstance(elt.elts[0].value, str):
+                                    facts["cli_commands"].add(elt.elts[0].value)
+
+    mcp_file = root / "scripts/malphas_mcp.py"
+    if mcp_file.is_file():
+        mcp_tree = ast.parse(mcp_file.read_text(encoding="utf-8"))
+        for node in ast.walk(mcp_tree):
+            value = None
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "TOOLS":
+                value = node.value
+            elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TOOLS" for t in node.targets):
+                value = node.value
+            if isinstance(value, (ast.List, ast.Tuple)):
+                for elt in value.elts:
+                    if isinstance(elt, ast.Dict):
+                        for k, v in zip(elt.keys, elt.values):
+                            if isinstance(k, ast.Constant) and k.value == "name" and isinstance(v, ast.Constant):
+                                if isinstance(v.value, str):
+                                    facts["mcp_tools"].add(v.value)
+    return facts
+
+
+def check_docs_truth(root: Path, docs: dict[Path, tuple[set[str], list, list]]) -> tuple[int, list[str]]:
+    """DOCS-001: check package counts, ABI sizes, CLI commands, MCP tool counts, and backticked repo paths."""
+    facts = _extract_source_facts(root)
+    pkg_count: int | None = facts["package_count"]
+    abi_sizes: dict[str, int] = facts["abi_sizes"]
+    cli_cmds: set[str] = facts["cli_commands"]
+    mcp_tools: set[str] = facts["mcp_tools"]
+    checked, errors = 0, []
+
+    for path in docs:
+        rel = path.relative_to(root).as_posix()
+        if rel in DOCS_TRUTH_EXCLUDED or rel.startswith(("docs/migration.d/", "bench/checks/")):
+            continue
+        fence = ""
+        shell = False
+        text = path.read_text(encoding="utf-8")
+        text = re.sub(r"<!--.*?-->", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
+        for lineno, raw in enumerate(text.splitlines(), 1):
+            marker = FENCE.match(raw)
+            if fence:
+                if marker and marker[1].startswith(fence) and not marker[2].strip():
+                    fence = ""
+                elif shell:
+                    if cli_cmds:
+                        for cm in CLI_SHELL_RE.finditer(raw):
+                            checked += 1
+                            if cm[1] not in cli_cmds:
+                                errors.append(f"DOCS-001 {rel}:{lineno}: unknown CLI command `malphas {cm[1]}`")
+                    if pkg_count is not None:
+                        for pm in PKG_COUNT_RE.finditer(raw):
+                            val = int(pm[1] or pm[2] or pm[3])
+                            if val > 10:
+                                checked += 1
+                                if val != pkg_count:
+                                    errors.append(f"DOCS-001 {rel}:{lineno}: package count {val} does not match STANDALONE_PACKAGES ({pkg_count})")
+                continue
+            if marker:
+                fence = marker[1]
+                shell = marker[2].strip().lower() in SHELL
+                continue
+            if raw.lstrip().startswith("| `v0."):
+                continue
+            if pkg_count is not None:
+                for pm in PKG_COUNT_RE.finditer(raw):
+                    val = int(pm[1] or pm[2] or pm[3])
+                    if val > 10:
+                        checked += 1
+                        if val != pkg_count:
+                            errors.append(f"DOCS-001 {rel}:{lineno}: package count {val} does not match STANDALONE_PACKAGES ({pkg_count})")
+            if "MalphasHostIoTable" in abi_sizes:
+                for im in IO_TABLE_SIZE_RE.finditer(raw):
+                    checked += 1
+                    expected = abi_sizes["MalphasHostIoTable"]
+                    if int(im[1]) != expected:
+                        errors.append(f"DOCS-001 {rel}:{lineno}: I/O table size {im[1]} bytes does not match pal/malphas_abi.h ({expected} bytes)")
+            if abi_sizes:
+                for sm in ABI_STRUCT_SIZE_RE.finditer(raw):
+                    if sm[1] in abi_sizes:
+                        checked += 1
+                        if int(sm[2]) != abi_sizes[sm[1]]:
+                            errors.append(f"DOCS-001 {rel}:{lineno}: `{sm[1]}` size {sm[2]} bytes does not match pal/malphas_abi.h ({abi_sizes[sm[1]]} bytes)")
+            if mcp_tools:
+                for mm in MCP_COUNT_RE.finditer(raw):
+                    checked += 1
+                    if int(mm[1]) != len(mcp_tools):
+                        errors.append(f"DOCS-001 {rel}:{lineno}: MCP tool count {mm[1]} does not match TOOLS ({len(mcp_tools)})")
+            for span in CODE.finditer(raw):
+                code = span[2].strip()
+                if cli_cmds:
+                    cm = CLI_INLINE_RE.match(code)
+                    if cm:
+                        checked += 1
+                        if cm[1] not in cli_cmds:
+                            errors.append(f"DOCS-001 {rel}:{lineno}: unknown CLI command `malphas {cm[1]}`")
+                # Skip markdown link labels like [`bench/PHYSICS`](bench/PHYSICS.md); their link target is checked separately.
+                if span.start() > 0 and raw[span.start() - 1] == "[" and raw[span.end():span.end() + 2] == "](":
+                    continue
+                if code.startswith(REPO_PATH_PREFIXES) and not code.startswith(GENERATED_PATH_PREFIXES):
+                    if not any(ch in code for ch in "*<>[]{}()$ \t:,\"'"):
+                        cand_str, _, frag = code.partition("#")
+                        cand = root / cand_str.rstrip("/")
+                        checked += 1
+                        if not cand.exists():
+                            errors.append(f"DOCS-001 {rel}:{lineno}: backticked path `{code}` does not exist")
+                        elif frag and cand.resolve() in docs and unquote(frag) not in docs[cand.resolve()][0]:
+                            errors.append(f"DOCS-001 {rel}:{lineno}: unknown heading anchor in `{code}`")
+
+    maturity = root / "docs/maturity.json"
+    if pkg_count is not None and maturity.is_file():
+        for lineno, raw in enumerate(maturity.read_text(encoding="utf-8").splitlines(), 1):
+            for pm in re.finditer(r"Standalone Packages\s*\((\d+)\)", raw):
+                checked += 1
+                if int(pm[1]) != pkg_count:
+                    errors.append(f"DOCS-001 docs/maturity.json:{lineno}: package count {pm[1]} does not match STANDALONE_PACKAGES ({pkg_count})")
+
+    return checked, errors
 
 
 def commands(example: str):
@@ -148,7 +319,8 @@ def check_docs(root: Path) -> tuple[int, list[str]]:
             checked += 1
             if name not in known and not shutil.which(name):
                 errors.append(f"{source}:{line}: unknown Pixi task or executable '{name}'")
-    return checked, errors
+    truth_checked, truth_errors = check_docs_truth(root, docs)
+    return checked + truth_checked, errors + truth_errors
 
 
 def main() -> int:
