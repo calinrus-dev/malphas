@@ -112,7 +112,7 @@ from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
-from workbench.project_systems import draw_project_hud, sync_project, tick_project
+from workbench.project_systems import draw_project_hud, project_has_keys, sync_project, tick_project
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -293,6 +293,7 @@ def _process_shortcuts(
         if ev.kind != EVENT_KEY:
             continue
         var c = ev.code
+        var editing = state.mode == EDITOR_MODE_EDIT  # An earlier key of this frame may have started or stopped Play.
         if ctrl:
             if c == 90 or c == 122:  # Ctrl+Z / Ctrl+Shift+Z
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_REDO if shift else CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
@@ -307,7 +308,7 @@ def _process_shortcuts(
                 run_file_action(state, frame, CMD_SAVE_SCENE, alloc_fn, free_fn)
             elif c == 79 or c == 111:  # Ctrl+O
                 run_file_action(state, frame, CMD_LOAD_SCENE, alloc_fn, free_fn)
-            elif c == 68 or c == 100:  # Ctrl+D
+            elif (c == 68 or c == 100) and editing:  # Ctrl+D
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             elif c == 75 or c == 107:  # Ctrl+K Bilingual Command Palette
                 state.cmd_palette_open = 0 if state.cmd_palette_open != 0 else 1
@@ -337,6 +338,8 @@ def _process_shortcuts(
                     state.bottom_tab = BOTTOM_TAB_ASSETS
                 state.layout_dirty = 1
             continue
+        if project_has_keys(state, frame) and c != KEY_F1 and c != KEY_F5 and c != KEY_F11 and c != KEY_ESC:
+            continue
 
         if c == KEY_F1:  # F1 Keyboard Shortcuts overlay
             state.shortcuts_open = 0 if state.shortcuts_open != 0 else 1
@@ -362,6 +365,7 @@ def _process_shortcuts(
             state.layout_dirty = 1
         elif c == KEY_SPACE or c == 32:  # Space Play / Pause PIE
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
+            state.ui_ctx.input.keyboard_consumed = True  # The press that starts Play is not a jump.
         elif c == KEY_ESC:
             if state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.create_menu_open != 0 or state.add_comp_open != 0 or state.ctx_menu_open != 0:
                 state.cmd_palette_open = 0; state.app_menu_open = 0; state.create_menu_open = 0
@@ -380,13 +384,13 @@ def _process_shortcuts(
                 _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
         elif (c == 70 or c == 102) and state.vp_drag_mode == ViewportDrag.none:  # 'F' Focus selected entity
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif (c == 87 or c == 119) and state.vp_drag_mode == ViewportDrag.none and state.mode == EDITOR_MODE_EDIT:  # 'W' Move
+        elif (c == 87 or c == 119) and state.vp_drag_mode == ViewportDrag.none and editing:  # 'W' Move
             state.gizmo_mode = GIZMO_MODE_MOVE
             state.layout_dirty = 1
-        elif (c == 69 or c == 101) and state.vp_drag_mode == ViewportDrag.none:  # 'E' Rotate
+        elif (c == 69 or c == 101) and state.vp_drag_mode == ViewportDrag.none and editing:  # 'E' Rotate
             state.gizmo_mode = GIZMO_MODE_ROTATE
             state.layout_dirty = 1
-        elif c == 82 or c == 114:  # 'R' Scale
+        elif (c == 82 or c == 114) and editing:  # 'R' Scale
             state.gizmo_mode = GIZMO_MODE_SCALE
             state.layout_dirty = 1
         elif c == 84 or c == 116:  # 'T' Dark / Light theme
@@ -413,13 +417,13 @@ def _process_shortcuts(
             state.profiler_open = 0 if state.profiler_open != 0 else 1
             state.layout_dirty = 1
             editor_set_status(state, "GPU & ECS Profiler ON" if state.profiler_open != 0 else "GPU & ECS Profiler OFF")
-        elif c == KEY_DELETE or c == KEY_BACKSPACE:
+        elif (c == KEY_DELETE or c == KEY_BACKSPACE) and editing:
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN), alloc_fn, free_fn)
-        elif c == 78 or c == 110:  # 'N' Spawn next prefab entity (also supports --spawn-n N bursts)
+        elif (c == 78 or c == 110) and editing:  # 'N' Spawn next prefab entity (also supports --spawn-n N bursts)
             var scmd = EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN); scmd.arg1 = 1  # coalesce burst undo below
             if editor_dispatch_command(state, frame, scmd, alloc_fn, free_fn).ok:
                 batch_spawned += 1
-        elif c == 86 or c == 118:  # 'V' Toggle Velocity archetype transition
+        elif (c == 86 or c == 118) and editing:  # 'V' Toggle Velocity archetype transition
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
     if batch_spawned > 0:

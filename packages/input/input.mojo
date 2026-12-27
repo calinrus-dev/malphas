@@ -447,6 +447,25 @@ struct InputActionMap(Copyable, Movable):
         self.axis_binding_count += 1
         return True
 
+    def bind_gamepad_button_axis(
+        mut self,
+        axis_id: Int,
+        pos_btn: UInt32,
+        neg_btn: UInt32,
+        ctx_id: UInt32 = INPUT_CTX_GAMEPLAY,
+        scale: Float32 = 1.0,
+    ) -> Bool:
+        """Bind two `INPUT_PAD_BTN_*` buttons, such as two sides of the D-pad, as a key axis binds two keys."""
+        if axis_id < 0 or axis_id >= MAX_INPUT_AXES or Int(max(pos_btn, neg_btn)) >= INPUT_PAD_BTN_COUNT:
+            return False
+        if Int(ctx_id) >= MAX_INPUT_CONTEXTS or self.axis_binding_count >= MAX_INPUT_AXIS_BINDINGS:
+            return False
+        self.axis_bindings[self.axis_binding_count] = AxisBinding(
+            UInt16(axis_id), UInt8(ctx_id), INPUT_DEV_GAMEPAD_BTN, pos_btn, neg_btn, scale, 0.0, 1, 0, 0,
+        )
+        self.axis_binding_count += 1
+        return True
+
     def _set_key(mut self, code: UInt32, down: Bool):
         var norm = input_normalize_key_code(code)
         if norm >= 256:
@@ -490,19 +509,35 @@ struct InputActionMap(Copyable, Movable):
         var bit = UInt64(1) << UInt64(norm & 63)
         return (self.keys_down[word] & bit) != 0
 
-    def _axis_key_down(self, code: UInt32, ctx: UInt8) -> Bool:
+    def _pad_buttons(self) -> UInt32:
+        """The buttons that any pad holds."""
+        var held = UInt32(0)
+        for pad in range(INPUT_PAD_MAX_DEVICES):
+            held |= self.gamepad_buttons[pad]
+        return held
+
+    def _axis_side_down(self, device: InputDevice, code: UInt32, ctx: UInt8) -> Bool:
         """A consuming action masks this direction only in lower priority contexts."""
-        if code == 0 or not self.is_key_down(code):
+        if device == INPUT_DEV_GAMEPAD_BTN:
+            if (self._pad_buttons() >> code) & 1 == 0:
+                return False
+        elif code == 0 or not self.is_key_down(code):
             return False
         if (self.active_ctx_mask >> (UInt32(ctx) + 1)) == 0:
             return True
         for i in range(self.action_binding_count):
             var b = self.action_bindings[i]
-            if b.device != INPUT_DEV_KEY or b.code != code or b.active == 0 or b.consume == 0:
+            if b.device != device or b.code != code or b.active == 0 or b.consume == 0:
                 continue
             if b.context_id > ctx and self.is_context_enabled(UInt32(b.context_id)) and b.matches_modifiers(self.modifiers):
                 return False
         return True
+
+    def _axis_pair(self, axis: AxisBinding) -> Float32:
+        """Both sides held at once cancel out."""
+        var pos = self._axis_side_down(axis.device, axis.pos_code, axis.context_id)
+        var neg = self._axis_side_down(axis.device, axis.neg_code, axis.context_id)
+        return Float32(Int(pos) - Int(neg))
 
     def is_mouse_down(self, btn: UInt32) -> Bool:
         if btn >= 32:
@@ -602,9 +637,7 @@ struct InputActionMap(Copyable, Movable):
         # Consuming bindings clear their input here, so lower contexts and later bindings do not see it.
         var keys = self.keys_down.copy()
         var mouse = self.mouse_down
-        var pads = UInt32(0)
-        for pad in range(INPUT_PAD_MAX_DEVICES):
-            pads |= self.gamepad_buttons[pad]
+        var pads = self._pad_buttons()
         var held = keys[0] | keys[1] | keys[2] | keys[3] | UInt64(mouse | pads)
         var contexts = self.active_ctx_mask if held != 0 else UInt32(0)
         while contexts != 0:
@@ -664,10 +697,7 @@ struct InputActionMap(Copyable, Movable):
             var raw: Float32 = 0.0
             match ab.device:
                 case InputDevice.key:
-                    if self._axis_key_down(ab.pos_code, ab.context_id):
-                        raw += 1.0
-                    if self._axis_key_down(ab.neg_code, ab.context_id):
-                        raw -= 1.0
+                    raw = self._axis_pair(ab)
                 case InputDevice.mouse_dx:
                     raw = self.mouse_dx
                 case InputDevice.mouse_dy:
@@ -682,7 +712,7 @@ struct InputActionMap(Copyable, Movable):
                 case InputDevice.mouse_btn:
                     pass
                 case InputDevice.gamepad_btn:
-                    pass
+                    raw = self._axis_pair(ab)
 
             var mag = abs(raw)
             if mag <= ab.deadzone:

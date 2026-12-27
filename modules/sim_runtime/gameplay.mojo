@@ -3,7 +3,10 @@
 from std.benchmark import keep
 from std.math import atan2, sqrt
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_trigger_modal_impact
-from input import INPUT_KEY_SPACE, INPUT_MOD_SHIFT, InputActionMap
+from input import (
+    INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A,
+    INPUT_PAD_BTN_DOWN, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_UP, InputActionMap,
+)
 from math.vec import Vec3f, clamp_f32
 from physics import (
     BODY_FLAG_TRIGGER, INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld,
@@ -69,11 +72,20 @@ def encode_trigger_entity_tag(kind: GameplayTriggerKind, zone_id: UInt32) -> UIn
 
 
 def make_third_person_input_map() -> InputActionMap:
-    """Builds the canonical WASD + Space (Jump) + Shift/Q (Sprint) input map."""
+    """Builds the input map of every project, in Workbench Play and in the Player.
+
+    Axes 0 and 1 move with WASD, the left stick or the D-pad. Space, J or gamepad A jumps, and Shift or Q sprints.
+    """
     var m = InputActionMap.empty()
     _ = m.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
     _ = m.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
+    _ = m.bind_gamepad_axis(0, INPUT_PAD_AXIS_LX)
+    _ = m.bind_gamepad_axis(1, INPUT_PAD_AXIS_LY, -1.0)
+    _ = m.bind_gamepad_button_axis(0, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_LEFT)
+    _ = m.bind_gamepad_button_axis(1, INPUT_PAD_BTN_UP, INPUT_PAD_BTN_DOWN)
     _ = m.bind_key_action(GAMEPLAY_ACTION_JUMP, INPUT_KEY_SPACE)
+    _ = m.bind_key_action(GAMEPLAY_ACTION_JUMP, UInt32(ord("J")))
+    _ = m.bind_gamepad_action(GAMEPLAY_ACTION_JUMP, INPUT_PAD_BTN_A)
     m.set_action_buffer_window(GAMEPLAY_ACTION_JUMP, Float32(0.12))
     _ = m.bind_key_action(GAMEPLAY_ACTION_SPRINT, UInt32(ord("Q")))
     return m^

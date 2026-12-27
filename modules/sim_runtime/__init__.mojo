@@ -43,7 +43,6 @@ from .project_manifest import (
 )
 from .project_runtime import (
     SystemsTick,
-    make_gameplay_input_map,
     sim_bind_host_swarm_resource,
     sim_build_physics,
     sim_load_mscene,

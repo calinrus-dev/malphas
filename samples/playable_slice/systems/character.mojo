@@ -15,7 +15,7 @@ from scene.gpu_slots import scene_resource
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, sim_cues, sim_physics,
+    GAMEPLAY_ACTION_JUMP, CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, sim_cues, sim_physics,
     third_person_input_from_map,
 )
 
@@ -25,7 +25,6 @@ from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst, emit_fo
 from .readout import Readout, draw_readout
 
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
-comptime KEY_JUMP: UInt32 = 74  # J. The Player and Workbench pause on Space.
 comptime STEP: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower frame slows the game down.
 comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
@@ -155,9 +154,8 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
 
     var player = scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
-    var jump = keys.is_key_down(KEY_JUMP)
-    inp.jump_pressed = jump and not player.jump_held
-    player.jump_held = jump
+    inp.jump_pressed = inp.jump_pressed and not player.jump_held  # X11 repeats a held key as a release and a press.
+    player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
     var table = scene_resource[UInt64](world, RESOURCE_HOST_SWARM_HASH)
     var swarm = table.value()[] if table else UInt64(0)
     var elapsed = min(dt, MAX_FRAME_TIME)

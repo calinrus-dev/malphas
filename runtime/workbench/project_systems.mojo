@@ -10,7 +10,9 @@ from sim_runtime import (
 )
 from ui.ui import UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
-from workbench.state import EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status
+from workbench.state import (
+    EDITOR_MODE_PLAY, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status,
+)
 
 
 def _project_service(frame: FrameState) -> Optional[ProjectIo]:
@@ -76,6 +78,12 @@ def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[P
         if state.document.project.root[i] != root[unsafe_offset=i]: return None
     if root[unsafe_offset=n] != 0: return None
     return service
+
+
+def project_has_keys(state: EditorWorldState, frame: FrameState) -> Bool:
+    """Whether project systems are playing. The editor then keeps only F1, F5, F11, Escape and its Ctrl shortcuts."""
+    var matched = current_project_io(state, frame)
+    return state.mode == EDITOR_MODE_PLAY and Bool(matched) and matched.value().tick != 0
 
 
 def tick_project(mut state: EditorWorldState, frame: FrameState):

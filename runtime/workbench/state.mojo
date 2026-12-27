@@ -18,7 +18,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
-from sim_runtime import HudBuffer, make_gameplay_input_map
+from sim_runtime import HudBuffer, make_third_person_input_map
 from ui.ui import (
     ACCENT_COUNT,
     UiColorPickerState,
@@ -458,7 +458,7 @@ struct EditorWorldState(Movable):
         self.vp_drag_last_y = 0.0
         self.systems_generation = 0
         self.systems_refused = False
-        self.play_keys = make_gameplay_input_map()
+        self.play_keys = make_third_person_input_map()
         self.keys_held_mask = 0
         self.pending_pick_click = 0
         self.last_cam = CameraDataGPU.identity()

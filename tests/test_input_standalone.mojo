@@ -28,6 +28,8 @@ from input import (
     INPUT_PAD_AXIS_RX,
     INPUT_PAD_BTN_A,
     INPUT_PAD_BTN_COUNT,
+    INPUT_PAD_BTN_LEFT,
+    INPUT_PAD_BTN_RIGHT,
     INPUT_PAD_BTN_START,
     INPUT_PAD_MAX_DEVICES,
     InputActionMap,
@@ -349,6 +351,38 @@ def test_gamepad_axes_scale_ignore_drift_and_follow_the_farthest_pad() raises:
     assert_equal(inp.axis(0), Float32(-0.75))
 
 
+def test_gamepad_buttons_drive_an_axis() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_gamepad_button_axis(0, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_LEFT))
+    assert_true(inp.bind_gamepad_button_axis(1, INPUT_PAD_BTN_START, INPUT_PAD_BTN_A, scale=2.0))
+    assert_true(inp.bind_gamepad_action(0, INPUT_PAD_BTN_RIGHT, INPUT_CTX_UI))
+    # Opposite sides cancel out, also from two pads. A has code 0, which for a key means unbound.
+    var events: List[RawInputEvent] = [
+        RawInputEvent(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_RIGHT, 1.0, 1.0),
+        RawInputEvent(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_LEFT, 1.0, 3.0),
+        RawInputEvent(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_RIGHT, 0.0, 1.0),
+        RawInputEvent(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0, 0.0),
+    ]
+    var x: List[Float32] = [1.0, 0.0, -1.0, -1.0]
+    var y: List[Float32] = [0.0, 0.0, 0.0, -2.0]
+    for i in range(len(events)):
+        inp.begin_frame(0.016, 0)
+        inp.push_event(events[i].kind, events[i].code, events[i].x, events[i].y)
+        inp.evaluate(0.016)
+        assert_equal(inp.axis(0), x[i])
+        assert_equal(inp.axis(1), y[i])
+    # The UI context consumes one side before gameplay sees it.
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_RIGHT, 1, 1)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(-1))
+    inp.set_context_enabled(INPUT_CTX_UI, False)
+    inp.begin_frame(0.016, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(0))
+
+
 def test_disconnect_and_focus_loss_release_a_gamepad() raises:
     var inp = InputActionMap.empty()
     assert_true(inp.bind_gamepad_action(0, INPUT_PAD_BTN_START))
@@ -390,6 +424,8 @@ def test_gamepad_codes_out_of_range_change_nothing() raises:
     var inp = InputActionMap.empty()
     assert_false(inp.bind_gamepad_action(0, UInt32(INPUT_PAD_BTN_COUNT)))
     assert_false(inp.bind_gamepad_axis(0, UInt32(INPUT_PAD_AXIS_COUNT)))
+    assert_false(inp.bind_gamepad_button_axis(0, UInt32(INPUT_PAD_BTN_COUNT), INPUT_PAD_BTN_LEFT))
+    assert_false(inp.bind_gamepad_button_axis(0, INPUT_PAD_BTN_RIGHT, UInt32(INPUT_PAD_BTN_COUNT)))
     var pads: List[Float32] = [-1.0, 4.0, Float32(0.0) / Float32(0.0)]
     for i in range(len(pads)):
         inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1, pads[i])

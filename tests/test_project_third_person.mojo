@@ -16,7 +16,7 @@ from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_root, scene_state_get
 from sim_runtime import (
-    make_gameplay_input_map, sim_bind_physics_resource, sim_build_physics, sim_load_mscene,
+    make_third_person_input_map, sim_bind_physics_resource, sim_build_physics, sim_load_mscene,
     sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from vfs.scene_fmt import MsceneCamera
@@ -79,7 +79,7 @@ def main() raises:
     var audio = MalphasAudioWorld()
     var scratch = _alloc(SCRATCH_BYTES, 64).value()
 
-    var keys = make_gameplay_input_map()
+    var keys = make_third_person_input_map()
     var start = ecs_get_telemetry(world.raw(), AVATAR)
     var farthest = start.local_x
     var highest = start.local_y

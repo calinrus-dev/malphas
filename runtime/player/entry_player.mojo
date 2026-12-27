@@ -36,7 +36,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, ProjectIo, ProjectManifest, make_gameplay_input_map, project_first_scene_path,
+    HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
     sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_hud,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
@@ -159,6 +159,7 @@ struct PlayerWorldState(Movable):
 
 
 def _make_player_input_map() -> InputActionMap:
+    """Controls of the built-in scene. With a project loaded, only `ACT_RESTART_PROJECT` acts."""
     var m = InputActionMap.empty()
     _ = m.bind_key_action(ACT_TOGGLE_SIM, INPUT_KEY_SPACE)
     _ = m.bind_key_action(ACT_TOGGLE_SIRIUS, UInt32(ord("G")))
@@ -321,7 +322,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var world_ptr = mem.value().unsafe_bitcast[PlayerWorldState]()
     # An assignment would first destroy whatever the new page holds.
     world_ptr.unsafe_write(PlayerWorldState(
-        ecs^, _make_player_input_map(), make_gameplay_input_map(),
+        ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
         0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, HudBuffer(),
         _player_stream_init(h[].alloc_pages_fn),
@@ -365,13 +366,6 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         wp[].input_map.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     wp[].input_map.evaluate(dt)
 
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
-        scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIRIUS):
-        fp[].sirius_guiding_enabled = 0 if fp[].sirius_guiding_enabled != 0 else 1
-    if wp[].input_map.action_just_pressed(ACT_TOGGLE_GUIDES):
-        wp[].show_guides = 0 if wp[].show_guides != 0 else 1
-
     var moving = False
     var restarted = False
     if wp[].project_mode != 0:
@@ -381,7 +375,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].authored_snap_ptr, wp[].authored_snap_len, wp[].authored_cam,
                 h[].alloc_pages_fn, h[].free_pages_fn,
             )
-            wp[].play_keys = make_gameplay_input_map()
+            wp[].play_keys = make_third_person_input_map()
             wp[].last_collision_triggers = 0
             restarted = True
         wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
@@ -409,6 +403,13 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 paused=restarted or cam_st.sim_running == 0 or not audio_active,
             )
     else:
+        if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
+            scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
+        if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIRIUS):
+            fp[].sirius_guiding_enabled = 0 if fp[].sirius_guiding_enabled != 0 else 1
+        if wp[].input_map.action_just_pressed(ACT_TOGGLE_GUIDES):
+            wp[].show_guides = 0 if wp[].show_guides != 0 else 1
+
         var zoom = wp[].input_map.axis(AXIS_ZOOM)
         if abs(zoom) > 1e-4:
             var zst = scene_state_get(wp[].ecs)

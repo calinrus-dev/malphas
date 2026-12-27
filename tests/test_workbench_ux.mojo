@@ -11,9 +11,12 @@ from abi.host import (
     GpuTelemetry,
     HostIoTable,
     InputEvent,
+    KEY_BACKSPACE,
+    KEY_DELETE,
     KEY_ESC,
     KEY_F5,
     KEY_SPACE,
+    MOD_CTRL,
     MOUSE_LEFT,
     MOUSE_RELEASE_BIT,
     MOUSE_RIGHT,
@@ -438,6 +441,31 @@ def test_idle_frames_alternate_equal_ui_slices(mut state: EditorWorldState, mut 
     _test_free_pages(mem, 16384 * 64)
 
 
+def test_scene_editing_keys_act_only_in_edit(mut state: EditorWorldState, mut frame: FrameState) raises:
+    var n = UInt32(ord("N"))
+    var d = UInt32(ord("D"))
+    _ = _send(state, frame, EVENT_KEY, n)
+    var eid = state.selected_entity_id
+    var entities = state.ecs.entity_count()
+    var velocity = ecs_get_telemetry(state.ecs.raw(), eid).has_velocity
+    var gizmo = state.gizmo_mode
+    var keys: List[UInt32] = [n, d, UInt32(ord("V")), UInt32(ord("E")), UInt32(ord("R")), KEY_BACKSPACE, KEY_DELETE]
+    _ = _send(state, frame, EVENT_KEY, KEY_F5)
+    for mode in [EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED]:
+        assert_equal(state.mode, mode)
+        for key in keys:
+            _ = _send(state, frame, EVENT_KEY, key, mods=MOD_CTRL if key == d else UInt32(0))
+            assert_equal(state.ecs.entity_count(), entities)
+            assert_equal(state.selected_entity_id, eid)
+            assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).has_velocity, velocity)
+            assert_equal(state.gizmo_mode, gizmo)
+        _ = _send(state, frame, EVENT_KEY, KEY_SPACE)
+    _ = _send(state, frame, EVENT_KEY, KEY_F5)
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    _ = _send(state, frame, EVENT_KEY, KEY_DELETE)
+    assert_equal(state.ecs.entity_count(), entities - 1)
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -457,6 +485,7 @@ def main() raises:
     test_ai_panel_provider_controls(state, frame)
     test_status_bar_shows_a_long_message_whole(state, frame)
     test_idle_frames_alternate_equal_ui_slices(state, frame)
+    test_scene_editing_keys_act_only_in_edit(state, frame)
 
     _ = io.audio_table_ptr
     editor_world_destroy(state, _test_free_pages)

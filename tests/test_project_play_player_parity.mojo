@@ -7,7 +7,7 @@ from std.sys import argv
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
-    EVENT_KEY, EVENT_KEY_UP, FRAME_FLAG_PROJECT, MALPHAS_ABI_VERSION,
+    EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, FRAME_FLAG_PROJECT, KEY_DELETE, MALPHAS_ABI_VERSION,
     VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
 )
 from audio import (
@@ -17,17 +17,20 @@ from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from ecs import World
 from ecs.archetype import entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
-from scene.scene_state import scene_root
+from scene.scene_state import scene_root, scene_sim_running
 from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
 )
 from ecs.world import ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
-from input import INPUT_KEY_SPACE
+from input import (
+    INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
+    InputActionMap,
+)
 from math.vec import Vec3f
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, SceneAnimator, rhi_register_scene_components
-from sim_runtime import ProjectIo, SystemsTick
+from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from ui.ui import UIPrimitive, rgba8
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -125,6 +128,44 @@ def _hud(prims: Pointer[UIPrimitive, MutUntrackedOrigin], count: UInt32) -> List
         if prims[unsafe_offset=i].bg_rgba8 == rgba8(10, 20, 30):
             found.append(prims[unsafe_offset=i])
     return found^
+
+
+@fieldwise_init
+struct Press(Copyable, Movable):
+    """An input, and what the project reads while it is down."""
+
+    var event: InputEvent
+    var jump: Bool
+    var x: Float32
+    var y: Float32
+
+    def edge(self, down: Bool) -> InputEvent:
+        """The press, or its release."""
+        if down:
+            return self.event
+        return InputEvent(EVENT_KEY_UP if self.event.kind == EVENT_KEY else self.event.kind, self.event.code, 0.0, 0.0)
+
+    def check(self, keys: InputActionMap, down: Bool) raises:
+        assert_equal(keys.action_just_pressed(GAMEPLAY_ACTION_JUMP), self.jump and down)
+        assert_equal(keys.axis(0), self.x if down else Float32(0.0))
+        assert_equal(keys.axis(1), self.y if down else Float32(0.0))
+
+
+def _presses() -> List[Press]:
+    """The input map of a project, then keys that the hosts use themselves when no project plays."""
+    return [
+        Press(InputEvent(EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0), True, 0.0, 0.0),
+        Press(InputEvent(EVENT_KEY, UInt32(ord("J")), 0.0, 0.0), True, 0.0, 0.0),
+        Press(InputEvent(EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0, 0.0), True, 0.0, 0.0),
+        Press(InputEvent(EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_LEFT, 1.0, 0.0), False, -1.0, 0.0),
+        Press(InputEvent(EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_UP, 1.0, 0.0), False, 0.0, 1.0),
+        Press(InputEvent(EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LX, 0.5, 0.0), False, 0.5, 0.0),
+        Press(InputEvent(EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LY, 0.5, 0.0), False, 0.0, -0.5),
+        Press(InputEvent(EVENT_KEY, UInt32(ord("G")), 0.0, 0.0), False, 0.0, 0.0),
+        Press(InputEvent(EVENT_KEY, UInt32(ord("L")), 0.0, 0.0), False, 0.0, 0.0),
+        Press(InputEvent(EVENT_KEY, UInt32(ord("N")), 0.0, 0.0), False, 0.0, 0.0),
+        Press(InputEvent(EVENT_KEY, KEY_DELETE, 0.0, 0.0), False, 0.0, 0.0),
+    ]
 
 
 def _yaw(world: World, eid: UInt64) -> Float32:
@@ -243,6 +284,8 @@ def main() raises:
             evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("W")), 0.0, 0.0))
             evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("D")), 0.0, 0.0))
             evs.append(InputEvent(EVENT_KEY, UInt32(ord("A")), 0.0, 0.0))
+        elif step == 29:
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("A")), 0.0, 0.0))
         wf.input_count = UInt32(len(evs))
         wf.input_events_ptr = UInt64(Int(evs.unsafe_ptr())) if len(evs) > 0 else 0
         wf.dt_seconds = Float32(1.0 / 60.0)
@@ -269,6 +312,25 @@ def main() raises:
     assert_equal(wb.audio.foley.value()[].bank.active_voices(), 30)
     var glass = _tail_frames(wb.audio, AUDIO_MAT_GLASS)
     assert_true(glass > 0)
+
+    # Every input reaches the project, and none of them makes the editor pause, change a scene setting or edit the scene.
+    wb.selected_entity_id = cube
+    var entities = wb.ecs.entity_count()
+    var guiding = wb.document.guiding
+    var lobes = wb.document.lobes
+    for press in _presses():
+        for down in [True, False]:
+            var evs = [press.edge(down)]
+            wf.input_count = 1
+            wf.input_events_ptr = UInt64(Int(evs.unsafe_ptr()))
+            _ = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+            keep(evs)
+            press.check(wb.play_keys, down)
+            assert_equal(wb.mode, EDITOR_MODE_PLAY)
+            assert_equal(wb.ecs.entity_count(), entities)
+            assert_equal(wb.document.guiding, guiding)
+            assert_equal(wb.document.lobes, lobes)
+
     wf.input_count = 0
     wb.shortcuts_open = 1  # A modal panel hides the HUD.
     var shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -278,6 +340,15 @@ def main() raises:
     shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     _assert_hud(prims, shown, wf.vp_x, wf.vp_y, wf.vp_w)  # Paused
     assert_true(wf.vp_x > 0)
+    # Space resumes a paused project. That press belongs to the editor, so the project does not jump.
+    var resume = [InputEvent(EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)]
+    wf.input_count = 1
+    wf.input_events_ptr = UInt64(Int(resume.unsafe_ptr()))
+    _ = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    keep(resume)
+    wf.input_count = 0
+    assert_equal(wb.mode, EDITOR_MODE_PLAY)
+    assert_true(not wb.play_keys.action_just_pressed(GAMEPLAY_ACTION_JUMP))
     # Stop Workbench Play: exact authored state & zero retained voices
     assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(wb.mode, EDITOR_MODE_EDIT)
@@ -319,6 +390,8 @@ def main() raises:
             evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("W")), 0.0, 0.0))
             evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("D")), 0.0, 0.0))
             evs.append(InputEvent(EVENT_KEY, UInt32(ord("A")), 0.0, 0.0))
+        elif step == 29:
+            evs.append(InputEvent(EVENT_KEY_UP, UInt32(ord("A")), 0.0, 0.0))
         pf.input_count = UInt32(len(evs))
         pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr())) if len(evs) > 0 else 0
         pf.dt_seconds = Float32(1.0 / 60.0)
@@ -344,14 +417,20 @@ def main() raises:
     assert_equal(_tail_frames(wp[].audio, AUDIO_MAT_GLASS), glass)
     assert_equal(pf.ui_primitive_count, UInt32(2))
     _assert_hud(prims, pf.ui_primitive_count, 0, 0, 1280)
-    var space = List[InputEvent]()
-    space.append(InputEvent(EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0))
-    pf.input_count = 1
-    pf.input_events_ptr = UInt64(Int(space.unsafe_ptr()))
-    for _ in range(2):  # The HUD stays while the game is paused. Then it goes on.
-        assert_equal(malphas_tick(hptr), Int32(0))
-        assert_equal(pf.ui_primitive_count, UInt32(2))
-    keep(space)
+    # The same inputs reach the project here, and none of them pauses the game or toggles an overlay of the Player.
+    guiding = pf.sirius_guiding_enabled
+    for press in _presses():
+        for down in [True, False]:
+            var evs = [press.edge(down)]
+            pf.input_count = 1
+            pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr()))
+            assert_equal(malphas_tick(hptr), Int32(0))
+            keep(evs)
+            press.check(wp[].play_keys, down)
+            assert_equal(scene_sim_running(wp[].ecs), UInt32(1))
+            assert_equal(pf.sirius_guiding_enabled, guiding)
+            assert_equal(wp[].show_guides, UInt32(0))
+            assert_equal(pf.ui_primitive_count, UInt32(2))
 
     # Restart Player via R key (paused on restart tick with dt=0 -> original authored state + zero audio voices)
     var rev = List[InputEvent]()
