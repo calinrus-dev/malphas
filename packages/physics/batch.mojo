@@ -6,6 +6,7 @@ a step to its end, so the number of threads changes no bit of the result.
 """
 
 from std.atomic import Ordering
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.sys import size_of
 from math.vec import Vec3f
@@ -255,7 +256,7 @@ struct VectorizedWorld(Movable):
         else:
             var job: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _step_envs
             self._dispatch.value()(Pointer(to=job).unsafe_bitcast[UInt64]()[], at, UInt32(jobs), UInt32(1))
-        _ = work^
+        keep(work)
 
 
 struct _BatchStep:

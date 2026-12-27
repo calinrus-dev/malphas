@@ -5,6 +5,8 @@ from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from math import Quat, Vec3f
 from physics import *
+from physics.broadphase import find_pairs
+from physics.jobs import CrewPtr, JobFn, StepCrew, end_step, help_step, leads, run_crew
 
 comptime DT: Float32 = 1.0 / 60.0
 
@@ -39,16 +41,15 @@ struct Item(TrivialRegisterPassable):
 
 def run_item(arg: UInt64) abi("C") -> UInt64:
     var item = Pointer[Item, MutUntrackedOrigin](unsafe_from_address=Int(arg))[]
-    var function = Pointer(to=item.function).unsafe_bitcast[def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None]()[]
+    var function = Pointer(to=item.function).unsafe_bitcast[JobFn]()[]
     function(item.context, item.index, item.end, 0)
     return 0
 
 
 def in_one_call(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
     """A host without threads."""
-    var item = Item(function, context, 0, items)
-    _ = run_item(UInt64(Int(Pointer(to=item))))
-    _ = item.end
+    var job = Pointer(to=function).unsafe_bitcast[JobFn]()[]
+    job(context, 0, items, 0)
 
 
 def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
@@ -56,6 +57,7 @@ def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: 
     var list = Array[Item, 16](fill=Item(function, context, 0, 0))
     var ids = Array[UInt64, 16](fill=0)
     var run: def(UInt64) thin abi("C") -> UInt64 = run_item
+    var job = Pointer(to=function).unsafe_bitcast[JobFn]()[]
     for i in range(Int(items)):
         list[i] = Item(function, context, UInt32(i), UInt32(i + 1))
         var arg = UInt64(Int(Pointer(to=list[i])))
@@ -64,7 +66,7 @@ def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: 
                 UInt64(Int(Pointer(to=ids[i]))), UInt64(0), Pointer(to=run).unsafe_bitcast[UInt64]()[], arg
             )
         else:
-            _ = run_item(arg)
+            job(context, UInt32(i), UInt32(i + 1), 0)
     for i in range(min(N - 1, Int(items))):
         _ = external_call["pthread_join", Int32](ids[i], UInt64(0))
     _ = list[0].end
@@ -226,6 +228,99 @@ def test_joints_ask_for_threads_only_in_trees() raises:
                 _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0, 9, 0), 0.25))
                 physics_step(w, bank, DT)
                 assert_false(asks_for_threads(w, bank))
+
+
+def crowd(mut w: PhysicsWorld, side: Int, gap: Float32):
+    """1280 boxes and balls, one in seven of them fixed, in layers of `side` by `side` that overlap. The floor is there
+    three times, as two planes and a slab, whose pairs come before and after those of the sweep."""
+    _ = physics_world_init(w, alloc, 1300)
+    for _ in range(2):
+        _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(17, -0.1, 17), Vec3f(40, 0.1, 40)))
+    var half = Vec3f(0.3, 0.25, 0.2)
+    for i in range(1280):
+        var p = Vec3f(Float32(i % side) * gap, 0.25 + 0.45 * Float32(i // (side * side)), Float32(i // side % side) * gap)
+        var body = BodyDesc.dynamic_box(p, half) if i % 3 == 0 else BodyDesc.dynamic_sphere(p, 0.25)
+        body.vel = Vec3f(Float32(i * 7 % 11 - 5) * 0.2, 0, Float32(i * 5 % 13 - 6) * 0.2)
+        _ = physics_spawn_body(w, BodyDesc.static_box(p, half) if i % 7 == 6 else body)
+
+
+def pairs_digest(w: PhysicsWorld) -> UInt64:
+    var h = UInt64(w.stats.dropped_pairs)
+    for i in range(Int(w.stats.broadphase_pairs)):
+        h = (h ^ w.u64_col(w.arrays.pairs)[unsafe_offset=i]) * UInt64(0x100000001B3)
+    return h
+
+
+def find_job(context: UInt64, begin: UInt32, end: UInt32, worker: UInt32) abi("C"):
+    """A step that ends once it has its pairs."""
+    var crew = CrewPtr(unsafe_from_address=Int(context))
+    if leads(crew):
+        ref w = crew[].world()[]
+        var dropped = UInt32(0)
+        w.stats.broadphase_pairs = UInt32(find_pairs(w, dropped, crew))
+        w.stats.dropped_pairs = dropped
+        end_step(crew)
+    else:
+        help_step(crew)
+
+
+def find_on(host: DispatchJobsFn, mut w: PhysicsWorld) -> Int:
+    """Finds the pairs on the threads of a host. Returns how many chunks the sweep had, or 0 if it was not split."""
+    for i in range(w.arrays.pair_cap):
+        w.u64_col(w.arrays.pairs)[unsafe_offset=i] = 0
+    var bank = PhysicsJointBank.empty()
+    var crew = StepCrew(w, bank, DT, False)
+    var at: CrewPtr = Pointer(to=crew)
+    run_crew(at, host, find_job, 16)
+    var chunks = at[].count
+    _ = crew^
+    return chunks
+
+
+def test_a_split_sweep_finds_and_drops_the_pairs_of_a_single_one() raises:
+    """The array of pairs has room to spare, then for all of them and no more, where a chunk of the dense crowd still
+    overflows, then too little for those with the slab, for those of the sweep, and for any chunk."""
+    var serial: DispatchJobsFn = in_one_call
+    var two: DispatchJobsFn = on_threads[2]
+    var sixteen: DispatchJobsFn = on_threads[16]
+    for side, gap in [(16, Float32(0.5)), (18, Float32(2.0))]:
+        var w = PhysicsWorld.empty()
+        crowd(w, side, gap)
+        var dropped = UInt32(0)
+        var total = find_pairs(w, dropped)
+        for cap in [w.arrays.pair_cap, total, total - 64, total * 5 // 6, 64]:
+            w.arrays.pair_cap = cap
+            dropped = 0
+            w.stats.broadphase_pairs = UInt32(find_pairs(w, dropped))
+            w.stats.dropped_pairs = dropped
+            assert_equal(Int(dropped), total - min(total, cap))
+            var expected = pairs_digest(w)
+            for host in [Optional(serial), Optional(two), Optional(sixteen)]:
+                assert_equal(find_on(host.value(), w) > 1, cap > 64)
+                assert_equal(pairs_digest(w), expected)
+        physics_world_destroy(w, free)
+
+
+def test_a_crowd_steps_to_the_same_bits_on_any_number_of_threads() raises:
+    var two: DispatchJobsFn = on_threads[2]
+    var sixteen: DispatchJobsFn = on_threads[16]
+    for side, gap in [(16, Float32(0.5)), (18, Float32(2.0))]:
+        var expected = List[UInt64]()
+        for host in [Optional[DispatchJobsFn](None), Optional(two), Optional(sixteen)]:
+            var w = PhysicsWorld.empty()
+            var bank = PhysicsJointBank.empty()
+            crowd(w, side, gap)
+            _ = physics_joint_bank_init(bank, alloc, 16, 16)
+            for i in range(4):
+                physics_step(w, bank, DT, host)
+                if not host:
+                    assert_true(w.stats.active_dynamic > 1024 and w.stats.contact_count > 500)
+                    expected.append(digest(w, bank) ^ pairs_digest(w))
+                else:
+                    assert_equal(digest(w, bank) ^ pairs_digest(w), expected[i])
+            physics_joint_bank_destroy(bank, free)
+            physics_world_destroy(w, free)
 
 
 def test_what_the_memory_held_before_changes_nothing() raises:

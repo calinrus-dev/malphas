@@ -9,9 +9,12 @@ reported pair passed the exact Float32 bounds test.
 from std.bit import count_trailing_zeros
 from std.math import sqrt
 from std.memory import pack_bits
+from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import AabbTile, TileBool, TileU32, aabb_overlap_tile
 from .bounds import is_driven, moving_lanes, scratch_column
+from .jobs import MAX_JOBS, CrewPtr, LoopArgs, run_loop
+from .storage import _align64
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, SHAPE_PLANE,
 )
@@ -30,6 +33,7 @@ comptime LAST_CELL: Float32 = 4194303.0
 comptime KEY_DIGIT: Int = 10          # Three radix passes over the 30-bit key
 comptime PAIR_DIGIT: Int = 11
 comptime WIDE_FACTOR: Float32 = 4.0   # Bodies wider than this multiple of the mean skip the sort
+comptime SPLIT_FROM: Int = 512        # Sorted moving bodies from which the threads of a step share the sweep
 
 # Scratch columns: six sorted bounds, sorted body, sorted key, two radix buffers, role per body.
 comptime COL_BODY: Int = 6
@@ -79,6 +83,14 @@ struct _PairWriter(TrivialRegisterPassable):
     var count: Int
     var next_victim: Int
     var dropped: UInt32
+
+    @staticmethod
+    @always_inline
+    def into(world: PhysicsWorld, pairs: Pointer[UInt64, MutUntrackedOrigin], cap: Int) -> Self:
+        return Self(
+            pairs, _scratch_u32(world, COL_ROLE), world.u32_col(world.off_layers), world.u32_col(world.off_mask),
+            cap, 0, 0, 0,
+        )
 
     @always_inline
     def add(mut self, i: UInt32, j: UInt32):
@@ -520,6 +532,88 @@ def _sweep_runs(
             _scan(world, box, id, at, end, base | last, out)
 
 
+@fieldwise_init
+struct _SweepWork(Movable):
+    """A sweep cut into chunks of whole strips, for the threads of a step to share. It lies at the start of
+    `arrays.pairs_tmp`, which is free until the pairs are sorted, and the pairs of the chunks follow it."""
+    var axes: _SweepAxes
+    var movers: _Run
+    var still: _Run
+    var mover_strips: StripTable
+    var still_strips: StripTable
+    var room: Int                           # Pairs a chunk can store for each of its movers
+    var starts: Array[Int32, MAX_JOBS + 1]  # First mover of each chunk, where the one before ends
+    var counts: Array[Int32, MAX_JOBS]      # Pairs each chunk stored
+
+
+comptime SWEEP_WORK_BYTES: Int = _align64(size_of[_SweepWork]())
+
+
+@always_inline
+def _sweep_work(world: PhysicsWorld) -> Pointer[_SweepWork, MutUntrackedOrigin]:
+    return world.u64_col(world.arrays.pairs_tmp).unsafe_bitcast[_SweepWork]()
+
+
+@always_inline
+def _chunk_pairs(world: PhysicsWorld, slot: Int) -> Pointer[UInt64, MutUntrackedOrigin]:
+    return world.u64_col(world.arrays.pairs_tmp + SWEEP_WORK_BYTES + slot * 8)
+
+
+def _sweep_chunk(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Stores the pairs of some chunks and returns how many there are. A chunk without room for all of its own
+    counts as more than `arrays.pairs` takes."""
+    ref work = _sweep_work(world)[]
+    var found = 0
+    for c in range(begin, end):
+        var first = Int(work.starts[c])
+        var count = Int(work.starts[c + 1]) - first
+        var out = _PairWriter.into(world, _chunk_pairs(world, first * work.room), count * work.room)
+        _sweep_runs(
+            world, work.axes, _Run(first, count, work.movers.reach_sweep, work.movers.reach_strip), work.mover_strips,
+            work.still, work.still_strips, out,
+        )
+        work.counts[c] = Int32(out.count)
+        found += out.count if out.dropped == 0 else world.arrays.pair_cap + 1
+    return found
+
+
+def _sweep_on_crew(
+    crew: CrewPtr, world: PhysicsWorld, axes: _SweepAxes,
+    movers: _Run, mover_strips: StripTable, still: _Run, still_strips: StripTable,
+    mut out: _PairWriter,
+) -> Bool:
+    """Runs `_sweep_runs` on the threads of a step. A sweep starts its scans over at every strip, so chunks of whole
+    strips, joined in order, leave in `out` what a single one would. Returns False with `out` as it was if the movers
+    are few or lie in one strip, or if a pair finds no room: which ones to drop depends on the order of all."""
+    if crew[].alone or movers.count < SPLIT_FROM:
+        return False
+    var room = (world.arrays.pair_cap - SWEEP_WORK_BYTES // 8) // movers.count
+    var starts = Array[Int32, MAX_JOBS + 1](fill=Int32(0))
+    var chunks = 0
+    for s in range(axes.strips):
+        var first = Int(starts[chunks])
+        var size = Int(mover_strips[s + 1]) - first
+        # A chunk ends with the strip that gives it an even share of the movers left.
+        if size > 0 and size * (MAX_JOBS - chunks) >= movers.count - first:
+            chunks += 1
+            starts[chunks] = mover_strips[s + 1]
+    if chunks < 2 or room < 1:
+        return False
+    var work = _sweep_work(world)
+    work[] = _SweepWork(
+        axes, movers, still, mover_strips.copy(), still_strips.copy(), room, starts^, Array[Int32, MAX_JOBS](fill=Int32(0))
+    )
+    if out.count + run_loop[_sweep_chunk](crew, world, chunks, 1, LoopArgs.of()) > out.cap:
+        return False
+    for c in range(chunks):
+        var pairs = _chunk_pairs(world, Int(work[].starts[c]) * room)
+        var dest = out.pairs.unsafe_offset(out.count)
+        for i in range(Int(work[].counts[c])):
+            dest[unsafe_offset=i] = pairs[unsafe_offset=i]
+        out.count += Int(work[].counts[c])
+    return True
+
+
 def _query_run(
     world: PhysicsWorld, axes: _SweepAxes, box: _Box, id: UInt32, run: _Run, strips: StripTable, mut out: _PairWriter
 ):
@@ -541,7 +635,7 @@ def _query_run(
         _scan(world, box, id, lo, end, base | last, out)
 
 
-def _pairs_by_strips(world: PhysicsWorld, present: Int, moving: Int, mut out: _PairWriter):
+def _pairs_by_strips(world: PhysicsWorld, present: Int, moving: Int, crew: Optional[CrewPtr], mut out: _PairWriter):
     var role = _scratch_u32(world, COL_ROLE)
     var moving_wide = 0
     var wide = 0
@@ -582,7 +676,8 @@ def _pairs_by_strips(world: PhysicsWorld, present: Int, moving: Int, mut out: _P
     var still_strips = StripTable(fill=Int32(0))
     var movers = _fill_run(world, axes, 0, mover_count, mover_strips)
     var still = _fill_run(world, axes, mover_count, still_count, still_strips)
-    _sweep_runs(world, axes, movers, mover_strips, still, still_strips, out)
+    if not crew or not _sweep_on_crew(crew.value(), world, axes, movers, mover_strips, still, still_strips, out):
+        _sweep_runs(world, axes, movers, mover_strips, still, still_strips, out)
 
     # Wide bodies are few: each one queries the runs, and the wide ones meet pair by pair.
     var other = 3 - axes.sweep - axes.strip
@@ -647,21 +742,18 @@ def _sort_pairs(world: PhysicsWorld, count: Int):
         swap(a, b)
 
 
-def _find[fast: Bool](world: PhysicsWorld, mut dropped: UInt32) -> Int:
+def _find[fast: Bool](world: PhysicsWorld, mut dropped: UInt32, crew: Optional[CrewPtr]) -> Int:
     var present = 0
     var moving = 0
     _assign_roles[fast](world, present, moving)
-    var out = _PairWriter(
-        world.u64_col(world.arrays.pairs), _scratch_u32(world, COL_ROLE), world.u32_col(world.off_layers),
-        world.u32_col(world.off_mask), world.arrays.pair_cap, 0, 0, 0,
-    )
+    var out = _PairWriter.into(world, world.u64_col(world.arrays.pairs), world.arrays.pair_cap)
     comptime if not fast:
         _pairs_with_planes(world, out)
     # Sorting costs about a hundred tests per body. Below that, scanning is cheaper.
     if moving * world.high_water <= 104 * present + 32768:
         _pairs_by_scan(world, out)
     else:
-        _pairs_by_strips(world, present, moving, out)
+        _pairs_by_strips(world, present, moving, crew, out)
     dropped += out.dropped
     _sort_pairs(world, out.count)
     return out.count
@@ -676,10 +768,15 @@ def find_pairs(world: PhysicsWorld, mut dropped: UInt32) -> Int:
     be a plane. Triggers and bodies whose layers do not meet take no part. Pairs that do not fit are
     counted in `dropped`.
     """
-    return _find[False](world, dropped)
+    return _find[False](world, dropped, None)
+
+
+def find_pairs(world: PhysicsWorld, mut dropped: UInt32, crew: CrewPtr) -> Int:
+    """`find_pairs` on the threads of a step, with the same pairs and the same ones dropped."""
+    return _find[False](world, dropped, crew)
 
 
 def find_fast_pairs(world: PhysicsWorld, mut dropped: UInt32) -> Int:
     """Writes the overlapping pairs of a static or kinematic body `a` with a body `b` whose
     `arrays.mark` is set, in the format of `find_pairs` but without planes."""
-    return _find[True](world, dropped)
+    return _find[True](world, dropped, None)
