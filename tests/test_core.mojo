@@ -29,10 +29,10 @@ from ecs import Entity, World
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_SPARSE_SET,
-    CompMask128,
+    CompMask256,
     EventRecord,
     EventReader,
-    schedule_add_system,
+    schedule_add_system_256,
     schedule_build,
 )
 from ecs.sparse_rel import (
@@ -52,11 +52,6 @@ from ecs.slab import (
     SLAB_SMALL_2K_BYTES,
     SLAB_MEDIUM_BYTES,
     SLAB_LARGE_BYTES,
-    ColumnDirtyMasks,
-    tag_bit,
-    select_slab_bytes,
-    integrate_position_soa_tile,
-    pop_next_dirty_tile,
 )
 from ecs.archetype import (
     DEFAULT_MAX_ENTITIES,
@@ -79,15 +74,12 @@ from ecs.query import (
     SYS_GPU_FLUSH_WRITE,
     can_run_in_parallel,
     sincos_tile,
-    query_changed_since_epoch,
-    query_dynamic_blobs_update,
-    query_frag_data_scale,
-    query_integrate_pos_vel_simd,
+    system_integrate_velocity_parallel,
 )
 from ecs.world import (
     EcsWorld,
+    MAX_SLAB_SCRATCH,
     ecs_add_relation,
-    ecs_advance_epoch,
     ecs_cmd_flush,
     ecs_cmd_push,
     ecs_cmd_push_worker,
@@ -96,27 +88,23 @@ from ecs.world import (
     ecs_ensure_cmd_buffers,
     ecs_events_swap_frame,
     ecs_get_dynamic_blob,
-    ecs_get_local_x_fast,
     ecs_get_pos_checked,
     ecs_get_resource,
     ecs_get_sparse_component,
     ecs_get_telemetry,
     ecs_has_relation,
     ecs_is_alive,
-    ecs_make_query_cache,
     ecs_make_schedule,
     ecs_propagate_waves,
     ecs_query_relation_targets,
     ecs_read_events,
     ecs_register_component,
     ecs_register_event_channel,
-    ecs_register_observer,
     ecs_register_relation,
     ecs_register_resource,
     ecs_register_typed,
     ecs_remove_sparse_component,
     ecs_reparent,
-    ecs_resource_changed_since,
     ecs_schedule_run,
     ecs_send_event,
     ecs_set_dynamic_blob,
@@ -125,8 +113,7 @@ from ecs.world import (
     ecs_set_sparse_component,
     ecs_set_typed,
     ecs_spawn_archetype,
-    ecs_spawn_batch_from_buffers,
-    ecs_spawn_dynamic_archetype,
+    ecs_spawn_dynamic_archetype_256,
     ecs_transition_comp_id,
     ecs_transition_component,
     ecs_world_destroy,
@@ -135,6 +122,7 @@ from ecs.world import (
     ecs_world_snapshot_save,
     verify_ecs_layouts,
 )
+from ecs.world_core import ecs_register_observer_comp_id
 from scene.scene_prefabs import (
     PREFAB_AMBER,
     PREFAB_EMERALD,
@@ -148,10 +136,10 @@ from scene.scene_state import scene_root, scene_sim_running, scene_state_get, sc
 from renderer.planner import (
     CameraDataGPU,
     DirtyXformPacket,
+    _pack_dirty_xform_packets_impl,
     build_orbit_camera_gpu,
     build_ortho_2d_camera_gpu,
     project_world_to_screen,
-    rhi_pack_dirty_xform_packets,
     rhi_step_and_sync,
     verify_rhi_layouts,
 )
@@ -210,7 +198,6 @@ from workbench.state import (
     VIS_ENTITY_GPU_SWARM_BIT,
     EditorWorldState,
     UndoStack,
-    editor_cycle_accent,
     editor_log_count,
     editor_toggle_expanded,
     fmt_i32,
@@ -239,7 +226,7 @@ from workbench.scene_tree import (
     scene_is_hidden,
 )
 from workbench.inspector import inspector_read_field_f32, inspector_write_field_f32
-from workbench.gizmos import is_picked_gpu_swarm, resolve_picked_entity, resolve_picked_gizmo_axis
+from workbench.gizmos import resolve_picked_entity
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.workspace_io import WORKSPACE_LAYOUT_BYTES
 
@@ -362,20 +349,15 @@ def _test_free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64)
 
 def _spawn_spread(mut world: EcsWorld, count: Int, mask: UInt64, velocity: Vec3f, mut first: UInt64) -> Int:
     """Spawns a row of entities with distinct positions and one velocity."""
-    var positions = List[Float32](capacity=count * 3)
-    var velocities = List[Float32](capacity=count * 3)
-    var ids = List[UInt64](length=count, fill=0)
+    var spawned = 0
     for i in range(count):
-        positions.extend([Float32(i) * 0.01, Float32(i) * 0.02, Float32(i) * 0.03])
-        velocities.extend([velocity.x, velocity.y, velocity.z])
-    var spawned = ecs_spawn_batch_from_buffers(
-        world, _test_alloc_pages, _test_free_pages, count, mask, UInt64(Int(positions.unsafe_ptr())),
-        UInt64(Int(velocities.unsafe_ptr())), UInt64(Int(ids.unsafe_ptr())),
-    )
-    keep(positions)
-    keep(velocities)
-    keep(ids)
-    first = ids[0]
+        var at = Vec3f(0.01, 0.02, 0.03) * Float32(i)
+        var id = ecs_spawn_archetype(
+            world, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, at.x, at.y, at.z, velocity.x, velocity.y, velocity.z
+        )
+        if i == 0:
+            first = id
+        spawned += Int(id != INVALID_ENTITY)
     return spawned
 
 
@@ -456,29 +438,9 @@ def test_binary_layouts() raises:
     verify_sirius_layouts()
     verify_vfs_layouts()
     verify_all_ui_layouts()
-    assert_equal(select_slab_bytes(4, 24), 1024)
-    assert_equal(select_slab_bytes(80, 24), 4096)
-    assert_equal(select_slab_bytes(400, 24), 16384)
     assert_true(not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]())
     assert_true(can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]())
 
-
-def test_soa_tile_and_dual_dirty_masks() raises:
-    var px = TileF32(1.0); var py = TileF32(2.0); var pz = TileF32(3.0)
-    var vx = TileF32(4.0); var vy = TileF32(-2.0); var vz = TileF32(0.5)
-    var dirty = ColumnDirtyMasks(0, 0)
-
-    integrate_position_soa_tile(px, py, pz, vx, vy, vz, 0.5, dirty, 3)
-    assert_almost_equal(px[0], Float32(3.0), atol=1e-6)
-    assert_almost_equal(py[7], Float32(1.0), atol=1e-6)
-    assert_almost_equal(pz[4], Float32(3.25), atol=1e-6)
-
-    var m = dirty.changed_sim_mask
-    assert_equal(pop_next_dirty_tile(m), 3)
-    assert_equal(m, UInt64(0))
-    dirty.clear_sim()
-    assert_equal(dirty.changed_sim_mask, UInt64(0))
-    assert_equal(dirty.changed_editor_mask, UInt64(1) << 3)
 
 
 def test_clarberg_roundtrip_and_furnace_unbiasedness() raises:
@@ -592,7 +554,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     keep(pkts)
     keep(cams)
 
-    # 32-bit gpu_slot > 65,535 check via rhi_pack_dirty_xform_packets
+    # 32-bit gpu_slot > 65,535 check
     var ecs_big = World.empty()
     assert_equal(scene_world_init(ecs_big, _test_alloc_pages, 0, 70000, _test_free_pages), Int32(0))
     var first_big: UInt64 = 0
@@ -600,10 +562,9 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     var big_ring = List[DirtyXformPacket](capacity=66000)
     for _ in range(66000):
         big_ring.append(DirtyXformPacket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-    var emitted_big = rhi_pack_dirty_xform_packets(
-        ecs_big.raw().archetypes(), ecs_big.archetype_count(),
-        Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(big_ring.unsafe_ptr())),
-        66000, 70000,
+    var flushed: UInt32 = 0
+    var emitted_big = _pack_dirty_xform_packets_impl(
+        ecs_big.raw().archetypes(), ecs_big.archetype_count(), Span(big_ring), 70000, -1, flushed
     )
     assert_equal(emitted_big, UInt32(66000))
     assert_equal(big_ring[65999].gpu_slot, UInt32(65999))
@@ -788,9 +749,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     var far_cam = build_orbit_camera_gpu(16.0 / 9.0, 0.3, 0.2, 250.0)
     assert_true(project_world_to_screen(far_cam, 0.0, 0.72, 0.0, 200.0, 40.0, 800.0, 450.0).visible)
 
-    assert_true(is_picked_gpu_swarm(UInt64(VIS_ENTITY_GPU_SWARM_BIT | 7)))
     assert_equal(resolve_picked_entity(state.ecs, UInt64(VIS_ENTITY_GPU_SWARM_BIT | 7)), INVALID_ENTITY)
-    assert_equal(resolve_picked_gizmo_axis(UInt64(VIS_ENTITY_EDITOR_GIZMO_BIT | GIZMO_AXIS_X)), GIZMO_AXIS_X)
     assert_equal(resolve_picked_entity(state.ecs, UInt64(VIS_ENTITY_EDITOR_GIZMO_BIT | GIZMO_AXIS_X)), INVALID_ENTITY)
 
     # Click inside central viewport sets pick_drain_frames=2 and blocks idle sleep until drained
@@ -833,7 +792,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     _ = step_workbench_world(state, frame, caps, prim_ptr, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_true((frame.frame_flags & FRAME_FLAG_SHOW_GUIDES_OVERLAY) != 0)
 
-    # Key 'T' toggles Light Mode, accent cycling + Console drawer ('`') + Scene Tree visibility toggle
+    # Key 'T' toggles Light Mode + Console drawer ('`') + Scene Tree visibility toggle
     var vp_h_closed = frame.vp_h
     var theme_evs = [InputEvent(EVENT_KEY, 84, 0.0, 0.0), InputEvent(EVENT_KEY, 96, 0.0, 0.0)]
     frame.input_count = 2
@@ -843,8 +802,6 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_true(state.ui_ctx.theme.is_light)
     assert_equal(state.console_open, UInt32(1))
     assert_true(editor_log_count(state) >= 5)
-    editor_cycle_accent(state)
-    assert_equal(state.ui_ctx.theme.accent_id, UInt32(1))
     frame.input_count = 0
     frame.input_events_ptr = 0
     frame.frame_index = 8
@@ -963,9 +920,11 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     assert_equal(ecs_world_init(ecs, _test_alloc_pages, 4096), Int32(0))
     var first_id: UInt64 = 0
     assert_equal(_spawn_spread(ecs, 1000, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(2.0, -1.0, 0.5), first_id), 1000)
-    var qc_int = ecs_make_query_cache(ecs, 0, COMP_TRANSFORM | COMP_VELOCITY)
-    query_integrate_pos_vel_simd(qc_int, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, 0.5)
-    assert_almost_equal(ecs_get_local_x_fast(ecs, first_id), Float32(1.0), atol=1e-5)
+    _ = system_integrate_velocity_parallel(
+        ecs.archetypes(), Int(ecs.archetype_count), ecs.job_ctx(), ecs.slab_scratch(), MAX_SLAB_SCRATCH, 0.5, ecs.change_epoch,
+        None, False, ecs.entities_ptr,
+    )
+    assert_almost_equal(ecs_get_telemetry(ecs, first_id).local_x, Float32(1.0), atol=1e-5)
 
     for i in range(1, 1001):
         assert_true(ecs_transition_component(ecs, _test_alloc_pages, _test_free_pages, UInt64(i), COMP_VELOCITY, 1))
@@ -974,21 +933,12 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
         assert_true(ecs_transition_component(ecs, _test_alloc_pages, _test_free_pages, UInt64(i), COMP_VELOCITY, 0))
     assert_equal(ecs.alive_entity_count, UInt32(1000))
 
-    for t in range(26):
-        var mask = COMP_DATA | tag_bit(t)
-        for _ in range(16):
-            _ = ecs_spawn_archetype(ecs, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 2.0)
-    var qc_frag = ecs_make_query_cache(ecs, 1, COMP_DATA)
-    var frag_sum = query_frag_data_scale(qc_frag, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, 1.5, ecs.change_epoch)
-    assert_equal(qc_frag.match_count, UInt32(26))
-    assert_almost_equal(frag_sum, Float64(26 * 16 * 3.0), atol=1e-2)
-
     var obs_hits: UInt32 = 0
     var obs_ctx = UInt64(Int(Pointer(to=obs_hits)))
     var obs_fn: def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None = _test_observer_cb
     var obs_addr = UInt64(Int(Pointer(to=obs_fn).unsafe_bitcast[UInt64]()[]))
-    assert_true(ecs_register_observer(ecs, COMP_TRANSFORM, OBS_ON_SET, obs_addr, obs_ctx) >= 0)
-    assert_true(ecs_register_observer(ecs, COMP_VELOCITY, OBS_ON_REMOVE, obs_addr, obs_ctx) >= 0)
+    assert_true(ecs_register_observer_comp_id(ecs, 0, OBS_ON_SET, obs_addr, obs_ctx) >= 0)  # Transform
+    assert_true(ecs_register_observer_comp_id(ecs, 1, OBS_ON_REMOVE, obs_addr, obs_ctx) >= 0)  # Velocity
     assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_SET_POS, first_id, COMP_TRANSFORM, 42.5, 3.0, -7.25))
     assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_REMOVE_COMP, first_id, COMP_VELOCITY))
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(2))
@@ -999,19 +949,6 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     keep(obs_hits)
     assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_DESPAWN, first_id, 0))
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(1))
-
-    var s_first: UInt64 = 0
-    _ = _spawn_spread(ecs, 64, COMP_TRANSFORM | COMP_WORLD, Vec3f(0.0, 0.0, 0.0), s_first)
-    var qc_sp = ecs_make_query_cache(ecs, 2, COMP_TRANSFORM | COMP_WORLD)
-    var ep_r1: UInt32 = 0; var ep_r2: UInt32 = 0
-    _ = query_changed_since_epoch(qc_sp, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, ep_r1, ecs.change_epoch)
-    _ = query_changed_since_epoch(qc_sp, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, ep_r2, ecs.change_epoch)
-    _ = ecs_advance_epoch(ecs)
-    ecs_set_local_pos(ecs, s_first, 9.5, 0.0, 0.0)
-    var sum_r1 = query_changed_since_epoch(qc_sp, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, ep_r1, ecs.change_epoch)
-    var sum_r2 = query_changed_since_epoch(qc_sp, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, ep_r2, ecs.change_epoch)
-    assert_true(sum_r1 >= 9.5)
-    assert_almost_equal(sum_r1, sum_r2, atol=1e-5)
     ecs_world_destroy(ecs, _test_free_pages)
 
 
@@ -1023,7 +960,7 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     var cid_64 = ecs_register_component(ecs, _test_alloc_pages, 0xA003, 64, 16, STORAGE_TABLE_BLOB)
     var cid_sparse = ecs_register_component(ecs, _test_alloc_pages, 0xA004, 16, 8, STORAGE_SPARSE_SET)
     var mask_hi = (UInt64(1) << UInt64(cid_4 - 64)) | (UInt64(1) << UInt64(cid_64 - 64))
-    var de1 = ecs_spawn_dynamic_archetype(ecs, _test_alloc_pages, _test_free_pages, COMP_TRANSFORM, mask_hi)
+    var de1 = ecs_spawn_dynamic_archetype_256(ecs, _test_alloc_pages, _test_free_pages, COMP_TRANSFORM, mask_hi)
     var val4: Float32 = 10.0
     var v64 = List[Float32](capacity=16)
     for _ in range(16): v64.append(2.5)
@@ -1031,8 +968,8 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_true(ecs_set_dynamic_blob(ecs, _test_alloc_pages, _test_free_pages, de1, cid_64, UInt64(Int(v64.unsafe_ptr())), 64))
     keep(val4)
     keep(v64)
-    var qc_dyn = ecs_make_query_cache(ecs, 10, 0, 0, mask_hi, 0)
-    assert_almost_equal(query_dynamic_blobs_update(qc_dyn, ecs.archetypes(), Int(ecs.archetype_count), ecs.archetype_generation, UInt8(cid_4), UInt8(cid_64), ecs.change_epoch), Float64(12.5), atol=1e-5)
+    assert_equal(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_dynamic_blob(ecs, de1, cid_4)))[], Float32(10.0))
+    assert_equal(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_dynamic_blob(ecs, de1, cid_64)))[unsafe_offset=15], Float32(2.5))
 
     var arch_before = ecs_get_telemetry(ecs, de1).archetype_idx
     var sp_payload = [UInt64(0xDEADBEEF), UInt64(0xCAFEBABE)]
@@ -1061,7 +998,6 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_true(ecs_set_resource(ecs, res_id, UInt64(Int(res_val.unsafe_ptr())), 8))
     keep(res_val)
     assert_equal(Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_resource(ecs, res_id)))[], UInt64(123456789))
-    assert_true(ecs_resource_changed_since(ecs, res_id, 0))
 
     var ch = ecs_register_event_channel(ecs, _test_alloc_pages, 0xD001)
     assert_true(ecs_send_event(ecs, ch, EventRecord(de1, target_a, 77, 1.5, 2.5)))
@@ -1093,9 +1029,9 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     var s_base = UInt64(Int(s_hits.unsafe_ptr()))
     var s_fn: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _test_sched_sys
     var s_addr = UInt64(Int(Pointer(to=s_fn).unsafe_bitcast[UInt64]()[]))
-    _ = schedule_add_system(sched, s_addr, s_base, CompMask128.zero(), CompMask128(COMP_TRANSFORM, 0))
-    _ = schedule_add_system(sched, s_addr, s_base + 4, CompMask128.zero(), CompMask128(COMP_DATA, 0))
-    _ = schedule_add_system(sched, s_addr, s_base + 8, CompMask128(COMP_TRANSFORM, 0), CompMask128(COMP_WORLD, 0))
+    _ = schedule_add_system_256(sched, s_addr, s_base, CompMask256.zero(), CompMask256.from_lo(COMP_TRANSFORM))
+    _ = schedule_add_system_256(sched, s_addr, s_base + 4, CompMask256.zero(), CompMask256.from_lo(COMP_DATA))
+    _ = schedule_add_system_256(sched, s_addr, s_base + 8, CompMask256.from_lo(COMP_TRANSFORM), CompMask256.from_lo(COMP_WORLD))
     assert_equal(schedule_build(sched), UInt32(2))
     assert_equal(ecs_schedule_run(ecs, sched, _test_alloc_pages, _test_free_pages, None, False), UInt32(2))
     assert_equal(s_hits[0] + s_hits[1] + s_hits[2], UInt32(3))

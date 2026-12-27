@@ -60,7 +60,6 @@ CPU_COUNT_ALLOWED: set[tuple[str, str]] = set()
 # through the pointer. Remove entries as sites are fixed; do not add new ones.
 OUT_PARAM_ALLOWED = {
     "modules/audio/modal_synth.mojo": "audio_mount_default_acoustics:out_sz",
-    "modules/sim_runtime/gameplay.mojo": "_detect_triggers:hits",
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
 }
@@ -69,24 +68,12 @@ OUT_PARAM_ALLOWED = {
 # Only lower these budgets as w8:project-api migrates templates to typed World APIs; never raise them.
 USER_RAW_WORLD_BUDGETS = {
     "examples/project/systems/gameplay.mojo": 3,
-    "examples/sanctum_demo/systems/sanctum_systems.mojo": 6,
+    "examples/sanctum_demo/systems/sanctum_systems.mojo": 3,
     "samples/playable_slice/systems/arena.mojo": 9,
     "samples/playable_slice/systems/character.mojo": 3,
     "samples/playable_slice/systems/drone.mojo": 3,
-    "scripts/new_project.py": 6,
+    "scripts/new_project.py": 5,
 }
-
-# Legacy `unowned:` groups may not accept new symbols or extend past 0.3.1.
-UNOWNED_MAX_UNTIL = (0, 3, 1)
-UNOWNED_OWNERS = frozenset({
-    "unowned:audio",
-    "unowned:ecs",
-    "unowned:engine",
-    "unowned:jump-assist",
-    "unowned:sanctum-arena",
-    "unowned:workbench",
-})
-UNOWNED_SYMBOL_CAP = 62
 
 RAW_WORLD_RE = re.compile(r"\.raw(?:_mut)?\s*\(")
 
@@ -435,11 +422,7 @@ def check_user_raw_world(
     return errors, stale
 
 
-def check_reachability(
-    root: Path,
-    unowned_owners: frozenset[str] = UNOWNED_OWNERS,
-    unowned_cap: int = UNOWNED_SYMBOL_CAP,
-) -> list[str]:
+def check_reachability(root: Path) -> list[str]:
     """Requires a product to use each public symbol, live-struct method, and PAL header, or a dated exception."""
     unused, demo_only = reach_report(root)
     pal_unused = unused_pal_headers(root)
@@ -477,10 +460,8 @@ def check_reachability(
                 f'Include it from a host, delete it, or list "{header}" in {REACH_EXCEPTIONS_FILE}.'
             )
 
-    unowned_total = 0
     for owner, entry in exceptions.items():
         symbols, until, reason = entry["symbols"], entry["until"], entry["reason"]
-        until_tuple = tuple(map(int, until.split(".")))
         if owner.startswith("demo:"):
             errors += [
                 f"REACH-001 {owner}: {symbol} is product-used, unused by demos, or gone. "
@@ -489,16 +470,9 @@ def check_reachability(
             ]
         else:
             if owner.startswith("unowned:"):
-                unowned_total += len(symbols)
-                if owner not in unowned_owners:
-                    errors.append(
-                        f"REACH-001 {owner}: new unowned exception group is forbidden. "
-                        "Delete the symbols or assign a real task owner."
-                    )
-                if until_tuple > UNOWNED_MAX_UNTIL:
-                    errors.append(
-                        f"REACH-001 {owner}: unowned exception expires at {until}, beyond 0.3.1."
-                    )
+                errors.append(
+                    f"REACH-001 {owner}: exceptions need an owner. Delete the symbols or name the task that needs them."
+                )
             for symbol in symbols:
                 if symbol in demo_only:
                     errors.append(
@@ -508,14 +482,9 @@ def check_reachability(
                     errors.append(
                         f"REACH-001 {owner}: {symbol} is used or gone. Remove it from {REACH_EXCEPTIONS_FILE}."
                     )
-        if until_tuple <= version_tuple:
+        if tuple(map(int, until.split("."))) <= version_tuple:
             errors.append(f"REACH-001 {owner}: expired at {version} with {len(symbols)} symbols. {reason}")
 
-    if unowned_total > unowned_cap:
-        errors.append(
-            f"REACH-001 unowned: {unowned_total} symbols exceed frozen cap {unowned_cap}. "
-            "Do not add new unowned symbols."
-        )
     return errors
 
 

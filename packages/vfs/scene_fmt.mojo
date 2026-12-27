@@ -7,7 +7,7 @@ from vfs.archive import (
     VFS_ERR_ALLOC, VFS_ERR_IO, VFS_ERR_DUPLICATE,
     VfsStatus, vfs_status_from_i32,
     vfs_copy_bytes, vfs_round_page_4k, vfs_rd_u16_le, vfs_rd_u32_le, vfs_rd_u64_le,
-    vfs_wr_u16_le, vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes, vfs_fnv1a_64_span,
+    vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes, vfs_fnv1a_64_span,
     vfs_rd_u32_span, vfs_rd_u64_span, vfs_wr_u32_span, vfs_wr_u64_span,
 )
 

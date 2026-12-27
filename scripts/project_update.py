@@ -11,6 +11,10 @@ from new_project import (
     BASELINE, SYSTEM_FILES, TEMPLATE, TEMPLATES, system_hashes, template_baseline, template_contents,
 )
 
+# SHA-256 of systems/__init__.mojo in the retired `voxel` template, the same in every release. The records of v0.1 do not
+# name their template, so without this hash their projects would get the files of `blank`.
+VOXEL_INIT = "55698ef585104537397634db24396be2c7408bf947bf93cbc90f1efa386bbc29"
+
 
 def _manual(message: str) -> dict:
     return {"status": "manual", "changes": [], "warnings": [message]}
@@ -146,12 +150,14 @@ def update_project(folder: Path, apply: bool = False) -> dict:
         baseline = None
     if (not isinstance(baseline, dict) or baseline.keys() - {"template"} != {"schema", "files"}
             or type(baseline["schema"]) is not int or baseline["schema"] != 1
-            or baseline.get("template", "blank") not in TEMPLATES):
+            or baseline.get("template", "blank") not in (*TEMPLATES, "voxel")):
         return _manual(f"Invalid or unsupported {BASELINE}. Restore a known good baseline.")
     hashes = baseline.get("files")
     if not isinstance(hashes, dict) or hashes.keys() != set(SYSTEM_FILES) or not all(
             isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) for value in hashes.values()):
         return _manual(f"Unrecognized file list or hashes in {BASELINE}. Compare with a fresh project.")
+    if baseline.get("template") == "voxel" or VOXEL_INIT in hashes.values():
+        return _manual("This engine has no voxel template. Your systems stay as they are.")
 
     # Older records do not name the template, but they share a file with it.
     starters = {name: template_contents(name) for name in TEMPLATES if name != "blank"}

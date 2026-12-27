@@ -26,17 +26,13 @@ BENCH_SMOKE_UNSAFE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 BENCH_SMOKE_SHORTCUT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("built-in COMP_* shortcut", re.compile(r"\bCOMP_(?:TRANSFORM|VELOCITY|WORLD|RENDER|HIERARCHY|DATA|PREFAB|DISABLED)\b")),
     ("built-in COL_* shortcut", re.compile(r"\bCOL_(?:LOCAL|VEL|WORLD|SCALE|YAW|PACKED_META|GPU_SLOT|DATA)[A-Z0-9_]*\b")),
-    ("built-in tag_bit shortcut", re.compile(r"\btag_bit\b")),
-    ("internal slab bypass", re.compile(r"\b(?:slab_(?:header|col_|mark_|ptrs_ptr)[A-Za-z0-9_]*|pop_next_dirty_tile|dirty_pos|clear_sim)\b")),
+    ("internal slab bypass", re.compile(r"\b(?:slab_(?:header|col_|mark_|ptrs_ptr)[A-Za-z0-9_]*|pop_next_dirty_tile|dirty_pos)\b")),
     ("internal ecs_* shortcut", re.compile(
-        r"\becs_(?:spawn_batch_pos_vel|spawn_batch_from_buffers|spawn_archetype|"
-        r"get_local_x_fast|get_pos_checked|set_local_pos|propagate_waves|"
+        r"\becs_(?:spawn_batch_pos_vel|spawn_archetype|get_pos_checked|set_local_pos|propagate_waves|"
         r"arch_planar_view|arch_cold_view|world_init|world_destroy)\b"
     )),
     ("hardcoded engine benchmark kernel", re.compile(
-        r"\b(?:query_(?:integrate_pos_vel_simd|frag_data_scale|heavy_transform_simd|"
-        r"changed_since_epoch|refresh_cache)|system_integrate_velocity_parallel|"
-        r"renderer\.planner|rhi_pack_dirty_xform_packets)\b"
+        r"\b(?:system_integrate_velocity_parallel|renderer\.planner)\b"
     )),
 )
 
@@ -196,14 +192,14 @@ class BenchmarkProtocolTests(unittest.TestCase):
     def test_malphas_benchmarks_have_zero_smoke_shortcuts(self):
         # Verify detector catches real escapes/shortcuts and ignores comments/strings.
         self.assertEqual(
-            find_benchmark_smoke_violations('# MutUntrackedOrigin COMP_TRANSFORM\nvar s = "query_integrate_pos_vel_simd"\n'),
+            find_benchmark_smoke_violations('# MutUntrackedOrigin COMP_TRANSFORM\nvar s = "system_integrate_velocity_parallel"\n'),
             [],
         )
         for bad_snippet in (
             "var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=0)",
             "var m = COMP_TRANSFORM | COMP_VELOCITY",
-            "query_integrate_pos_vel_simd(qc, w)",
-            "from renderer.planner import rhi_pack_dirty_xform_packets",
+            "system_integrate_velocity_parallel(archetypes, count)",
+            "from renderer.planner import DirtyXformPacket",
         ):
             self.assertTrue(find_benchmark_smoke_violations(bad_snippet), msg=bad_snippet)
 

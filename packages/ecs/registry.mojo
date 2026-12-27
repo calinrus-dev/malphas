@@ -50,59 +50,6 @@ comptime SystemRunFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
 
 
 @fieldwise_init
-struct CompMask128(TrivialRegisterPassable):
-    """128-bit component bitmask (backwards-compatible low half of CompMask256)."""
-    var lo: UInt64
-    var hi: UInt64
-
-    @staticmethod
-    @always_inline
-    def zero() -> Self:
-        return Self(0, 0)
-
-    @staticmethod
-    @always_inline
-    def bit(comp_id: Int) -> Self:
-        if comp_id < 64:
-            return Self(UInt64(1) << UInt64(comp_id), 0)
-        return Self(0, UInt64(1) << UInt64((comp_id - 64) & 63))
-
-    @always_inline
-    def has(self, comp_id: Int) -> Bool:
-        if comp_id < 64:
-            return (self.lo & (UInt64(1) << UInt64(comp_id))) != 0
-        return (self.hi & (UInt64(1) << UInt64((comp_id - 64) & 63))) != 0
-
-    @always_inline
-    def with_bit(self, comp_id: Int) -> Self:
-        if comp_id < 64:
-            return Self(self.lo | (UInt64(1) << UInt64(comp_id)), self.hi)
-        return Self(self.lo, self.hi | (UInt64(1) << UInt64((comp_id - 64) & 63)))
-
-    @always_inline
-    def without_bit(self, comp_id: Int) -> Self:
-        if comp_id < 64:
-            return Self(self.lo & ~(UInt64(1) << UInt64(comp_id)), self.hi)
-        return Self(self.lo, self.hi & ~(UInt64(1) << UInt64((comp_id - 64) & 63)))
-
-    @always_inline
-    def contains_all(self, req: Self) -> Bool:
-        return (self.lo & req.lo) == req.lo and (self.hi & req.hi) == req.hi
-
-    @always_inline
-    def overlaps(self, other: Self) -> Bool:
-        return ((self.lo & other.lo) | (self.hi & other.hi)) != 0
-
-    @always_inline
-    def equals(self, other: Self) -> Bool:
-        return self.lo == other.lo and self.hi == other.hi
-
-    @always_inline
-    def is_zero(self) -> Bool:
-        return (self.lo | self.hi) == 0
-
-
-@fieldwise_init
 struct CompMask256(TrivialRegisterPassable):
     """256-bit component bitmask supporting up to 256 registered component/tag IDs."""
     var w0: UInt64
@@ -124,11 +71,6 @@ struct CompMask256(TrivialRegisterPassable):
     @always_inline
     def from_128(lo: UInt64, hi: UInt64) -> Self:
         return Self(lo, hi, 0, 0)
-
-    @staticmethod
-    @always_inline
-    def from_mask128(m: CompMask128) -> Self:
-        return Self(m.lo, m.hi, 0, 0)
 
     @staticmethod
     @always_inline
@@ -203,10 +145,6 @@ struct CompMask256(TrivialRegisterPassable):
     @always_inline
     def is_zero(self) -> Bool:
         return (self.w0 | self.w1 | self.w2 | self.w3) == 0
-
-    @always_inline
-    def to_mask128(self) -> CompMask128:
-        return CompMask128(self.w0, self.w1)
 
 
 @fieldwise_init
@@ -514,30 +452,6 @@ def schedule_add_system_256(
     return n
 
 
-def schedule_add_system(
-    mut sched: EcsSchedule,
-    fn_addr: UInt64,
-    ctx_addr: UInt64,
-    read_comps: CompMask128,
-    write_comps: CompMask128,
-    read_res: UInt64 = 0,
-    write_res: UInt64 = 0,
-    exclusive: UInt8 = 0,
-    flush_after: UInt8 = 0,
-) -> Int:
-    return schedule_add_system_256(
-        sched,
-        fn_addr,
-        ctx_addr,
-        CompMask256.from_mask128(read_comps),
-        CompMask256.from_mask128(write_comps),
-        read_res,
-        write_res,
-        exclusive,
-        flush_after,
-    )
-
-
 def schedule_build(mut sched: EcsSchedule) -> UInt32:
     """
     Greedy list-scheduling preserving registration order dependencies:
@@ -580,7 +494,6 @@ def schedule_build(mut sched: EcsSchedule) -> UInt32:
 
 
 def verify_registry_layouts():
-    comptime assert size_of[CompMask128]() == 16, "CompMask128 must be 16 bytes"
     comptime assert size_of[CompMask256]() == 32, "CompMask256 must be 32 bytes"
     comptime assert size_of[FieldDesc]() == 48, "FieldDesc must be 48 bytes"
     comptime assert size_of[CompPlanarLayout]() == 64, "CompPlanarLayout must be 64 bytes"

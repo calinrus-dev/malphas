@@ -1,11 +1,10 @@
-"""Trigger volumes, checkpoints, collectibles and jump timing. Sets of triggers are 64-bit masks indexed by trigger ID."""
+"""Trigger volumes, checkpoints and collectibles. Sets of triggers are 64-bit masks indexed by trigger ID."""
 
 from std.bit import count_leading_zeros, count_trailing_zeros, pop_count
 from std.math import isfinite
 from math.vec import Vec3f
 
 comptime MAX_TRIGGERS: Int = 64
-comptime TIMER_SLOP: Float32 = 1e-4  # Above the rounding of summed steps, so a window ends on the same tick at any rate
 
 
 @always_inline
@@ -164,31 +163,3 @@ struct CollectibleSet(Copyable, Movable):
     def reset(mut self):
         self.collected = 0
         self.score = 0
-
-
-struct JumpAssist(Copyable, Movable, TrivialRegisterPassable):
-    """Accepts a jump shortly after the actor leaves the ground, and a press shortly before it lands."""
-
-    var coyote_window: Float32
-    var buffer_window: Float32
-    var coyote_left: Float32
-    var buffer_left: Float32
-
-    def __init__(out self, coyote_window: Float32 = 0.1, buffer_window: Float32 = 0.12):
-        self.coyote_window = coyote_window
-        self.buffer_window = buffer_window
-        self.coyote_left = 0.0
-        self.buffer_left = 0.0
-
-    def step(mut self, grounded: Bool, jump_pressed: Bool, dt: Float32) -> Bool:
-        """Whether the actor jumps on this tick. A ground probe can still touch the floor just after takeoff: pass
-        `grounded` as false while the actor rises, or that contact opens a second coyote window."""
-        self.coyote_left = self.coyote_window if grounded else self.coyote_left - dt
-        self.buffer_left = self.buffer_window if jump_pressed else self.buffer_left - dt
-        var may_jump = grounded or self.coyote_left > TIMER_SLOP
-        var wants_jump = jump_pressed or self.buffer_left > TIMER_SLOP
-        if not (may_jump and wants_jump):
-            return False
-        self.coyote_left = 0.0
-        self.buffer_left = 0.0
-        return True

@@ -27,7 +27,6 @@ from test_workbench_skin_pause import main as check_skin_pause
 from test_workbench_ux import main as check_ux
 from test_workbench_session_metrics import main as check_session_metrics
 from test_profiler_memory import main as check_profiler_memory
-from test_workbench_play_scrub import main as check_play_scrub
 
 
 def main() raises:
@@ -58,5 +57,4 @@ def main() raises:
     check_ux()
     check_session_metrics()
     check_profiler_memory()
-    check_play_scrub()
     print("Workbench functional checks passed")

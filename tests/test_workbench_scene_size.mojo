@@ -5,10 +5,7 @@ from std.testing import assert_equal, assert_true
 from abi.host import HostIoTable
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_DATA, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
-from ecs.world import (
-    ecs_get_telemetry, ecs_register_component, ecs_set_local_pos,
-    ecs_spawn_dynamic_archetype,
-)
+from ecs.world import ecs_get_telemetry, ecs_register_component, ecs_set_local_pos, ecs_spawn_dynamic_archetype_256
 from scene.scene_runtime import scene_world_init
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from vfs.archive import vfs_copy_bytes
@@ -57,7 +54,7 @@ def main() raises:
     assert_equal(cid, 64)
     var last = INVALID_ENTITY
     for _ in range(3799):
-        last = ecs_spawn_dynamic_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
+        last = ecs_spawn_dynamic_archetype_256(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
     assert_true(last != INVALID_ENTITY)
     ecs_set_local_pos(state.ecs.raw_mut(), last, 7, 0, 0)
     assert_equal(scene_save_default(state, frame, _test_alloc_pages, _test_free_pages), VFS_OK)

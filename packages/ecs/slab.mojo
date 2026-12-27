@@ -1,6 +1,6 @@
 from std.bit import count_trailing_zeros, pop_count
 from std.sys import size_of
-from math.vec import TILE_WIDTH, TileF32
+from math.vec import TILE_WIDTH
 
 comptime CACHE_LINE_BYTES: Int = 64
 comptime SLAB_HEADER_BYTES: Int = 128
@@ -40,7 +40,6 @@ comptime COMP_HIERARCHY: UInt64 = UInt64(1) << 4  # depth_level wave pool     (0
 comptime COMP_PREFAB: UInt64 = UInt64(1) << 5     # prefab marker             (0 slab bytes)
 comptime COMP_DISABLED: UInt64 = UInt64(1) << 6   # disabled tag              (0 slab bytes)
 comptime COMP_DATA: UInt64 = UInt64(1) << 7       # data_0 scalar payload     (1 planar f32)
-comptime COMP_TAG_SHIFT: UInt64 = 8               # zero-byte tags COMP_TAG_0..55 (56 tags in lo mask!)
 
 # Named 4-byte planar column IDs (0..15)
 comptime COL_LOCAL_X: Int = 0
@@ -69,13 +68,6 @@ comptime SLAB_LARGE_TILES: Int = 28
 comptime SLAB_SMALL_CAP: Int = SLAB_SMALL_TILES * TILE_WIDTH
 comptime SLAB_MEDIUM_CAP: Int = SLAB_MEDIUM_TILES * TILE_WIDTH
 comptime SLAB_LARGE_CAP: Int = SLAB_LARGE_TILES * TILE_WIDTH
-
-
-@always_inline
-def tag_bit(tag_index: Int) -> UInt64:
-    """Returns zero-byte tag component bit (0..55) inside lo 64-bit mask without aliasing."""
-    var clamped = tag_index if tag_index >= 0 and tag_index < 56 else (tag_index % 56)
-    return UInt64(1) << UInt64(Int(COMP_TAG_SHIFT) + clamped)
 
 
 @always_inline
@@ -238,16 +230,6 @@ def max_tiles_for_slab(
 
 
 @always_inline
-def select_slab_bytes(entity_count_hint: Int, bytes_per_entity: Int) -> Int:
-    var needed = SLAB_HEADER_BYTES + entity_count_hint * bytes_per_entity
-    if needed <= SLAB_SMALL_BYTES:
-        return SLAB_SMALL_BYTES
-    if needed <= SLAB_MEDIUM_BYTES:
-        return SLAB_MEDIUM_BYTES
-    return SLAB_LARGE_BYTES
-
-
-@always_inline
 def next_slab_tier_bytes(current_bytes: Int) -> Int:
     if current_bytes < SLAB_MEDIUM_BYTES:
         return SLAB_MEDIUM_BYTES
@@ -294,10 +276,6 @@ struct ColumnDirtyMasks(TrivialRegisterPassable):
     @always_inline
     def mark_row_written(mut self, row: Int):
         self.mark_tile_written(row >> 3)
-
-    @always_inline
-    def clear_sim(mut self):
-        self.changed_sim_mask = 0
 
     @always_inline
     def clear_editor(mut self):
@@ -440,20 +418,6 @@ def slab_get_tile_epoch(slab_addr: UInt64, hdr: SlabHeader, tile: Int) -> UInt32
         return hdr.slab_max_epoch
     var te = slab_tile_epochs(slab_addr)[unsafe_offset=tile]
     return te if te >= hdr.uniform_epoch else hdr.uniform_epoch
-
-
-@always_inline
-def slab_mark_tile_channels(slab_addr: UInt64, tile: Int, channel_mask: UInt32):
-    var hdr = slab_header(slab_addr)
-    var bit = UInt64(1) << UInt64(tile & 63)
-    if (channel_mask & DIRTY_CH_XFORM) != 0:
-        hdr[].dirty_pos.changed_sim_mask |= bit
-    if (channel_mask & DIRTY_CH_EDITOR) != 0:
-        hdr[].dirty_pos.changed_editor_mask |= bit
-    if (channel_mask & DIRTY_CH_KINEMATICS) != 0:
-        hdr[].dirty_ch1_kinematics |= bit
-    if (channel_mask & DIRTY_CH_RENDER) != 0:
-        hdr[].dirty_ch2_render |= bit
 
 
 @always_inline
@@ -637,48 +601,11 @@ def unpack_mesh_asset_id(meta: UInt32) -> UInt32:
 
 
 @always_inline
-def unpack_render_flags(meta: UInt32) -> UInt32:
-    return (meta >> 28) & 0xF
-
-
-@always_inline
-def slab_load_tile(slab_addr: UInt64, col: Int, tile_idx: Int) -> TileF32:
-    var p = slab_col_f32(slab_addr, col)
-    return p.unsafe_load[width=TILE_WIDTH](tile_idx * TILE_WIDTH)
-
-
-@always_inline
-def slab_store_tile(slab_addr: UInt64, col: Int, tile_idx: Int, v: TileF32):
-    var p = slab_col_f32(slab_addr, col)
-    p.unsafe_store(tile_idx * TILE_WIDTH, v)
-
-
-@always_inline
 def pop_next_dirty_tile(mut mask: UInt64) -> Int:
     """Hardware CTZ sparse tile iterator: O(1) per dirty 8-entity tile."""
     var idx = Int(count_trailing_zeros(mask))
     mask &= mask - 1
     return idx
-
-
-@always_inline
-def integrate_position_soa_tile(
-    mut px: TileF32,
-    mut py: TileF32,
-    mut pz: TileF32,
-    vx: TileF32,
-    vy: TileF32,
-    vz: TileF32,
-    dt: Float32,
-    mut dirty: ColumnDirtyMasks,
-    tile_index: Int,
-):
-    """W=8 planar FMA velocity integration + 1-bit dual dirty tile marking."""
-    var vdt = TileF32(dt)
-    px = vx.fma(vdt, px)
-    py = vy.fma(vdt, py)
-    pz = vz.fma(vdt, pz)
-    dirty.mark_tile_written(tile_index)
 
 
 def verify_slab_layouts():

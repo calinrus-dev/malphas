@@ -590,47 +590,6 @@ def relation_collect_sources(
     return cnt
 
 
-def relation_on_entity_despawn(
-    mut store: RelationStore,
-    entity_id: UInt64,
-    out_cascade: Pointer[UInt64, MutUntrackedOrigin],
-    max_cascade: Int,
-) -> Int:
-    """
-    Cleans up all outgoing & incoming pairs for entity_id in O(deg) and collects
-    entities whose incoming relation specifies REL_FLAG_ON_DELETE_CASCADE.
-    """
-    if store.edges_ptr == 0:
-        return 0
-    var idx = Int(entity_id & 0xFFFFFFFF)
-    if idx <= 0 or idx >= Int(store.max_entities):
-        return 0
-    var edges = store.edges()
-    var src_heads = store.src_heads()
-    var tgt_heads = store.tgt_heads()
-
-    # Remove all outgoing edges
-    var cur = Int(src_heads[unsafe_offset=idx])
-    while cur >= 0:
-        var nxt = Int(edges[unsafe_offset=cur].next_src_edge)
-        relation_unlink_edge(store, cur)
-        cur = nxt
-
-    # Remove all incoming edges and record OnDeleteTarget cascade victims
-    var cascade_cnt = 0
-    cur = Int(tgt_heads[unsafe_offset=idx])
-    while cur >= 0:
-        var ce = edges[unsafe_offset=cur]
-        var nxt = Int(ce.next_tgt_edge)
-        var fl = relation_type_flags(store, ce.rel_id)
-        if (fl & REL_FLAG_ON_DELETE_CASCADE) != 0 and cascade_cnt < max_cascade:
-            out_cascade[unsafe_offset=cascade_cnt] = ce.source_entity
-            cascade_cnt += 1
-        relation_unlink_edge(store, cur)
-        cur = nxt
-    return cascade_cnt
-
-
 def verify_sparse_rel_layouts():
     comptime assert size_of[SparsePoolHeader]() == 64, "SparsePoolHeader must be 64 bytes"
     comptime assert size_of[RelationEdge]() == 48, "RelationEdge must be 48 bytes"

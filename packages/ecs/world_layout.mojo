@@ -41,15 +41,6 @@ comptime SLAB_ARENA_BLOCK_BYTES: UInt64 = 65536
 comptime MAX_ARENA_BLOCKS: Int = 2048
 
 
-@always_inline
-def fnv1a_64(bytes_ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> UInt64:
-    var h: UInt64 = 14695981039346656037
-    for i in range(length):
-        h ^= UInt64(bytes_ptr[unsafe_offset=i])
-        h *= 1099511628211
-    return h
-
-
 @fieldwise_init
 struct EntityTelemetry(TrivialRegisterPassable):
     var alive: UInt32

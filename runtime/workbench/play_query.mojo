@@ -1,4 +1,4 @@
-"""JSON replies about a Play session for agents: its state, role kinematics and Console pages."""
+"""JSON replies about a Play session for agents: its state, state hash, role kinematics and Console pages."""
 
 from abi.host import FrameState
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -7,6 +7,7 @@ from ecs.world import ecs_get_telemetry
 from scene.scene_refs import (
     MAX_SCENE_ROLE_SLOTS, ROLE_MOVE, ROLE_SPIN, ecs_resolve_role, ecs_role_bindings, ecs_role_hash_bytes,
 )
+from sim_runtime.replay import ecs_world_state_hash_fnv64
 from workbench.project_systems import systems_status
 from workbench.scene_query import _error, _number
 from workbench.state import (
@@ -30,8 +31,8 @@ def ai_serialize_play_state_json(
     state: EditorWorldState, frame: FrameState, role: LabelText[32],
     out_buf: Pointer[UInt8, MutUntrackedOrigin], capacity: Int,
 ):
-    """Emit the session state and the kinematics of `role`, or of every bound role if it is empty. Scenes store role
-    hashes, so without a filter only `move` and `spin` get a name."""
+    """Emit the session state, a hash of the world and the kinematics of `role`, or of every bound role if it is empty.
+    Scenes store role hashes, so without a filter only `move` and `spin` get a name."""
     var cap = min(capacity, 4094)
     var pos = 0
     var playing = state.mode != EDITOR_MODE_EDIT
@@ -47,6 +48,8 @@ def ai_serialize_play_state_json(
     fmt_u64(out_buf, pos, cap, UInt64(state.systems_generation))
     fmt_str(out_buf, pos, cap, ',"systems_status":"')
     fmt_str(out_buf, pos, cap, systems_status(state, frame)[0])
+    fmt_str(out_buf, pos, cap, '","state_hash":"')  # As text, because many JSON readers round integers above 2^53.
+    fmt_u64(out_buf, pos, cap, ecs_world_state_hash_fnv64(state.ecs))
     fmt_str(out_buf, pos, cap, '","error_count":')
     fmt_u64(out_buf, pos, cap, UInt64(state.log_errors))
     fmt_str(out_buf, pos, cap, ',"roles":[')

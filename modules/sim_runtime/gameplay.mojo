@@ -1,21 +1,15 @@
-"""Freestanding third-person gameplay module: character controller, trigger zones and their audio cues."""
+"""Freestanding third-person gameplay module: input map and character controller."""
 
-from std.benchmark import keep
 from std.math import atan2, sqrt
-from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_trigger_modal_impact
 from input import (
     INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A,
     INPUT_PAD_BTN_DOWN, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_UP, InputActionMap,
 )
-from math.vec import Vec3f, clamp_f32
-from physics import (
-    BODY_FLAG_TRIGGER, INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld,
-    body_handle_index, physics_move_character, physics_overlap_sphere,
-)
+from math.vec import Vec3f
+from physics import INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld, physics_move_character
 
 comptime GAMEPLAY_ACTION_JUMP: Int = 0
 comptime GAMEPLAY_ACTION_SPRINT: Int = 1
-comptime GAMEPLAY_TRIGGER_TAG_SHIFT: UInt64 = 16
 
 
 enum LocomotionState(Copyable, Movable, Equatable):
@@ -27,48 +21,6 @@ enum LocomotionState(Copyable, Movable, Equatable):
     case jump
     case fall
     case land
-
-
-enum GameplayTriggerKind(Copyable, Movable, Equatable):
-    """Typed trigger volume classification for gameplay zones."""
-
-    case none
-    case checkpoint
-    case door_open
-    case audio_cue
-    case goal
-
-
-def locomotion_state_to_u32(state: LocomotionState) -> UInt32:
-    match state:
-        case LocomotionState.idle: return 0
-        case LocomotionState.walk: return 1
-        case LocomotionState.run: return 2
-        case LocomotionState.jump: return 3
-        case LocomotionState.fall: return 4
-        case LocomotionState.land: return 5
-
-
-def gameplay_trigger_to_u32(kind: GameplayTriggerKind) -> UInt32:
-    match kind:
-        case GameplayTriggerKind.none: return 0
-        case GameplayTriggerKind.checkpoint: return 1
-        case GameplayTriggerKind.door_open: return 2
-        case GameplayTriggerKind.audio_cue: return 3
-        case GameplayTriggerKind.goal: return 4
-
-
-def gameplay_trigger_from_u32(raw: UInt32) -> GameplayTriggerKind:
-    if raw == 1: return GameplayTriggerKind.checkpoint
-    if raw == 2: return GameplayTriggerKind.door_open
-    if raw == 3: return GameplayTriggerKind.audio_cue
-    if raw == 4: return GameplayTriggerKind.goal
-    return GameplayTriggerKind.none
-
-
-def encode_trigger_entity_tag(kind: GameplayTriggerKind, zone_id: UInt32) -> UInt64:
-    """Packs trigger kind (low 16 bits) and zone ID into BodyDesc.user_entity_id."""
-    return UInt64(gameplay_trigger_to_u32(kind)) | (UInt64(zone_id) << GAMEPLAY_TRIGGER_TAG_SHIFT)
 
 
 def make_third_person_input_map() -> InputActionMap:
@@ -147,7 +99,7 @@ struct ThirdPersonConfig(Copyable, Movable, TrivialRegisterPassable):
 
 @fieldwise_init
 struct ThirdPersonController(Copyable, Movable):
-    """Kinematic third-person controller with coyote jump, locomotion FSM, audio cues & triggers."""
+    """Kinematic third-person controller with coyote jump, buffered jump and locomotion FSM."""
 
     var cfg: ThirdPersonConfig
     var body: CharacterState
@@ -162,11 +114,6 @@ struct ThirdPersonController(Copyable, Movable):
     var last_step_emitted_footstep: Bool
     var last_step_emitted_landing: Bool
     var last_landing_speed: Float32
-    var active_trigger: GameplayTriggerKind
-    var active_trigger_body: UInt64
-    var entered_trigger: GameplayTriggerKind
-    var trigger_enter_count: UInt32
-    var goal_reached: UInt32
 
     @staticmethod
     def spawn(pos: Vec3f, grounded: Bool = True) -> Self:
@@ -176,45 +123,7 @@ struct ThirdPersonController(Copyable, Movable):
             ThirdPersonConfig.default(), st, LocomotionState.idle, 0.0,
             Float32(0.12) if grounded else Float32(0.0), 0.0, 0.0, 0.0,
             0, 0, False, False, 0.0,
-            GameplayTriggerKind.none, INVALID_BODY, GameplayTriggerKind.none, 0, 0,
         )
-
-    def _detect_triggers(mut self, physics: PhysicsWorld):
-        self.entered_trigger = GameplayTriggerKind.none
-        guard physics.storage_ptr != 0 else:
-            return
-        var hits = Array[UInt64, 8](fill=INVALID_BODY)
-        var n = physics_overlap_sphere(
-            physics, self.body.position, self.cfg.char_cfg.radius + Float32(0.15),
-            hits.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 8,
-        )
-        var flags = physics.u32_col(physics.off_flags)
-        var entities = physics.u64_col(physics.off_entity)
-        var found_body = INVALID_BODY
-        var found_kind = GameplayTriggerKind.none
-        for i in range(n):
-            var h = hits[i]
-            var idx = body_handle_index(h)
-            if idx < 0 or idx >= physics.high_water or (flags[unsafe_offset=idx] & BODY_FLAG_TRIGGER) == 0:
-                continue
-            var kind = gameplay_trigger_from_u32(UInt32(entities[unsafe_offset=idx] & 0xFFFF))
-            if kind != GameplayTriggerKind.none:
-                found_body = h
-                found_kind = kind
-                break
-        keep(hits)
-
-        if found_body != INVALID_BODY:
-            if found_body != self.active_trigger_body:
-                self.entered_trigger = found_kind
-                self.trigger_enter_count += 1
-                if found_kind == GameplayTriggerKind.goal:
-                    self.goal_reached = 1
-            self.active_trigger = found_kind
-            self.active_trigger_body = found_body
-        else:
-            self.active_trigger = GameplayTriggerKind.none
-            self.active_trigger_body = INVALID_BODY
 
     def step(
         mut self, physics: PhysicsWorld, cam_forward_xz: Vec3f, cam_right_xz: Vec3f,
@@ -223,7 +132,6 @@ struct ThirdPersonController(Copyable, Movable):
         self.last_step_emitted_footstep = False
         self.last_step_emitted_landing = False
         self.last_landing_speed = 0.0
-        self.entered_trigger = GameplayTriggerKind.none
         guard dt > Float32(0.0) else:
             return
 
@@ -315,27 +223,3 @@ struct ThirdPersonController(Copyable, Movable):
             self.locomotion = LocomotionState.run
         else:
             self.locomotion = LocomotionState.walk
-
-        self._detect_triggers(physics)
-
-
-def controller_emit_audio(controller: ThirdPersonController, mut audio: MalphasAudioWorld) -> UInt32:
-    """Emits modal stone footsteps/landings and metallic trigger cues into MalphasAudioWorld."""
-    guard audio.arena_base != 0 else:
-        return 0
-    var emitted = UInt32(0)
-    var foot_y = controller.body.position.y - controller.cfg.char_cfg.half_height - controller.cfg.char_cfg.radius
-    var foot_pos = Vec3f(controller.body.position.x, foot_y, controller.body.position.z)
-    if controller.last_step_emitted_landing:
-        var vel = clamp_f32(controller.last_landing_speed * Float32(0.22), Float32(0.45), Float32(1.8))
-        if audio_trigger_modal_impact(audio, AUDIO_MAT_STONE, foot_pos, vel, Float32(0.85)) >= 0:
-            emitted += 1
-    if controller.last_step_emitted_footstep:
-        var step_vel = Float32(1.05) if controller.locomotion == LocomotionState.run else Float32(0.65)
-        if audio_trigger_modal_impact(audio, AUDIO_MAT_STONE, foot_pos, step_vel, Float32(1.1)) >= 0:
-            emitted += 1
-    if controller.entered_trigger != GameplayTriggerKind.none:
-        var pitch = Float32(1.35) if controller.entered_trigger == GameplayTriggerKind.goal else Float32(1.0)
-        if audio_trigger_modal_impact(audio, AUDIO_MAT_METAL, controller.body.position, Float32(1.2), pitch) >= 0:
-            emitted += 1
-    return emitted

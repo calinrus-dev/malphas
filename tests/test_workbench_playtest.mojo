@@ -17,9 +17,11 @@ from test_workbench_inspect import _check
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import CMD_NEW_SCENE
+from workbench.play_query import ai_serialize_play_state_json
 from workbench.state import (
     EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, LOG_ERR, LOG_INFO, EditorWorldState, editor_log,
 )
+from workbench.state_fmt import LabelText
 
 
 def _walk(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
@@ -116,6 +118,27 @@ def check_play(mut s: EditorWorldState, mut f: FrameState) raises:
     _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[1.0000,2.0000,0.0000]')
 
 
+def check_state_hash(mut s: EditorWorldState, mut f: FrameState) raises:
+    """The same steps end in the same reply. An authored move of an entity without a role changes it."""
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
+    var bystander = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, scene_root(s.ecs), 5, 5, 5)
+    var replies = List[List[UInt8]]()
+    for session in range(3):
+        if session == 2:
+            ecs_set_local_pos(s.ecs.raw_mut(), bystander, 5, 5, 6)
+        _check(s, f, '{"tool":"play_toggle","paused":true}', '"ok":true')
+        _frames(s, f, 2)
+        _check(s, f, '{"tool":"play_step","ticks":20,"keys":["D"]}', '"ok":true')
+        _frames(s, f, 22)
+        var reply = List[UInt8](length=4096, fill=0)
+        ai_serialize_play_state_json(s, f, LabelText[32](), reply.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 4095)
+        replies.append(reply^)
+        _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+        _frames(s, f, 1)
+    assert_true(replies[0] == replies[1])
+    assert_true(replies[0] != replies[2])
+
+
 def check_log(mut s: EditorWorldState, mut f: FrameState) raises:
     """The newest page by default, or lines from an offset. Clear keeps the error count."""
     s.log_total = 0
@@ -161,6 +184,7 @@ def main() raises:
     f.io_table_ptr = UInt64(Int(Pointer(to=service)))
     _frames(s, f, 1)
     check_play(s, f)
+    check_state_hash(s, f)
     check_log(s, f)
     keep(root); keep(service)
     editor_world_destroy(s, _test_free_pages)

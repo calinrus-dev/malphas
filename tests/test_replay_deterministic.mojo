@@ -38,7 +38,7 @@ from ecs.slab import (
     slab_col_f32,
 )
 from scene.scene_runtime import scene_step_simulation, scene_world_init
-from scene.scene_state import scene_set_sim_running, scene_sim_time
+from scene.scene_state import scene_set_sim_running, scene_state_get
 from sim_runtime.replay import (
     REPLAY_CHECKPOINT_BYTES,
     REPLAY_EVENT_BYTES,
@@ -206,7 +206,7 @@ def _run_session(
         _apply_input_and_step(world, ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(world)
-            cps.append(ReplayCheckpoint(UInt32(t), UInt32(world.entity_count()), h, scene_sim_time(world), 0))
+            cps.append(ReplayCheckpoint(UInt32(t), UInt32(world.entity_count()), h, scene_state_get(world).sim_time, 0))
         if capture_snapshot and t == SNAPSHOT_TICK:
             out_snap_bytes = ecs_world_snapshot_save(
                 world.raw(),
@@ -271,7 +271,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         _apply_input_and_step(snap_world, snap_ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(snap_world)
-            cps_tail.append(ReplayCheckpoint(UInt32(t), UInt32(snap_world.entity_count()), h, scene_sim_time(snap_world), 0))
+            cps_tail.append(ReplayCheckpoint(UInt32(t), UInt32(snap_world.entity_count()), h, scene_state_get(snap_world).sim_time, 0))
 
     assert_equal(ecs_world_state_hash_fnv64(snap_world), final_a)
     var expected_tail = List[ReplayCheckpoint](capacity=len(cps_tail))

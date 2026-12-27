@@ -1,5 +1,4 @@
 from std.utils import StaticTuple
-from ecs.slab import SLAB_SMALL_BYTES, SLAB_SMALL_2K_BYTES, SLAB_MEDIUM_BYTES
 from scene.scene_prefabs import (
     PREFAB_MONOLITH,
     PREFAB_AMBER,
@@ -29,15 +28,6 @@ from ui.ui import (
 # =========================================================================
 @always_inline
 def fmt_str(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, s: StringSpan):
-    var b = s.as_bytes()
-    var n = min(len(b), max(cap - pos, 0))
-    for i in range(n):
-        buf[unsafe_offset=pos + i] = b[i]
-    pos += n
-
-
-@always_inline
-def fmt_string(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, s: String):
     var b = s.as_bytes()
     var n = min(len(b), max(cap - pos, 0))
     for i in range(n):
@@ -252,14 +242,3 @@ def prefab_display_name(prefab_id: UInt32) -> StaticString:
     if prefab_id == PREFAB_GOLD_ORB:
         return "Brass Inlays"
     return "Entity"
-
-
-@always_inline
-def slab_tier_name(slab_bytes: UInt32) -> String:
-    if Int(slab_bytes) <= SLAB_SMALL_BYTES:
-        return String("1K")
-    if Int(slab_bytes) <= SLAB_SMALL_2K_BYTES:
-        return String("2K")
-    if Int(slab_bytes) <= SLAB_MEDIUM_BYTES:
-        return String("4K")
-    return String("16K")

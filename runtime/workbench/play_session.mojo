@@ -68,8 +68,7 @@ from workbench.state import (
     editor_set_status,
 )
 from workbench.hierarchy_move import tree_parent
-from workbench.play_scrub import PlayScrubTimeline, ScrubStatus
-from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
+from workbench.undo import copy_scene_types, page_span, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import LabelText, text_ptr, text_span
 
 
@@ -98,55 +97,7 @@ def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
     return scene_file(state).bytes.copy()
 
 
-comptime PIE_SCRUB_MAX_BYTES: Int = 512 * 1024
-comptime PIE_SCRUB_MAX_FRAMES: Int = 128
-
-
-def _pie_scrub_record(mut state: EditorWorldState):
-    if not state.pie_scrub or state.ecs.raw().entities_ptr == 0:
-        return
-    _ = state.pie_scrub.value().record_world(state.ecs, state.pie_tick, state.pie_sim_time_s)
-
-
-def pie_scrub_seek(
-    mut state: EditorWorldState,
-    index: Int,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-) -> Bool:
-    """Seeks the paused Play sandbox to recorded frame `index` and rebuilds physics."""
-    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub or state.ecs.raw().entities_ptr == 0:
-        return False
-    var st = state.pie_scrub.value().seek_index(index, state.ecs)
-    if st != ScrubStatus.ok:
-        return False
-    var f = state.pie_scrub.value().frame(state.pie_scrub.value().cursor())
-    if f:
-        state.pie_tick = f.value().tick
-        state.pie_sim_time_s = f.value().sim_time_s
-    if state.pie_physics_enabled != 0:
-        _ = sim_build_physics(state.physics, state.ecs, alloc_fn, free_fn)
-    else:
-        physics_world_destroy(state.physics, free_fn)
-    ecs_mark_all_sim_dirty(state.ecs.raw_mut())
-    state.layout_dirty = 1
-    return True
-
-
-def pie_scrub_step(
-    mut state: EditorWorldState,
-    delta: Int,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-) -> Bool:
-    """Steps the paused Play sandbox cursor by `delta` frames (-1 = step back, +1 = step forward)."""
-    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub:
-        return False
-    return pie_scrub_seek(state, state.pie_scrub.value().cursor() + delta, alloc_fn, free_fn)
-
-
 def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
-    state.pie_scrub = None
     physics_world_destroy(state.physics, free_fn)
     free_pages(free_fn, state.pie_snapshot_ptr, state.pie_snapshot_cap)
     state.pie_snapshot_ptr = 0
@@ -173,8 +124,6 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs
     if sim_joints_refused(state.ecs):
         editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
     state.pie_tick += 1
-    state.pie_sim_time_s += Float64(dt_sec)
-    _pie_scrub_record(state)
 
 
 def pie_mark_synced_positions(mut state: EditorWorldState):
@@ -284,9 +233,6 @@ def pie_enter(
     state.systems_refused = False
     state.mode = EDITOR_MODE_PLAY
     state.pie_tick = 0
-    state.pie_sim_time_s = 0.0
-    state.pie_scrub = PlayScrubTimeline.create(alloc_fn, free_fn, PIE_SCRUB_MAX_BYTES, PIE_SCRUB_MAX_FRAMES)
-    _pie_scrub_record(state)
     scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1
     editor_set_status(state, "Playing")
@@ -297,15 +243,11 @@ def pie_toggle_pause(mut state: EditorWorldState):
     state.pie_steps = 0
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
-        if state.pie_scrub:
-            state.pie_scrub.value().pause()
         scene_set_sim_running(state.ecs, 0)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Paused")
     elif state.mode == EDITOR_MODE_PAUSED:
         state.mode = EDITOR_MODE_PLAY
-        if state.pie_scrub:
-            state.pie_scrub.value().resume_from_cursor()
         scene_set_sim_running(state.ecs, 1)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Resumed")
@@ -324,7 +266,6 @@ def pie_stop(
         scene_set_sim_running(state.ecs, 0)
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
-    state.pie_scrub = None
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     sim_world_destroy(state.ecs, free_fn)
@@ -585,10 +526,7 @@ def scene_load_mscene_path(
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
         return VFS_ERR_OVERFLOW
-    var file_span = Span[UInt8, ImmAnyOrigin](
-        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(alloc_ptr)),
-        length=Int(view.header.payload_offset),
-    )
+    var file_span = page_span(alloc_ptr, view.header.payload_offset)
     var ovr_table = MsceneOverrideTable(file_span, 0)
     if not mscene_load_overrides_span(file_span, view, ovr_table).is_ok():
         free_pages(free_fn, alloc_ptr, alloc_bytes)

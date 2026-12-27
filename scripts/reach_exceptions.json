@@ -8,30 +8,6 @@
       "packages/physics/joint_bank.mojo:physics_joint_travel"
     ]
   },
-  "w7:purge": {
-    "until": "0.3.1",
-    "reason": "Test-only PAL headers not included by any product host. Delete them and their obsolete tests in w7:purge.",
-    "symbols": [
-      "pal/pal_keys.h",
-      "pal/pal_project_build.h"
-    ]
-  },
-  "w7:scrub-exact": {
-    "until": "0.4.0",
-    "reason": "Play records its timeline, but no bar, key, command or MCP tool rewinds it, and nothing opens a preview client.",
-    "symbols": [
-      "runtime/workbench/play_scrub.mojo:MultiClientPreviewTable",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.find_tick",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.frame_count",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.load_tick",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.seek_index",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.seek_tick",
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.step_frame",
-      "runtime/workbench/play_scrub.mojo:PreviewClientSlot",
-      "runtime/workbench/play_session.mojo:pie_scrub_seek",
-      "runtime/workbench/play_session.mojo:pie_scrub_step"
-    ]
-  },
   "w8:anim-graph": {
     "until": "0.4.0",
     "reason": "SceneAnimator has no blend space, and only tests add a transition for its fsm_trigger.",
@@ -381,13 +357,6 @@
       "packages/net/transport.mojo:write_packet_header"
     ]
   },
-  "demo:play-scrub": {
-    "until": "0.3.1",
-    "reason": "PlayScrubTimeline.frame is only matched via a console demo attribute; resolve with w7:scrub-exact.",
-    "symbols": [
-      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.frame"
-    ]
-  },
   "demo:procgen-nav": {
     "until": "0.4.0",
     "reason": "Only samples/procgen_nav_terrain uses procedural noise, terrain, and spline builders.",
@@ -493,7 +462,6 @@
       "packages/ecs/api.mojo:World.spawn_batch_into",
       "packages/ecs/api.mojo:World.spawn_empty_batch",
       "packages/ecs/api.mojo:World.spawner",
-      "packages/ecs/archetype.mojo:Archetype.mask128",
       "packages/ecs/handle.mojo:ChildOf",
       "packages/ecs/handle.mojo:Commands",
       "packages/ecs/handle.mojo:Entity.from_parts",
@@ -519,13 +487,9 @@
       "packages/ecs/query_iter.mojo:ReadRowIter",
       "packages/ecs/query_iter.mojo:ReadSlabIter",
       "packages/ecs/query_iter.mojo:ReadTileIter",
-      "packages/ecs/registry.mojo:CompMask128.is_zero",
       "packages/ecs/registry.mojo:CompMask256.from_128",
-      "packages/ecs/registry.mojo:CompMask256.from_mask128",
       "packages/ecs/registry.mojo:CompMask256.is_zero",
-      "packages/ecs/registry.mojo:CompMask256.to_mask128",
       "packages/ecs/slab.mojo:ColumnDirtyMasks.clear_editor",
-      "packages/ecs/slab.mojo:ColumnDirtyMasks.clear_sim",
       "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_all_tiles",
       "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_row_written",
       "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_tile_written",
@@ -679,8 +643,7 @@
     "until": "0.4.0",
     "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
     "symbols": [
-      "packages/tween/pool.mojo:TweenDesc.total_s",
-      "packages/tween/pool.mojo:TweenPool.resume"
+      "packages/tween/pool.mojo:TweenDesc.total_s"
     ]
   },
   "methods:vfs": {
@@ -708,104 +671,6 @@
       "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_slab_kib",
       "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_total_mib",
       "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.total_cpu_mib"
-    ]
-  },
-  "unowned:audio": {
-    "until": "0.3.1",
-    "reason": "Both hosts mount the baked tables with audio_mount_default_acoustics. At most a suite loads these banks or starts a voice by frequency.",
-    "symbols": [
-      "modules/audio/audio.mojo:audio_spawn_voice_3d",
-      "modules/audio/modal_synth.mojo:EarlyReflectionBank",
-      "modules/audio/modal_synth.mojo:ModalBank",
-      "modules/audio/modal_synth.mojo:ModalImpactVoice",
-      "modules/audio/modal_synth.mojo:audio_apply_fdtd_room_reflections",
-      "modules/audio/modal_synth.mojo:audio_apply_fem_modal_bank"
-    ]
-  },
-  "unowned:ecs": {
-    "until": "0.3.1",
-    "reason": "Raw EcsWorld and slab functions that no package exports and at most a suite calls. Delete them with their tests, or name the task that needs them.",
-    "symbols": [
-      "packages/ecs/archetype.mojo:compute_archetype_hash",
-      "packages/ecs/archetype.mojo:query_refresh_cache",
-      "packages/ecs/query.mojo:query_changed_since_epoch",
-      "packages/ecs/query.mojo:query_frag_data_scale",
-      "packages/ecs/query.mojo:query_heavy_transform_simd",
-      "packages/ecs/query.mojo:query_integrate_pos_vel_simd",
-      "packages/ecs/query.mojo:query_sparse_changed_sweep",
-      "packages/ecs/query_blobs.mojo:query_dynamic_blobs_update",
-      "packages/ecs/registry.mojo:schedule_add_system",
-      "packages/ecs/slab.mojo:integrate_position_soa_tile",
-      "packages/ecs/slab.mojo:select_slab_bytes",
-      "packages/ecs/slab.mojo:slab_load_tile",
-      "packages/ecs/slab.mojo:slab_mark_tile_channels",
-      "packages/ecs/slab.mojo:slab_store_tile",
-      "packages/ecs/slab.mojo:tag_bit",
-      "packages/ecs/slab.mojo:unpack_render_flags",
-      "packages/ecs/slab_ops.mojo:slab_slot_all_changed",
-      "packages/ecs/slab_ops.mojo:slab_slot_any_changed",
-      "packages/ecs/sparse_rel.mojo:relation_on_entity_despawn",
-      "packages/ecs/world_core.mojo:ecs_make_query_cache",
-      "packages/ecs/world_core.mojo:ecs_register_observer",
-      "packages/ecs/world_hierarchy.mojo:ecs_attach_hierarchy_node",
-      "packages/ecs/world_layout.mojo:fnv1a_64",
-      "packages/ecs/world_mutate.mojo:ecs_get_cold_blob",
-      "packages/ecs/world_mutate.mojo:ecs_get_local_x_fast",
-      "packages/ecs/world_mutate.mojo:ecs_set_cold_blob",
-      "packages/ecs/world_prefab.mojo:ecs_get_inherited_blob",
-      "packages/ecs/world_spawn.mojo:ecs_spawn_batch_from_buffers",
-      "packages/ecs/world_spawn.mojo:ecs_spawn_dynamic_archetype",
-      "packages/ecs/world_storage.mojo:ecs_attach_field_descs",
-      "packages/ecs/world_storage.mojo:ecs_resource_changed_since",
-      "packages/ecs/world_storage.mojo:ecs_set_archetype_residency",
-      "packages/ecs/world_storage.mojo:ecs_set_comp_name"
-    ]
-  },
-  "unowned:engine": {
-    "until": "0.3.1",
-    "reason": "Internal functions of the renderer, scene, physics and VFS that at most a suite calls. Delete them with their tests, or name the task that needs them.",
-    "symbols": [
-      "modules/renderer/planner.mojo:rhi_pack_dirty_xform_packets",
-      "modules/scene/gpu_slots.mojo:scene_gpu_slot_owner",
-      "modules/scene/scene_state.mojo:scene_copy_state",
-      "modules/scene/scene_state.mojo:scene_set_sim_time",
-      "modules/scene/scene_state.mojo:scene_sim_time",
-      "packages/physics/geometry.mojo:closest_points_segments",
-      "packages/physics/geometry.mojo:sphere_vs_obb_contact",
-      "packages/physics/inertia.mojo:axis_inv_inertia",
-      "packages/vfs/archive.mojo:vfs_wr_u16_le"
-    ]
-  },
-  "unowned:jump-assist": {
-    "until": "0.3.1",
-    "reason": "docs/maturity.json records that it has no runtime consumer, and no open task claims it.",
-    "symbols": [
-      "modules/gameplay/triggers.mojo:JumpAssist"
-    ]
-  },
-  "unowned:sanctum-arena": {
-    "until": "0.3.1",
-    "reason": "Only examples/sanctum_demo/systems/sanctum_arena.mojo calls them. The tick of that project never steps the arena; test_gameplay_sanctum.mojo does.",
-    "symbols": [
-      "modules/sim_runtime/gameplay.mojo:controller_emit_audio",
-      "modules/sim_runtime/gameplay.mojo:encode_trigger_entity_tag",
-      "modules/sim_runtime/gameplay.mojo:gameplay_trigger_to_u32",
-      "modules/sim_runtime/gameplay.mojo:locomotion_state_to_u32"
-    ]
-  },
-  "unowned:workbench": {
-    "until": "0.3.1",
-    "reason": "No panel, shortcut or command calls them. Delete them with their tests, or bind them.",
-    "symbols": [
-      "runtime/workbench/gizmos.mojo:gizmo_focus_selected",
-      "runtime/workbench/gizmos.mojo:is_picked_editor_gizmo",
-      "runtime/workbench/gizmos.mojo:is_picked_gpu_swarm",
-      "runtime/workbench/gizmos.mojo:resolve_picked_gizmo_axis",
-      "runtime/workbench/state.mojo:editor_cycle_accent",
-      "runtime/workbench/state.mojo:editor_overrides_set",
-      "runtime/workbench/state.mojo:editor_toggle_theme",
-      "runtime/workbench/state_fmt.mojo:fmt_string",
-      "runtime/workbench/state_fmt.mojo:slab_tier_name"
     ]
   }
 }

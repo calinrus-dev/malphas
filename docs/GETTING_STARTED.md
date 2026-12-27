@@ -93,13 +93,12 @@ Scaffold a ready-to-run external project outside the engine directory:
 malphas new ~/games/my-game
 ```
 
-Choose from three starter templates via `--template`:
+Choose from two starter templates via `--template`:
 
 | Template | Command | Best for |
 | --- | --- | --- |
 | `blank` (default) | `malphas new my-game --template blank` | Minimal `malphas.project` + `main.mscene` + basic spin/move systems |
 | `third-person` | `malphas new my-game --template third-person` | Kinematic character controller with wall collision, sprint and jump, plus a spring-arm camera, as in the [playable slice](../samples/README.md) |
-| `voxel` | `malphas new my-voxel-game --template voxel` | GPU-first external voxel repositories (32-byte `VoxelInstance`, `16x16x16` chunk indexing, ARGB/damage helpers) |
 
 ---
 
@@ -164,9 +163,9 @@ Keep your game in its own Git repository and reference Malphas via `MALPHAS_HOME
 # Point to an installed release bundle (or a local Malphas checkout)
 export MALPHAS_HOME="$HOME/.local/lib/malphas"
 
-# Scaffold a GPU-first voxel or third-person external repo
-malphas new ~/projects/my-voxel-world --template voxel
-cd ~/projects/my-voxel-world
+# Scaffold an external repo
+malphas new ~/projects/my-game --template third-person
+cd ~/projects/my-game
 
 # Check runtime & Vulkan readiness
 malphas doctor

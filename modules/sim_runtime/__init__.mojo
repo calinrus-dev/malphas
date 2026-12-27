@@ -18,17 +18,10 @@ from .cue_resource import CUE_CAPACITY, CueQueue, SoundCue, sim_bind_cue_resourc
 from .gameplay import (
     GAMEPLAY_ACTION_JUMP,
     GAMEPLAY_ACTION_SPRINT,
-    GAMEPLAY_TRIGGER_TAG_SHIFT,
-    GameplayTriggerKind,
     LocomotionState,
     ThirdPersonConfig,
     ThirdPersonController,
     ThirdPersonInput,
-    controller_emit_audio,
-    encode_trigger_entity_tag,
-    gameplay_trigger_from_u32,
-    gameplay_trigger_to_u32,
-    locomotion_state_to_u32,
     make_third_person_input_map,
     third_person_input_from_map,
 )

@@ -26,9 +26,7 @@ from workbench.commands import (
 )
 from workbench.documents import FILE_OPEN, FILE_SAVE_AS, document_dirty, submit_filename
 from workbench.play_session import scene_load_mscene_path, scene_save_mscene_path
-from workbench.state import (
-    EditorWorldState, editor_overrides_clear, editor_overrides_set, editor_overrides_span,
-)
+from workbench.state import EditorWorldState, editor_overrides_clear, editor_overrides_span
 from workbench.workspace_io import workbench_workspace_tick
 
 
@@ -289,7 +287,7 @@ def check_prefab_overrides_roundtrip(mut frame: FrameState, dir: String) raises:
     var sec_span = Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(section.unsafe_ptr())), length=Int(encoded_len)
     )
-    assert_true(editor_overrides_set(state, _test_alloc_pages, _test_free_pages, sec_span))
+    assert_true(state.prefab_overrides.set(_test_alloc_pages, _test_free_pages, sec_span))
     move_x(state, frame, 42)
     var p_ok = dir + "/prefab.mscene\0"
     var p_ok_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(p_ok.as_bytes().unsafe_ptr()))

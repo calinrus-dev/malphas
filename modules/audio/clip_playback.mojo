@@ -69,7 +69,7 @@ def audio_stop_clip(mut world: MalphasAudioWorld, voice: VoiceHandle, fade_ms: F
 
 
 def audio_set_bus_gain(mut world: MalphasAudioWorld, bus: AudioBus, gain: Float32, fade_ms: Float32 = 10.0):
-    """Sets a linear gain. The effects bus also carries tones, foley and impacts, and the master carries everything."""
+    """Sets a linear gain. The effects bus also carries foley and impacts, and the master carries everything."""
     if world.clips:
         _ = world.clips.value()[].mixer.set_bus_gain(bus.index(), Float64(gain), Float64(fade_ms))
         _follow_buses(world, bus, fade_ms)

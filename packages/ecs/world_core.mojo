@@ -18,7 +18,7 @@ from ecs.archetype import (
     INVALID_ENTITY, DEFAULT_MAX_ENTITIES, MAX_ARCHETYPES, ARCH_HASH_SLOTS, MAX_WORLD_HOOKS,
     MAX_DEPTH_LEVELS, MAX_OBSERVERS, MAX_QUERY_CACHE_MATCHES, MAX_QUERY_CACHES,
     MAX_WORKERS, CMDS_PER_WORKER, CMD_PAYLOAD_BYTES_PER_WORKER,
-    OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET, OBS_COMP_ID_MASK, HOOK_MASK_DYN_SENTINEL,
+    OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET, HOOK_MASK_DYN_SENTINEL,
     ObserverFn, WorldHookFn, HierarchyNode, EntityRecord, WorldHookEntry, Archetype,
     DeferredCommand, ObserverEntry, QueryCache, make_entity_id, entity_index,
     entity_generation, verify_archetype_layouts,
@@ -34,7 +34,7 @@ from ecs.world_layout import (
     OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES,
     POOL_ARCHETYPES_BYTES, POOL_CMDS_BYTES, POOL_CMD_PAYLOAD_BYTES, POOL_EVENTS_BYTES,
     MAX_SLAB_SCRATCH, SLAB_ARENA_BLOCK_BYTES, MAX_ARENA_BLOCKS,
-    fnv1a_64, EntityTelemetry,
+    EntityTelemetry,
 )
 from ecs.world_memory import (
     _alloc_raw, _fn_alloc_to_u64, _fn_free_to_u64, _round_page_4k,
@@ -491,22 +491,6 @@ def _release_unused_entity_slot(mut world: EcsWorld, idx: UInt32):
 # =========================================================================
 # Query Cache & Reactive Observers / Component Lifecycle Hooks
 # =========================================================================
-def ecs_make_query_cache(
-    world: EcsWorld,
-    slot: Int,
-    include_lo: UInt64,
-    exclude_lo: UInt64 = COMP_DISABLED | COMP_PREFAB,
-    include_hi: UInt64 = 0,
-    exclude_hi: UInt64 = 0,
-    any_lo: UInt64 = 0,
-    any_hi: UInt64 = 0,
-) -> QueryCache:
-    return QueryCache.create(
-        include_lo, exclude_lo, world.query_scratch(slot),
-        include_hi, exclude_hi, any_lo, any_hi,
-    )
-
-
 def ecs_make_query_cache_256(
     world: EcsWorld,
     slot: Int,
@@ -515,22 +499,6 @@ def ecs_make_query_cache_256(
     any_of: CompMask256 = CompMask256.zero(),
 ) -> QueryCache:
     return QueryCache.create_256(include, exclude, any_of, world.query_scratch(slot))
-
-
-def ecs_register_observer(
-    mut world: EcsWorld,
-    comp_mask: UInt64,
-    hook_kind: UInt32,
-    fn_addr: UInt64,
-    user_ctx: UInt64 = 0,
-) -> Int:
-    var n = Int(world.observer_count)
-    if n >= MAX_OBSERVERS:
-        return -1
-    world.observers()[unsafe_offset=n] = ObserverEntry(comp_mask, fn_addr, user_ctx, hook_kind, 1, OBS_COMP_ID_MASK)
-    world.observer_count = UInt32(n + 1)
-    world.observer_mask |= comp_mask
-    return n
 
 
 def ecs_register_observer_comp_id(
@@ -605,10 +573,7 @@ def _fire_observers_comp_id(mut world: EcsWorld, comp_id: Int, hook_kind: UInt32
         var o = obs[unsafe_offset=i]
         if o.active == 0 or o.hook_kind != hook_kind or o.fn_addr == 0:
             continue
-        var matched = Int(o.comp_id) == comp_id
-        if not matched and o.comp_id == OBS_COMP_ID_MASK and comp_id < 64:
-            matched = (o.comp_mask & (UInt64(1) << UInt64(comp_id))) != 0
-        if matched:
+        if Int(o.comp_id) == comp_id:
             var fp = Pointer(to=o.fn_addr).unsafe_bitcast[ObserverFn]()[]
             fp(w_addr, o.user_ctx, entity_id, cid_kind)
 

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import new_project
-from project_update import update_project
+from project_update import VOXEL_INIT, update_project
 
 
 GAME = "systems/gameplay.mojo"
@@ -87,18 +87,23 @@ class ProjectUpdate(unittest.TestCase):
         self.assertEqual(update_project(self.game)["status"], "current")
 
     def test_other_templates_update_from_their_own_files(self):
-        for template in ("third-person", "voxel"):
+        self.game = self.game.with_name("third-person")
+        new_project.create_project(self.game, "third-person")
+        self.assertEqual(update_project(self.game)["status"], "current")
+        record = self.game / BASELINE  # Older projects did not name their template.
+        record.write_bytes(new_project.template_baseline(json.loads(record.read_bytes())["files"]))
+        with patch.object(new_project, "THIRD_PERSON_GAMEPLAY", "updated controls"):
+            self.assertEqual(update_project(self.game, apply=True)["changes"], [GAME, BASELINE])
+            self.assertEqual((self.game / GAME).read_bytes(), b"updated controls")
+            self.assertEqual(update_project(self.game)["status"], "current")
+
+    def test_a_project_of_the_retired_voxel_template_keeps_its_systems(self):
+        record = self.game / BASELINE
+        hashes = json.loads(record.read_bytes())["files"] | {INIT: VOXEL_INIT}
+        for template in ("voxel", "blank"):  # The records of v0.1 look like those of `blank`, without a name.
             with self.subTest(template=template):
-                self.game = self.game.with_name(template)
-                new_project.create_project(self.game, template)
-                self.assertEqual(update_project(self.game)["status"], "current")
-                record = self.game / BASELINE  # Older projects did not name their template.
-                record.write_bytes(new_project.template_baseline(json.loads(record.read_bytes())["files"]))
-                source = f"{template.replace('-', '_').upper()}_GAMEPLAY"
-                with patch.object(new_project, source, "updated controls"):
-                    self.assertEqual(update_project(self.game, apply=True)["changes"], [GAME, BASELINE])
-                    self.assertEqual((self.game / GAME).read_bytes(), b"updated controls")
-                    self.assertEqual(update_project(self.game)["status"], "current")
+                record.write_bytes(new_project.template_baseline(hashes, template))
+                self.manual("voxel")
 
     def test_legacy_and_invalid_records(self):
         record = self.game / BASELINE

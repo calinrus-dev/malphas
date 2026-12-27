@@ -58,16 +58,6 @@ def slab_slot_uniform_epoch(slab_addr: UInt64, h: SlabHeader, slot: Int) -> UInt
 
 
 @always_inline
-def slab_slot_any_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> Bool:
-    return slab_slot_max_epoch(slab_addr, h, slot) > since_epoch
-
-
-@always_inline
-def slab_slot_all_changed(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> Bool:
-    return slab_slot_uniform_epoch(slab_addr, h, slot) > since_epoch
-
-
-@always_inline
 def slab_slot_changed_mask(slab_addr: UInt64, h: SlabHeader, slot: Int, since_epoch: UInt32) -> UInt64:
     """Returns exact 64-bit changed-tile bitmask for hot blob slot `slot` since `since_epoch` (multi-reader safe)."""
     var n_ent = Int(h.entity_count)

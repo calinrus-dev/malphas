@@ -21,7 +21,7 @@ from typing import Any
 
 ENGINE_VERSION = "0.3.0"
 MIN_SHADERS = 22
-TEMPLATES = ("blank", "third-person", "voxel")
+TEMPLATES = ("blank", "third-person")
 PROFILES = ("debug", "release")
 
 # Options of `dev` and `play` without a value, first those of this parser and then those of the host. Any other option
@@ -826,7 +826,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--template",
         choices=TEMPLATES,
         default="blank",
-        help="Starter project template: blank, third-person, or voxel (default: blank)",
+        help="Starter project template: blank or third-person (default: blank)",
     )
 
     here = {"nargs": "?", "type": Path, "default": Path("."), "help": "Project directory (default: the current one)"}

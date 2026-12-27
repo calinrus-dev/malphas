@@ -1,16 +1,16 @@
 {
   "metrics": {
-    "demo_only_symbols": 112,
+    "demo_only_symbols": 111,
     "docs_truth_errors": 0,
-    "o3_werror_suites": 45,
+    "o3_werror_suites": 46,
     "project_boundary_o3": 3,
-    "raw_address_engine": 172,
+    "raw_address_engine": 170,
     "raw_address_sdk": 38,
-    "total_mojo_suites": 77,
-    "unowned_exceptions": 62,
-    "unused_pal_headers": 2,
-    "unused_symbols": 483,
-    "user_raw_world_calls": 30,
+    "total_mojo_suites": 78,
+    "unowned_exceptions": 0,
+    "unused_pal_headers": 0,
+    "unused_symbols": 401,
+    "user_raw_world_calls": 26,
     "visual_ci_skips": 11
   },
   "pillars": {
@@ -22,30 +22,30 @@
       "symbols": 154
     },
     "audio": {
-      "Q": 8.69,
-      "R": 6.7,
-      "gap": 1.99,
-      "prod_symbols": 67,
-      "symbols": 74
+      "Q": 8.87,
+      "R": 7.23,
+      "gap": 1.64,
+      "prod_symbols": 77,
+      "symbols": 77
     },
     "behavior": {
       "Q": 9.93,
-      "R": 9.08,
-      "gap": 0.85,
-      "prod_symbols": 97,
-      "symbols": 126
+      "R": 9.12,
+      "gap": 0.81,
+      "prod_symbols": 96,
+      "symbols": 123
     },
     "ecs": {
-      "Q": 8.4,
-      "R": 8.07,
-      "gap": 0.33,
-      "prod_symbols": 438,
-      "symbols": 660
+      "Q": 8.47,
+      "R": 8.4,
+      "gap": 0.07,
+      "prod_symbols": 428,
+      "symbols": 612
     },
     "input": {
       "Q": 10.0,
-      "R": 6.88,
-      "gap": 3.12,
+      "R": 7.12,
+      "gap": 2.88,
       "prod_symbols": 33,
       "symbols": 51
     },
@@ -65,10 +65,10 @@
     },
     "physics": {
       "Q": 8.0,
-      "R": 7.72,
-      "gap": 0.28,
-      "prod_symbols": 394,
-      "symbols": 471
+      "R": 7.8,
+      "gap": 0.2,
+      "prod_symbols": 407,
+      "symbols": 477
     },
     "player": {
       "Q": 9.03,
@@ -86,24 +86,24 @@
     },
     "renderer": {
       "Q": 9.7,
-      "R": 6.95,
-      "gap": 2.75,
-      "prod_symbols": 121,
-      "symbols": 159
+      "R": 7.12,
+      "gap": 2.58,
+      "prod_symbols": 122,
+      "symbols": 155
     },
     "vfs": {
       "Q": 9.06,
-      "R": 4.47,
-      "gap": 4.59,
-      "prod_symbols": 89,
-      "symbols": 144
+      "R": 5.62,
+      "gap": 3.44,
+      "prod_symbols": 92,
+      "symbols": 143
     },
     "workbench": {
       "Q": 6.0,
-      "R": 9.58,
-      "gap": -3.58,
-      "prod_symbols": 409,
-      "symbols": 435
+      "R": 9.9,
+      "gap": -3.9,
+      "prod_symbols": 404,
+      "symbols": 410
     }
   },
   "schema": 1

@@ -104,11 +104,6 @@ def scene_state_set(mut world: World, state: SceneState):
     world.raw().resources()[unsafe_offset=rid].changed_epoch = world.epoch()
 
 
-def scene_copy_state(src: World, mut dst: World):
-    """Copies camera, simulation clock, and root entity state from src world to dst world."""
-    scene_state_set(dst, scene_state_get(src))
-
-
 def scene_root(world: World) -> UInt64:
     return scene_state_get(world).root_entity_id
 
@@ -126,16 +121,6 @@ def scene_sim_running(world: World) -> UInt32:
 def scene_set_sim_running(mut world: World, running: UInt32):
     var st = scene_state_get(world)
     st.sim_running = running
-    scene_state_set(world, st)
-
-
-def scene_sim_time(world: World) -> Float32:
-    return scene_state_get(world).sim_time
-
-
-def scene_set_sim_time(mut world: World, sim_time: Float32):
-    var st = scene_state_get(world)
-    st.sim_time = sim_time
     scene_state_set(world, st)
 
 

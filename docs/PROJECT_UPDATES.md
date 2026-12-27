@@ -60,6 +60,8 @@ scene files, assets and extra source files remain yours.
   needs to advance.
 - If both sides changed differently, the entire update stops. Merge the
   affected file by hand.
+- A project of the retired `voxel` template is always `manual`. Its systems
+  stay as they are.
 
 ## Resolve a manual update
 

@@ -55,28 +55,8 @@ from workbench.state import (
     VIS_ENTITY_ID_MASK,
     ViewportDrag,
     EditorWorldState,
-    editor_set_status,
 )
 from workbench.state_fmt import LabelText, ui_label_span
-
-
-@always_inline
-def is_picked_gpu_swarm(raw_picked: UInt64) -> Bool:
-    return (UInt32(raw_picked & 0xFFFFFFFF) & VIS_ENTITY_GPU_SWARM_BIT) != 0
-
-
-@always_inline
-def is_picked_editor_gizmo(raw_picked: UInt64) -> Bool:
-    return (UInt32(raw_picked & 0xFFFFFFFF) & VIS_ENTITY_EDITOR_GIZMO_BIT) != 0
-
-
-@always_inline
-def resolve_picked_gizmo_axis(raw_picked: UInt64) -> UInt32:
-    var raw = UInt32(raw_picked & 0xFFFFFFFF)
-    if (raw & VIS_ENTITY_EDITOR_GIZMO_BIT) == 0:
-        return GIZMO_AXIS_NONE
-    var axis = raw & VIS_ENTITY_ID_MASK
-    return axis if (axis >= GIZMO_AXIS_X and axis <= GIZMO_AXIS_Z) else GIZMO_AXIS_NONE
 
 
 def resolve_picked_entity(ecs: World, raw_picked_index: UInt64) -> UInt64:
@@ -93,21 +73,6 @@ def resolve_picked_entity(ecs: World, raw_picked_index: UInt64) -> UInt64:
     if not rec.is_alive():
         return INVALID_ENTITY
     return make_entity_id(UInt32(idx), ecs.raw().generation_of(idx))
-
-
-def gizmo_focus_selected(mut state: EditorWorldState):
-    """Centers orbit camera target on the selected entity ('F' shortcut / tree double-click)."""
-    var tel = ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id)
-    if tel.alive == 0:
-        return
-    var st = scene_state_get(state.ecs)
-    st.cam_target_x = tel.world_x
-    st.cam_target_y = tel.world_y
-    st.cam_target_z = tel.world_z
-    st.cam_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
-    scene_state_set(state.ecs, st)
-    state.layout_dirty = 1
-    editor_set_status(state, "Camera focused on selection")
 
 
 def _camera_basis(

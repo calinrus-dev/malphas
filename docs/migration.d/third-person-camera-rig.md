@@ -1,6 +1,6 @@
 ## sim_runtime: ThirdPersonCameraRig and the Sanctum arena are gone
 
-`gameplay.SpringArmCamera` replaces `ThirdPersonCameraRig`, a second spring-arm camera. Projects from the v0.1 `third-person` template import the old one. The Sanctum arena (`SanctumDemoArena`, `sanctum_demo_*` and `GameplayStepReport`) moved to `examples/sanctum_demo/systems/sanctum_arena.mojo`.
+`gameplay.SpringArmCamera` replaces `ThirdPersonCameraRig`, a second spring-arm camera. Projects from the v0.1 `third-person` template import the old one. The Sanctum arena (`SanctumDemoArena`, `sanctum_demo_*` and `GameplayStepReport`) has no replacement. `examples/sanctum_demo/` shows the same character and camera as a project.
 
 Before:
 

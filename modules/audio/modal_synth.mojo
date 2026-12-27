@@ -1,13 +1,12 @@
-"""Real-time FEM Modal Impact Synthesizer & FDTD Early-Reflection Bank Loader.
+"""Loads the baked acoustics into the audio world.
 
-Reads the A100-solved 3D Hex8 linear-elasticity modal tables (`assets/acoustics/phoenix_fem_modal_72.bin`)
-and synthesizes collision impact audio directly from physics parameters (impulse, object size,
-and contact zone: center / edge / corner / mid-span) using a single SIMD[DType.float32, 16]
-coupled complex-exponential resonator bank.
+`assets/acoustics/phoenix_fem_modal_72.bin` holds the modes of 72 solid objects, solved with 3D Hex8 linear elasticity, and
+their gain at each contact zone: center, edge, corner or mid-span. `phoenix_early_reflections.bin` holds the first
+reflections of 18 rooms.
 """
 
 from std.benchmark import keep
-from std.math import cos, exp, isfinite, sin
+from std.math import isfinite
 from std.memory import OpaquePointer, bitcast
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FreePagesFn, HostIoTable
@@ -18,7 +17,6 @@ from phx_audio.physics_synth import ModalSynthSimd
 comptime MODAL_MODES: Int = 16
 comptime MODAL_MAGIC: UInt32 = 0x4D584850  # 'PHXM' little-endian
 comptime ROOM_MAGIC: UInt32 = 0x52584850   # 'PHXR' little-endian
-comptime TWO_PI: Float32 = 6.283185307179586
 
 # PHXM: 12-byte header, then per object 16 interleaved (freq f32, decay f32, 4 x u8 zone gain) records.
 comptime MODAL_HEADER_BYTES: Int = 12
@@ -135,97 +133,6 @@ struct ModalObjectPreset(Copyable, Movable):
             case ContactZone.mid_span: return self.gain_mid
 
 
-struct ModalBank(Movable):
-    """In-memory bank of FEM modal presets loaded from `phoenix_fem_modal_72.bin`."""
-    var presets: List[ModalObjectPreset]
-    var count: Int
-
-    def __init__(out self):
-        self.presets = List[ModalObjectPreset]()
-        self.count = 0
-
-    @staticmethod
-    def load_bytes(bytes: List[UInt8]) raises -> ModalBank:
-        var data = Span(bytes)
-        var obj_count = _modal_object_count(data)
-        if obj_count < 0:
-            raise Error("PHXM modal bank invalid header or truncated payload")
-        var bank = ModalBank()
-        bank.count = obj_count
-        for i in range(obj_count):
-            var p = ModalObjectPreset()
-            if not _decode_modal_preset(data, i, p):
-                raise Error("PHXM modal bank non-finite or negative mode")
-            bank.presets.append(p^)
-        return bank^
-
-    def preset_index(self, geom_id: Int, material_id: Int) -> Int:
-        var idx = geom_id * 12 + material_id
-        if idx < 0 or idx >= self.count:
-            return 0
-        return idx
-
-
-struct ModalImpactVoice(Copyable, Movable):
-    """Single-SIMD-16 damped complex-exponential resonator bank (16 FEM modes in lockstep)."""
-    var state_re: SIMD[DType.float32, MODAL_MODES]
-    var state_im: SIMD[DType.float32, MODAL_MODES]
-    var rot_re: SIMD[DType.float32, MODAL_MODES]
-    var rot_im: SIMD[DType.float32, MODAL_MODES]
-    var active: Bool
-
-    def __init__(out self):
-        self.state_re = SIMD[DType.float32, MODAL_MODES](0.0)
-        self.state_im = SIMD[DType.float32, MODAL_MODES](0.0)
-        self.rot_re = SIMD[DType.float32, MODAL_MODES](1.0)
-        self.rot_im = SIMD[DType.float32, MODAL_MODES](0.0)
-        self.active = False
-
-    def strike(
-        mut self,
-        preset: ModalObjectPreset,
-        impulse: Float32,
-        size_scale: Float32,
-        contact_zone: ContactZone,
-        sample_rate: Float32 = 48000.0,
-    ):
-        """Excite all 16 FEM modes from collision impulse, size scale, and contact zone."""
-        var inv_scale = Float32(1.0) / max(size_scale, Float32(0.1))
-        var dt = Float32(1.0) / max(sample_rate, Float32(8000.0))
-        var nyquist = sample_rate * Float32(0.45)
-        var cutoff = Float32(1400.0) + min(impulse, Float32(25.0)) * Float32(360.0)
-        var amp_norm = min(impulse, Float32(30.0)) * Float32(0.06)
-        var zg = preset.zone_vector(contact_zone)
-
-        var f = preset.freqs_hz * inv_scale
-        var d = preset.decays_s * inv_scale
-        var valid = f.gt(Float32(20.0)) & f.lt(nyquist)
-        var radius = exp(-d * dt)
-        var omega_dt = TWO_PI * f * dt
-        var ratio = f / cutoff
-        var hertz = Float32(1.0) / (Float32(1.0) + ratio * ratio)
-
-        self.rot_re = valid.select(radius * cos(omega_dt), SIMD[DType.float32, MODAL_MODES](1.0))
-        self.rot_im = valid.select(radius * sin(omega_dt), SIMD[DType.float32, MODAL_MODES](0.0))
-        self.state_re = SIMD[DType.float32, MODAL_MODES](0.0)
-        self.state_im = valid.select(zg * amp_norm * hertz, SIMD[DType.float32, MODAL_MODES](0.0))
-        self.active = True
-
-    @always_inline
-    def step_sample(mut self) -> Float32:
-        """Advance all 16 damped modal oscillators by 1 sample in a single SIMD-16 step."""
-        if not self.active:
-            return Float32(0.0)
-        var next_re = self.state_re * self.rot_re - self.state_im * self.rot_im
-        var next_im = self.state_re * self.rot_im + self.state_im * self.rot_re
-        self.state_re = next_re
-        self.state_im = next_im
-        var energy = (next_re * next_re + next_im * next_im).reduce_add()
-        if energy < Float32(1e-12):
-            self.active = False
-        return next_im.reduce_add()
-
-
 struct RoomEarlyReflections(Copyable, Movable):
     """16 physical 3D FDTD early-reflection taps (delay_ms, gain_L, gain_R)."""
     var delay_ms: SIMD[DType.float32, ROOM_EARLY_TAPS]
@@ -236,43 +143,6 @@ struct RoomEarlyReflections(Copyable, Movable):
         self.delay_ms = SIMD[DType.float32, ROOM_EARLY_TAPS](0.0)
         self.gain_l = SIMD[DType.float32, ROOM_EARLY_TAPS](0.0)
         self.gain_r = SIMD[DType.float32, ROOM_EARLY_TAPS](0.0)
-
-
-struct EarlyReflectionBank(Movable):
-    """In-memory bank of 3D FDTD room reflection profiles loaded from `phoenix_early_reflections.bin`."""
-    var rooms: List[RoomEarlyReflections]
-    var count: Int
-
-    def __init__(out self):
-        self.rooms = List[RoomEarlyReflections]()
-        self.count = 0
-
-    @staticmethod
-    def load_bytes(bytes: List[UInt8]) raises -> EarlyReflectionBank:
-        var data = Span(bytes)
-        if len(data) < 12:
-            raise Error("PHXR early-reflection bank truncated header")
-        if _read_u32_le(data, 0) != ROOM_MAGIC:
-            raise Error("PHXR early-reflection bank invalid magic")
-        var room_count = Int(_read_u32_le(data, 4))
-        var tap_count = Int(_read_u32_le(data, 8))
-        if tap_count != ROOM_EARLY_TAPS:
-            raise Error("PHXR early-reflection bank unexpected tap count")
-        var expected = 12 + room_count * tap_count * 12
-        if len(data) < expected:
-            raise Error("PHXR early-reflection bank truncated payload")
-        var bank = EarlyReflectionBank()
-        bank.count = room_count
-        var off = 12
-        for _ in range(room_count):
-            var rm = RoomEarlyReflections()
-            for t in range(ROOM_EARLY_TAPS):
-                rm.delay_ms[t] = _read_f32_le(data, off)
-                rm.gain_l[t] = _read_f32_le(data, off + 4)
-                rm.gain_r[t] = _read_f32_le(data, off + 8)
-                off += 12
-            bank.rooms.append(rm^)
-        return bank^
 
 
 def apply_fem_preset_to_modal_synth(
@@ -312,23 +182,6 @@ def _load_voices(mut world: MalphasAudioWorld, material: Int, preset: ModalObjec
     """Loads `preset` into each voice of an impact material."""
     for voice in range(material * MODAL_VOICES_PER_MATERIAL, (material + 1) * MODAL_VOICES_PER_MATERIAL):
         var rc = apply_fem_preset_to_modal_synth(world.modal.value()[].synths[voice], preset, contact_zone)
-        if rc != 0:
-            return rc
-    return 0
-
-
-def audio_apply_fem_modal_bank(
-    mut world: MalphasAudioWorld,
-    bank: ModalBank,
-    geom_id: Int = GEOM_BAR_BEAM,
-    contact_zone: ContactZone = ZONE_EDGE,
-) -> Int32:
-    """Loads solved 3D Hex8 FEM eigenmodes into the modal voices of the four impact materials."""
-    if world.arena_base == 0 or bank.count < 72:
-        return -1
-    for material in range(AUDIO_IMPACT_MATERIALS):
-        var solid = bank.preset_index(geom_id, materialize[IMPACT_SOLIDS]()[material])
-        var rc = _load_voices(world, material, bank.presets[solid], contact_zone)
         if rc != 0:
             return rc
     return 0
@@ -480,26 +333,3 @@ def audio_mount_default_acoustics(
 
     free_fn(buf_ptr, SCRATCH_BYTES)
     return mounted
-
-
-def audio_apply_fdtd_room_reflections(
-    mut world: MalphasAudioWorld,
-    bank: EarlyReflectionBank,
-    room_id: Int,
-) -> Int32:
-    """Applies baked 3D FDTD early-reflection delays and RT60 profile to `world.env_probe`."""
-    if world.arena_base == 0 or room_id < 0 or room_id >= min(bank.count, ROOM_COUNT):
-        return -1
-    ref rm = bank.rooms[room_id]
-    # Tap 0 is the direct wave (0 ms); taps 1..4 are the first four physical wall reflections.
-    world.env_probe.er_delay_ms_0 = max(rm.delay_ms[1], Float32(1.0))
-    world.env_probe.er_delay_ms_1 = max(rm.delay_ms[2], world.env_probe.er_delay_ms_0 + Float32(0.5))
-    world.env_probe.er_delay_ms_2 = max(rm.delay_ms[3], world.env_probe.er_delay_ms_1 + Float32(0.5))
-    world.env_probe.er_delay_ms_3 = max(rm.delay_ms[4], world.env_probe.er_delay_ms_2 + Float32(0.5))
-    var rt = materialize[ROOM_RT60_S]()[room_id]
-    world.env_probe.rt60_low = rt * Float32(1.15)
-    world.env_probe.rt60_mid = rt
-    world.env_probe.rt60_high = rt * Float32(0.74)
-    world.env_probe.early_gain = Float32(0.45)
-    world.env_probe.late_gain = Float32(0.35)
-    return 0

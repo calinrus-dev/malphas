@@ -9,7 +9,6 @@ from audio import (
     AUDIO_MAT_METAL,
     AUDIO_MAT_STONE,
     AUDIO_MAT_WOOD,
-    AUDIO_MAX_VOICES,
     AUDIO_SAMPLE_RATE,
     MalphasAudioWorld,
     audio_bake_room_fdtd,
@@ -21,8 +20,7 @@ from audio import (
     audio_world_init,
     verify_audio_layouts,
 )
-from audio.audio import audio_spawn_voice_3d
-from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
+from audio.modal_voices import MODAL_MAX_VOICES, MODAL_VOICES_PER_MATERIAL
 from foley import FOLEY_MAX_VOICES, FoleyKind
 from math.vec import Vec3f
 from phx_audio.limiter import measure_true_peak_dbtp
@@ -39,20 +37,17 @@ def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("
     external_call["free", NoneType](ptr)
 
 
-def test_64_voice_spatial_hrtf_and_true_peak_gate() raises:
+def test_full_voice_banks_stay_below_the_true_peak_ceiling() raises:
     verify_audio_layouts()
     var world = MalphasAudioWorld.empty()
     assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
 
-    # Spawn 64 concurrent 3D voices arranged in a ring around the listener (high drive -> stress limiter!)
-    for i in range(AUDIO_MAX_VOICES):
-        var fx = Float32((i % 8) - 4) * Float32(1.2)
-        var fz = Float32((i // 8) - 4) * Float32(1.2)
-        var slot = audio_spawn_voice_3d(
-            world, UInt64(i + 1), Vec3f(fx, Float32(0.5), fz),
-            Float32(180.0 + Float64(i) * 18.5), Float32(0.35), Float32(0.5), True,
-        )
-        assert_equal(slot, Int32(i))
+    # Every foley and modal voice at full level, in a grid around the listener. The limiter has to take most of it off.
+    for i in range(FOLEY_MAX_VOICES):
+        var at = Vec3f(Float32((i % 8) - 4) * Float32(1.2), Float32(0.5), Float32((i // 8) - 4) * Float32(1.2))
+        assert_equal(audio_play_foley(world, FoleyKind.land, at, 1.0, UInt32(i)), Int32(i))
+        if i < MODAL_MAX_VOICES:
+            _ = audio_trigger_modal_impact(world, Int32(i % 4), at, 1.8)
 
     # Render 16 consecutive 128-frame blocks (2048 stereo frames) into a contiguous buffer
     var total_frames = 16 * AUDIO_BLOCK_FRAMES
@@ -62,13 +57,15 @@ def test_64_voice_spatial_hrtf_and_true_peak_gate() raises:
 
     var nan_count = 0
     var max_abs: Float32 = 0.0
+    var lowest_gain = Float64(1.0)
     for b in range(16):
         var dst = out_base + b * AUDIO_BLOCK_FRAMES * 2 * 4
         var rc = audio_render_block(
             world, Vec3f(0.0, 0.0, 0.0), Float32(b) * Float32(0.05), Float32(0.0), dst, AUDIO_BLOCK_FRAMES
         )
         assert_equal(rc, Int32(AUDIO_BLOCK_FRAMES))
-        assert_equal(world.active_voice_count, UInt32(AUDIO_MAX_VOICES))
+        assert_equal(world.active_voice_count, UInt32(FOLEY_MAX_VOICES + MODAL_MAX_VOICES))
+        lowest_gain = min(lowest_gain, world.limiter.gain_cur)
 
     var samples = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=out_base)
     for i in range(total_frames * 2):
@@ -82,12 +79,13 @@ def test_64_voice_spatial_hrtf_and_true_peak_gate() raises:
     var true_peak_dbtp = measure_true_peak_dbtp(out_base, total_frames, 2)
     assert_equal(nan_count, 0)
     assert_true(max_abs > Float32(0.05))
+    assert_true(lowest_gain < 0.5, String(lowest_gain))
     assert_true(true_peak_dbtp <= -0.95)  # Strict ITU-R BS.1770-4 -1.0 dBTP limiter gate
 
     _test_free(out_mem.value(), UInt64(total_frames * 2 * 4))
     audio_world_destroy(world, _test_free)
     print(
-        "PASS 64-VOICE SPATIAL AUDIO | voices=64 frames=2048 peak_dbtp=",
+        "PASS SPATIAL AUDIO | voices=80 frames=2048 peak_dbtp=",
         true_peak_dbtp,
         "nan=0",
     )
@@ -157,7 +155,7 @@ def test_sources_pan_to_the_side_the_camera_shows() raises:
         var world = MalphasAudioWorld.empty()
         assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
         world.env_probe.early_gain = 0.0; world.env_probe.late_gain = 0.0
-        _ = audio_spawn_voice_3d(world, 1, spots[c], Float32(600.0), Float32(0.25), Float32(0.0), True)
+        _ = audio_trigger_modal_impact(world, AUDIO_MAT_METAL, spots[c], 0.5)
         var left: Float64 = 0.0
         var right: Float64 = 0.0
         for _ in range(32):
@@ -190,8 +188,8 @@ def test_orbit_listener_pos_matches_camera_eye() raises:
     var w_tgt = _dry_world()
     var src = Vec3f(0.0, 0.0, 5.5)
     var cam_eye = audio_orbit_listener_pos(Float32(0.0), Float32(0.0), Float32(6.0), Vec3f(0.0, 0.0, 0.0))
-    _ = audio_spawn_voice_3d(w_eye, 1, src, Float32(600.0), Float32(0.25), Float32(0.0), True)
-    _ = audio_spawn_voice_3d(w_tgt, 1, src, Float32(600.0), Float32(0.25), Float32(0.0), True)
+    _ = audio_trigger_modal_impact(w_eye, AUDIO_MAT_METAL, src, 0.5)
+    _ = audio_trigger_modal_impact(w_tgt, AUDIO_MAT_METAL, src, 0.5)
     var out = Array[Float32, AUDIO_BLOCK_FRAMES * 2](fill=0.0)
     var e_eye: Float64 = 0.0
     var e_tgt: Float64 = 0.0
@@ -303,14 +301,12 @@ def test_a_fifth_strike_stops_the_least_audible_one() raises:
 
 def test_every_source_fades_with_one_distance_law() raises:
     # From 1 m to 5 m the amplitude falls by (0.6 + 5) / (0.6 + 1) = 3.5.
-    for source in range(3):
+    for source in range(2):
         var energy = [Float64(0.0), Float64(0.0)]
         for i in range(2):
             var world = _dry_world()
             var pos = Vec3f(0.0, 0.0, Float32(-1.0) if i == 0 else Float32(-5.0))
             if source == 0:
-                _ = audio_spawn_voice_3d(world, 1, pos, 600.0, 0.1, 0.0, True)
-            elif source == 1:
                 _ = audio_play_foley(world, FoleyKind.wall_thud, pos, 0.5)
             else:
                 _ = audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, pos, 0.5)

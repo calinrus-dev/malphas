@@ -15,7 +15,7 @@ SANCTUM_TEMPLATE = ROOT / "examples" / "sanctum_demo"
 SYSTEM_FILES = ("systems/__init__.mojo", "systems/gameplay.mojo")
 FILES = ("malphas.project", "main.mscene", *SYSTEM_FILES)
 BASELINE = ".malphas-template.json"
-TEMPLATES = ("blank", "third-person", "voxel")
+TEMPLATES = ("blank", "third-person")
 
 PROJECT_MANIFEST = (
     b"schema=1\n"
@@ -206,155 +206,6 @@ The avatar slides an object that it walks into, and kicks it away at a sprint. O
 - `assets/`: project meshes, textures and audio.
 """
 
-VOXEL_INIT = '''"""GPU-first voxel gameplay systems for external Malphas projects."""
-
-from .gameplay import (
-    CHUNK_EDGE,
-    CHUNK_VOXELS,
-    VOXEL_DAMAGE_FRACTURED,
-    VOXEL_DAMAGE_INTACT,
-    VoxelInstance,
-    pack_argb,
-    voxel_index,
-    tick,
-)
-'''
-
-VOXEL_GAMEPLAY = '''"""Freestanding voxel starter systems for GPU Swarm & Visibility Buffer external repos."""
-
-from ecs.archetype import INVALID_ENTITY, entity_index
-from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
-from ecs.slab import (
-    COL_YAW,
-    DIRTY_CH_EDITOR,
-    DIRTY_CH_RENDER,
-    DIRTY_CH_XFORM,
-    slab_col_f32,
-    slab_mark_row_epoch,
-)
-from ecs import Entity, World
-from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
-from input import InputActionMap
-
-
-comptime CHUNK_EDGE: Int = 16
-comptime CHUNK_VOXELS: Int = CHUNK_EDGE * CHUNK_EDGE * CHUNK_EDGE
-comptime VOXEL_DAMAGE_INTACT: UInt32 = 0
-comptime VOXEL_DAMAGE_FRACTURED: UInt32 = 255
-comptime LEGACY_FOCUS_BLOCK: UInt64 = 2
-comptime LEGACY_PLAYER_NODE: UInt64 = 3
-
-
-struct VoxelInstance(Copyable, Movable):
-    """Compact 32-byte voxel instance payload matching GPU Swarm external-voxel layout."""
-
-    var pos_x: Float32
-    var pos_y: Float32
-    var pos_z: Float32
-    var scale: Float32
-    var color_argb: UInt32
-    var damage_packed: UInt32
-    var mesh_id: UInt32
-    var flags: UInt32
-
-    def __init__(
-        out self,
-        pos_x: Float32,
-        pos_y: Float32,
-        pos_z: Float32,
-        scale: Float32,
-        color_argb: UInt32,
-        damage_u8: UInt32 = VOXEL_DAMAGE_INTACT,
-        mesh_id: UInt32 = 0,
-        flags: UInt32 = 1,
-    ):
-        self.pos_x = pos_x
-        self.pos_y = pos_y
-        self.pos_z = pos_z
-        self.scale = scale
-        self.color_argb = color_argb
-        self.damage_packed = damage_u8 & UInt32(0xFF)
-        self.mesh_id = mesh_id
-        self.flags = flags
-
-
-def pack_argb(a: UInt32, r: UInt32, g: UInt32, b: UInt32) -> UInt32:
-    """Packs 8-bit ARGB channels into a 32-bit voxel color word."""
-    return (
-        ((a & UInt32(0xFF)) << UInt32(24))
-        | ((r & UInt32(0xFF)) << UInt32(16))
-        | ((g & UInt32(0xFF)) << UInt32(8))
-        | (b & UInt32(0xFF))
-    )
-
-
-def voxel_index(x: Int, y: Int, z: Int) -> Int:
-    """Returns flat 16x16x16 chunk cell index in Y-major Morton-friendly order."""
-    return (y * CHUNK_EDGE + z) * CHUNK_EDGE + x
-
-
-def _resolve_role_or_legacy(world: World, role: UInt64, fallback: UInt64) -> UInt64:
-    if ecs_has_role_binding(world, role):
-        return ecs_resolve_role(world, role)
-    return fallback if world.is_alive(Entity.from_raw(fallback)) else INVALID_ENTITY
-
-
-def tick(mut world: World, keys: InputActionMap, dt: Float32):
-    """Fixed-step voxel world tick compatible with Workbench Play and standalone Player."""
-    if dt <= Float32(0.0):
-        return
-
-    # Rotate focus voxel marker so live systems activity is immediately visible.
-    var focus = _resolve_role_or_legacy(world, ROLE_SPIN, LEGACY_FOCUS_BLOCK)
-    ref raw = world.raw_mut()
-    if focus != INVALID_ENTITY and ecs_is_alive(raw, focus):
-        var rec = raw.entities()[unsafe_offset=Int(entity_index(focus))]
-        if rec.slab_ptr != 0:
-            var row = Int(rec.row_in_slab)
-            var angles = slab_col_f32(rec.slab_ptr, COL_YAW)
-            var yaw = angles[unsafe_offset=row] + dt * Float32(0.75)
-            comptime turn = Float32(6.28318530718)
-            angles[unsafe_offset=row] = yaw - turn if yaw >= turn else yaw
-            slab_mark_row_epoch(
-                rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-            )
-
-    # Move explorer rig along XZ via WASD / axis_2d.
-    var move = keys.axis_2d(0, 1, True)
-    if move[0] != Float32(0.0) or move[1] != Float32(0.0):
-        var explorer = _resolve_role_or_legacy(world, ROLE_MOVE, LEGACY_PLAYER_NODE)
-        if explorer != INVALID_ENTITY and ecs_is_alive(raw, explorer):
-            var x: Float32 = 0.0
-            var y: Float32 = 0.0
-            var z: Float32 = 0.0
-            if ecs_get_pos_checked(raw, explorer, x, y, z):
-                var speed = Float32(4.0) * dt
-                ecs_set_local_pos(raw, explorer, x + speed * move[0], y, z - speed * move[1])
-'''
-
-VOXEL_README = f"""# Malphas Voxel Project
-
-Scaffolded with the `voxel` template for GPU-first external repositories (Goetia-style chunk streaming, GPU Swarm instances, Visibility Buffer + Hi-Z occlusion culling).
-
-{QUICK_COMMANDS}
-## External Engine Consumption
-
-Point `MALPHAS_HOME` to an installed Malphas release bundle (or source checkout) to import standalone Mojo `.mojoc` packages or link C11 ABI headers without vendoring the engine:
-
-```bash
-export MALPHAS_HOME="$HOME/.local/lib/malphas"
-```
-
-The systems module has no `main` and imports engine modules outside those packages, so only the commands above build it.
-
-## Layout
-
-- `malphas.project` — Project manifest (`schema=1`).
-- `main.mscene` — Starter scene ready for Workbench and Player.
-- `systems/gameplay.mojo` — Freestanding 32-byte `VoxelInstance`, `16x16x16` chunk indexing, ARGB/damage helpers, and fixed-step `tick`.
-- `assets/` — Voxel palettes, textures, and audio banks.
-"""
-
 
 def _resolve_blank_template_dir() -> Path:
     if TEMPLATE.is_dir():
@@ -389,25 +240,12 @@ def template_contents(template: str) -> dict[str, bytes]:
         contents[BASELINE] = template_baseline(system_hashes(contents))
         return contents
 
-    scene_bytes = (blank_dir / "main.mscene").read_bytes()
-    if template == "third-person":
-        contents = {
-            "malphas.project": PROJECT_MANIFEST,
-            "main.mscene": scene_bytes,
-            "systems/__init__.mojo": THIRD_PERSON_INIT.encode("utf-8"),
-            "systems/gameplay.mojo": THIRD_PERSON_GAMEPLAY.encode("utf-8"),
-            "README.md": THIRD_PERSON_README.encode("utf-8"),
-            ".gitignore": GITIGNORE,
-        }
-        contents[BASELINE] = template_baseline(system_hashes(contents), template)
-        return contents
-
     contents = {
         "malphas.project": PROJECT_MANIFEST,
-        "main.mscene": scene_bytes,
-        "systems/__init__.mojo": VOXEL_INIT.encode("utf-8"),
-        "systems/gameplay.mojo": VOXEL_GAMEPLAY.encode("utf-8"),
-        "README.md": VOXEL_README.encode("utf-8"),
+        "main.mscene": (blank_dir / "main.mscene").read_bytes(),
+        "systems/__init__.mojo": THIRD_PERSON_INIT.encode("utf-8"),
+        "systems/gameplay.mojo": THIRD_PERSON_GAMEPLAY.encode("utf-8"),
+        "README.md": THIRD_PERSON_README.encode("utf-8"),
         ".gitignore": GITIGNORE,
     }
     contents[BASELINE] = template_baseline(system_hashes(contents), template)

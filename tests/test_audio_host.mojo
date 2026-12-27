@@ -4,8 +4,10 @@ from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.testing import assert_equal, assert_true
 from abi.host import AudioTable, AudioTelemetry, HostIoTable
-from audio import AUDIO_BACKEND_NULL, MalphasAudioWorld, audio_tick_host, audio_world_destroy, audio_world_init
-from audio.audio import audio_spawn_voice_3d
+from audio import (
+    AUDIO_BACKEND_NULL, AUDIO_MAT_METAL, MalphasAudioWorld, audio_tick_host, audio_trigger_modal_impact, audio_world_destroy,
+    audio_world_init,
+)
 from math.vec import Vec3f
 from test_audio_integration import _test_alloc, _test_free
 from test_core import _make_empty_frame, _mock_read_file, _mock_write_file
@@ -39,7 +41,9 @@ def main() raises:
         var tbl = table[]
         var world = MalphasAudioWorld.empty()
         assert_equal(audio_world_init(world, _test_alloc, _test_free), Int32(0))
-        assert_equal(audio_spawn_voice_3d(world, 1, Vec3f(0, 0, -1), 440, looping=True), Int32(0))
+        # Its tail outlasts the two seconds of the longest case.
+        assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_METAL, Vec3f(0, 0, -1)), AUDIO_MAT_METAL)
+        assert_true(world.modal.value()[].ring_frames[0] > 96000)
         var out = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=world.interleaved_addr)
         var listener = Vec3f(0, 0, 0)
         for cycle in range(2 if rate == 30 else 1):

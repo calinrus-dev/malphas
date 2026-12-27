@@ -8,11 +8,10 @@ from std.os import remove
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from abi.host import HostIoTable
 from audio import (
-    AUDIO_BLOCK_FRAMES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AudioBus, MalphasAudioWorld, audio_find_clip,
-    audio_load_wav_clip, audio_play_clip, audio_render_block, audio_reset_playback, audio_set_bus_gain, audio_set_bus_mute,
-    audio_world_destroy, audio_world_init,
+    AUDIO_BLOCK_FRAMES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAT_METAL, AUDIO_MAX_CLIPS, AudioBus, MalphasAudioWorld,
+    audio_find_clip, audio_load_wav_clip, audio_play_clip, audio_render_block, audio_reset_playback, audio_set_bus_gain,
+    audio_set_bus_mute, audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
 )
-from audio.audio import audio_spawn_voice_3d
 from ecs import World
 from math.vec import Vec3f
 from phx_audio.wav_mem import encode_wav_f32_to_memory, wav_encoded_size
@@ -98,28 +97,35 @@ def _drain(mut world: World, mut audio: MalphasAudioWorld) -> Int:
     return sim_drain_clips(world, audio, io, StaticString("build\0").unsafe_ptr().as_unsafe_any_origin())
 
 
+def _start(mut world: MalphasAudioWorld, source: Int, wav: List[UInt8]) raises:
+    """Music, an effect, or an impact of the engine, which sounds on the effects bus."""
+    if source == 2:
+        _ = audio_trigger_modal_impact(world, AUDIO_MAT_METAL, Vec3f(0.0, 0.0, -1.0), 0.5)
+    else:
+        var clip = audio_load_wav_clip(world, 1, Span(wav), _alloc)
+        _ = audio_play_clip(world, clip, AudioBus.music if source == 0 else AudioBus.sfx, looping=True)
+
+
 def test_a_bus_turns_down_what_it_carries() raises:
     var wav = _tone()
-    for source in range(3):  # Music, an effect, and a tone of the engine, which sounds on the effects bus
+    for source in range(3):
         for bus in [AudioBus.master, AudioBus.music, AudioBus.sfx]:
             var world = _dry_world()
-            if source == 2:
-                _ = audio_spawn_voice_3d(world, 1, Vec3f(0.0, 0.0, -1.0), 750.0, 0.2, 0.0, True)
-            else:
-                var clip = audio_load_wav_clip(world, 1, Span(wav), _alloc)
-                _ = audio_play_clip(world, clip, AudioBus.music if source == 0 else AudioBus.sfx, looping=True)
-            _ = _energy(world, 8)
-            var full = _energy(world, 8)
-            assert_true(full > 0.01, String(full))
-
+            var full = _dry_world()  # An impact fades, so the same sound with every bus at full gain is the reference.
+            _start(world, source, wav)
+            _start(full, source, wav)
             var carried = bus == AudioBus.master or (bus == AudioBus.music) == (source == 0)
             audio_set_bus_gain(world, bus, 0.5)
             _ = _energy(world, 8)  # The gain takes 10 ms, and the limiter holds back 3 ms.
-            assert_almost_equal(10.0 * log10(_energy(world, 8) / full), Float64(-6.02) if carried else Float64(0.0), atol=0.1)
+            _ = _energy(full, 8)
+            var level = _energy(full, 8)
+            assert_true(level > 0.01, String(level))
+            assert_almost_equal(10.0 * log10(_energy(world, 8) / level), Float64(-6.02) if carried else Float64(0.0), atol=0.1)
             audio_set_bus_mute(world, bus, True)
             _ = _energy(world, 8)
             assert_equal(_energy(world, 8) == 0.0, carried)
             audio_world_destroy(world, _free)
+            audio_world_destroy(full, _free)
 
 
 def test_clips_and_voices_run_out_and_a_reset_starts_over() raises:
@@ -151,7 +157,7 @@ def test_clips_and_voices_run_out_and_a_reset_starts_over() raises:
     assert_equal(world.active_voice_count, UInt32(0))
     assert_true(not audio_find_clip(world, 1))
     # Every bus is back at full gain, for synthesized voices and for clips.
-    _ = audio_spawn_voice_3d(world, 1, Vec3f(0.0, 0.0, -1.0), 750.0, 0.2, 0.0, True)
+    _start(world, 2, wav)
     assert_true(_energy(world, 8) > 0.01)
     audio_reset_playback(world)
     tone = audio_load_wav_clip(world, 1, Span(wav), _alloc)

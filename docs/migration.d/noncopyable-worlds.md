@@ -1,6 +1,6 @@
 ## ecs and audio: EcsWorld and MalphasAudioWorld are move-only
 
-`EcsWorld` and `MalphasAudioWorld` no longer implement `Copyable`. A copy held the page addresses of the original, so destroying both freed the pages twice. `PlayerWorldState`, `EditorWorldState` and `SanctumDemoArena` own such a world and are move-only too. Functions that take `world: EcsWorld` or `mut world: EcsWorld` need no change.
+`EcsWorld` and `MalphasAudioWorld` no longer implement `Copyable`. A copy held the page addresses of the original, so destroying both freed the pages twice. `PlayerWorldState` and `EditorWorldState` own such a world and are move-only too. Functions that take `world: EcsWorld` or `mut world: EcsWorld` need no change.
 
 Before:
 

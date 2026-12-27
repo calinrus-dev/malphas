@@ -116,7 +116,7 @@ ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "packages/animation": 7,
     "packages/behavior": 0,
-    "packages/ecs": 48,
+    "packages/ecs": 46,
     "packages/foley": 0,
     "packages/hud": 0,
     "packages/input": 0,
@@ -170,9 +170,7 @@ BENCH_KERNEL_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"\bslab_(?:header|col_|mark_|ptrs_ptr|slot_|tile_|blob_|cold_|fma_|scale_|prefetch_)[A-Za-z0-9_]*\b"
     )),
     ("hardcoded engine benchmark kernel", re.compile(
-        r"\b(?:query_(?:integrate_pos_vel_simd|frag_data_scale|heavy_transform_simd|"
-        r"changed_since_epoch|refresh_cache)|system_integrate_velocity_parallel|"
-        r"renderer\.planner|rhi_pack_dirty_xform_packets)\b"
+        r"\b(?:system_integrate_velocity_parallel|renderer\.planner)\b"
     )),
 )
 ECS_FORBIDDEN_LEAK_RE = re.compile(
