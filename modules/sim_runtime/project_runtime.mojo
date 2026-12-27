@@ -16,6 +16,7 @@ from ecs.slab import (
 )
 from ecs.planar_meta import schema_hash_of
 from ecs.row_site import f32_column
+from ecs.world_core import ecs_clear_callbacks
 from ecs.world_memory import free_pages
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
@@ -45,12 +46,13 @@ from scene.scene_components import (
     PRIM_CAPSULE, PRIM_SPHERE, Collider, LevelColliderRef, rhi_register_scene_components,
 )
 from scene.scene_refs import AuthoredMeshRef
-from scene.scene_runtime import scene_world_init
+from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
 from sim_runtime.project_layout import project_layout_hash
+from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.scene_ids import match_scene_components
 from vfs.archive import vfs_copy_bytes
 from vfs.vfs import (
@@ -575,20 +577,36 @@ def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
             _ = audio_trigger_modal_impact(audio, cue.material, at, cue.level)
 
 
+def sim_drop_closed_systems(mut ecs: World, service: ProjectIo, seen: UInt32):
+    """Forgets the callbacks of a systems library that the host has closed. Call it before anything else in a tick.
+
+    A good build after generation `seen` means that the host closed the library before it. The observers and hooks that
+    its systems registered now point to code that is gone. Those of the engine are attached again.
+    """
+    if service.status == 0 and service.generation != seen:
+        ecs_clear_callbacks(ecs.raw_mut())
+        scene_rebind_world_hooks(ecs)
+
+
 def sim_tick_project_systems(
-    mut ecs: World, mut audio: MalphasAudioWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64
+    mut ecs: World, mut audio: MalphasAudioWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64,
+    dispatch_jobs: Optional[DispatchJobsFn] = None,
 ) -> Int32:
     """Runs tick(world, keys, dt) of the project's systems library and plays the sounds it queued.
 
+    The library works on `ecs` itself, so a query with `Changed[T]` knows what it read in earlier ticks, and parallel
+    ones run on `dispatch_jobs`. An event can be read until the end of the tick after the one that sent it.
     Returns -1 when the library was built from engine sources with other shared types. It then does nothing.
     """
     guard tick_fn_addr != 0 else:
         return 0
     sim_bind_cue_resource(ecs)
+    ecs.set_dispatch_jobs(dispatch_jobs)
     var fn_addr = tick_fn_addr
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]
     var dt_bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
-    var rc = tick(UInt64(Int(Pointer(to=ecs.raw_mut()))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
+    var rc = tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
+    ecs.swap_events()
     _play_cues(ecs, audio)
     return rc
 

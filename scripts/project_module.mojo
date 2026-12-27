@@ -2,7 +2,6 @@
 
 from abi.host import HostTable, MALPHAS_ABI_VERSION
 from ecs import World
-from ecs.world import EcsWorld
 from input import InputActionMap
 from sim_runtime.project_layout import project_layout_hash
 from game_systems import tick
@@ -17,13 +16,10 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
 
 @export("malphas_system_tick")
 def malphas_system_tick(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Runs the systems on the `World` of the host itself. A wrapper made here would be a new world in every tick."""
     if layout != project_layout_hash():
         return -1
-    var ecs_ptr = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world))
+    var host_world = Pointer[World, MutUntrackedOrigin](unsafe_from_address=Int(world))
     var actions = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))
-    var raw = EcsWorld.empty()
-    swap(raw, ecs_ptr[])
-    var owned = World.from_raw(raw^)
-    tick(owned, actions[], Pointer(to=dt_bits).unsafe_bitcast[Float32]()[])
-    ecs_ptr[] = owned^.into_raw()
+    tick(host_world[], actions[], Pointer(to=dt_bits).unsafe_bitcast[Float32]()[])
     return 0

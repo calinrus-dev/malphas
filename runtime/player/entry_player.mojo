@@ -38,7 +38,7 @@ from scene.scene_components import (
 from sim_runtime import (
     HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
-    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_hud,
+    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_drop_closed_systems, sim_hud,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sirius.light_guide import verify_sirius_layouts
@@ -47,7 +47,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x8A4DA1F4C9A3787B
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x71DDCA8EF11F0CF0
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -145,6 +145,7 @@ struct PlayerWorldState(Movable):
     var show_guides: UInt32
     var skin: SkinRuntime
     var project_mode: UInt32
+    var systems_generation: UInt32
     var authored_cam: MsceneCamera
     var authored_snap_ptr: UInt64
     var authored_snap_cap: UInt64
@@ -250,7 +251,7 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
     sim_bind_host_swarm_resource(wp.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(wp.ecs, wp.physics)
     sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
-    var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick)
+    var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick, h[].dispatch_jobs_fn)
     if (rc != 0 or service.status != 0) and wp.systems_failed == 0:
         wp.systems_failed = 1
         var text: StaticString = "Incompatible project module" if rc != 0 else "Could not load project systems"
@@ -324,7 +325,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
-        0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, HudBuffer(),
+        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, HudBuffer(),
         _player_stream_init(h[].alloc_pages_fn),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
@@ -345,12 +346,16 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fp = h[].frame_state
     if fp[].world_state_ptr == 0:
         return -2
+    var wp = _player_world(fp[].world_state_ptr)
+    if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
+        var service = _project_service(fp[])
+        sim_drop_closed_systems(wp[].ecs, service, wp[].systems_generation)
+        wp[].systems_generation = service.generation
     if (fp[].frame_flags & FRAME_FLAG_CLOSE_REQUEST) != 0:
         fp[].frame_flags &= ~FRAME_FLAG_CLOSE_REQUEST
         fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         return 0
 
-    var wp = _player_world(fp[].world_state_ptr)
     if wp[].project_mode == 0 and fp[].frame_index == 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0:
         var failure = _try_boot_project(wp[], h)
         if failure:

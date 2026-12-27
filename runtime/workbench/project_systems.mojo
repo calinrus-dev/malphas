@@ -1,12 +1,12 @@
 """Run an explicitly selected project's module on the disposable Play world."""
 
 from std.sys import size_of
-from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, FrameState, FreePagesFn
+from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn
 from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
 from sim_runtime import (
-    ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_hud,
-    sim_tick_project_systems,
+    ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
+    sim_drop_closed_systems, sim_hud, sim_tick_project_systems,
 )
 from ui.ui import UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -86,7 +86,14 @@ def project_has_keys(state: EditorWorldState, frame: FrameState) -> Bool:
     return state.mode == EDITOR_MODE_PLAY and Bool(matched) and matched.value().tick != 0
 
 
-def tick_project(mut state: EditorWorldState, frame: FrameState):
+def drop_closed_systems(mut state: EditorWorldState, frame: FrameState):
+    """Before `sync_project`, which takes note of the new generation. The world of Edit never ran a project."""
+    var launched = _project_service(frame)
+    if launched:
+        sim_drop_closed_systems(state.ecs, launched.value(), state.systems_generation)
+
+
+def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Optional[DispatchJobsFn] = None):
     var matched = current_project_io(state, frame)
     if not matched or matched.value().tick == 0: return
     var service = matched.value()
@@ -102,7 +109,7 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
     sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(state.ecs, state.physics)
     sim_bind_hud_resource(state.ecs, state.hud_buffer, frame.vp_w, frame.vp_h)
-    var rc = sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick)
+    var rc = sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick, dispatch_jobs)
     # It refuses every tick. One line per tick would push all others out of the console.
     if rc != 0 and not state.systems_refused:
         state.systems_refused = True

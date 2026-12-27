@@ -2,9 +2,9 @@
 
 from std.memory import OpaquePointer, Pointer
 from std.sys import size_of
-from abi.host import AllocPagesFn, FreePagesFn
 from ecs import World
 from ecs.planar_meta import schema_hash_of
+from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_register_resource, ecs_register_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
 from math.vec import Vec3f

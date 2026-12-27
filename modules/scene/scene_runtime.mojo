@@ -61,7 +61,10 @@ def scene_world_init(
 
 
 def scene_rebind_world_hooks(mut world: World):
-    """Points the scene hooks of a persistent world at this core image. The host unmaps the old one after a reload."""
+    """Points the scene hooks of a persistent world at this core image. The host unmaps the old one after a reload.
+
+    A reload of project systems clears all hooks first, so one that the engine attached elsewhere would not come back.
+    """
     scene_state_bind_hooks(world)
     _ = scene_attach_gpu_slots(world)
 

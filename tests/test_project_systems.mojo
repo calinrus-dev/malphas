@@ -72,7 +72,7 @@ def main() raises:
     var dt = Float32(0.05)
     # A module refuses a host with other shared types and leaves its world alone. The sizes of two of them are not enough.
     for other in [layout ^ 1, UInt64(size_of[EcsWorld]()) << 32 | UInt64(size_of[InputActionMap]())]:
-        assert_equal(run(UInt64(Int(Pointer(to=world.raw_mut()))), UInt64(Int(Pointer(to=keys))),
+        assert_equal(run(UInt64(Int(Pointer(to=world))), UInt64(Int(Pointer(to=keys))),
                          Pointer(to=dt).unsafe_bitcast[UInt32]()[], other), Int32(-1))
     assert_equal(_yaw(world, 2), Float32(0))
     for frame in range(20):
@@ -81,7 +81,7 @@ def main() raises:
             keys.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0, 0)
             keys.push_event(INPUT_EVENT_KEY, UInt32(ord("D")), 0, 0)
         keys.evaluate(dt)
-        var rc = run(UInt64(Int(Pointer(to=world.raw_mut()))), UInt64(Int(Pointer(to=keys))),
+        var rc = run(UInt64(Int(Pointer(to=world))), UInt64(Int(Pointer(to=keys))),
                      Pointer(to=dt).unsafe_bitcast[UInt32]()[], layout)
         assert_equal(rc, Int32(0))
         assert_true(slab_header(slab)[].dirty_pos.changed_sim_mask != 0)
@@ -118,7 +118,7 @@ def main() raises:
     # Reload against the live world and held A/S keys, then fall back to the old code.
     var edited = OwnedDLHandle(argv()[2])
     var reverse = edited.get_function[Int32]("malphas_system_tick")
-    var world_ptr = UInt64(Int(Pointer(to=world.raw_mut())))
+    var world_ptr = UInt64(Int(Pointer(to=world)))
     var input_ptr = UInt64(Int(Pointer(to=keys)))
     var bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
     var before = ecs_get_telemetry(world.raw(), 3).local_x

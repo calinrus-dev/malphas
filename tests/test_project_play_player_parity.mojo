@@ -15,14 +15,16 @@ from audio import (
 )
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from ecs import World
-from ecs.archetype import entity_index
+from ecs.archetype import OBS_ON_SET, entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
 from scene.scene_state import scene_root, scene_sim_running
 from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
 )
-from ecs.world import ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
+from ecs.world import (
+    ecs_get_telemetry, ecs_get_typed, ecs_register_observer, ecs_register_world_hook, ecs_set_typed, ecs_spawn_archetype,
+)
 from input import (
     INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
     InputActionMap,
@@ -108,6 +110,14 @@ def _count_log(level: UInt32, msg: Pointer[UInt8, ImmAnyOrigin], length: UInt32)
 
 def _refuse(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
     return -1
+
+
+def _close_systems(mut world: World, mut service: ProjectIo) raises:
+    """Publishes another build, as the host does once it has closed a library with an observer and a hook in the world."""
+    var gone = UInt64(0x10)  # Holds no code, so a call faults.
+    assert_true(ecs_register_observer(world.raw_mut(), COMP_TRANSFORM, OBS_ON_SET, gone) >= 0)
+    assert_true(ecs_register_world_hook(world.raw_mut(), gone, gone, gone, gone) >= 0)
+    service.generation += 1
 
 
 def _assert_hud(
@@ -333,8 +343,11 @@ def main() raises:
 
     wf.input_count = 0
     wb.shortcuts_open = 1  # A modal panel hides the HUD.
+    _close_systems(wb.ecs, pio)
     var shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    keep(pio)
     assert_equal(len(_hud(prims, shown)), 0)
+    assert_equal(wb.ecs.raw().observer_count, UInt32(0))
     wb.shortcuts_open = 0
     assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
     shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
@@ -438,8 +451,9 @@ def main() raises:
     pf.input_count = 1
     pf.input_events_ptr = UInt64(Int(rev.unsafe_ptr()))
     pf.dt_seconds = 0.0
+    _close_systems(wp[].ecs, pio)  # The restart destroys that world, and its hooks run.
     assert_equal(malphas_tick(hptr), Int32(0))
-    keep(rev)
+    keep(rev); keep(pio)
     assert_almost_equal(_yaw(wp[].ecs, cube), Float32(0.0), atol=1e-6)
     assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), sphere).local_x, Float32(1.5), atol=1e-6)
     assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).local_y, Float32(0.72), atol=1e-6)

@@ -93,6 +93,13 @@ Workbench Play and the Player pass a project the same input map, `make_third_per
 
 The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 sounds. Workbench shows the HUD inside the viewport, also while Play is paused. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
 
+`world` belongs to the host and remembers from tick to tick:
+
+- A `Query` with `Changed[T]` skips every tile of eight rows that nobody wrote since its last read. Keep the query in a resource, as [this one](../tests/project_world_probe.mojo) does. A new query yields every row.
+- An event can be read in the tick that sends it and in the next one. The host rotates the events after each tick, so do not call `world.swap_events()`.
+- `par_each_slab` and `Schedule.run` use the threads of the host. A kernel must not write anything that another slab or system also uses.
+- Observers and hooks belong to one build of the systems. See [how to register them](HOT_RELOAD.md#observers-and-hooks-of-project-systems).
+
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
 
 ## Viewport and keyboard controls
