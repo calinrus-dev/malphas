@@ -10,16 +10,23 @@ from animation import (
     ANIM_VELOCITY_STEP_S,
     MAX_ANIM_BONES,
     MAX_ANIM_STATES,
+    MAX_BLEND_POSES,
     AnimStateMachine,
+    BlendSpace1D,
+    BlendWeights,
     BoneMask,
     BoneTransform,
     PoseBuffer,
+    RagdollBlendConfig,
+    RagdollBoneMap,
     SkeletonAsset,
-    anim_pose_apply_additive,
-    anim_pose_make_additive,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
     anim_velocity_sample,
+    apply_additive_pose,
+    blend_poses_weighted,
+    blend_ragdoll_poses,
+    make_additive_pose,
     skeleton_build_branch_mask,
 )
 from animation.skeleton import transpose_lanes
@@ -339,12 +346,10 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
             var ref_pose = PoseBuffer(0)
             skin_sample_clip_pose(skel, lc, Float32(0.0), ref_pose)
             var delta = PoseBuffer(0)
-            anim_pose_make_additive(layer_pose, ref_pose, delta)
-            var add_full = PoseBuffer(0)
-            anim_pose_apply_additive(pose, delta, g.layer.weight, add_full)
-            for b in range(add_full.bone_count):
-                if weights[unsafe_offset=b] > 0.0:
-                    bones[unsafe_offset=b] = add_full.bones.unsafe_ptr()[unsafe_offset=b]
+            make_additive_pose(layer_pose, ref_pose, delta)
+            var blended = PoseBuffer(0)
+            apply_additive_pose(pose, delta, g.layer.weight, mask, blended)
+            pose = blended^
         else:
             var full = g.layer.weight >= Float32(0.99999)
             for b in range(min(pose.bone_count, layer_pose.bone_count)):
@@ -368,6 +373,45 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
             var rb = Int(g.ik.root_bone) if g.ik.root_bone != SKIN_BONE_AUTO else (skel.parent_of(mb) if mb >= 0 else -1)
             var pole = Vec3f(g.ik.pole_x, g.ik.pole_y, g.ik.pole_z)
             _ = anim_solve_two_bone_ik(skel, pose, rb, mb, eb, tgt, pole, g.ik.weight)
+
+
+def skin_graph_sample_blend_1d[o: ImmOrigin](
+    skel: SkeletonAsset,
+    d: SkinDesc,
+    blend_space: BlendSpace1D,
+    clip_indices: Span[UInt32, o],
+    param: Float32,
+    phase: Float32,
+    mut out_pose: PoseBuffer,
+) -> BlendWeights:
+    """Evaluates a 1D locomotion blendspace over baked skin clips using normalized phase sync."""
+    var bw = blend_space.evaluate(param)
+    if bw.count <= 0:
+        out_pose.bone_count = 0
+        return bw
+    var poses = Array[PoseBuffer, MAX_BLEND_POSES](fill=PoseBuffer(0))
+    var count = min(bw.count, MAX_BLEND_POSES)
+    for i in range(count):
+        var s_idx = Int(bw.indices[i])
+        var clip_id = clip_indices[s_idx] if s_idx < len(clip_indices) else UInt32(0)
+        var cd = skin_get_clip_desc(d, clip_id)
+        skin_sample_clip_pose(skel, cd, phase * cd.duration, poses[i])
+    _ = blend_poses_weighted(Span(poses)[:count], bw.weights, out_pose)
+    return bw
+
+
+def skin_graph_apply_ragdoll[po: ImmOrigin, ro: ImmOrigin](
+    skel: SkeletonAsset,
+    mut pose: PoseBuffer,
+    bone_map: RagdollBoneMap,
+    body_pos: Span[Vec3f, po],
+    body_rot: Span[Quat, ro],
+    mask: BoneMask,
+    config: RagdollBlendConfig,
+) -> Int:
+    """Blends world-space physics rigid bodies onto `pose` through `RagdollBoneMap`."""
+    var animated = pose.copy()
+    return blend_ragdoll_poses(skel, animated, bone_map, body_pos, body_rot, mask, config, pose)
 
 
 def verify_skin_graph_layouts():
