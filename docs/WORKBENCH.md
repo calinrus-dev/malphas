@@ -100,6 +100,15 @@ The configured systems package exports `tick(mut world: World, keys: InputAction
 - `par_each_slab` and `Schedule.run` use the threads of the host. A kernel must not write anything that another slab or system also uses.
 - Observers and hooks belong to one build of the systems. See [how to register them](HOT_RELOAD.md#observers-and-hooks-of-project-systems).
 
+After each physics step, the Velocity component of an object holds the speed of its body in m/s, along the axes of the world. A new object starts at the speed in its Velocity. From then on, writing the component does not move the body, and a system calls two functions of `sim_runtime`:
+
+| Call | Effect on the next physics step |
+|---|---|
+| `sim_apply_impulse(world, entity, impulse)` | Adds an impulse in N s to the body. 2 N s give 2 m/s to an object of 1 kg. |
+| `sim_set_velocity(world, entity, velocity)` | Replaces the linear velocity of the body, in m/s. |
+
+The host applies them in the order of the calls and wakes the body. A call returns `False` and does nothing if the entity has no Velocity, the value is not finite or 128 motions already wait for the step. The log reports the first one that did not fit. An object whose [collider](#colliders-and-bodies) is **None** has no body, so neither call moves it. In the `third-person` template, the avatar slides the objects that it walks into and kicks them away at a run.
+
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
 
 ## Viewport and keyboard controls

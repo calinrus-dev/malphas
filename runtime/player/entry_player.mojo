@@ -37,7 +37,7 @@ from scene.scene_components import (
 )
 from sim_runtime import (
     HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path,
-    read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
+    read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
     sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_drop_closed_systems, sim_hud,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems, sim_world_destroy,
 )
@@ -257,6 +257,8 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
         wp.systems_failed = 1
         var text: StaticString = "Incompatible project module" if rc != 0 else "Could not load project systems"
         _log_error(h, text)
+    if sim_motions_overflowed(wp.ecs):
+        _log_error(h, "Too many body motions in one tick. The rest were dropped")
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:

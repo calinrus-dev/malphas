@@ -81,8 +81,8 @@ from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
-    COL_SCALE_Y, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
-    slab_col_f32,
+    COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER,
+    COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32,
 )
 from ecs.world import (
     WorldBasis,
@@ -157,19 +157,32 @@ from audio import AUDIO_MAT_GLASS, AUDIO_MAT_WOOD, MalphasAudioWorld, audio_worl
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
 from math.vec import Vec3f
-from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
+from physics import (
+    SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsWorld, physics_get_velocity, physics_is_sleeping,
+    physics_raycast, physics_world_destroy,
+)
 from physics.world import body_quat, load_vec3
 from sim_runtime import (
+    MOTION_CAPACITY,
+    sim_apply_impulse,
+    sim_bind_motion_resource,
+    sim_body_of,
     sim_build_physics,
     sim_joint_travel,
     sim_joints_destroy,
     sim_level_colliders_destroy,
+    sim_motions,
+    sim_motions_overflowed,
     sim_register_level_hull,
     sim_register_level_mesh,
+    sim_restart_authored,
     sim_set_joint,
     sim_set_level_collider,
+    sim_set_velocity,
     sim_step_physics_with_audio,
+    sim_world_destroy,
 )
+from vfs.scene_fmt import MsceneCamera
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -1913,6 +1926,143 @@ def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
     audio_world_destroy(audio, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
     w^.destroy()
+
+
+def _box_on_ice(mut w: World, mass: Float32) raises -> UInt64:
+    """Starts a world with a box at rest on the ground, without friction that would take some of its speed."""
+    assert_equal(scene_world_init(w, _tracked_alloc, 1, 64, _tracked_free), Int32(0))
+    var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var box = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 0.5, 0
+    )
+    var ice = Collider(COLLIDER_BOX, 1, 1, 1, 0.0, 0.0, mass)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, box, ids.collider_cid, ice))
+    return box
+
+
+def _velocity(w: World, entity: UInt64) -> Vec3f:
+    """The Velocity component, where a project reads it."""
+    var rec = w.raw().entities()[unsafe_offset=Int(entity_index(entity))]
+    var row = Int(rec.row_in_slab)
+    return Vec3f(
+        slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=row],
+        slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=row],
+        slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=row],
+    )
+
+
+def test_project_motions_wake_a_body_and_show_in_velocity() raises:
+    comptime DT = Float32(1.0 / 60.0)
+    comptime BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    for mass in [Float32(1.0), Float32(4.0)]:
+        var w = World.empty()
+        var box = _box_on_ice(w, mass)
+        var physics = PhysicsWorld.empty()
+        assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+        sim_bind_motion_resource(w)
+        for _ in range(120):
+            _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        var body = sim_body_of(physics, box)
+        assert_true(physics_is_sleeping(physics, body))
+        assert_equal(_velocity(w, box).length(), Float32(0.0))
+
+        # 2 N s give 2 m/s to 1 kg, and the damping of a step takes less than 0.1 %.
+        assert_true(sim_apply_impulse(w, box, Vec3f(2.0, 0.0, 0.0)))
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        var speed = Float32(2.0) / mass
+        assert_false(physics_is_sleeping(physics, body))
+        assert_true(abs(_velocity(w, box).x - speed) < 0.01 * speed)
+        assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_x, speed * DT, atol=1e-3)
+
+        # A velocity replaces all of the old one, and gravity acts on it during the step.
+        assert_true(sim_set_velocity(w, box, Vec3f(0.0, 3.0, -1.0)))
+        # An entity can get its body and its impulse in the same step.
+        var thrown = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, 10, 5, 0)
+        assert_true(sim_apply_impulse(w, thrown, Vec3f(0.0, 0.0, 2.0)))
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        assert_true((_velocity(w, box) - Vec3f(0.0, 3.0 - 9.81 * DT, -1.0)).length() < 0.03)
+        assert_true((_velocity(w, thrown) - Vec3f(0.0, -9.81 * DT, 2.0)).length() < 0.02)
+        assert_equal((_velocity(w, box) - physics_get_velocity(physics, body)).length(), Float32(0.0))
+        physics_world_destroy(physics, _tracked_free)
+        w^.destroy()
+    keep(scratch)
+
+
+def test_motion_queue_refuses_what_does_not_fit_and_forgets_old_bodies() raises:
+    comptime DT = Float32(1.0 / 60.0)
+    comptime FIXED = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var push = Vec3f(1.0, 0.0, 0.0)
+    var hard = Vec3f(50.0, 0.0, 0.0)
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    var w = World.empty()
+    var box = _box_on_ice(w, 1.0)
+    var wall = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, FIXED, 0, INVALID_ENTITY, 0, 0.5, 20)
+    var pages = _tracked_alloc(65536, 64).value()
+    var authored = pages.unsafe_bitcast[UInt8]()
+    var size = UInt64(w.save_snapshot(Span(unsafe_ptr=authored, length=65536), exact_handles=True))
+    assert_true(size > 0)
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+
+    assert_false(sim_apply_impulse(w, box, push))  # No project has ticked yet.
+    sim_bind_motion_resource(w)
+    var nan = Float32(0.0) / Float32(0.0)
+    assert_false(sim_apply_impulse(w, wall, push))
+    assert_false(sim_set_velocity(w, INVALID_ENTITY, push))
+    assert_false(sim_apply_impulse(w, box, Vec3f(nan, 0.0, 0.0)))
+    assert_false(sim_set_velocity(w, box, Vec3f(0.0, Float32(1.0) / Float32(0.0), 0.0)))
+    assert_equal(sim_motions(w).value()[].count, 0)
+
+    # They apply in order: a velocity replaces what came before it, and an impulse adds to it.
+    assert_true(sim_apply_impulse(w, box, hard))
+    assert_true(sim_set_velocity(w, box, push))
+    assert_true(sim_apply_impulse(w, box, push))
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_almost_equal(_velocity(w, box).x, Float32(2.0), atol=0.02)
+    assert_equal(sim_motions(w).value()[].count, 0)
+
+    # A full queue refuses the rest and counts it. The host logs that once.
+    assert_false(sim_motions_overflowed(w))
+    for i in range(MOTION_CAPACITY + 3):
+        assert_equal(sim_apply_impulse(w, box, Vec3f(0.0, 0.0, 0.01)), i < MOTION_CAPACITY)
+    assert_equal(sim_motions(w).value()[].dropped, 3)
+    assert_true(sim_motions_overflowed(w))
+    assert_false(sim_motions_overflowed(w))
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_almost_equal(_velocity(w, box).z, Float32(MOTION_CAPACITY) * 0.01, atol=0.02)
+
+    # An impulse dies with its entity.
+    var gone = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, FIXED | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 5, 10)
+    assert_true(sim_apply_impulse(w, gone, hard))
+    assert_true(ecs_despawn(w.raw_mut(), gone))
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_equal(sim_motions(w).value()[].count, 0)
+
+    # New bodies start with the speed of the old ones, and without the impulses that waited for them.
+    assert_true(sim_apply_impulse(w, box, hard))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_almost_equal(_velocity(w, box).x, Float32(2.0), atol=0.03)
+
+    # A restart also goes back to the authored speed.
+    assert_true(sim_apply_impulse(w, box, hard))
+    assert_true(sim_restart_authored(
+        w, physics, audio, UInt64(Int(pages)), size, MsceneCamera.default(), _tracked_alloc, _tracked_free,
+    ))
+    sim_bind_motion_resource(w)
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_almost_equal(_velocity(w, box).x, Float32(0.0), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_x, Float32(0.0), atol=1e-6)
+
+    keep(scratch)
+    _tracked_free(pages, 65536)
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
 
 
 def main() raises:

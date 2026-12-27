@@ -1,4 +1,4 @@
-"""Run the third-person template through the per-frame steps of the Player and drive its character into a wall."""
+"""Run the third-person template through the per-frame steps of the Player, into a wall and into two loose boxes."""
 
 from std.benchmark import keep
 from std.ffi import OwnedDLHandle, external_call
@@ -9,15 +9,18 @@ from std.testing import assert_equal, assert_true
 from abi.host import HostIoTable
 from audio import MalphasAudioWorld
 from ecs import World
-from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
-from ecs.world import ecs_get_telemetry, ecs_spawn_archetype
-from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP
+from ecs.archetype import entity_index
+from ecs.slab import (
+    COL_VEL_Z, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32,
+)
+from ecs.world import ecs_despawn, ecs_get_telemetry, ecs_spawn_archetype
+from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, INPUT_MOD_SHIFT, InputActionMap
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_root, scene_state_get
 from sim_runtime import (
     make_third_person_input_map, sim_bind_physics_resource, sim_build_physics, sim_load_mscene,
-    sim_step_physics_with_audio, sim_tick_project_systems,
+    sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from vfs.scene_fmt import MsceneCamera
 
@@ -52,6 +55,23 @@ def _read(
 
 def _write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:
     return -1
+
+
+def _frame(
+    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, keys: InputActionMap, scratch: UInt64, tick: UInt64
+) raises:
+    """What the Player does with a project in a frame, in its order."""
+    _ = sim_step_physics_with_audio(world, physics, audio, scratch, SCRATCH_BYTES, DT)
+    sim_bind_physics_resource(world, physics)
+    assert_equal(sim_tick_project_systems(world, audio, keys, DT, tick), Int32(0))
+    sim_mark_synced_positions(world, physics)
+    _ = scene_step_simulation(world, DT, 1, None, False)  # The body follows the new pose.
+
+
+def _speed_ahead(world: World, entity: UInt64) -> Float32:
+    """The Velocity component along -Z, where W leads."""
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity))]
+    return -slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=Int(rec.row_in_slab)]
 
 
 def main() raises:
@@ -91,10 +111,7 @@ def main() raises:
             keys.push_event(INPUT_EVENT_KEY_UP, UInt32(ord("D")), 0, 0)
             keys.push_event(INPUT_EVENT_KEY, UInt32(ord("J")), 0, 0)
         keys.evaluate(DT)
-        _ = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch)), SCRATCH_BYTES, DT)
-        sim_bind_physics_resource(world, physics)
-        assert_equal(sim_tick_project_systems(world, audio, keys, DT, UInt64(Int(tick))), Int32(0))
-        _ = scene_step_simulation(world, DT, UInt64(frame + 1), None, False)  # The body follows the new pose.
+        _frame(world, physics, audio, keys, UInt64(Int(scratch)), UInt64(Int(tick)))
         var at = ecs_get_telemetry(world.raw(), AVATAR)
         farthest = max(farthest, at.local_x)
         if frame < 120:
@@ -107,6 +124,30 @@ def main() raises:
     var view = scene_state_get(world)
     assert_true(abs(view.cam_target_x - farthest) < 0.5, String("The camera stayed behind: x = ", view.cam_target_x))
     assert_true(view.cam_dist > 4.0, String("The camera arm collapsed in the open: ", view.cam_dist))
+
+    # Along the wall it walks at 3.5 m/s into a box, which slides ahead of it, and runs at 6.5 m/s into the next one,
+    # which flies off. The floor takes 0.1 m/s in each step.
+    for modifiers in [UInt32(0), INPUT_MOD_SHIFT]:
+        var at = ecs_get_telemetry(world.raw(), AVATAR)
+        var box_z = at.local_z - 3.0
+        var box = ecs_spawn_archetype(
+            world.raw_mut(), _alloc, _free, solid | COMP_VELOCITY, 0, scene_root(world), at.local_x, 0.5, box_z
+        )
+        var fastest = Float32(0.0)
+        for frame in range(70):
+            keys.begin_frame(DT, modifiers)
+            if frame == 0 and modifiers == 0:
+                keys.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0, 0)
+            keys.evaluate(DT)
+            _frame(world, physics, audio, keys, UInt64(Int(scratch)), UInt64(Int(tick)))
+            fastest = max(fastest, _speed_ahead(world, box))
+        if modifiers == 0:
+            assert_true(3.2 < fastest and fastest < 3.6, String("The box does not slide at walking speed: ", fastest))
+        else:
+            assert_true(fastest > 8.0, String("The kick is too weak: ", fastest))
+        var slid = box_z - ecs_get_telemetry(world.raw(), box).world_z
+        assert_true(slid > 1.0, String("The box stayed behind: ", slid))
+        assert_true(ecs_despawn(world.raw_mut(), box))
 
     physics_world_destroy(physics, _free)
     _free(scratch, SCRATCH_BYTES)
