@@ -1,22 +1,4 @@
 {
-  "modules/anim_runtime/curve_sync.mojo": {
-    "issue": 0,
-    "lines": 54,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "modules/audio/mixer_buses.mojo": {
-    "issue": 0,
-    "lines": 429,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "modules/renderer/graph.mojo": {
-    "issue": 0,
-    "lines": 144,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "modules/sim_runtime/replay.mojo": {
     "issue": 0,
     "lines": 343,
@@ -44,12 +26,6 @@
   "packages/animation/rig_pool.mojo": {
     "issue": 0,
     "lines": 463,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/behavior/utility.mojo": {
-    "issue": 0,
-    "lines": 164,
     "plan": "wire|delete",
     "until": "0.3.0"
   },
@@ -140,36 +116,6 @@
   "packages/procgen/spline.mojo": {
     "issue": 0,
     "lines": 148,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/render_graph/graph.mojo": {
-    "issue": 0,
-    "lines": 647,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/sirius/restir.mojo": {
-    "issue": 0,
-    "lines": 336,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/sirius/sampling_bank.mojo": {
-    "issue": 0,
-    "lines": 91,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/sirius/sdf_clipmap.mojo": {
-    "issue": 0,
-    "lines": 191,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/sirius/sirius.mojo": {
-    "issue": 0,
-    "lines": 83,
     "plan": "wire|delete",
     "until": "0.3.0"
   },

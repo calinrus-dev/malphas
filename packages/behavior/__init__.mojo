@@ -1,4 +1,4 @@
-"""Standalone Malphas Behavior Tree & Utility AI Package (`malphas_behavior`, depends only on `math`).
+"""Standalone Malphas Behavior Tree Package (`malphas_behavior`, depends only on `math`).
 
 Quick-start (`Hooks` implements `BtHooks`):
     from behavior import BehaviorTreeBuilder, BtNodeKind, BtRuntime
@@ -16,4 +16,3 @@ from .blackboard import Blackboard
 from .tree import (
     BT_MAX_PARALLEL_CHILDREN, BehaviorTree, BehaviorTreeBuilder, BtHooks, BtNode, BtNodeKind, BtRuntime,
 )
-from .utility import ResponseCurve, ResponseShape, UtilitySelector

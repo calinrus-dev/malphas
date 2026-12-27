@@ -76,7 +76,6 @@ from animation.curves import (
     eval_transform_curve,
     verify_curve_layouts,
 )
-from anim_runtime.curve_sync import ecs_apply_transform_curve
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
@@ -1309,27 +1308,6 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
     assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_LOOP), Float32(5.0), atol=1e-4)
     assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_PING_PONG), Float32(6.0), atol=1e-4)
     keep(sk)
-
-    # Apply TransformKeyframe curve directly to a live ECS entity
-    var tr = _tracker_begin()
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
-    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
-    var eid = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
-    var tk = List[TransformKeyframe](capacity=2)
-    tk.append(TransformKeyframe(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0))
-    tk.append(TransformKeyframe(2.0, 4.0, 5.0, -2.0, 3.0, 3.0, 3.0, 3.14))
-    var tp = Pointer[TransformKeyframe, ImmAnyOrigin](unsafe_from_address=Int(tk.unsafe_ptr()))
-    assert_true(ecs_apply_transform_curve(w, eid, tp, 2, 1.0, CURVE_LINEAR, WRAP_CLAMP))
-    var tel = ecs_get_telemetry(w, eid)
-    assert_almost_equal(tel.local_x, Float32(2.0), atol=1e-4)
-    assert_almost_equal(tel.local_y, Float32(3.0), atol=1e-4)
-    assert_almost_equal(tel.local_z, Float32(-1.0), atol=1e-4)
-    keep(tk)
-    ecs_world_destroy(w, _tracked_free)
-    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
-    assert_equal(tr[unsafe_offset=2], UInt64(0))
-    _tracker_end(tr)
 
 
 def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:

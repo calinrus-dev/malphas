@@ -11,7 +11,7 @@ After a compute write, a compute read and a vertex read of one imported buffer, 
 
 ## Source references
 
-- [`packages/render_graph/graph.mojo`](../../packages/render_graph/graph.mojo)
+- `packages/render_graph/graph.mojo` (retired; native graph lives in [`pal/vk_graph.c`](../../pal/vk_graph.c))
 - [`pal/vk_graph.c`](../../pal/vk_graph.c)
-- [`tests/test_render_graph.mojo`](../../tests/test_render_graph.mojo)
+- `tests/test_render_graph.mojo` (retired)
 - [`tests/test_vk_alloc.c`](../../tests/test_vk_alloc.c)

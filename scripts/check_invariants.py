@@ -41,7 +41,7 @@ SCHEMA_GUARDS = {
 }
 
 CORE_PACKAGES = frozenset({
-    "math", "ecs", "physics", "animation", "input", "render_graph", "sirius", "vfs",
+    "math", "ecs", "physics", "animation", "input", "sirius", "vfs",
     "nav", "net", "procgen", "behavior", "foley", "tween", "hud",
 })
 

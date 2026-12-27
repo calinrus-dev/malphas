@@ -41,7 +41,6 @@ PRECOMPILE_PACKAGES: tuple[tuple[str, Path], ...] = (
     ("math", ROOT / "packages" / "math"),
     ("vfs", ROOT / "packages" / "vfs"),
     ("input", ROOT / "packages" / "input"),
-    ("render_graph", ROOT / "packages" / "render_graph"),
     ("sirius", ROOT / "packages" / "sirius"),
     ("ecs", ROOT / "packages" / "ecs"),
     ("physics", ROOT / "packages" / "physics"),
@@ -97,8 +96,8 @@ def ensure_precompiled_packages(cache_dir: Path = CACHE_DIR, jobs: int = 4) -> P
 
     # Layer 0 (zero internal deps) can precompile in parallel; Layer 1 (depends on math/ecs) follows.
     layers = (
-        PRECOMPILE_PACKAGES[:4] + PRECOMPILE_PACKAGES[8:],  # math, vfs, input, render_graph, ui, phx_audio
-        PRECOMPILE_PACKAGES[4:8],                           # sirius, ecs, physics, animation
+        PRECOMPILE_PACKAGES[:3] + PRECOMPILE_PACKAGES[7:],  # math, vfs, input, ui, phx_audio
+        PRECOMPILE_PACKAGES[3:7],                           # sirius, ecs, physics, animation
     )
     built = 0
     t0 = time.monotonic()

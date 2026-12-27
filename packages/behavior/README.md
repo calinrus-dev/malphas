@@ -1,6 +1,6 @@
 # `malphas_behavior` (`packages/behavior`)
 
-Standalone freestanding Mojo 1.3.0 game AI library (depends only on `math`): shared flat behavior trees with per-agent runtime state and cancellation hooks, typed blackboards, and utility scoring with hysteresis.
+Standalone freestanding Mojo 1.3.0 game AI library (depends only on `math`): shared flat behavior trees with per-agent runtime state and cancellation hooks, and typed blackboards.
 
 ## Quick Start
 
@@ -22,7 +22,7 @@ Implement `BtHooks` with three methods: `condition(agent, hook)`, `action(agent,
 
 - Core status and errors (`types.mojo`): `BtStatus`, `BehaviorError`.
 - Behavior trees (`tree.mojo`): `BehaviorTree`, `BehaviorTreeBuilder`, `BtHooks`, `BtNode`, `BtNodeKind`, `BtRuntime`, `BT_MAX_PARALLEL_CHILDREN`.
-- Blackboard and utility AI (`blackboard.mojo`, `utility.mojo`): `Blackboard[capacity]`, `ResponseShape`, `ResponseCurve`, `UtilitySelector` (`score[capacity]`, `select[capacity]`).
+- Blackboard (`blackboard.mojo`): `Blackboard[capacity]`.
 
 ## Test and Build
 

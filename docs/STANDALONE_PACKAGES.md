@@ -1,10 +1,10 @@
 # Standalone Mojo Packages and SDK
 
-Malphas ships 17 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror`) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
+Malphas ships 16 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror`) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
 
 Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared libraries (`libmalphas_ecs.so`, `libmalphas_physics.so`, and `libmalphas_nav.so`) with C11, Python (NumPy/ctypes/DLPack), and Rust bindings in [`sdk/`](../sdk/README.md). The ECS and physics C ABI also builds to standalone WebAssembly (`wasm32`) via [`sdk/wasm/`](../sdk/wasm/README.md).
 
-## Package Catalog (17 Packages)
+## Package Catalog (16 Packages)
 
 ### Core Data and Math
 
@@ -33,8 +33,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | --- | --- | --- | --- | --- | --- |
 | `malphas_foley` (`foley`) | [`packages/foley/`](../packages/foley/) | `math` | [README](../packages/foley/README.md) | Mojo | Zero-heap 64-voice mono procedural foley synthesizer with occlusion filtering |
 | `malphas_hud` (`hud`) | [`packages/hud/`](../packages/hud/) | `math` | [README](../packages/hud/README.md) | Mojo | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and 5x7 ASCII text as a quad list |
-| `malphas_render_graph` (`render_graph`) | [`packages/render_graph/`](../packages/render_graph/) | none | [`packages/render_graph/`](../packages/render_graph/) | Mojo | Pass dependency compiler, reader-stage barriers and transient resource aliasing |
-| `malphas_sirius` (`sirius`) | [`packages/sirius/`](../packages/sirius/) | `math` | [`packages/sirius/`](../packages/sirius/) | Mojo | ReSTIR reservoirs, spatiotemporal denoising, light guiding and SDF clipmap helpers |
+| `malphas_sirius` (`sirius`) | [`packages/sirius/`](../packages/sirius/) | `math` | [`packages/sirius/`](../packages/sirius/) | Mojo | Light-guide cell layout and spatial key helpers |
 | `stolas_ui` (`ui`) | [Stolas](https://github.com/calinrus-dev/stolas) (`deps/stolas/src`) | none | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Mojo | SDF UI primitives, layout, clipping and tool widgets (submodule) |
 | `phoenix_audio` (`phx_audio`) | [Phoenix](https://github.com/calinrus-dev/phoenix) (`deps/phoenix/src`) | none | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | Mojo | FOA/HRTF spatializer, modal synthesis, FDTD room response and true-peak limiter (submodule) |
 
@@ -44,7 +43,7 @@ Import rules are enforced by `scripts/check_hygiene.py` and `scripts/check_stand
 
 ```text
 Layer 0 (no internal dependencies):
-  math, vfs, input, render_graph, ui (Stolas), phx_audio (Phoenix)
+  math, vfs, input, ui (Stolas), phx_audio (Phoenix)
 
 Layer 1 (depends only on math):
   ecs, physics, animation, sirius, nav, hud, tween, foley, behavior, net, procgen
@@ -53,7 +52,7 @@ Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. Neither does `render_graph`: only tests build the frame graph of `modules/renderer/graph.mojo`, and the renderer compiles its own in `pal/vk_graph.c`.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
 
 ## Consuming Packages
 
