@@ -91,7 +91,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x9595FE79FCC96545
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xC2FE6C1513C6B002
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0

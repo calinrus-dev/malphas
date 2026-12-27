@@ -25,7 +25,8 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    match_scene_components, sim_build_physics, sim_mark_synced_positions, sim_step_physics_with_audio, sim_world_destroy,
+    match_scene_components, sim_build_physics, sim_joints_refused, sim_mark_synced_positions, sim_step_physics_with_audio,
+    sim_world_destroy,
 )
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -169,6 +170,8 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs
         state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
         dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
     )
+    if sim_joints_refused(state.ecs):
+        editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
     state.pie_tick += 1
     state.pie_sim_time_s += Float64(dt_sec)
     _pie_scrub_record(state)

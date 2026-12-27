@@ -36,8 +36,8 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path,
-    read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
+    HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path, read_project_manifest,
+    sim_build_physics, sim_joints_refused, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
     sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_drop_closed_systems, sim_hud,
     sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems, sim_world_destroy,
 )
@@ -47,7 +47,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x71DDCA8EF11F0CF0
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x6A0989C913A316D2
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -259,6 +259,8 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
         _log_error(h, text)
     if sim_motions_overflowed(wp.ecs):
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
+    if sim_joints_refused(wp.ecs):
+        _log_error(h, "A Joint was not applied: a value is out of range or memory ran out")
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:

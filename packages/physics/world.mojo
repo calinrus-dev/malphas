@@ -17,7 +17,7 @@ from .types import (
 )
 
 # Bump it whenever the fields below or the meaning of a column change. The systems module of a project reads this world.
-comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0xA53D564CBA507A40
+comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0xE1F9484376C8E271
 comptime MAX_PLANE_BODIES: Int = 32
 # Largest over smallest moment of inertia: a 1 m rod keeps its own down to 0.8 mm of half thickness.
 comptime MAX_INERTIA_RATIO: Float32 = 2e5
@@ -25,6 +25,7 @@ comptime CONTACTS_PER_BODY: Int = PATCHES_PER_BODY * MAX_PATCH_POINTS  # Room fo
 
 # Bodies whose bounds come this close to a removed or moved one are woken.
 comptime WAKE_MARGIN: Float32 = 0.05
+comptime NO_BODY: UInt32 = 0xFFFFFFFF  # Ends a chain of `off_entity_links`
 
 
 def _round_tile(v: Int) -> Int:
@@ -95,6 +96,8 @@ struct PhysicsWorld(Movable):
     var off_entity: Int
     var off_hull: Int      # u64 per body: address of the PhysicsHull of a SHAPE_HULL or the PhysicsMesh of a SHAPE_MESH
     var off_free_stack: Int
+    var off_entity_links: Int  # u32 per chain, its first body, and then per body, the next one. A chain shares a hash
+    var off_link_to: Int       # u32 per body: which of these links leads to it
     var off_planes: Int
     var off_contacts: Int
     var off_began: Int     # One bit per contact: the pair did not touch in the step before
@@ -109,7 +112,7 @@ struct PhysicsWorld(Movable):
             0.0, -9.81, 0.0, 8, 0.0025, 0.0025, 0.45,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             SolverArrays.empty(), PhysicsStats.zero(),
         )
 
@@ -177,7 +180,7 @@ def _column_bytes(cap: Int) -> Int:
 def physics_world_required_bytes(max_bodies: Int = 16384) -> UInt64:
     """Returns exact 4K-aligned backing bytes required for `physics_world_init_in_buffer`."""
     var cap = _round_tile(max(max_bodies, 64))
-    var cur = _column_bytes(cap) * 38 + _align64(cap * 8) * 3
+    var cur = _column_bytes(cap) * 41 + _align64(cap * 8) * 3
     cur += _align64(MAX_PLANE_BODIES * 4)
     cur += _align64(cap * CONTACTS_PER_BODY * size_of[ContactManifold]())
     cur += _align64(cap * CONTACTS_PER_BODY // 8)
@@ -246,6 +249,8 @@ def physics_world_init_in_buffer(
     world.off_entity = cur; cur += u64_bytes
     world.off_hull = cur; cur += u64_bytes
     world.off_free_stack = cur; cur += u32_bytes
+    world.off_entity_links = cur; cur += 2 * u32_bytes
+    world.off_link_to = cur; cur += u32_bytes
     world.off_planes = cur; cur += _align64(MAX_PLANE_BODIES * 4)
     world.off_contacts = cur; cur += _align64(world.contact_cap * size_of[ContactManifold]())
     world.off_began = cur; cur += _align64(world.contact_cap // 8)
@@ -309,9 +314,11 @@ def physics_world_reset(mut world: PhysicsWorld):
         return
     var flags = world.u32_col(world.off_flags)
     var gen = world.u32_col(world.off_gen)
+    var chains = world.u32_col(world.off_entity_links)
     for i in range(world.capacity):
         flags[unsafe_offset=i] = 0
         gen[unsafe_offset=i] = _next_generation(gen[unsafe_offset=i])
+        chains[unsafe_offset=i] = NO_BODY
     world.high_water = 0
     world.body_count = 0
     world.free_count = 0
@@ -417,6 +424,36 @@ def even_out_inertia(inv_i: Vec3f) -> Vec3f:
     return Vec3f(min(inv_i.x, most), min(inv_i.y, most), min(inv_i.z, most))
 
 
+@always_inline
+def _entity_chain(world: PhysicsWorld, entity: UInt64) -> Int:
+    """The chain of an entity. There are as many as body slots, so most hold one body at most."""
+    var hash = (entity * UInt64(0x9E3779B97F4A7C15)) >> 32
+    return Int((hash * UInt64(world.capacity)) >> 32)
+
+
+def _set_link(world: PhysicsWorld, link: Int, body: UInt32):
+    world.u32_col(world.off_entity_links)[unsafe_offset=link] = body
+    if body != NO_BODY:
+        world.u32_col(world.off_link_to)[unsafe_offset=Int(body)] = UInt32(link)
+
+
+def _link_entity(world: PhysicsWorld, idx: Int):
+    """Lets `physics_body_of` find a body, unless it belongs to no entity."""
+    var entity = world.u64_col(world.off_entity)[unsafe_offset=idx]
+    world.u32_col(world.off_link_to)[unsafe_offset=idx] = NO_BODY
+    if entity != 0:
+        var chain = _entity_chain(world, entity)
+        _set_link(world, world.capacity + idx, world.u32_col(world.off_entity_links)[unsafe_offset=chain])
+        _set_link(world, chain, UInt32(idx))
+
+
+def _unlink_entity(world: PhysicsWorld, idx: Int):
+    """Does not ask for the entity: a client of the SDK can write another one to its column."""
+    var link = world.u32_col(world.off_link_to)[unsafe_offset=idx]
+    if link != NO_BODY:
+        _set_link(world, Int(link), world.u32_col(world.off_entity_links)[unsafe_offset=world.capacity + idx])
+
+
 def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     if world.storage_ptr == 0 or not physics_body_desc_valid(desc):
         return INVALID_BODY
@@ -479,6 +516,7 @@ def physics_spawn_body(mut world: PhysicsWorld, desc: BodyDesc) -> UInt64:
     world.u32_col(world.off_mask)[unsafe_offset=idx] = ALL_LAYERS
     world.u32_col(world.off_shape)[unsafe_offset=idx] = desc.shape_kind
     world.u64_col(world.off_entity)[unsafe_offset=idx] = desc.user_entity_id
+    _link_entity(world, idx)
     _clear_state_row(world, idx)
     _refresh_body_aabb(world, idx)
     if (flg & BODY_FLAG_DYNAMIC) == 0:
@@ -508,6 +546,7 @@ def physics_despawn_body(mut world: PhysicsWorld, handle: UInt64) -> Bool:
                 break
     elif world.u32_col(world.off_shape)[unsafe_offset=idx] == SHAPE_MESH:
         world.mesh_count -= 1
+    _unlink_entity(world, idx)
     world.u32_col(world.off_flags)[unsafe_offset=idx] = 0
     var gen = world.u32_col(world.off_gen)
     gen[unsafe_offset=idx] = _next_generation(gen[unsafe_offset=idx])

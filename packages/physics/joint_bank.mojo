@@ -336,7 +336,10 @@ def physics_joint_bank_init(
     alloc_fn: PhysicsAllocFn,
     joint_cap: Int = 256,
     event_cap: Int = 512,
+    free_fn: Optional[PhysicsFreeFn] = None,
 ) -> Int32:
+    """Allocates an empty bank. Returns -1 without memory for the joints and -2 without memory for the events. In that
+    case `free_fn` takes back the block of the joints, which is lost without it."""
     var jc = max(joint_cap, 16)
     var ec = max(event_cap, 16)
     var jb = UInt64((_rows_offset(jc) + jc * (TREE_ROWS + 2 * NODE_ROWS) * size_of[Row]() + 4095) & ~4095)
@@ -346,9 +349,33 @@ def physics_joint_bank_init(
         return -1
     var em = alloc_fn(eb, 64)
     if not em:
+        if free_fn:
+            free_fn.value()(jm.value(), jb)
         return -2
     bank = PhysicsJointBank(Int(jm.value()), jb, jc, 0, Int(em.value()), eb, ec, 0)
     return 0
+
+
+def physics_joint_bank_grow(
+    mut bank: PhysicsJointBank, alloc_fn: PhysicsAllocFn, free_fn: PhysicsFreeFn, joint_cap: Int
+) -> Bool:
+    """Moves a bank to storage with room for `joint_cap` joints, more than it has now. The joints keep their index, and the
+    next step goes on from their impulses and angles. Returns False, and changes nothing, if there is no memory."""
+    var grown = PhysicsJointBank.empty()
+    if physics_joint_bank_init(grown, alloc_fn, joint_cap, bank.event_cap, free_fn) != 0:
+        return False
+    for k in range(bank.joint_count):
+        grown.joints()[unsafe_offset=k] = bank.joints()[unsafe_offset=k]
+        grown.states()[unsafe_offset=k] = bank.states()[unsafe_offset=k]
+        grown.drives()[unsafe_offset=k] = bank.drives()[unsafe_offset=k]
+    for i in range(bank.event_count):
+        grown.events()[unsafe_offset=i] = bank.events()[unsafe_offset=i]
+    grown.joint_count = bank.joint_count
+    grown.event_count = bank.event_count
+    grown.last_h = bank.last_h
+    physics_joint_bank_destroy(bank, free_fn)
+    bank = grown^
+    return True
 
 
 def physics_joint_bank_destroy(mut bank: PhysicsJointBank, free_fn: PhysicsFreeFn):
@@ -357,6 +384,13 @@ def physics_joint_bank_destroy(mut bank: PhysicsJointBank, free_fn: PhysicsFreeF
     if bank.events_ptr != 0 and bank.events_bytes > 0:
         free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=bank.events_ptr), bank.events_bytes)
     bank = PhysicsJointBank.empty()
+
+
+@no_inline
+def _unit_axis(axis: Vec3f) -> Vec3f:
+    """The direction of an axis, +Z if it has no length. Not inlined: which products the compiler fuses, and so the last bits,
+    would depend on the caller, and `physics_joint_set_axis` would take the same axis for another one."""
+    return axis.normalized() if axis.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
 
 
 def physics_joint_add(
@@ -396,7 +430,7 @@ def physics_joint_add(
         if idx >= bank.joint_cap:
             return -1
         bank.joint_count += 1
-    var u = axis.normalized() if axis.length_sq() > Float32(1e-12) else Vec3f(0.0, 0.0, 1.0)
+    var u = _unit_axis(axis)
     js[unsafe_offset=idx] = PhysicsJoint(
         kind, 1, body_a, body_b,
         anchor_a.x, anchor_a.y, anchor_a.z,
@@ -423,6 +457,41 @@ def _set_drive(mut bank: PhysicsJointBank, joint: Int32, d: JointDrive):
         now = d
         bank.states()[unsafe_offset=Int(joint)].enabled = False
         bank.states()[unsafe_offset=Int(joint)].drive = DRIVE_FREE
+
+
+def physics_joint_set_spring(mut bank: PhysicsJointBank, joint: Int32, stiffness: Float32, damping: Float32) -> Bool:
+    """Changes the spring of a joint, in the ranges of `physics_joint_add`. The orientation it keeps and the angle or place
+    that its limits count from stay. The next step wakes its bodies."""
+    if not _holds(bank, joint) or not (_f32_finite(stiffness) and _f32_finite(damping)):
+        return False
+    var s = min(max(stiffness, Float32(0.01)), Float32(1.0))
+    var d = min(max(damping, Float32(0.0)), Float32(1.0))
+    ref now = bank.joints()[unsafe_offset=Int(joint)]
+    if s != now.stiffness or d != now.damping:
+        now.stiffness = s
+        now.damping = d
+        bank.states()[unsafe_offset=Int(joint)].enabled = False
+    return True
+
+
+def physics_joint_set_axis(mut bank: PhysicsJointBank, joint: Int32, axis: Vec3f) -> Bool:
+    """Gives a hinge or slider another axis, in the frame of body A. The next step wakes its bodies. A hinge counts its angle
+    from where they are then: after a turn about the old axis, the new one would not point the same way in both."""
+    if not _holds(bank, joint) or bank.joints()[unsafe_offset=Int(joint)].kind < JOINT_HINGE:
+        return False
+    if not _vec3_within(axis, BODY_COORD_LIMIT):
+        return False
+    var u = _unit_axis(axis)
+    ref now = bank.joints()[unsafe_offset=Int(joint)]
+    if u.x != now.axis_x or u.y != now.axis_y or u.z != now.axis_z:
+        now.axis_x = u.x
+        now.axis_y = u.y
+        now.axis_z = u.z
+        ref s = bank.states()[unsafe_offset=Int(joint)]
+        s.captured = s.captured and now.kind == JOINT_SLIDER
+        s.enabled = False
+        s.drive = DRIVE_FREE
+    return True
 
 
 def physics_joint_set_limits(mut bank: PhysicsJointBank, joint: Int32, low: Float32, high: Float32) -> Bool:
@@ -495,6 +564,18 @@ def _drop_joint(mut bank: PhysicsJointBank, k: Int):
 def _trim_joints(mut bank: PhysicsJointBank):
     while bank.joint_count > 0 and bank.joints()[unsafe_offset=bank.joint_count - 1].kind == _JOINT_FREE:
         bank.joint_count -= 1
+
+
+def physics_joint_remove(mut world: PhysicsWorld, mut bank: PhysicsJointBank, joint: Int32) -> Bool:
+    """Lets go of the bodies of a joint and wakes them. Its index is free for the next one. False if it has no joint."""
+    if not _holds(bank, joint):
+        return False
+    var j = bank.joints()[unsafe_offset=Int(joint)]
+    physics_wake_body(world, j.body_a)
+    physics_wake_body(world, j.body_b)
+    _drop_joint(bank, Int(joint))
+    _trim_joints(bank)
+    return True
 
 
 def drop_joined_pairs(world: PhysicsWorld, bank: PhysicsJointBank, count: Int) -> Int:

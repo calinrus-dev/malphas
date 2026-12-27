@@ -4,7 +4,7 @@ from std.benchmark import keep
 from ecs import World
 from ecs.world import ecs_register_resource, ecs_set_resource
 from ecs.world_storage import ecs_find_resource_by_hash
-from physics import BODY_FLAG_ALIVE, INVALID_BODY, PhysicsWorld, body_handle_make
+from physics import PhysicsWorld, physics_body_of
 from scene.gpu_slots import scene_resource
 
 comptime RESOURCE_PHYSICS_HASH: UInt64 = 0x4D4C504850485953  # "MLPHPHYS"
@@ -30,9 +30,4 @@ def sim_physics(ref world: World) -> Optional[Pointer[PhysicsWorld, ImmAnyOrigin
 
 def sim_body_of(physics: PhysicsWorld, entity: UInt64) -> UInt64:
     """Returns the host body of `entity`, or INVALID_BODY. Pass it as `ignore_body` to sweeps that start at the entity."""
-    var flags = physics.u32_col(physics.off_flags)
-    var entities = physics.u64_col(physics.off_entity)
-    for b in range(physics.high_water):
-        if entities[unsafe_offset=b] == entity and (flags[unsafe_offset=b] & BODY_FLAG_ALIVE) != 0:
-            return body_handle_make(UInt32(b), physics.u32_col(physics.off_gen)[unsafe_offset=b])
-    return INVALID_BODY
+    return physics_body_of(physics, entity)

@@ -12,10 +12,10 @@ from std.sys import size_of
 from .contact import ContactPatch
 from .joint_bank import JointDrive, JointState, PhysicsJoint, PhysicsJointBank
 from .types import (
-    BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, ContactManifold, PhysicsAllocFn, PhysicsFreeFn,
+    BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, ContactManifold, PhysicsAllocFn, PhysicsFreeFn,
 )
 from .world import (
-    PhysicsWorld, _clear_state_row, _column_bytes, _round_tile, physics_world_destroy, physics_world_init,
+    NO_BODY, PhysicsWorld, _clear_state_row, _column_bytes, _link_entity, _round_tile, physics_world_destroy, physics_world_init,
 )
 
 comptime BytesPtr = Pointer[UInt8, MutUntrackedOrigin]
@@ -67,6 +67,17 @@ def _pass_world(world: PhysicsWorld, mut tape: _Tape, slots: Int):
     tape.pass_over(base + world.arrays.island, world.high_water * 4)
     tape.pass_over(base + world.arrays.cache_a, world.arrays.patch_count * size_of[ContactPatch]())
     tape.pass_over(base + world.arrays.frozen, world.arrays.frozen_count * size_of[ContactPatch]())
+
+
+def _link_entities(world: PhysicsWorld):
+    """Makes the chains of `physics_body_of` anew. A copy leaves them out: they depend on the capacity."""
+    var chains = world.u32_col(world.off_entity_links)
+    for i in range(world.capacity):
+        chains[unsafe_offset=i] = NO_BODY
+    var flags = world.u32_col(world.off_flags)
+    for i in range(world.high_water):
+        if (flags[unsafe_offset=i] & BODY_FLAG_ALIVE) != 0:
+            _link_entity(world, i)
 
 
 def _pass_joints(bank: PhysicsJointBank, mut tape: _Tape):
@@ -132,6 +143,7 @@ def physics_snapshot_load(
     bank.last_h = header.last_h
     _pass_world(world, tape, world.capacity)
     _pass_joints(bank, tape)
+    _link_entities(world)
     # A step refills the solver rows of the bodies that move and relies on those of the fixed ones.
     # The pose of the others counts as new for a copy outside, such as `physics_sync_to_soa` keeps.
     var flags = world.u32_col(world.off_flags)
@@ -167,6 +179,7 @@ def physics_world_grow(
     _pass_world(world, save, world.capacity)
     var load = _Tape(Int(parts.value()), False)
     _pass_world(grown, load, world.capacity)
+    _link_entities(grown)
     for i in range(grown.high_water):  # A step fills these rows for the bodies that move and reads those of the rest
         _clear_state_row(grown, i)
     free_fn(parts.value(), bytes)
