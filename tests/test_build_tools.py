@@ -184,6 +184,24 @@ class BuildToolsTest(unittest.TestCase):
                 gates.finish()
         self.assertIn("EXEC-001 compiled but never run: test_idle", str(err.exception))
 
+    def test_declared_spv_files_excludes_probes_and_checks_missing(self):
+        import build_shaders
+        import package_common
+
+        shaders = self.root / "declared_shaders"
+        shaders.mkdir()
+        for target in build_shaders.TARGETS:
+            (shaders / target[3]).write_bytes(b"spv")
+        (shaders / "guide_probe.comp.spv").write_bytes(b"probe")
+        (shaders / "stray.spv").write_bytes(b"stray")
+        names = [p.name for p in package_common._declared_spv_files(shaders)]
+        self.assertEqual(len(names), len({t[3] for t in build_shaders.TARGETS}))
+        self.assertNotIn("guide_probe.comp.spv", names)
+        self.assertNotIn("stray.spv", names)
+        (shaders / build_shaders.TARGETS[0][3]).unlink()
+        with self.assertRaises(RuntimeError):
+            package_common._declared_spv_files(shaders)
+
 
 if __name__ == "__main__":
     unittest.main()

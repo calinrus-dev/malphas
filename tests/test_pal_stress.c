@@ -1039,7 +1039,26 @@ static int test_ai_quit_ends_a_stubborn_provider(void) {
     pal_ai_destroy(rt);
     clock_gettime(CLOCK_MONOTONIC, &to);
     CHECK(to.tv_sec - from.tv_sec < 5, "quit does not wait for the provider");
-    CHECK(poll(&fifo, 1, 1000) == 1 && read(fifo.fd, word, sizeof(word)) == 0, "no process of the provider is left");
+    /* Darwin poll() does not reliably report POLLHUP on a nonblocking FIFO after data was read; wait for read() EOF. */
+    struct timespec deadline, now, pause = { 0, 10000000L };
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += 2;
+    int got_eof = 0;
+    for (;;) {
+        ssize_t n = read(fifo.fd, word, sizeof(word));
+        if (n == 0) {
+            got_eof = 1;
+            break;
+        }
+        CHECK(n < 0 && (errno == EAGAIN || errno == EINTR), "unexpected data or error on provider FIFO");
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > deadline.tv_sec ||
+            (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+            break;
+        }
+        nanosleep(&pause, NULL);
+    }
+    CHECK(got_eof, "no process of the provider is left");
     close(fifo.fd);
     CHECK(setenv("PATH", path, 1) == 0, "restore PATH");
     CHECK(unlink(provider) == 0 && unlink(alive) == 0 && rmdir(dir) == 0, "clean up");

@@ -254,12 +254,17 @@ class TestPackProject(unittest.TestCase):
             _build_stub_shared_lib(out_lib, "malphas_systems_stub")
             return subprocess.CompletedProcess([], 0, "", "")
 
-        for i in range(4, 22):
-            (self.build_dir / "shaders" / f"pass_{i:02d}.spv").write_bytes(b"\x03\x02\x23\x07")
+        import build_shaders
+
+        for target in build_shaders.TARGETS:
+            (self.build_dir / "shaders" / target[3]).write_bytes(b"\x03\x02\x23\x07")
+        (self.build_dir / "shaders" / "guide_probe.comp.spv").write_bytes(b"\x03\x02\x23\x07")
         with self.subTest(packer="project-player"), \
                 patch.object(package_project_player, "ROOT", self.tmp), \
                 patch.object(package_project_player, "build_project_systems", fake_systems):
-            check(package_project_player.build_project_player_bundle(self.project_dir, self.tmp / "player"))
+            bundle = package_project_player.build_project_player_bundle(self.project_dir, self.tmp / "player")
+            check(bundle)
+            self.assertFalse((bundle / "share" / "malphas" / "shaders" / "guide_probe.comp.spv").exists())
 
         def broken_systems(_stage: Path, _out_lib: Path) -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess([], 1, "", "broken")

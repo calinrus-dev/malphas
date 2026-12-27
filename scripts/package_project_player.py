@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from package_common import (ENGINE_VERSION, _assert_zero_editor_symbols, _clear_bundle_dir,  # noqa: E402
-                            _make_executable, _sha256_file, _stage_engine_assets)
+                            _declared_spv_files, _make_executable, _sha256_file, _stage_engine_assets)
 from build_core import build_project_systems  # noqa: E402
 from pack_project import _write_launcher, validate_project  # noqa: E402
 
@@ -39,9 +39,7 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
             raise RuntimeError(f"Missing required Player artifact '{label}' at {path}")
 
     _assert_zero_editor_symbols(player_lib)
-    spv_files = sorted(shaders_dir.glob("*.spv"))
-    if len(spv_files) < 22:
-        raise RuntimeError(f"Expected >= 22 SPIR-V shaders, found {len(spv_files)}")
+    spv_files = _declared_spv_files(shaders_dir)
 
     # Compile project systems into an isolated shared library (zero editor symbols).
     with tempfile.TemporaryDirectory(prefix="malphas_proj_sys_") as td:

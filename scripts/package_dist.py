@@ -27,6 +27,7 @@ from package_common import (  # noqa: E402
     ROOT,
     _assert_zero_editor_symbols,
     _capture,
+    _declared_spv_files,
     _make_executable,
     _run,
     _sha256_file,
@@ -257,9 +258,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     if ui_atlas_src.is_file():
         shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
-    spv_files = sorted(required_files["shaders_dir"].glob("*.spv"))
-    if len(spv_files) < 22:
-        raise RuntimeError(f"Expected >= 22 compiled SPIR-V shaders, found {len(spv_files)}")
+    spv_files = _declared_spv_files(required_files["shaders_dir"])
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
@@ -420,9 +419,7 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     _make_executable(stage / "libexec" / "malphas_pal")
     shutil.copy2(player_lib, stage / "lib" / f"libmalphas_player{lib_ext}")
 
-    spv_files = sorted(shaders_dir.glob("*.spv"))
-    if len(spv_files) < 22:
-        raise RuntimeError(f"Expected >= 22 compiled SPIR-V shaders, found {len(spv_files)}")
+    spv_files = _declared_spv_files(shaders_dir)
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
 
