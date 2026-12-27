@@ -14,6 +14,7 @@ from .types import LoopArgs
 from .world import PhysicsWorld
 
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
+comptime JobFn = def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None
 
 comptime MAX_JOBS: Int = 16
 comptime PATCHES_PER_JOB: Int = 32   # About 50 us of work, what it takes a sleeping thread to join
@@ -165,6 +166,17 @@ def block_end(crew: CrewPtr, count: Int) -> Int:
     """Where the blocks after the first one end in a loop over `count` items: a thread on its own takes
     the whole loop as one block."""
     return 0 if crew[].alone else count
+
+
+def run_crew(crew: CrewPtr, host: DispatchJobsFn, job: JobFn, jobs: Int):
+    """Has the host call `job` with the address of the crew for each of `jobs` items. Returns when all are done.
+
+    Takes a pointer because the crew lies on the stack of the caller. Mojo 1.3 marks a call that gets the address
+    only as a number `tail call`, and LLVM trusts such a call not to touch that stack: at -O3 the jobs would find a
+    crew that its constructor never filled, and the caller would not see what they changed in it.
+    """
+    var function = job
+    host(Pointer(to=function).unsafe_bitcast[UInt64]()[], UInt64(Int(crew)), UInt32(jobs), UInt32(1))
 
 
 @always_inline

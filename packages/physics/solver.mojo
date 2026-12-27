@@ -27,7 +27,7 @@ from .impacts import resolve_impacts
 from .islands import update_sleep
 from .jobs import (
     BODIES_PER_JOB, BODY_GRAIN, JOINTS_PER_JOB, MAX_JOBS, PAIR_GRAIN, PATCHES_PER_JOB, TILE_GRAIN, CrewPtr, DispatchJobsFn, LoopArgs,
-    StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_loop, set_float_mode,
+    StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_crew, run_loop, set_float_mode,
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joint_tiles import keep_tile_impulses
@@ -334,7 +334,7 @@ def _advance(crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank,
             _count_bodies(world)
             return
         var dropped = UInt32(0)
-        pairs = drop_joined_pairs(world, bank, find_pairs(world, dropped))
+        pairs = drop_joined_pairs(world, bank, find_pairs(world, dropped, crew))
         world.stats.broadphase_pairs = UInt32(pairs)
         world.stats.dropped_pairs = dropped
         if world.mesh_count > 0:
@@ -394,8 +394,7 @@ def physics_step(
         _advance(at, world, bank, step)
         set_float_mode(mode)
     else:
-        var job: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _step_job
-        dispatch_jobs.value()(Pointer(to=job).unsafe_bitcast[UInt64]()[], UInt64(Int(at)), UInt32(jobs), UInt32(1))
+        run_crew(at, dispatch_jobs.value(), _step_job, jobs)
     _ = crew^
 
 
