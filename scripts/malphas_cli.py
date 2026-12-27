@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -343,19 +345,39 @@ def collect_doctor_report(engine_root: Path | None = None) -> dict[str, Any]:
     # 3. Compiled Shaders
     shaders_dir = paths["shaders"]
     spv_count = len(list(shaders_dir.glob("*.spv"))) if shaders_dir is not None else 0
-    if spv_count >= MIN_SHADERS:
+    expected_shaders = MIN_SHADERS
+    build_shaders_py = root / "scripts" / "build_shaders.py"
+    if mode == "source" and build_shaders_py.is_file():
+        try:
+            tree = ast.parse(build_shaders_py.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TARGETS" for t in node.targets):
+                    if isinstance(node.value, (ast.Tuple, ast.List)) and len(node.value.elts) >= MIN_SHADERS:
+                        expected_shaders = len(node.value.elts)
+                        break
+        except (OSError, SyntaxError):
+            pass
+    if spv_count >= expected_shaders:
         add_check(
             "shaders",
             "Compiled SPIR-V Shaders",
             "ok",
-            f"{spv_count} shaders in {shaders_dir}",
+            f"{spv_count}/{expected_shaders} shaders in {shaders_dir}",
+        )
+    elif spv_count > 0:
+        add_check(
+            "shaders",
+            "Compiled SPIR-V Shaders",
+            "warn" if mode == "source" else "fail",
+            f"{spv_count}/{expected_shaders} shaders found in {shaders_dir} (incomplete or stale)",
+            "Run `pixi run build-shaders` from the engine checkout." if mode == "source" else "Re-extract the Malphas release archive.",
         )
     elif mode == "bundle":
         add_check(
             "shaders",
             "Compiled SPIR-V Shaders",
             "fail",
-            f"{spv_count} shaders found (expected >= {MIN_SHADERS}) in {paths['shaders_expected']}",
+            f"{spv_count} shaders found (expected >= {expected_shaders}) in {paths['shaders_expected']}",
             "Re-extract the Malphas release archive or run install.sh again.",
         )
     else:
@@ -367,7 +389,7 @@ def collect_doctor_report(engine_root: Path | None = None) -> dict[str, Any]:
             "Run `pixi run build-shaders` from the engine checkout.",
         )
 
-    # 4. Host PAL & Core Libraries
+    # 4. Host PAL & Core Libraries (+ live --headless-check and --check-player ABI verification)
     artifact_specs = (
         ("pal", "Host PAL Binary", "pal", "pal_expected", "pixi run build-pal"),
         ("editor_lib", "Editor Core Library", "editor_lib", "editor_expected", "pixi run build-editor"),
@@ -394,6 +416,100 @@ def collect_doctor_report(engine_root: Path | None = None) -> dict[str, Any]:
                 f"Not built yet ({paths[exp_key]})",
                 f"Run `{build_hint}` from the engine checkout.",
             )
+
+    pal_bin = paths["pal"]
+    player_lib = paths["player_lib"]
+    if pal_bin is not None:
+        probe = subprocess.run([str(pal_bin), "--headless-check"], capture_output=True, text=True, timeout=10, check=False)
+        probe_out = " ".join((probe.stdout + " " + probe.stderr).split())
+        if probe.returncode == 0:
+            add_check("pal_probe", "PAL Headless Vulkan Probe", "ok", probe_out[:120] or "ok")
+        else:
+            add_check(
+                "pal_probe",
+                "PAL Headless Vulkan Probe",
+                "fail",
+                f"exit={probe.returncode}: {probe_out[:120]}",
+                "Check Vulkan ICDs or rebuild PAL with `pixi run build-pal`.",
+            )
+        if player_lib is not None:
+            abi_res = subprocess.run(
+                [str(pal_bin), "--check-player", str(player_lib)],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            abi_out = " ".join((abi_res.stdout + " " + abi_res.stderr).split())
+            if abi_res.returncode == 0:
+                add_check("abi_player", "Player Core ABI Compatibility", "ok", abi_out[:120] or "ok")
+            else:
+                add_check(
+                    "abi_player",
+                    "Player Core ABI Compatibility",
+                    "fail",
+                    f"exit={abi_res.returncode}: {abi_out[:120]}",
+                    "Player core is incompatible with the host PAL ABI. Rebuild with `pixi run build-player`.",
+                )
+
+    if mode == "source" and paths["editor_lib"] is not None:
+        stamp_path = paths["editor_lib"].parent / "build_stamp.json"
+        abi_hdr = root / "pal" / "malphas_abi.h"
+        if stamp_path.is_file() and abi_hdr.is_file():
+            m_abi = re.search(r"#define\s+MALPHAS_ABI_VERSION\s+(\d+)", abi_hdr.read_text(encoding="utf-8"))
+            want_abi = int(m_abi[1]) if m_abi else 0
+            try:
+                saved_abi = int(json.loads(stamp_path.read_text(encoding="utf-8")).get("abi_version", 0))
+            except (OSError, ValueError, json.JSONDecodeError):
+                saved_abi = 0
+            if want_abi and saved_abi and saved_abi != want_abi:
+                add_check(
+                    "abi_editor",
+                    "Editor Core ABI Compatibility",
+                    "fail",
+                    f"editor built for ABI {saved_abi}, header is ABI {want_abi}",
+                    "Rebuild editor core with `pixi run build-editor`.",
+                )
+
+    # 4b. CPU x86-64-v3 feature flags (Linux x86_64)
+    if sys_name == "Linux" and arch in ("x86_64", "amd64") and Path("/proc/cpuinfo").is_file():
+        cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
+        m_flags = re.search(r"^flags\s*:\s*(.+)$", cpuinfo, re.MULTILINE)
+        if m_flags:
+            flags = set(m_flags[1].split())
+            missing_isa = [f for f in ("avx2", "fma", "bmi2") if f not in flags]
+            if missing_isa:
+                add_check(
+                    "cpu_isa",
+                    "CPU x86-64-v3 ISA",
+                    "fail",
+                    f"missing CPU flags: {', '.join(missing_isa)}",
+                    "Malphas x86-64 cores require AVX2, FMA, and BMI2.",
+                )
+            else:
+                add_check("cpu_isa", "CPU x86-64-v3 ISA", "ok", "avx2, fma, bmi2 present")
+
+    # 4c. Submodule health (source checkout)
+    if mode == "source" and (root / ".gitmodules").is_file() and shutil.which("git"):
+        sm = subprocess.run(["git", "-C", str(root), "submodule", "status"], capture_output=True, text=True, check=False)
+        if sm.returncode == 0 and sm.stdout.strip():
+            uninit = [l.split()[1] for l in sm.stdout.splitlines() if l.startswith("-") and len(l.split()) >= 2]
+            dirty = [l.split()[1] for l in sm.stdout.splitlines() if l.startswith("+") and len(l.split()) >= 2]
+            if uninit:
+                add_check(
+                    "submodules",
+                    "Git Submodules",
+                    "fail",
+                    f"uninitialized: {', '.join(uninit)}",
+                    "Run `git submodule update --init --recursive`.",
+                )
+            elif dirty:
+                add_check(
+                    "submodules",
+                    "Git Submodules",
+                    "warn",
+                    f"revision differs from HEAD: {', '.join(dirty)}",
+                    "Check `git submodule status` or run `git submodule update --recursive`.",
+                )
+            else:
+                add_check("submodules", "Git Submodules", "ok", "all submodules initialized and aligned")
 
     # 5. Toolchain availability (relevant in source tree; optional in installed bundle)
     mojo_bin = _find_tool("mojo", root)

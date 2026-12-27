@@ -202,6 +202,72 @@ class BuildToolsTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             package_common._declared_spv_files(shaders)
 
+    def test_core_stamp_skips_unchanged_and_invalidates_on_edit(self):
+        pkg = self.root / "packages" / "math"
+        pkg.mkdir(parents=True)
+        vec = pkg / "vec.mojo"
+        vec.write_text("comptime X = 1\n", encoding="utf-8")
+        abi = self.root / "pal" / "malphas_abi.h"
+        abi.parent.mkdir(parents=True)
+        abi.write_text("#define MALPHAS_ABI_VERSION 2u\n", encoding="utf-8")
+        out_lib = self.root / "build" / "host-editor" / "libmalphas_core.so"
+        out_lib.parent.mkdir(parents=True)
+        out_lib.write_bytes(b"\x7fELFstub")
+        stamp_path = out_lib.parent / "build_stamp.json"
+
+        with mock.patch.object(build_core, "_tool_version_line", return_value="test 1.0"):
+            s1 = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "clang")
+            self.assertEqual(s1["abi_version"], 2)
+            self.assertFalse(build_core._stamp_matches(stamp_path, out_lib, s1))
+            stamp_path.write_text(
+                __import__("json").dumps({**s1, "output_size": out_lib.stat().st_size}),
+                encoding="utf-8",
+            )
+            self.assertTrue(build_core._stamp_matches(stamp_path, out_lib, s1))
+
+            vec.write_text("comptime X = 2\n", encoding="utf-8")
+            s2 = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "clang")
+            self.assertFalse(build_core._stamp_matches(stamp_path, out_lib, s2))
+
+            abi.write_text("#define MALPHAS_ABI_VERSION 3u\n", encoding="utf-8")
+            s3 = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "clang")
+            self.assertEqual(s3["abi_version"], 3)
+            self.assertNotEqual(s3["digest"], s2["digest"])
+
+    def test_lower_ir_uses_llvm_split_when_available(self):
+        ir_path = self.root / "core.ll"
+        ir_path.write_text("; ir\n", encoding="utf-8")
+        bc_path = ir_path.with_suffix(".bc")
+        obj_path = self.root / "core.o"
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            calls.append(list(cmd))
+            if cmd[0] == "/fake/opt":
+                bc_path.write_bytes(b"BC")
+            elif cmd[0] == "/fake/llvm-split":
+                prefix = Path(cmd[cmd.index("-o") + 1])
+                for i in range(3):
+                    Path(f"{prefix}{i}").write_bytes(b"BC")
+            elif cmd[0] == "/fake/clang" and "-o" in cmd:
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"OBJ")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        which_map = {"opt": "/fake/opt", "llvm-split": "/fake/llvm-split"}
+        with (
+            mock.patch.object(shutil, "which", side_effect=lambda k: which_map.get(k)),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            objs = build_core._lower_ir_to_obj(
+                "/fake/clang", ir_path, obj_path, fast_isel=True, extra_flags=["-fPIC"]
+            )
+        self.assertEqual(len(objs), 3)
+        self.assertTrue(any(c[0] == "/fake/llvm-split" for c in calls))
+        clang_calls = [c for c in calls if c[0] == "/fake/clang"]
+        self.assertEqual(len(clang_calls), 3)
+        self.assertTrue(all("-x" in c and "ir" in c for c in clang_calls))
+
 
 if __name__ == "__main__":
     unittest.main()
