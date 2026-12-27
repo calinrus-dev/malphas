@@ -611,6 +611,16 @@ def sim_tick_project_systems(
     return rc
 
 
+def sim_world_destroy(mut ecs: World, free_fn: FreePagesFn):
+    """Frees a world with its joint and level collider banks, which only its resources point to.
+
+    The bodies of its `PhysicsWorld` hold addresses of the hulls and meshes, so nothing may step or query them afterwards.
+    """
+    sim_joints_destroy(ecs, free_fn)
+    sim_level_colliders_destroy(ecs, free_fn)
+    ecs.destroy_in_place()
+
+
 def sim_load_mscene(
     mut ecs: World,
     io_addr: UInt64,
@@ -681,9 +691,8 @@ def sim_load_mscene(
     _ = ecs_propagate_waves(incoming.raw_mut(), True)
     ecs_mark_all_sim_dirty(incoming.raw_mut())
 
-    sim_joints_destroy(ecs, free_fn)
-    sim_level_colliders_destroy(ecs, free_fn)
-    ecs = incoming^  # Destroys the world that it replaces.
+    sim_world_destroy(ecs, free_fn)
+    ecs = incoming^
     free_pages(free_fn, alloc_ptr, alloc_bytes)
     return VFS_OK
 
@@ -698,12 +707,13 @@ def sim_restart_authored(
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ) -> Bool:
-    """Stops active simulation, clears all audio voices/DSP tails, and restores exact authored state."""
+    """Replaces the running game with its authored scene, and silences the voices and DSP tails.
+
+    The new world and its bodies are complete before the old ones go. With a damaged snapshot or without memory it
+    returns False, and the game is as it was.
+    """
     guard snap_ptr != 0 and snap_len > 0 else:
         return False
-    physics_world_destroy(physics, free_fn)
-    audio_reset_playback(audio)
-
     var fresh = World.empty()
     guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
         return False
@@ -723,7 +733,13 @@ def sim_restart_authored(
     scene_state_set(fresh, st)
     _ = ecs_propagate_waves(fresh.raw_mut(), True)
     ecs_mark_all_sim_dirty(fresh.raw_mut())
-    sim_joints_destroy(ecs, free_fn)
-    sim_level_colliders_destroy(ecs, free_fn)
-    ecs = fresh^  # Destroys the world that it replaces.
-    return sim_build_physics(physics, ecs, alloc_fn, free_fn)
+    var bodies = PhysicsWorld.empty()
+    guard sim_build_physics(bodies, fresh, alloc_fn, free_fn) else:
+        return False
+
+    physics_world_destroy(physics, free_fn)
+    audio_reset_playback(audio)
+    sim_world_destroy(ecs, free_fn)
+    ecs = fresh^
+    physics = bodies^
+    return True

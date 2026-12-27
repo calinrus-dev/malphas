@@ -39,7 +39,7 @@ from sim_runtime import (
     HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path,
     read_project_manifest, sim_build_physics, sim_load_mscene, sim_mark_synced_positions,
     sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_drop_closed_systems, sim_hud,
-    sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems,
+    sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.asset_server import AnyAssetHandle, AssetServer
@@ -239,7 +239,8 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
         wp.contact_scratch_ptr = UInt64(Int(smem.value()))
         wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
     wp.hud_buffer.reserve(h[].alloc_pages_fn)
-    _ = sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn)
+    guard sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn) else:
+        return "Out of memory for the project"
     scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
     return ""
@@ -330,6 +331,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
+    # Hosts announce a project only in their ticks. If it fails here, the first tick tries again and logs why.
     _ = _try_boot_project(world_ptr[], h)
     h[].frame_state[].request_idle_wait = 0
     h[].frame_state[].ui_primitive_count = 0
@@ -375,14 +377,16 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var restarted = False
     if wp[].project_mode != 0:
         if wp[].input_map.action_just_pressed(ACT_RESTART_PROJECT):
-            _ = sim_restart_authored(
+            restarted = sim_restart_authored(
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].authored_snap_ptr, wp[].authored_snap_len, wp[].authored_cam,
                 h[].alloc_pages_fn, h[].free_pages_fn,
             )
-            wp[].play_keys = make_third_person_input_map()
-            wp[].last_collision_triggers = 0
-            restarted = True
+            if restarted:
+                wp[].play_keys = make_third_person_input_map()
+                wp[].last_collision_triggers = 0
+            else:
+                _log_error(h, "Cannot restart the project. The game goes on")
         wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
         if len(events) > 0:
             wp[].play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
@@ -525,6 +529,6 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
         free_pages(h[].free_pages_fn, wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         wp[].hud_buffer.release(h[].free_pages_fn)
         _player_stream_destroy(wp[], h[].free_pages_fn)
-        wp[].ecs.destroy_in_place()
+        sim_world_destroy(wp[].ecs, h[].free_pages_fn)
         free_pages(h[].free_pages_fn, ptr, PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0

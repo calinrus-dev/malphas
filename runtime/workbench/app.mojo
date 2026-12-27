@@ -47,6 +47,7 @@ from scene.scene_components import (
     rhi_seed_sanctum_lighting,
     verify_scene_component_layouts,
 )
+from sim_runtime import sim_world_destroy
 from ui.ui import (
     UI_ATLAS_BYTES,
     UI_ATLAS_H, UiRect,
@@ -226,7 +227,7 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
     state.ui_atlas_ptr = 0
     state.ui_atlas_bytes = 0
-    state.ecs.destroy_in_place()
+    sim_world_destroy(state.ecs, free_fn)  # During Play, the sandbox.
 
 
 def _fly_key_bit(code: UInt32) -> UInt32:

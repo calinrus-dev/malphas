@@ -11,13 +11,18 @@ from ecs.slab import (
 )
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_spawn_archetype
 from math.vec import Vec3f
+from physics import SHAPE_HULL, body_handle_index
 from renderer.planner import DirtyXformPacket
 from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
+from scene.scene_components import COLLIDER_HULL, Joint
 from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
 from scene_fixtures import disk_io, use_project
-from sim_runtime import ProjectIo, SystemsTick
+from sim_runtime import (
+    ProjectIo, SystemsTick, sim_body_of, sim_register_level_hull, sim_restart_authored, sim_set_joint, sim_set_level_collider,
+)
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive
+from vfs.scene_fmt import MsceneCamera
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
@@ -25,6 +30,7 @@ from workbench.commands import (
     CMD_ERR_PIE_ACTIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.hierarchy_move import tree_parent
+from workbench.play_session import pie_step_physics
 from workbench.project_systems import sync_project, tick_project
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
@@ -231,11 +237,104 @@ def check_refused_module() raises:
     editor_world_destroy(state, _test_free_pages)
 
 
+def _open_scene_with_joint(mut s: EditorWorldState, mut f: FrameState) raises -> UInt64:
+    """Returns a box that a joint keeps 2 m below a fixed one."""
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_true(play_command(s, f, CMD_NEW_SCENE))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var root = scene_root(s.ecs)
+    var hook = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 6, 0)
+    var box = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask | COMP_VELOCITY, 0, root, 0, 4, 0)
+    assert_true(sim_set_joint(s.ecs, box, Joint.distance(hook, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 2)))
+    return box
+
+
+def _check_hull_hangs(s: EditorWorldState, box: UInt64) raises:
+    """The body has the hull of one bank, and the joint of the other holds it. Alone it falls 1.2 m in 30 ticks."""
+    var body = body_handle_index(sim_body_of(s.physics, box))
+    assert_equal(s.physics.u32_col(s.physics.off_shape)[unsafe_offset=body], SHAPE_HULL)
+    assert_almost_equal(ecs_get_telemetry(s.ecs.raw(), box).world_y, Float32(4), atol=0.1)
+
+
+def _play_with_hull(mut s: EditorWorldState, mut f: FrameState, box: UInt64) raises:
+    """Plays 30 ticks. Project systems register their hulls during Play, so each run has a new bank."""
+    assert_true(play_command(s, f, CMD_PLAY_TOGGLE))
+    var cloud: Array[Vec3f, 4] = [Vec3f(0.5, 0.5, 0.5), Vec3f(-0.5, -0.5, 0.5), Vec3f(-0.5, 0.5, -0.5), Vec3f(0.5, -0.5, -0.5)]
+    var hull = sim_register_level_hull(s.ecs, cloud.unsafe_ptr().as_imm(), 4)
+    _ = cloud[0]
+    assert_true(sim_set_level_collider(s.ecs, box, COLLIDER_HULL, hull))
+    for _ in range(30):
+        pie_step_physics(s, 1.0 / 60.0)
+    _check_hull_hangs(s, box)
+
+
+def check_play_frees_banks(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
+    """Stop frees the joints and hulls of a Play, and so does an editor that closes in the middle of one."""
+    var state = EditorWorldState()
+    var frame = _make_empty_frame()
+    var box = _open_scene_with_joint(state, frame)
+    var live = List[UInt64]()
+    var bytes = List[UInt64]()
+    for _ in range(5):
+        _play_with_hull(state, frame, box)
+        assert_true(play_command(state, frame, CMD_PLAY_STOP))
+        live.append(track[] - track[unsafe_offset=1])
+        bytes.append(track[unsafe_offset=2] - track[unsafe_offset=3])
+    assert_equal(live[4], live[0])
+    assert_equal(bytes[4], bytes[0])
+    _play_with_hull(state, frame, box)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+
+
+def check_failed_restart(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
+    """A restart that fails returns False. The game keeps its world, bodies, hull, joint and voices, and goes on."""
+    var state = EditorWorldState()
+    var frame = _make_empty_frame()
+    var box = _open_scene_with_joint(state, frame)
+    var pages = _test_alloc_pages(65536, 64).value()
+    var snapshot = pages.unsafe_bitcast[UInt8]()
+    var size = UInt64(state.ecs.save_snapshot(Span(unsafe_ptr=snapshot, length=65536), exact_handles=True))
+    assert_true(size > 0)
+    _play_with_hull(state, frame, box)
+    _ = audio_trigger_modal_impact(state.audio, AUDIO_MAT_METAL, Vec3f(0.0, 0.5, 0.0), Float32(0.9))
+    var world = state.ecs.raw().entities_ptr
+    var bodies = state.physics.storage_ptr
+    var live = track[] - track[unsafe_offset=1]
+    # A wrong first byte, half of the snapshot, no memory for the new bodies, and then nothing wrong.
+    for attempt in range(4):
+        var damage = UInt8(1) if attempt == 0 else UInt8(0)
+        snapshot[] ^= damage
+        if attempt == 2:
+            track[unsafe_offset=5] = state.physics.storage_bytes  # Larger than any allocation of the ECS.
+        var restarted = sim_restart_authored(
+            state.ecs, state.physics, state.audio, UInt64(Int(pages)), size // 2 if attempt == 1 else size,
+            MsceneCamera.default(), _test_alloc_pages, _test_free_pages,
+        )
+        track[unsafe_offset=5] = 0
+        snapshot[] ^= damage
+        assert_equal(restarted, attempt == 3)
+        if not restarted:
+            assert_equal(state.ecs.raw().entities_ptr, world)
+            assert_equal(state.physics.storage_ptr, bodies)
+            assert_equal(track[] - track[unsafe_offset=1], live)
+            assert_true(state.audio.active_voice_count > 0)
+            pie_step_physics(state, 1.0 / 60.0)
+            _check_hull_hangs(state, box)
+    assert_equal(state.audio.active_voice_count, UInt32(0))
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), box).world_y, Float32(4), atol=1e-6)
+    _test_free_pages(pages, 65536)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+
+
 def main() raises:
     var track = _trk_begin()
     check_play_motion()
     check_refused_module()
     check_issue_211_and_218()
+    check_play_frees_banks(track)
+    check_failed_restart(track)
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 8), Int32(0))
     var frame = _make_empty_frame()

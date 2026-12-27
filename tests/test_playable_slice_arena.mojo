@@ -19,7 +19,7 @@ from renderer.planner import build_orbit_camera_gpu
 from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_set_root
-from sim_runtime import CueQueue, ThirdPersonController, ThirdPersonInput, sim_level_colliders_destroy
+from sim_runtime import CueQueue, ThirdPersonController, ThirdPersonInput, sim_world_destroy
 from systems.arena import PAD, ROLES
 from systems.character import SlicePlayer
 from systems.drone import CHASE, DroneMode, SliceGuard
@@ -105,9 +105,8 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     assert_true(ecs_is_alive(world.raw(), placed[1]))
     assert_equal(player.arena.beacons.score, 1)
     assert_true(player.arena.pad_hull_id > 0)
-    sim_level_colliders_destroy(world, _free)
     physics_world_destroy(room, _free)
-    world^.destroy()
+    sim_world_destroy(world, _free)
 
 
 def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, steps: Int) -> List[FoleyKind]:
