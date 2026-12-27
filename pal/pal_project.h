@@ -21,7 +21,7 @@ typedef struct {
     const char* root;
     int32_t (*tick)(uint64_t, uint64_t, uint32_t, uint64_t);
     uint32_t generation;
-    int32_t status;
+    int32_t status; /* 0 loaded or no build expected, 1 first build pending, -1 build failed, -2 load failed */
     char message[80];
     uint8_t request;
     uint8_t busy;
@@ -73,6 +73,7 @@ static void project_request(ProjectIo* io, int* fd) {
 }
 
 static void project_refresh(ProjectIo* io, const char* stage, void** active, MalphasHostTable* host) {
+    if (io->generation == 0u) io->status = 1;
     char path[4096];
     if (snprintf(path, sizeof(path), "%s/ready", stage) >= (int)sizeof(path)) return;
     FILE* file = fopen(path, "r");

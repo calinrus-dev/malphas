@@ -200,16 +200,16 @@ class TestMalphasCLI(unittest.TestCase):
                 self.assertEqual((dest / "main.mscene").read_bytes()[:8], b"MSCENE01")
                 self.assertTrue((dest / "assets").is_dir())
                 self.assertTrue((dest / ".malphas-template.json").is_file())
+                self.assertIn("malphas play", (dest / "README.md").read_text(encoding="utf-8"))
+                self.assertIn(".malphas/", (dest / ".gitignore").read_text(encoding="utf-8").splitlines())
                 gameplay = (dest / "systems" / "gameplay.mojo").read_text(encoding="utf-8")
                 self.assertIn(expected_token, gameplay)
                 self.assertIn("def tick(", gameplay)
                 if template == "voxel":
                     self.assertIn("CHUNK_EDGE", gameplay)
                     self.assertIn("pack_argb", gameplay)
-                    self.assertTrue((dest / "README.md").is_file())
                 elif template == "third-person":
                     self.assertIn("sim_runtime", gameplay)
-                    self.assertTrue((dest / "README.md").is_file())
 
     def test_dev_and_play_discovery_and_arg_forwarding(self) -> None:
         proj = self.tmp / "my_game"
@@ -241,7 +241,7 @@ class TestMalphasCLI(unittest.TestCase):
             self.assertIn("640", cmd)
 
         # 2. Explicit `--` passthrough without project_dir must not bind flags to project_dir.
-        res_sep = self._run_cli("--engine-root", str(bundle), "dev", "--dry-run", "--", "--headless-check", "--width", "800")
+        res_sep = self._run_cli("--engine-root", str(bundle), "dev", "--demo", "--dry-run", "--", "--headless-check", "--width", "800")
         self.assertEqual(res_sep.returncode, 0, res_sep.stderr)
         sep_cmd = json.loads(res_sep.stdout)["command"]
         self.assertNotIn("--project", sep_cmd)
@@ -254,7 +254,7 @@ class TestMalphasCLI(unittest.TestCase):
         (fake_repo / "scripts").mkdir(parents=True)
         (fake_repo / "pixi.toml").write_text("[workspace]\nname = 'malphas'\n", encoding="utf-8")
         _make_fake_build_dir(fake_repo)
-        res_src = self._run_cli("--engine-root", str(fake_repo), "play", "--dry-run", "--check-player")
+        res_src = self._run_cli("--engine-root", str(fake_repo), "play", "--demo", "--dry-run", "--check-player")
         self.assertEqual(res_src.returncode, 0, res_src.stderr)
         src_cmd = json.loads(res_src.stdout)["command"]
         self.assertTrue(src_cmd[0].endswith("build/verify/pal_posix"))
@@ -266,7 +266,7 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
         bundle, opened = _make_fake_release_bundle(self.tmp), str(proj.resolve())
         for words, project, forwarded in (
-            (["--max-frames", "60"], None, ["--max-frames", "60"]),
+            (["--demo", "--max-frames", "60"], None, ["--max-frames", "60"]),
             (["--max-frames", "60", str(proj)], opened, ["--max-frames", "60"]),
             (["--headless-check", str(proj), "--pick-at", "-5,3"], opened, ["--pick-at", "-5,3", "--headless-check"]),
         ):
@@ -276,6 +276,45 @@ class TestMalphasCLI(unittest.TestCase):
                 cmd = json.loads(res.stdout)["command"]
                 self.assertEqual(cmd[cmd.index("--project") + 1] if "--project" in cmd else None, project)
                 self.assertEqual(cmd[-len(forwarded):], forwarded)
+
+    def test_launch_opens_the_current_project_and_the_showcase_only_on_demand(self) -> None:
+        engine, proj = ("--engine-root", str(_make_fake_release_bundle(self.tmp))), self.tmp / "my game"
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        self.assertEqual(self._run_cli(*engine, "play", "--demo", str(proj)).returncode, 2)
+        for action in ("dev", "play"):
+            with self.subTest(action=action):
+                lost = self._run_cli(*engine, action)
+                self.assertEqual((lost.returncode, lost.stdout), (1, ""))
+                for hint in (str(self.tmp.resolve()), f"malphas {action} <dir>", "malphas new <dir>", "--demo"):
+                    self.assertIn(hint, lost.stderr)
+                self.assertRegex(self._run_cli(*engine, action, "--demo").stdout, r"^PAL_ARGS:(?!.*--project).*showcase\.mpak")
+                here =subprocess.run([sys.executable, str(CLI), *engine, action], cwd=proj, capture_output=True, text=True, check=True)
+                self.assertIn(f"--project {proj.resolve()}", here.stdout)
+                self.assertIn("only a source checkout compiles the systems", here.stderr)
+
+    @unittest.skipIf(os.name == "nt", "shell stubs need a POSIX host")
+    def test_dev_opens_the_host_while_the_systems_compile(self) -> None:
+        """The launcher of a checkout with shell stubs. The compiler fails unless the host opens within 20 s."""
+        repo, proj, opened = self.tmp / "engine", self.tmp / "my game", self.tmp / "opened"
+        shutil.copytree(SCRIPTS_DIR, repo / "scripts")
+        (repo / "pixi.toml").touch()
+        for stub, body in (
+            (_make_fake_build_dir(repo) / "verify" / "pal_posix", 'echo "PAL_ARGS:$*"; echo Incompatible project module; : > "$OPENED"'),
+            (repo / "mojo", '[ "$1" = --version ] && exit; for i in $(seq 200); do [ -e "$OPENED" ] || sleep 0.1; done\n'
+                            '[ -e "$OPENED" ] || exit 1; for out; do :; done; : > "$out"'),
+        ):
+            stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            stub.chmod(0o755)
+        env = {**os.environ, "MALPHAS_OFFLINE": "1", "OPENED": str(opened), "PATH": f"{repo}:{os.environ['PATH']}"}
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        dev = self._run_cli("--engine-root", str(repo), "dev", str(proj), "--width", "9", "--screenshot", "a.ppm", env=env)
+        self.assertEqual(dev.returncode, 0, dev.stderr)
+        self.assertNotIn("mojo exited", dev.stderr)
+        self.assertRegex(dev.stdout, rf"--project {proj.resolve()} --systems-stage \S+ --width 9 --screenshot {self.tmp.resolve()}/a.ppm")
+        # A Player from other engine sources loads the project, but refuses its systems.
+        check = json.loads(self._run_cli("--engine-root", str(repo), "check", str(proj), "--json", env=env).stdout)
+        self.assertEqual((check["ok"], check["generation"]), (False, 1))
+        self.assertEqual([found["text"] for found in check["diagnostics"]], ["Incompatible project module"])
 
     def test_launch_follows_the_project_manifest(self) -> None:
         proj = self.tmp / "my game"

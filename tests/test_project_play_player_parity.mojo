@@ -493,12 +493,18 @@ def main() raises:
     _ = cloud[0]
     assert_true(sim_set_joint(wp[].ecs, dropper, Joint.distance(cube, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0)))
 
+    # The first build of a stage can still be on its way, which is no failure.
+    pf.input_count = 0
+    pf.dt_seconds = Float32(1.0 / 60.0)
+    pio.tick = 0
+    pio.status = 1
+    assert_equal(malphas_tick(hptr), Int32(0))
+    keep(pio)
+    pio.status = 0
     # A module that refuses the host leaves the game without systems, and the log says it once.
     assert_equal(_logged()[], UInt64(0))
     var refuse: SystemsTick = _refuse
     pio.tick = Pointer(to=refuse).unsafe_bitcast[UInt64]()[]
-    pf.input_count = 0
-    pf.dt_seconds = Float32(1.0 / 60.0)
     for _ in range(3):
         assert_equal(malphas_tick(hptr), Int32(0))
         keep(pio)

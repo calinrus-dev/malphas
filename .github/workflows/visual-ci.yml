@@ -37,6 +37,7 @@ on:
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_viewport_capture.py"
+      - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -73,6 +74,7 @@ on:
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_viewport_capture.py"
+      - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
 
 permissions:
@@ -133,6 +135,9 @@ jobs:
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py
+
+      - name: Create, play, edit and break a project with the malphas command
+        run: python3 -m unittest -v tests/test_user_journey.py
 
       - name: Play the vertical slice in an Xvfb window with real key events
         run: python3 -m unittest -v tests/test_playable_slice.py

@@ -48,7 +48,7 @@ The host loads results and compiles nothing:
 
 - A rebuilt `.spv` rebuilds the pipelines. After editing a `.slang` file, run `pixi run build-shaders`.
 - A new version of the `--pak` archive replaces the loaded pack.
-- Project systems reload once `pixi run project-editor` has compiled them.
+- Project systems reload once `malphas dev` or `pixi run project-editor` has compiled them.
 
 A change to a scene or a source asset wakes the editor and does nothing else. Open the scene again, or bake the pack.
 

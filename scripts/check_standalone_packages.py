@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
+from build_core import resolve_mojo_executable
 from run_workbench_tests import shards_in_memory
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -285,20 +286,6 @@ PACKAGES: tuple[StandalonePackage, ...] = (
 )
 
 
-def resolve_mojo_executable(root: Path) -> list[str]:
-    mojo = shutil.which("mojo")
-    if mojo:
-        return [mojo]
-    pixi = shutil.which("pixi")
-    if not pixi:
-        candidate = Path.home() / ".pixi" / "bin" / "pixi"
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            pixi = str(candidate)
-    if pixi:
-        return [pixi, "run", "--manifest-path", str(root / "pixi.toml"), "mojo"]
-    raise RuntimeError("mojo compiler not found in PATH and pixi is unavailable")
-
-
 def verify_package(root: Path, mojo_cmd: list[str], pkg_spec: StandalonePackage, pool: ThreadPoolExecutor) -> tuple[bool, float, str]:
     t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix=f"malphas_isolated_{pkg_spec.short_name}_") as tmp_str:
@@ -360,7 +347,7 @@ def main() -> int:
     root = args.root.resolve()
     try:
         mojo_cmd = resolve_mojo_executable(root)
-    except RuntimeError as exc:
+    except FileNotFoundError as exc:
         print(f"FAIL STANDALONE PACKAGES | {exc}", file=sys.stderr)
         return 1
 

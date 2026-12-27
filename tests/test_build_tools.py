@@ -16,8 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build_core
 import build_shaders
 import check_standalone_packages
+import new_project
 import pack_project
 import package_dist
+import project_build
 import project_editor
 import verify_abi
 
@@ -34,10 +36,15 @@ if "-depfile" in args:
     Path(args[args.index("-depfile") + 1]).write_text(f"{out}: {src} {header}\\n")
 out.write_text(text)
 """
-MOJO = """import sys
+# Its version is the library folder that it was given. MOJO_ERROR makes it fail. MOJO_EDIT is saved while it compiles.
+MOJO = """import os, sys
 from pathlib import Path
-if "-o" in sys.argv:
+print(os.environ.get("MODULAR_HOME"))
+if "-o" in sys.argv and "MOJO_ERROR" not in os.environ:
     Path(sys.argv[sys.argv.index("-o") + 1]).touch()
+    if "MOJO_EDIT" in os.environ:
+        Path(os.environ["MOJO_EDIT"]).write_text("# edited")
+sys.exit(os.environ.get("MOJO_ERROR"))
 """
 
 
@@ -133,6 +140,70 @@ class BuildToolsTest(unittest.TestCase):
         includes = [Path(b).relative_to(build_core.ROOT).as_posix() for a, b in zip(flags[0], flags[0][1:])
                     if a == "-I" and b != "STAGE"]
         self.assertEqual(includes, ["packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src"])
+
+    def test_console_gets_the_place_of_the_first_error(self):
+        (systems := self.root / "my game" / "systems").mkdir(parents=True)
+        (self.root / "game_systems").symlink_to(systems)
+        long = "cannot implicitly convert 'SIMD[DType.float32, 8]' value to 'Float64' in argument"
+        for output, message in (
+            (f"Imported from {self.root}/game_systems/__init__.mojo:3:\n{self.root}/game_systems/gameplay.mojo:51:18: error: "
+             "use of unknown declaration 'yawn'\nmojo: error: failed to parse",
+             "systems/gameplay.mojo:51: use of unknown declaration 'yawn'"),
+            (f"{systems}/ai/boss.mojo:7:1: error: {long}", f"boss.mojo:7: {long}"[:79]),
+            (f"{systems}/ai/boss.mojo:7:1: warning: unused\nld: error: undefined symbol", "undefined symbol"),
+            ("", "mojo exited with code 1"),
+        ):
+            with self.subTest(message=message), mock.patch.dict(os.environ, MOJO_ERROR=output), \
+                    contextlib.redirect_stderr(io.StringIO()) as terminal:
+                project_editor.build(self.root, 7)
+                self.assertEqual((self.root / "ready").read_text(encoding="ascii"), f"7 -1\n{message}\n")
+                self.assertNotIn(str(self.root), terminal.getvalue())
+
+    def test_systems_compile_again_only_after_a_change(self):
+        project, engine = self.root / "my game", self.root / "engine"
+        new_project.create_project(project)
+        engine.mkdir()
+        source = project / "systems" / "gameplay.mojo"
+        starter = source.read_text(encoding="utf-8")
+
+        def build() -> project_build.Build:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return project_build.build_systems(project)
+
+        with mock.patch.object(project_build, "mojo_include_flags", lambda: ["-I", str(engine)]):
+            first = build()
+            self.assertGreater(first.compile_s, 0.0)
+            self.assertEqual(build()[:3], (first.library, 1, 0.0))
+            source.write_text("# another game", encoding="utf-8")
+            self.assertEqual(build().generation, 2)
+            (engine / "ecs.mojo").write_text("# another engine", encoding="utf-8")
+            self.assertEqual(build().generation, 3)
+            os.environ["MODULAR_HOME"] = "another compiler"
+            self.assertEqual(build().generation, 4)
+
+            source.write_text("# broken", encoding="utf-8")
+            with mock.patch.dict(os.environ, MOJO_ERROR=f"{source}:1:2: error: broken"):
+                failed = build()
+            self.assertEqual((failed.library, failed.generation), (None, 4))
+            self.assertEqual(failed.diagnostics, [
+                {"file": "systems/gameplay.mojo", "line": 1, "col": 2, "level": "error", "text": "broken"}])
+            source.write_text("# another game", encoding="utf-8")
+            self.assertEqual((build().generation, build().compile_s), (4, 0.0))
+            source.write_text(starter, encoding="utf-8")
+            with mock.patch.dict(os.environ, MOJO_EDIT=str(source)):
+                self.assertEqual(build().generation, 5)
+            self.assertEqual(build().compile_s, 0.0)
+            source.write_text(starter, encoding="utf-8")
+            self.assertEqual(build().generation, 6)
+            self.assertEqual({file.name[:2] for file in first.library.parent.iterdir()}, {"3-", "4-", "5-", "6-"})
+
+    def test_compiler_on_path_finds_its_library(self):
+        os.environ.pop("MODULAR_HOME", None)
+        self.assertEqual(build_core.run_mojo("--version").stdout, "None\n")
+        (library := self.root / "share" / "max").mkdir(parents=True)
+        self.assertEqual(build_core.run_mojo("--version").stdout, f"{library}\n")
+        with mock.patch.dict(os.environ, MODULAR_HOME="activated"):
+            self.assertEqual(build_core.run_mojo("--version").stdout, "activated\n")
 
     def test_one_worker_finishes_every_pool(self):
         for name, src_root, _ in package_dist.STANDALONE_PACKAGES:

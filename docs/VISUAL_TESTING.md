@@ -128,6 +128,6 @@ python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py
 
 Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/host-player/libmalphas_core.so`, `build/shaders/`, and `build/assets/showcase.mpak` are present, and also run explicitly against Lavapipe whenever an `lvp_icd*.json` manifest is installed under `/usr/share/vulkan/icd.d/` or `/etc/vulkan/icd.d/`.
 
-`pixi run test-slice` plays [the vertical slice](../samples/README.md#verify-it) in an Xvfb window with real key events.
+`pixi run test-slice` plays [the vertical slice](../samples/README.md#verify-it) in an Xvfb window with real key events. `pixi run test-journey` creates a project, plays it and breaks it through the `malphas` command, and fails if the host or a core is missing.
 
 The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `samples/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/golden/**`, `tests/test_playable_slice.py`, `tests/test_visual_regression.py`, `tests/test_particles.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.

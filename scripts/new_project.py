@@ -26,6 +26,39 @@ PROJECT_MANIFEST = (
     b"height=720\n"
 )
 
+# What Workbench and the `malphas` commands write into a project.
+GITIGNORE = b""".malphas/
+.malphas-recent
+.malphas-backup-*/
+*.mscene.recovery
+/dist/
+"""
+
+QUICK_COMMANDS = """## Quick Commands
+
+```bash
+malphas dev      # open Workbench, which builds the systems again after every save
+malphas play     # build the systems and run the game
+malphas check    # build, load the first scene and run one tick, with --json for tools
+malphas pack . --profile release --out dist/game
+```
+
+Run them in this folder. The systems compile against the engine sources, so they need a source checkout of Malphas, where `malphas` is `python3 scripts/malphas_cli.py`.
+"""
+
+BLANK_README = f"""# Malphas Project
+
+An orange cube turns, and WASD, the left stick or the D-pad moves a green sphere.
+
+{QUICK_COMMANDS}
+## Layout
+
+- `malphas.project`: project manifest (`schema=1`).
+- `main.mscene`: starter scene. Edit it in Workbench.
+- `systems/gameplay.mojo`: `tick`, which the host calls after the physics step of each frame.
+- `assets/`: project meshes, textures and audio.
+"""
+
 THIRD_PERSON_INIT = '''"""Third-person character controller and spring-arm camera."""
 
 from .gameplay import ThirdPersonPlayer, tick
@@ -156,7 +189,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     _set_yaw(world, avatar, facing)
 '''
 
-THIRD_PERSON_README = """# Malphas Third-Person Project
+THIRD_PERSON_README = f"""# Malphas Third-Person Project
 
 Scaffolded with the `third-person` template: a kinematic character controller and a spring-arm camera, both swept against the physics world. The [playable slice](https://github.com/calinrus-dev/malphas/tree/main/samples/playable_slice) builds a small game on the same controller and camera.
 
@@ -164,17 +197,7 @@ WASD, the left stick or the D-pad moves. Space, J or gamepad A jumps, Shift spri
 
 The avatar slides an object that it walks into, and kicks it away at a sprint. Only objects with Velocity move: select one in Workbench and press V.
 
-## Quick Commands
-
-```bash
-malphas doctor
-malphas dev .
-malphas play .
-malphas pack . --profile release --out dist/game
-```
-
-`dev` and `play` open the scene without compiling the systems. To run them in Workbench Play, launch `pixi run project-editor <this folder>` from a source checkout.
-
+{QUICK_COMMANDS}
 ## Layout
 
 - `malphas.project`: project manifest (`schema=1`).
@@ -309,19 +332,11 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
                 ecs_set_local_pos(raw, explorer, x + speed * move[0], y, z - speed * move[1])
 '''
 
-VOXEL_README = """# Malphas Voxel Project
+VOXEL_README = f"""# Malphas Voxel Project
 
 Scaffolded with the `voxel` template for GPU-first external repositories (Goetia-style chunk streaming, GPU Swarm instances, Visibility Buffer + Hi-Z occlusion culling).
 
-## Quick Commands
-
-```bash
-malphas doctor
-malphas dev .
-malphas play .
-malphas pack . --profile release --out dist/voxel-game
-```
-
+{QUICK_COMMANDS}
 ## External Engine Consumption
 
 Point `MALPHAS_HOME` to an installed Malphas release bundle (or source checkout) to import standalone Mojo `.mojoc` packages or link C11 ABI headers without vendoring the engine:
@@ -330,7 +345,7 @@ Point `MALPHAS_HOME` to an installed Malphas release bundle (or source checkout)
 export MALPHAS_HOME="$HOME/.local/lib/malphas"
 ```
 
-The systems module has no `main` and imports engine modules outside those packages. To run it in Workbench Play, launch `pixi run project-editor <this folder>` from a source checkout.
+The systems module has no `main` and imports engine modules outside those packages, so only the commands above build it.
 
 ## Layout
 
@@ -370,6 +385,7 @@ def template_contents(template: str) -> dict[str, bytes]:
     blank_dir = _resolve_blank_template_dir()
     if template == "blank":
         contents = {name: (blank_dir / name).read_bytes() for name in FILES}
+        contents |= {"README.md": BLANK_README.encode("utf-8"), ".gitignore": GITIGNORE}
         contents[BASELINE] = template_baseline(system_hashes(contents))
         return contents
 
@@ -381,6 +397,7 @@ def template_contents(template: str) -> dict[str, bytes]:
             "systems/__init__.mojo": THIRD_PERSON_INIT.encode("utf-8"),
             "systems/gameplay.mojo": THIRD_PERSON_GAMEPLAY.encode("utf-8"),
             "README.md": THIRD_PERSON_README.encode("utf-8"),
+            ".gitignore": GITIGNORE,
         }
         contents[BASELINE] = template_baseline(system_hashes(contents), template)
         return contents
@@ -391,6 +408,7 @@ def template_contents(template: str) -> dict[str, bytes]:
         "systems/__init__.mojo": VOXEL_INIT.encode("utf-8"),
         "systems/gameplay.mojo": VOXEL_GAMEPLAY.encode("utf-8"),
         "README.md": VOXEL_README.encode("utf-8"),
+        ".gitignore": GITIGNORE,
     }
     contents[BASELINE] = template_baseline(system_hashes(contents), template)
     return contents

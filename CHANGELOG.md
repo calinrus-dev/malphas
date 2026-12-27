@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
+- CLI: `malphas build` compiles the systems of a project and `malphas check` also has the Player load it and run a tick. With `--json`, both print each compiler diagnostic with the file, line and column in the project.
 - Navigation: `NavGrid.bake_heights` bakes terrain heightfields with slope and cliff rejection, `NavGrid.height_at` queries ground height, and `NavObstacles` adds refcounted dynamic box and circle obstacles over caller-owned storage (#535).
 - Networking: `packages/net` adds freestanding packet links (`NetLink`) with selective ACKs, sequence wrapping, and disconnect tracking (#536).
 - CI and Gates: added `REACH-001` symbol-level and method-level reachability (`scripts/symbol_reach.py --why`), `REACH-002` test-only PAL header detection, `RAW-001` per-file user-code `.raw()` ratchet budgets, `DOCS-001` source-derived documentation checks, derived `ABI-001` hashes, `EXEC-001`, repo-wide unsafe budgets, a closed `gates` CI scope, three-shard Mojo CI, and nightly `-O3 --Werror` verification (#545, #546, #561, #569).
@@ -14,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - PAL and Input: wired Win32 Dekker job pool and cross-platform gamepad input (evdev/XInput with `SYN_DROPPED` resync and pending-first delivery via `deps/stolas`) and macOS close prompt + `--project` `.dylib` parity (#563, #567, #570).
 
 ### Changed
+- CLI: `malphas dev` and `malphas play` take the project of the current directory and compile its systems. Without a project they stop with a hint. They opened the Sanctum showcase, which now needs `--demo`. `malphas play` keeps its libraries in `.malphas/systems`: new projects ignore that folder in Git, older ones have to add `.malphas/` to `.gitignore`.
 - ECS and Runtime: migrated `modules/` (`scene`, `sim_runtime`, `renderer`, `anim_runtime`), `runtime/` (`PlayerWorldState`, `EditorWorldState`), and the project systems boundary from `EcsWorld` to owned `World` (`0` `EcsWorld` references outside `packages/ecs/` and pure-ECS tests) (#549, #564, #565).
 - Cleanup and Hygiene: retired unconsumed `render_graph`, `renderer/graph`, unused Sirius copies, `mixer_buses`, `curve_sync`, `behavior/utility`, `splines`, `viewport_split`, `ecs/signals`, and `ecs/reflect_ui` (bringing standalone packages to 16); lowered raw-address budgets in `vfs`, `scene`, `sim_runtime`, and `player`; broke physics import cycles and made `PhysicsWorld` and `PhysicsJointBank` move-only; split ABI constants to keep all source files under 800 lines; bumped workspace version to `0.3.0` (#547, #548, #558, #559, #560, #566).
 - Networking: unified frame numbers onto `FrameNumber = UInt32` and `Optional` return types instead of `-1` sentinels (`docs/migration.d/net-frame-numbers.md`) (#536).
@@ -23,6 +25,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - ECS and Audio: made `EcsWorld` and `MalphasAudioWorld` move-only (`docs/migration.d/noncopyable-worlds.md`) (#540).
 
 ### Fixed
+- Projects: Workbench opens before the first build and shows **Compiling systems**, where a project without a build showed **Systems failed**. The Console names the file and line of a build error. The Player logs once that a project has no systems library, where the game stood still without a message.
 - Project Input and Lifecycle: isolated Workbench Edit hotkeys from Play mode, unified keyboard and gamepad bindings via `make_third_person_input_map` so Space and Gamepad A no longer hijack project mode, passed the persistent host `World` across project ticks (`par_each_slab`, `Changed[T]`, `swap_events()`, extended `project_layout_hash()`, cleared hooks on reload), and freed joint and collider banks on Play/Stop and shutdown while validating replacement worlds before teardown (#568, #570, #571).
 - Tier 0 rendering: traced sun shadows through the shared `sdf_trace` path (cutting mean sun-mask error across 8 views from 13.42% to 7.91%), bound the previous frame's written TAA slot for reflections, and added exterior-shell `MESH_HULL` entries to the far occluder tree for meshes too large for an SDF volume (#541).
 - PAL and Shaders: built replacement Vulkan pipelines alongside live ones during shader hot reload so corrupt SPIR-V keeps live rendering intact, accumulated elapsed `dt` for volumetric fog instead of `frame_index * dt`, and isolated assistant child processes in their own process group with a 1.5 s `SIGTERM` deadline before `SIGKILL` (#541).

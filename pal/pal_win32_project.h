@@ -35,7 +35,7 @@ typedef struct Win32ProjectIo {
     const char*              root;
     Win32ProjectTickFn       tick;
     uint32_t                 generation;
-    int32_t                  status;
+    int32_t                  status; /* The values of ProjectIo in pal_project.h. */
     char                     message[80];
     uint8_t                  request;
     uint8_t                  busy;
@@ -198,6 +198,7 @@ static inline int32_t win32_project_refresh_stage(
     void*                  ops_ctx
 ) {
     if (!io || !sys || !stage || stage[0] == '\0') return 0;
+    if (io->generation == 0u) io->status = 1;
     char path[WIN32_PROJECT_PATH_CAP];
     if (snprintf(path, sizeof(path), "%s/ready", stage) >= (int)sizeof(path)) return 0;
     FILE* file = fopen(path, "r");

@@ -11,7 +11,7 @@ Run the commands below from the repository root on Linux. Follow the [Quick Star
 | Goal | Command | What opens |
 |---|---|---|
 | Edit a project or a built-in scene | `pixi run project-editor` | Built-in cube, sphere and torus. Choose **Open Project** from the top-left application menu. Project code stays off. |
-| Test a trusted project's Mojo systems | `pixi run project-editor "../My Game"` | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
+| Test a trusted project's Mojo systems | `pixi run project-editor "../My Game"`, or `malphas dev "../My Game"` once the engine is built | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
 | Explore the architectural showcase | `pixi run run-editor` | The baked showcase pack. Its mesh slots differ from the built-in project slots. |
 
 A scene stores mesh slot numbers. Keep the matching geometry available when you reopen it. Workbench cannot infer which object occupied a slot in another pack.
@@ -71,11 +71,11 @@ height=720
 
 ### Play with project systems
 
-On Linux, `pixi run project-editor "../My Game"` resolves the project path, compiles its systems into a separate shared library and launches the editor. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
+On Linux, `pixi run project-editor "../My Game"` resolves the project path, launches the editor and compiles the systems of the project into a separate shared library. Only pass trusted projects. Native user code runs in the editor process and is not sandboxed. The launcher without an argument remains data-only. Opening a different folder in the same process does not load or reuse the first project's systems.
 
 In a Linux project session, [Update](WORKBENCH_UPDATE.md) checks the engine release and starter systems in the background. Review changes in the bottom bar. Save and stop playback before applying project changes. Use `MALPHAS_OFFLINE=1` to skip the release lookup.
 
-The status bar shows the project folder and scene, with `*` for unsaved edits. **Data only** means Play skips user code. **Systems ready** becomes **Systems active** during Play. After a reload error, **Last good build** keeps the previous module running, while **Systems failed** means no module is available, or that it refuses to run because it comes from other engine sources than Workbench.
+The status bar shows the project folder and scene, with `*` for unsaved edits. **Data only** means Play skips user code. **Compiling systems** waits for the first build. **Systems ready** becomes **Systems active** during Play. After a reload error, **Last good build** keeps the previous module running, while **Systems failed** means no module is available, or that it refuses to run because it comes from other engine sources than Workbench.
 
 Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root — deleting and recreating an entity in a reused slot invalidates stale bindings until explicitly rebound (`{"tool":"bind_role","role":"move","entity_id":3}`). Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 

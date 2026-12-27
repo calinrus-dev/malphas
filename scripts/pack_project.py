@@ -106,9 +106,6 @@ def _compile_project_systems(
     out_lib: Path,
 ) -> None:
     """Compiles trusted project Mojo systems with profile optimization (-O1 debug, -O3 release)."""
-    if not shutil.which("mojo"):
-        raise RuntimeError("'mojo' compiler not found in PATH (required to build project systems)")
-
     opt_flag = "-O1" if profile == "debug" else "-O3"
     with tempfile.TemporaryDirectory(prefix="malphas_pack_sys_") as td:
         stage = Path(td)

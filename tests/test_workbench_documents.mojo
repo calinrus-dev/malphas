@@ -621,6 +621,10 @@ def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoT
         expect_document(s, f, "Lastgoodbuild")
     io.tick = 0
     expect_document(s, f, "Systemsfailed")
+    io.status = 1
+    expect_document(s, f, "Compilingsystems")
+    io.status = 0
+    expect_document(s, f, "Dataonly")
     assert_true(command(s, f, CMD_PLAY_STOP))
     assert_equal(x_pos(s), Float32(7))
     f.frame_flags &= ~FRAME_FLAG_PROJECT
