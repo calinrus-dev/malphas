@@ -158,7 +158,10 @@ class InvariantTest(unittest.TestCase):
         """Runs the command with these allowlists and returns its exit code and output."""
         output = io.StringIO()
         with (
-            mock.patch.multiple(gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts, VERSION_SITES={}),
+            mock.patch.multiple(
+                gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts,
+                USER_RAW_WORLD_BUDGETS={}, VERSION_SITES={},
+            ),
             mock.patch.object(gate, "check_reachability", return_value=[]),
             mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
@@ -311,8 +314,14 @@ class InvariantTest(unittest.TestCase):
         ])
 
     def test_reachability_counts_a_sample_that_runs(self):
-        """A sample is a product as a project, from its `tick`, or as a program that a CI command names."""
+        """A sample is a product as a project (`malphas.project`), while a CI console program counts only as demo."""
         unused, workflow = [f"{SHAPE}:1: area is not used"], ".github/workflows/ci.yml"
+        demo_msg = [f"{SHAPE}:1: area is only used by a console demo program"]
+        demo_listed = {
+            "scripts/reach_exceptions.json": json.dumps({
+                "demo:area": {"until": "0.4.0", "reason": "Console demo only.", "symbols": [f"{SHAPE}:area"]}
+            })
+        }
         call = "from geo import area\n\n{}\n    _ = area()\n"
         program = {"samples/area/main.mojo": call.format("def main():")}
         manifest, rules = "samples/demo/malphas.project", "samples/demo/game/rules.mojo"
@@ -328,9 +337,10 @@ class InvariantTest(unittest.TestCase):
             ("task in the name of a step", program | tasks | {workflow: "name: Same as `pixi run test-engine`\n"}, unused),
             ("project file that `tick` never calls", project | {rules: call.format("def demo():") + "\ndef tick(): pass\n"}, unused),
             ("systems without a manifest", {rules: call.format("def tick():")}, unused),
-            ("program in a task that CI runs", program | tasks | {workflow: matrix}, []),
-            ("matrix as a block list", program | tasks | {workflow: matrix.replace("[test-hygiene, test-engine]", "\n      - test-hygiene\n      - test-engine")}, []),
-            ("program that a workflow builds", program | {workflow: "run: mojo build -O3 samples/area/main.mojo -o area\n"}, []),
+            ("program in a task that CI runs needs demo exception", program | tasks | {workflow: matrix}, demo_msg),
+            ("program in a task that CI runs with demo exception", program | tasks | {workflow: matrix} | demo_listed, []),
+            ("matrix as a block list with demo exception", program | tasks | {workflow: matrix.replace("[test-hygiene, test-engine]", "\n      - test-hygiene\n      - test-engine")} | demo_listed, []),
+            ("program that a workflow builds with demo exception", program | {workflow: "run: mojo build -O3 samples/area/main.mojo -o area\n"} | demo_listed, []),
             ("project", project | {rules: call.format("def tick():")}, []),
             ("starter project", {"scripts/new_project.py": f"GAMEPLAY = '''{call.format('def tick():')}'''\n"}, []),
             ("SDK export through a sibling", {
@@ -338,6 +348,72 @@ class InvariantTest(unittest.TestCase):
                 "sdk/capi/geo_handle.mojo": call.format("def size():"),
             }, []),
         ])
+
+    def test_reachability_tracks_methods_pal_headers_unowned_and_why(self):
+        """Struct methods, test-only PAL headers, frozen unowned policy, RAW-001 budgets, and --why chains."""
+        import symbol_reach
+        struct_mod = """trait Drawable:
+    def render(self): pass
+
+def helper(): pass
+
+struct Box(Drawable):
+    var x: Int
+
+    def __init__(out self):
+        self.x = 0
+
+    def render(self):
+        pass
+
+    def used_via_ptr(self):
+        pass
+
+    def dead_method(self):
+        helper()
+"""
+        entry = (
+            "from geo.shapes import Box\n"
+            + TICK
+            + "    var b = Box()\n    var p = Pointer(to=b)\n    p[].used_via_ptr()\n"
+        )
+        self.check_reach([
+            ("method reachability and transitive dead helper", {
+                SHAPE: struct_mod,
+                ENTRY: entry,
+            }, [f"{SHAPE}:18: Box.dead_method is not used", f"{SHAPE}:4: helper is not used"]),
+            ("PAL header included by product C source", {
+                ENTRY: "from geo import area\n" + TICK + "    _ = area()\n",
+                "pal/host.c": '#include "used.h"\n',
+                "pal/used.h": "int x;\n",
+            }, []),
+            ("PAL header only included by tests fails REACH-002", {
+                ENTRY: "from geo import area\n" + TICK + "    _ = area()\n",
+                "pal/host.c": "int main(void) { return 0; }\n",
+                "pal/orphan.h": "int y;\n",
+                "tests/test_orphan.c": '#include "orphan.h"\n',
+            }, ["REACH-002 pal/orphan.h:1: PAL header is not included"]),
+            ("unowned exception cannot expire beyond 0.3.1 or add new group", {
+                "scripts/reach_exceptions.json": json.dumps({
+                    "unowned:new-bucket": {"until": "0.4.0", "reason": "none", "symbols": [f"{SHAPE}:area"]}
+                })
+            }, ["unowned:new-bucket: new unowned exception group is forbidden", "unowned:new-bucket: unowned exception expires at 0.4.0, beyond 0.3.1"]),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root, REACH | {SHAPE: struct_mod, ENTRY: entry})
+            kind, chain = symbol_reach.Program(root).explain(f"{SHAPE}:Box.used_via_ptr")
+            self.assertEqual(kind, "product")
+            self.assertTrue(any(".used_via_ptr" in line for line in chain), chain)
+            kind_dead, _ = symbol_reach.Program(root).explain(f"{SHAPE}:Box.dead_method")
+            self.assertEqual(kind_dead, "unreachable")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root, {"samples/demo/sys.mojo": "def tick(mut world: World):\n    _ = world.raw()\n    _ = world.raw_mut()\n"})
+            self.assertEqual(len(gate.check_user_raw_world(root, {})[0]), 1)
+            self.assertEqual(gate.check_user_raw_world(root, {"samples/demo/sys.mojo": 2}), ([], []))
+            self.assertEqual(len(gate.check_user_raw_world(root, {"samples/demo/sys.mojo": 3})[1]), 1)
 
     def test_reachability_exceptions_match_what_is_unused(self):
         """An entry covers its symbols until a release. A symbol that is used or gone has to leave the list."""
@@ -613,15 +689,17 @@ class InvariantTest(unittest.TestCase):
                 self.assertEqual([error.split()[1].rstrip(":") for error in errors], sites)
 
     def test_repository_is_clean(self):
-        out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
+        out_params, cpu_counts, raw_world = (
+            gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT), gate.check_user_raw_world(ROOT)
+        )
         self.assertEqual(
             [
-                *out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
+                *out_params[0], *cpu_counts[0], *raw_world[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
                 *gate.check_versions(ROOT), *gate.check_derived_schema_hashes(ROOT), *gate.check_reachability(ROOT),
             ],
             [],
         )
-        self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
+        self.assertEqual([*out_params[1], *cpu_counts[1], *raw_world[1]], [], "allowlist entries that are no longer needed")
 
 
 if __name__ == "__main__":

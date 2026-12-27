@@ -13,8 +13,8 @@ import tomllib
 from pathlib import Path
 
 from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
-from check_hygiene import strip_c_comments_and_strings
-from symbol_reach import unused_symbols
+from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
+from symbol_reach import reach_report, unused_pal_headers
 
 ROOT = Path(__file__).resolve().parent.parent
 MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
@@ -64,6 +64,31 @@ OUT_PARAM_ALLOWED = {
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
 }
+
+# Per-file `.raw()` / `.raw_mut()` call budgets in user-facing projects, samples, examples, and starter templates.
+# Only lower these budgets as w8:project-api migrates templates to typed World APIs; never raise them.
+USER_RAW_WORLD_BUDGETS = {
+    "examples/project/systems/gameplay.mojo": 3,
+    "examples/sanctum_demo/systems/sanctum_systems.mojo": 6,
+    "samples/playable_slice/systems/arena.mojo": 9,
+    "samples/playable_slice/systems/character.mojo": 3,
+    "samples/playable_slice/systems/drone.mojo": 3,
+    "scripts/new_project.py": 6,
+}
+
+# Legacy `unowned:` groups may not accept new symbols or extend past 0.3.1.
+UNOWNED_MAX_UNTIL = (0, 3, 1)
+UNOWNED_OWNERS = frozenset({
+    "unowned:audio",
+    "unowned:ecs",
+    "unowned:engine",
+    "unowned:jump-assist",
+    "unowned:sanctum-arena",
+    "unowned:workbench",
+})
+UNOWNED_SYMBOL_CAP = 62
+
+RAW_WORLD_RE = re.compile(r"\.raw(?:_mut)?\s*\(")
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 STRUCT_RE = re.compile(r"struct\s+(\w+)")
@@ -375,29 +400,122 @@ def check_test_suites(root: Path) -> list[str]:
     ]
 
 
-def check_reachability(root: Path) -> list[str]:
-    """Requires a product to use each public function and type, or an exception with an owner, a reason and an end."""
-    unused = unused_symbols(root)
+def check_user_raw_world(
+    root: Path, budgets: dict[str, int] = USER_RAW_WORLD_BUDGETS
+) -> tuple[list[str], list[str]]:
+    """Enforces per-file ratchet budgets on `.raw()` and `.raw_mut()` in samples, examples, and starter templates."""
+    files: list[Path] = []
+    for folder in ("samples", "examples"):
+        base = root / folder
+        if base.is_dir():
+            files.extend(sorted(base.rglob("*.mojo")))
+    starter = root / "scripts/new_project.py"
+    if starter.is_file():
+        files.append(starter)
+    counts: dict[str, int] = {}
+    for file in files:
+        rel = file.relative_to(root).as_posix()
+        text = file.read_text(encoding="utf-8")
+        if rel.endswith(".mojo"):
+            text = strip_mojo_comments_and_strings(text)
+        counts[rel] = len(RAW_WORLD_RE.findall(text))
+    errors: list[str] = []
+    stale: list[str] = []
+    for rel, count in sorted(counts.items()):
+        budget = budgets.get(rel, 0)
+        if count > budget:
+            errors.append(
+                f"RAW-001 {rel}: {count} .raw()/.raw_mut() call(s) exceed budget {budget}. "
+                "Use typed World APIs instead of raw world access in samples, examples, or templates."
+            )
+    for rel, budget in sorted(budgets.items()):
+        actual = counts.get(rel, 0)
+        if actual < budget:
+            stale.append(f"{rel} ({actual} < {budget})")
+    return errors, stale
+
+
+def check_reachability(
+    root: Path,
+    unowned_owners: frozenset[str] = UNOWNED_OWNERS,
+    unowned_cap: int = UNOWNED_SYMBOL_CAP,
+) -> list[str]:
+    """Requires a product to use each public symbol, live-struct method, and PAL header, or a dated exception."""
+    unused, demo_only = reach_report(root)
+    pal_unused = unused_pal_headers(root)
     file = root / REACH_EXCEPTIONS_FILE
     exceptions = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
     version = tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"]
-    listed = {symbol for entry in exceptions.values() for symbol in entry["symbols"]}
-    errors = []
+    version_tuple = tuple(map(int, version.split(".")))
+
+    non_demo_listed: set[str] = {
+        s for owner, entry in exceptions.items() if not owner.startswith("demo:") for s in entry["symbols"]
+    }
+    demo_listed: set[str] = {
+        s for owner, entry in exceptions.items() if owner.startswith("demo:") for s in entry["symbols"]
+    }
+    errors: list[str] = []
+
     for symbol, line in sorted(unused.items()):
         path, _, name = symbol.rpartition(":")
-        if symbol not in listed:
+        if symbol not in non_demo_listed:
             errors.append(
-                f"REACH-001 {path}:{line}: {name} is not used by the Player, Workbench, SDK, a project or a sample that "
-                f'CI runs. Use it, delete it, or list "{symbol}" in {REACH_EXCEPTIONS_FILE}.'
+                f"REACH-001 {path}:{line}: {name} is not used by the Player, Workbench, SDK, a project or a starter "
+                f'template. Use it, delete it, or list "{symbol}" in {REACH_EXCEPTIONS_FILE}.'
             )
+    for symbol, line in sorted(demo_only.items()):
+        path, _, name = symbol.rpartition(":")
+        if symbol not in demo_listed:
+            errors.append(
+                f"REACH-001 {path}:{line}: {name} is only used by a console demo program, not by a product. "
+                f'Use it from a product, delete it, or list "{symbol}" under a "demo:<owner>" entry in {REACH_EXCEPTIONS_FILE}.'
+            )
+    for header, line in sorted(pal_unused.items()):
+        if header not in non_demo_listed:
+            errors.append(
+                f"REACH-002 {header}:{line}: PAL header is not included by any product PAL source. "
+                f'Include it from a host, delete it, or list "{header}" in {REACH_EXCEPTIONS_FILE}.'
+            )
+
+    unowned_total = 0
     for owner, entry in exceptions.items():
         symbols, until, reason = entry["symbols"], entry["until"], entry["reason"]
-        errors += [
-            f"REACH-001 {owner}: {symbol} is used or gone. Remove it from {REACH_EXCEPTIONS_FILE}."
-            for symbol in symbols if symbol not in unused
-        ]
-        if tuple(map(int, until.split("."))) <= tuple(map(int, version.split("."))):
+        until_tuple = tuple(map(int, until.split(".")))
+        if owner.startswith("demo:"):
+            errors += [
+                f"REACH-001 {owner}: {symbol} is product-used, unused by demos, or gone. "
+                f"Remove or recategorize it in {REACH_EXCEPTIONS_FILE}."
+                for symbol in symbols if symbol not in demo_only
+            ]
+        else:
+            if owner.startswith("unowned:"):
+                unowned_total += len(symbols)
+                if owner not in unowned_owners:
+                    errors.append(
+                        f"REACH-001 {owner}: new unowned exception group is forbidden. "
+                        "Delete the symbols or assign a real task owner."
+                    )
+                if until_tuple > UNOWNED_MAX_UNTIL:
+                    errors.append(
+                        f"REACH-001 {owner}: unowned exception expires at {until}, beyond 0.3.1."
+                    )
+            for symbol in symbols:
+                if symbol in demo_only:
+                    errors.append(
+                        f"REACH-001 {owner}: {symbol} is demo-only. Move it under a demo:<owner> entry in {REACH_EXCEPTIONS_FILE}."
+                    )
+                elif symbol not in unused and symbol not in pal_unused:
+                    errors.append(
+                        f"REACH-001 {owner}: {symbol} is used or gone. Remove it from {REACH_EXCEPTIONS_FILE}."
+                    )
+        if until_tuple <= version_tuple:
             errors.append(f"REACH-001 {owner}: expired at {version} with {len(symbols)} symbols. {reason}")
+
+    if unowned_total > unowned_cap:
+        errors.append(
+            f"REACH-001 unowned: {unowned_total} symbols exceed frozen cap {unowned_cap}. "
+            "Do not add new unowned symbols."
+        )
     return errors
 
 
@@ -435,12 +553,14 @@ def main() -> int:
 
     out_params, stale_params = check_out_params(root, OUT_PARAM_ALLOWED)
     cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
+    raw_world, stale_raw_world = check_user_raw_world(root, USER_RAW_WORLD_BUDGETS)
     errors = [
-        *out_params, *cpu_counts, *check_packages(root), *check_test_suites(root),
+        *out_params, *cpu_counts, *raw_world, *check_packages(root), *check_test_suites(root),
         *check_versions(root, VERSION_SITES), *check_derived_schema_hashes(root),
         *check_reachability(root),
         *(f"MOJO-001 {site}: needs no exception. Remove it from OUT_PARAM_ALLOWED." for site in stale_params),
         *(f"PAL-001 {site}: needs no exception. Remove it from CPU_COUNT_ALLOWED." for site in stale_counts),
+        *(f"RAW-001 {site}: lower USER_RAW_WORLD_BUDGETS to match current usage." for site in stale_raw_world),
     ]
     base = args.base or "origin/main"
     try:
