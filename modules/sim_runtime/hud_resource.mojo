@@ -2,6 +2,7 @@
 
 from std.memory import OpaquePointer
 from std.sys import size_of
+from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import EcsWorld, ecs_register_resource
 from hud import HudQuad
@@ -67,3 +68,10 @@ def sim_bind_hud_resource(mut ecs: EcsWorld, buffer: HudBuffer, width: UInt32, h
 def sim_hud(ref world: EcsWorld) -> Optional[Pointer[HudOverlay, origin_of(world)]]:
     """The HUD to draw into during a project tick. None before the first one, or without memory for its quads."""
     return scene_resource[HudOverlay](world, RESOURCE_HUD_HASH)
+
+
+def sim_hud(ref world: World) -> Optional[Pointer[HudOverlay, origin_of(world)]]:
+    var p = scene_resource[HudOverlay](world._raw, RESOURCE_HUD_HASH)
+    if not p:
+        return None
+    return p.value().unsafe_origin_cast[origin_of(world)]()

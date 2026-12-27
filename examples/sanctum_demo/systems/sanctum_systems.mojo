@@ -12,6 +12,7 @@ from ecs.slab import (
     slab_col_f32,
     slab_mark_row_epoch,
 )
+from ecs import World
 from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
 from gameplay import SpringArmCamera
 from input import InputActionMap
@@ -78,36 +79,37 @@ def sanctum_tick_with_arena(
     return report^
 
 
-def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
+def tick(mut world: World, keys: InputActionMap, dt: Float32):
     """Standard project systems tick entrypoint compatible with Workbench Play & Player."""
     guard dt > Float32(0.0) else:
         return
+    ref raw = world.raw_mut()
     var inp = third_person_input_from_map(keys)
     var camera = SpringArmCamera(Vec3f(0.0, 0.0, 0.0))
-    var cam_st = scene_state_get(world)
+    var cam_st = scene_state_get(raw)
     camera.yaw = cam_st.cam_yaw
     camera.pitch = cam_st.cam_pitch
     camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
 
-    var avatar = ecs_resolve_role(world, ROLE_MOVE)
-    if avatar != INVALID_ENTITY and ecs_is_alive(world, avatar):
+    var avatar = ecs_resolve_role(raw, ROLE_MOVE)
+    if avatar != INVALID_ENTITY and ecs_is_alive(raw, avatar):
         var x: Float32 = 0.0
         var y: Float32 = 0.0
         var z: Float32 = 0.0
-        if ecs_get_pos_checked(world, avatar, x, y, z):
+        if ecs_get_pos_checked(raw, avatar, x, y, z):
             var s = sin(camera.yaw)
             var c = cos(camera.yaw)
             var speed = Float32(6.5) if inp.sprint else Float32(3.5)
             var nx = x + (c * inp.move_x - s * inp.move_y) * speed * dt
             var nz = z - (s * inp.move_x + c * inp.move_y) * speed * dt
-            ecs_set_local_pos(world, avatar, nx, y, nz)
+            ecs_set_local_pos(raw, avatar, nx, y, nz)
             camera.snap_to(Vec3f(nx, y, nz))
             var at = camera.anchor
-            scene_set_camera(world, camera.yaw, camera.pitch, camera.arm_length, at.x, at.y, at.z)
+            scene_set_camera(raw, camera.yaw, camera.pitch, camera.arm_length, at.x, at.y, at.z)
 
-    var relic = ecs_resolve_role(world, ROLE_SPIN)
-    if relic != INVALID_ENTITY and ecs_is_alive(world, relic):
-        var rec = world.entities()[unsafe_offset=Int(entity_index(relic))]
+    var relic = ecs_resolve_role(raw, ROLE_SPIN)
+    if relic != INVALID_ENTITY and ecs_is_alive(raw, relic):
+        var rec = raw.entities()[unsafe_offset=Int(entity_index(relic))]
         if rec.slab_ptr != 0:
             var row = Int(rec.row_in_slab)
             var angles = slab_col_f32(rec.slab_ptr, COL_YAW)
@@ -115,5 +117,5 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
             comptime turn = Float32(6.28318530718)
             angles[unsafe_offset=row] = yaw - turn if yaw >= turn else yaw
             slab_mark_row_epoch(
-                rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
+                rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
             )

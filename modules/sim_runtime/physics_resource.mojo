@@ -1,6 +1,7 @@
 """Read access to the stepped physics world for project systems, as an ECS resource."""
 
 from std.benchmark import keep
+from ecs import World
 from ecs.world import EcsWorld, ecs_register_resource, ecs_set_resource
 from ecs.world_storage import ecs_find_resource_by_hash
 from physics import BODY_FLAG_ALIVE, INVALID_BODY, PhysicsWorld, body_handle_make
@@ -25,6 +26,10 @@ def sim_physics(ref world: EcsWorld) -> Optional[Pointer[PhysicsWorld, ImmAnyOri
     guard addr and addr.value()[] != 0 else:
         return None
     return Pointer[PhysicsWorld, ImmAnyOrigin](unsafe_from_address=Int(addr.value()[]))
+
+
+def sim_physics(ref world: World) -> Optional[Pointer[PhysicsWorld, ImmAnyOrigin]]:
+    return sim_physics(world.raw())
 
 
 def sim_body_of(physics: PhysicsWorld, entity: UInt64) -> UInt64:

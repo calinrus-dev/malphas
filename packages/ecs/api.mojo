@@ -425,6 +425,17 @@ struct World(Movable):
             raise EcsError.out_of_memory
         return Self(raw^, alloc_fn, free_fn, dispatch_jobs)
 
+    @staticmethod
+    def from_raw(var raw: EcsWorld, dispatch_jobs: Optional[DispatchJobsFn] = None) -> Self:
+        """Wraps an initialized `EcsWorld` using the allocator callbacks stored inside it."""
+        var af = Pointer(to=raw.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
+        var ff = Pointer(to=raw.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
+        return Self(raw^, af, ff, dispatch_jobs)
+
+    def into_raw(deinit self) -> EcsWorld:
+        """Transfers ownership of the underlying `EcsWorld` out without destroying it."""
+        return self._raw^
+
     def __deinit__(deinit self):
         if self._alive:
             ecs_world_destroy(self._raw, self._free)

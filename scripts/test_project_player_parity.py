@@ -14,7 +14,7 @@ from project_editor import ROOT, build
 # The template with a HUD that leaves the screen on the right and two sounds in each tick.
 SYSTEMS = """
 from audio import AUDIO_MAT_GLASS
-from ecs.world import EcsWorld
+from ecs import World
 from foley import FoleyKind
 from hud import HudDrawList, HudRect, rgba8
 from input import InputActionMap
@@ -23,7 +23,7 @@ from sim_runtime import sim_cues, sim_hud
 from .gameplay import tick as tick_template
 
 
-def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
+def tick(mut world: World, keys: InputActionMap, dt: Float32):
     tick_template(world, keys, dt)
     ref hud = sim_hud(world).value()[]
     var list = HudDrawList(hud.storage(), HudRect(0.0, 0.0, 9999.0, 9999.0))

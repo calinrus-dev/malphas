@@ -1,6 +1,7 @@
 """Sounds that a project system asks for, as an ECS resource. The host plays them after the tick."""
 
 from std.sys import size_of
+from ecs import World
 from ecs.world import EcsWorld, ecs_register_resource
 from foley import FoleyKind
 from math.vec import Vec3f
@@ -67,3 +68,10 @@ def sim_bind_cue_resource(mut ecs: EcsWorld):
 def sim_cues(ref world: EcsWorld) -> Optional[Pointer[CueQueue, origin_of(world)]]:
     """The queue to push sounds into during a project tick. None before the first one."""
     return scene_resource[CueQueue](world, RESOURCE_CUES_HASH)
+
+
+def sim_cues(ref world: World) -> Optional[Pointer[CueQueue, origin_of(world)]]:
+    var p = scene_resource[CueQueue](world._raw, RESOURCE_CUES_HASH)
+    if not p:
+        return None
+    return p.value().unsafe_origin_cast[origin_of(world)]()
