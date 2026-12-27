@@ -4,7 +4,8 @@ from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
 from workbench.state_fmt import LabelText, fmt_str, ui_label_span
 from scene.scene_components import (
-    COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
+    COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, COLLIDER_TRIMESH,
+    SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
     SKY_MODE_STUDIO, TONEMAP_ACES, TONEMAP_AGX, TONEMAP_NEUTRAL,
 )
@@ -28,6 +29,8 @@ def scene_choice(fd: FieldDesc, value: UInt32) -> String:
         if value == COLLIDER_SPHERE: return String("Sphere")
         if value == COLLIDER_CAPSULE: return String("Capsule")
         if value == COLLIDER_NONE: return String("None")
+        if value == COLLIDER_HULL: return String("Convex hull")
+        if value == COLLIDER_TRIMESH: return String("Triangle mesh")
     if field_named(fd, "alpha_mode"):
         if value == 0: return String("Opaque")
         if value == 1: return String("Mask")
