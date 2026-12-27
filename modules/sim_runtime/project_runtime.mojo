@@ -745,6 +745,7 @@ def sim_restart_authored(
     st.cam_target_x = cam.target_x
     st.cam_target_y = cam.target_y
     st.cam_target_z = cam.target_z
+    st.capture_pointer = scene_state_get(ecs).capture_pointer  # The player does not have to click again.
     st.sim_running = 1
     scene_state_set(fresh, st)
     _ = ecs_propagate_waves(fresh.raw_mut(), True)

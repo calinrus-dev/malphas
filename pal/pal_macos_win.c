@@ -136,7 +136,12 @@ int32_t malphas_macos_run_workbench(const MalphasMacosRunDesc* d) {
             break;
         }
         if (d->frame->frame_flags & MALPHAS_FRAME_FLAG_CLOSE_APPROVED) break;
-        if (!use_headless) stolas_macos_set_cursor(&win, d->frame->cursor_shape);
+        if (!use_headless) {
+            stolas_macos_set_cursor(&win, d->frame->cursor_shape);
+            (void)stolas_macos_set_pointer_capture(&win, (d->frame->frame_flags & MALPHAS_FRAME_FLAG_POINTER_CAPTURE) != 0u);
+            if (d->frame->frame_flags & MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN) stolas_macos_set_fullscreen(&win, !win.fullscreen);
+        }
+        d->frame->frame_flags &= ~MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
         if (d->bench && d->bench->hide_ui) {
             d->frame->ui_primitive_count = 0u;
             d->frame->vp_x = 0u; d->frame->vp_y = 0u; d->frame->vp_w = win_w; d->frame->vp_h = win_h;

@@ -88,7 +88,7 @@ Workbench Play and the Player pass a project the same input map, `make_third_per
 | `GAMEPLAY_ACTION_JUMP` | Space or J | A |
 | `GAMEPLAY_ACTION_SPRINT` | Q. `third_person_input_from_map` also takes Shift | |
 
-- In the Player, R restarts the project from the authored scene. If the restart fails, the game goes on and the log reports it. No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
+- In the Player, R restarts the project from the authored scene. If the restart fails, the game goes on and the log reports it. F11 enters and leaves fullscreen, and Escape releases a [captured pointer](#camera-and-pointer-of-a-game). No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
 - In Workbench Play, the editor keeps F1, F5, F11, Escape and the Ctrl shortcuts while project systems run. Every other key goes to the project, so pause with the **Pause** button. Once paused, Space resumes. Without systems, as in **Data only**, Space also pauses.
 
 The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 synthesized sounds. Workbench shows the HUD inside the viewport, also while Play is paused. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
@@ -125,6 +125,19 @@ A path starts at the project folder, such as `"assets/door.wav"`. In `"assets/so
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
 
+### Camera and pointer of a game
+
+Play and the Player look through the first **Camera** component in entity order whose entity is enabled. It draws from the position and rotation of its entity, so a camera below the avatar moves and turns with it, with the projection, field of view and clip planes of the component. **Rotation yaw** and **Pitch** turn it further, and a positive pitch looks down. A scene without a camera keeps the orbit saved with it, at 45 degrees.
+
+- `scene_set_camera(world, yaw, pitch, distance, x, y, z)` of `scene.scene_state` places the view from code, as the `third-person` template does in each tick. From the first call until a restart the camera of the scene only gives its lens. `set_camera` of an agent does the same in Play.
+- Sounds are heard from the view, and `scene_state_get(world)` holds its yaw, pitch and distance.
+- In Edit the viewport always shows the orbit. During Play the camera of the scene draws, and the mouse buttons go to the game. **Pause** lets you orbit from the view of the game, through its lens, until it resumes.
+- An orthographic view is the same from any distance, but keep its camera within a few meters of the scene. The highlights and, without ray tracing, the detail of the shadows still depend on where it stands.
+
+`scene_capture_pointer(world, True)` asks for the pointer. The next click in the game hides it and holds it in place, and `keys.mouse_dx` and `keys.mouse_dy` then add up the motion of the mouse, which no longer ends at the edge of the window. Escape gives the pointer back, and so do losing the focus and, in Workbench, Pause, Stop and any menu. Another click captures it again. Until the first click, the same axes hold the motion of the visible pointer. The request lasts until `scene_capture_pointer(world, False)` or Stop.
+
+`--fullscreen` opens either host in fullscreen, as in `malphas play --fullscreen`.
+
 ## Viewport and keyboard controls
 
 Finish text entry with Enter or cancel with Escape before using shortcuts. F1 opens the shortcut overlay. Use Ctrl+K to search commands. Some entries depend on the selection and playback mode. During Play, [project systems](#play-with-project-systems) take most keys.
@@ -135,12 +148,12 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Pan and zoom | Middle drag or Shift+right drag to pan. Scroll in the viewport to zoom. Right drag also pans in 2D. |
 | Fly in 3D | Start a right-button orbit drag, then hold W/S to move forward/back, A/D to strafe or Q/E to move down/up. Hold Shift during flight for more speed. |
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
-| Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
+| Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport, and Ctrl+F11 the fullscreen of the window. |
 | Transform in Edit | W selects Move, E rotates and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
 | Duplicate or delete in Edit | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
 | Add an object in Edit | N spawns the next prefab. |
-| Play | F5 starts and stops Play, and Escape stops it. Space starts and resumes. It also pauses when no project systems run. |
+| Play | F5 starts and stops Play, and Escape stops it. If the game holds the pointer, the first Escape releases it. Space starts and resumes. It also pauses when no project systems run. |
 | Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector, Ctrl+3 Assets and Ctrl+I the AI Assistant. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
 | Change the theme | T switches between dark and light. |
 
@@ -209,7 +222,7 @@ Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z"
 
 Use **+ Components** to attach a point light, camera, environment, animation or collider to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment`, `add_animation` or `add_collider`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
-For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. The Camera component does not drive any view yet: the viewport and the Player use the orbit camera saved with the scene.
+For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. [Play and the Player](#camera-and-pointer-of-a-game) look through the camera, and the viewport in Edit does not.
 
 | Component | Field | Options |
 | --- | --- | --- |
@@ -268,7 +281,7 @@ Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","
 
 ### What survives a save
 
-- **On disk** · A `.mscene` stores the Planar ECS snapshot and component schemas, editor camera and Sirius GI flags. Moving the orbit can mark a document modified even if no object moved. A camera component is a separate entity property.
+- **On disk** · A `.mscene` stores the Planar ECS snapshot and component schemas, editor camera and Sirius GI flags. Moving the orbit can mark a document modified even if no object moved. A camera component belongs to its entity, and in Play and the Player it draws the view in place of that orbit.
 - **In memory** · Undo history and the Play world live in the current session. A successful Open stages the incoming world and a history entry before replacing the current world. Undo can return to the previous document while its entry remains available. It cannot reverse a disk replacement.
 - **Outside the scene** · Keep the project manifest, systems sources and matching asset pack alongside your scene backups. Saving the scene does not bundle them or create a standalone Player build.
 
@@ -374,7 +387,7 @@ To build the pictured scene from an empty document, choose **File → New Scene*
 1. Make a 9 × 0.2 × 9 floor. Add an 8 × 4.8 × 0.24 back wall at (0, 2.4, −3.3) and a narrower teal inset. Stack two shallow slabs to form steps.
 2. Place two pillars at X = ±3.16, Z = −1.56. Use 0.51 × 4.38 × 0.51 shafts, copper caps and bases. Add a lintel, two gold vertical strips beside the inset and two copper floor inlays.
 3. Build the plinth from two boxes. Center a teal torus at (0, 2.11, −0.94) and a gold sphere at (0, 2.11, −0.88). Scale the torus to (2.65, 2.65, 0.98) and the sphere uniformly to 0.86. For the sphere use linear RGB (0.93, 0.62, 0.18), roughness 0.13 and metallic 0.98.
-4. Add a warm point light at (−1.6, 2.1, 1.2) with intensity 15, a cool point at (1.6, 2.5, 0.9) with intensity 18 and a spot at (0, 4, 0) with intensity 12. Add a perspective camera with 45° field of view. The saved editor orbit looks at (0, 2, −1) from distance 10.45, yaw −0.15 and pitch 0.11 radians. The viewport orbit is separate from the camera component.
+4. Add a warm point light at (−1.6, 2.1, 1.2) with intensity 15, a cool point at (1.6, 2.5, 0.9) with intensity 18 and a spot at (0, 4, 0) with intensity 12. Add a perspective camera with 45° field of view. The saved editor orbit looks at (0, 2, −1) from distance 10.45, yaw −0.15 and pitch 0.11 radians. To play from that same view, place the camera at (-1.55, 3.15, 9.27) with the yaw, pitch and distance of the orbit.
 5. Check for 25 entities including the root, 20 meshes, three lights and one camera. Save as **my_sanctum**. Close Workbench, repeat the last launch command in the same directory, open **my_sanctum** and immediately save as **reopened**. Run `cmp my_sanctum.mscene reopened.mscene`. Expect no output and exit status 0 for this immediate, unchanged round trip. Avoid moving the viewport between Open and Save As.
 
 **Check the saved revision.** In a scratch copy of **sanctum**, set entity 21’s albedo tint to `#800AFF` and save. Set light 22’s intensity to 35.5 and save again. Undo restores intensity 15 and shows `*`. Redo clears `*` if the camera and Sirius settings still match. Saving that same revision preserves its ECS epoch and reproduces the saved bytes, even after idle frames.

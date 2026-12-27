@@ -132,6 +132,7 @@ static int32_t macos_tick(MalphasHostTable* host) {
 int main(int argc, char** argv) {
     (void)signal(SIGPIPE, SIG_IGN);
     int headless = 0, check_player = 0, headless_ren = 0, has_pick_at = 0, has_click_at = 0, force_guides = 0, force_ai_open = 0;
+    int fullscreen = 0;
     uint32_t req_w = 1280u, req_h = 720u, max_frames = 0u, verify_idle_ms = 0u, spawn_n = 0u, swarm_n = 0u, swarm_mode = 0u;
     float pick_at_x = 0.0f, pick_at_y = 0.0f, click_at_x = 0.0f, click_at_y = 0.0f;
     const char *screenshot_ppm = NULL, *shader_dir = "./build/shaders", *pak_path = NULL, *ai_ipc_path = NULL;
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
         else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fullscreen") == 0) fullscreen = 1;
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_lib = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
         else if (strcmp(argv[i], "--resource-dir") == 0 && i + 1 < argc) resource_dir = argv[++i];
@@ -296,6 +298,7 @@ int main(int argc, char** argv) {
         result = 3;
         goto shutdown;
     }
+    if (fullscreen) frame.frame_flags |= MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
 #if defined(__linux__)
     MalphasWaylandWindow wl_win;
     MalphasXcbWindow     xcb_win;
@@ -539,9 +542,19 @@ int main(int argc, char** argv) {
             }
 
             if (!use_headless) {
-                if (use_wayland) pal_wl_set_cursor(&wl_win, frame.cursor_shape);
-                else malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
+                const int32_t capture = (frame.frame_flags & MALPHAS_FRAME_FLAG_POINTER_CAPTURE) != 0u;
+                const int toggle_fullscreen = (frame.frame_flags & MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN) != 0u;
+                if (use_wayland) {
+                    pal_wl_set_cursor(&wl_win, frame.cursor_shape);
+                    (void)pal_wl_set_pointer_capture(&wl_win, capture);
+                    if (toggle_fullscreen) pal_wl_set_fullscreen(&wl_win, !wl_win.fullscreen);
+                } else {
+                    malphas_xcb_set_cursor(&xcb_win, frame.cursor_shape);
+                    (void)malphas_xcb_set_pointer_capture(&xcb_win, capture);
+                    if (toggle_fullscreen) malphas_xcb_set_fullscreen(&xcb_win, !xcb_win.fullscreen);
+                }
             }
+            frame.frame_flags &= ~MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
 
             if (frame.frame_flags & MALPHAS_FRAME_FLAG_CLOSE_APPROVED) break;
 

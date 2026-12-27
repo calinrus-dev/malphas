@@ -23,9 +23,10 @@ pixi run play-slice
 | W A S D, left stick or D-pad | Move relative to the camera |
 | Shift | Run. Stamina lasts 2.5 s and refills in 4 s. Once empty, it has to reach 30% before the next run |
 | Space, J or gamepad A | Jump |
-| Mouse | Orbit the camera |
+| Mouse | Orbit the camera. A click captures the pointer, so the turn does not end at the edge of the window, and Escape releases it |
 | M | Mute or unmute all sound |
 | R | Restart from the authored scene |
+| F11 | Enter or leave fullscreen |
 
 The task builds the Player and packages the project in `build/playable_slice`. To play again without a build, run `build/playable_slice/bin/malphas-project-player`. To edit the slice, run `pixi run project-editor samples/playable_slice` and press F5 to play it.
 

@@ -808,6 +808,28 @@ static int test_win32_asset_reload_dispatch(void) {
 }
 
 /* =========================================================================
+ * Raw Mouse Motion
+ * ========================================================================= */
+static int test_raw_mouse_motion(void) {
+    Win32RawMouse mouse = { { 0.0f, 0.0f }, 0 };
+    /* Reports of a mouse, then of a remote desktop 1920x1080 in size, then of a new capture there. */
+    static const struct { int32_t is_position, x, y, captures; float dx, dy; } reports[] = {
+        { 0, -7, 3, 0, -7.0f, 3.0f },
+        { 1, 65535, 0, 1, 0.0f, 0.0f },
+        { 1, 0, 65535, 0, -1920.0f, 1080.0f },
+        { 1, 13107, 65535, 0, 384.0f, 0.0f },
+        { 1, 65535, 65535, 1, 0.0f, 0.0f },
+    };
+    for (size_t i = 0u; i < sizeof(reports) / sizeof(reports[0]); ++i) {
+        float d[2];
+        if (reports[i].captures) mouse.has_position = 0;
+        win32_raw_motion(&mouse, reports[i].is_position, reports[i].x, reports[i].y, 1920, 1080, d);
+        CHECK(fabsf(d[0] - reports[i].dx) < 0.01f && fabsf(d[1] - reports[i].dy) < 0.01f, "raw mouse motion in pixels");
+    }
+    return 0;
+}
+
+/* =========================================================================
  * Host Arguments
  * ========================================================================= */
 static int test_host_arguments(void) {
@@ -897,12 +919,13 @@ int main(void) {
     if (test_win32_project_io_reload() != 0) return 1;
     if (test_win32_project_refresh_stage() != 0) return 1;
     if (test_win32_asset_reload_dispatch() != 0) return 1;
+    if (test_raw_mouse_motion() != 0) return 1;
     if (test_host_arguments() != 0) return 1;
     if (test_resource_candidates() != 0) return 1;
 #if defined(_WIN32)
     if (test_win32_reads_from_the_resource_folder() != 0) return 1;
     if (test_win32_page_leaks() != 0) return 1;
 #endif
-    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, host arguments & #328 resource lookup OK");
+    puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, raw mouse motion, host arguments & #328 resource lookup OK");
     return 0;
 }

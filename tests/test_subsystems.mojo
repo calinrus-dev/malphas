@@ -103,6 +103,7 @@ from ecs.world import (
     ecs_set_rotation,
     ecs_set_typed,
     ecs_spawn_archetype,
+    ecs_transition_component,
     ecs_world_reset,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
@@ -153,7 +154,12 @@ from scene.scene_components import (
     rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
-from renderer.planner import DirtyXformPacket, _pack_dirty_xform_packets_impl, build_camera_from_component
+from scene.scene_camera import CameraView, scene_active_camera, scene_follow_camera
+from scene.scene_state import SceneState, scene_set_camera, scene_state_get, scene_state_set
+from renderer.planner import (
+    CameraDataGPU, DirtyXformPacket, SceneView, ScreenProj, _pack_dirty_xform_packets_impl,
+    build_camera_from_component, build_orbit_camera_gpu, project_world_to_screen, rhi_view_camera,
+)
 from audio import AUDIO_MAT_GLASS, AUDIO_MAT_WOOD, MalphasAudioWorld, audio_world_destroy, audio_world_init
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
@@ -1281,18 +1287,6 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(p_lflags))[] = LIGHT_FLAG_ENABLED
     assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(3))
 
-    # Perspective & Orthographic SceneCamera matrix builders (Vulkan Y-flip)
-    var c_persp = build_camera_from_component(SceneCamera.perspective(60.0, 0.1, 500.0), 0.0, 2.0, 6.0, 16.0 / 9.0)
-    var c_ortho = build_camera_from_component(SceneCamera.orthographic(12.0, 0.1, 500.0), 0.0, 2.0, 6.0, 16.0 / 9.0)
-    assert_true(c_persp.m5 < Float32(0.0) and c_persp.m0 > Float32(0.0))
-    assert_true(c_ortho.m5 < Float32(0.0) and abs(c_ortho.m15 - Float32(1.0)) < Float32(1e-5))
-    assert_almost_equal(c_persp.cam_local_y, Float32(2.0), atol=1e-5)
-    # Looking straight down the right axis stays a unit row, built from yaw.
-    var cam_down = SceneCamera.perspective(90.0, 0.1, 500.0)
-    cam_down.pitch = Float32(-1.5707964)
-    var c_down = build_camera_from_component(cam_down, 0.0, 10.0, 0.0, 1.0)
-    assert_almost_equal(sqrt(c_down.m0 * c_down.m0 + c_down.m8 * c_down.m8), Float32(1.0), atol=1e-5)
-
     # Binary snapshot save/reset/load round-trip preserving SceneLight/PbrMaterial/SceneCamera/SceneEnvironment
     var snap_cap: UInt64 = 131072
     var snap_mem = _tracked_alloc(snap_cap, 64)
@@ -1335,6 +1329,117 @@ def test_a_spot_light_aims_with_its_entity() raises:
     assert_true((Vec3f(light.pos_x, light.pos_y, light.pos_z) - Vec3f(0, 3, 0)).length() < 1e-5)
     assert_true(ecs_is_alive(w.raw(), lamp))
     _tracked_free(mem, bytes)
+    w^.destroy()
+
+
+def _seen(view: CameraDataGPU, x: Float32, y: Float32, z: Float32) -> ScreenProj:
+    """Where a point lands in a view of 200 by 100 pixels."""
+    return project_world_to_screen(view, x, y, z, 0.0, 0.0, 200.0, 100.0)
+
+
+def _assert_same_view(a: CameraDataGPU, b: CameraDataGPU) raises:
+    var x = a
+    var y = b
+    var p = Pointer(to=x).unsafe_bitcast[Float32]()
+    var q = Pointer(to=y).unsafe_bitcast[Float32]()
+    for i in range(24):
+        assert_almost_equal(p[unsafe_offset=i], q[unsafe_offset=i], atol=1e-4)
+
+
+def test_a_lens_shows_its_field_of_view_or_its_height() raises:
+    # At 45 degrees it draws what the orbit with the same angles drew, so the starter scenes look as before.
+    var st = SceneState.default()
+    _assert_same_view(
+        build_camera_from_component(CameraView.on_orbit(SceneCamera.perspective(45.0), st), 1.6),
+        build_orbit_camera_gpu(1.6, st.cam_yaw, st.cam_pitch, st.cam_dist, st.cam_target_x, st.cam_target_y, st.cam_target_z),
+    )
+    # The distance to what it looks at, and half the height that it shows there.
+    for lens, distance, half in [
+        (SceneCamera.perspective(45.0), Float32(6), Float32(2.4852814)), (SceneCamera.perspective(90.0), Float32(6), Float32(6)),
+        (SceneCamera.orthographic(5.0), Float32(6), Float32(2.5)), (SceneCamera.orthographic(5.0), Float32(60), Float32(2.5)),
+    ]:
+        var view = build_camera_from_component(CameraView(lens, Vec3f(1, 2, distance), Quat.identity()), 2.0)
+        var top = _seen(view, 1, 2 + half, 0)
+        var side = _seen(view, 1 + 2 * half, 2, 0)
+        assert_true(top.visible and side.visible)
+        assert_almost_equal(top.sx, Float32(100), atol=1e-3)
+        assert_almost_equal(top.sy, Float32(0), atol=1e-3)
+        assert_almost_equal(side.sx, Float32(200), atol=1e-3)
+        assert_almost_equal(side.sy, Float32(50), atol=1e-3)
+        assert_false(_seen(view, 1, 2, distance + 1).visible)
+    # Straight down, north stays up on the screen.
+    var plan = SceneCamera.orthographic(10.0)
+    plan.pitch = PI * 0.5
+    var view = build_camera_from_component(CameraView(plan, Vec3f(0, 20, 0), Quat.identity()), 2.0)
+    var north = _seen(view, 0, 0, -5)
+    var east = _seen(view, 10, 0, 0)
+    assert_true(north.visible and abs(north.sx - 100) < 1e-3 and abs(north.sy) < 1e-3)
+    assert_true(east.visible and abs(east.sx - 200) < 1e-3 and abs(east.sy - 50) < 1e-3)
+
+
+def test_a_camera_looks_with_its_entity() raises:
+    var w = _tracked_world(64)
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var arm = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 2, 0
+    )
+    _ = ecs_spawn_primitive(w, cids, PRIM_CAMERA, 0, 0, 3, _tracked_alloc, _tracked_free, arm)
+    # It looks back at its arm, which turns a quarter about Y and carries it along to +X.
+    assert_true(ecs_place_entity(w.raw_mut(), _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(0, 1, 0), PI * 0.5)))
+    var camera = scene_active_camera(w).value()
+    assert_true((camera.eye - Vec3f(3, 2, 0)).length() < 1e-5)
+    var ahead = _seen(build_camera_from_component(camera, 2.0), 0, 2, 0)
+    assert_true(ahead.visible and abs(ahead.sx - 100) < 1e-3 and abs(ahead.sy - 50) < 1e-3)
+    scene_follow_camera(w)
+    var st = scene_state_get(w)
+    assert_almost_equal(st.cam_yaw, PI * 0.5, atol=1e-5)
+    assert_almost_equal(st.cam_target_x, 3 - camera.lens.dist, atol=1e-5)
+    # Straight down, only the right side of the view tells the heading.
+    assert_true(ecs_place_entity(w.raw_mut(), _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(1, 0, 0), PI * -0.5)))
+    scene_follow_camera(w)
+    st = scene_state_get(w)
+    assert_almost_equal(st.cam_yaw, Float32(0), atol=1e-3)
+    assert_almost_equal(st.cam_pitch, PI * 0.5, atol=1e-3)
+    w^.destroy()
+
+
+def test_the_game_looks_through_its_first_enabled_camera() raises:
+    var w = _tracked_world(64)
+    var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var orbit = rhi_view_camera(w, 2.0, SceneView.editor)
+    assert_false(scene_active_camera(w))
+    _assert_same_view(rhi_view_camera(w, 2.0, SceneView.game), orbit)
+    var wide = ecs_spawn_primitive(w, cids, PRIM_CAMERA, 0, 1, 9, _tracked_alloc, _tracked_free)
+    var flat = ecs_spawn_primitive(w, cids, PRIM_CAMERA, 0, 3, 9, _tracked_alloc, _tracked_free)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, wide, cids.camera_cid, SceneCamera.perspective(90.0)))
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, flat, cids.camera_cid, SceneCamera.orthographic(4.0)))
+
+    # Edit keeps its orbit. The game stands at the camera, and the paused view starts there with the same lens.
+    _assert_same_view(rhi_view_camera(w, 2.0, SceneView.editor), orbit)
+    var game = rhi_view_camera(w, 2.0, SceneView.game)
+    assert_equal((game.cam_local_x, game.cam_local_y, game.cam_local_z), (Float32(0), Float32(1), Float32(9)))
+    scene_follow_camera(w)
+    _assert_same_view(rhi_view_camera(w, 2.0, SceneView.paused), game)
+
+    # A project that moves the orbit leads from then on, through the lens of the camera.
+    scene_set_camera(w, 0.5, 0.2, 5.0, 1.0, 2.0, 3.0)
+    scene_follow_camera(w)
+    var led = scene_state_get(w)
+    assert_equal((led.cam_yaw, led.cam_dist, led.cam_target_z), (Float32(0.5), Float32(5.0), Float32(3.0)))
+    _assert_same_view(
+        rhi_view_camera(w, 2.0, SceneView.game), build_camera_from_component(CameraView.on_orbit(SceneCamera.perspective(90.0), led), 2.0)
+    )
+
+    # Without the first camera, the next one draws. A disabled entity and a cleared flag both leave the game.
+    led.orbit_leads = 0
+    scene_state_set(w, led)
+    assert_true(ecs_transition_component(w.raw_mut(), _tracked_alloc, _tracked_free, wide, COMP_DISABLED, 0))
+    assert_equal(scene_active_camera(w).value().eye.y, Float32(3))
+    assert_equal(rhi_view_camera(w, 2.0, SceneView.game).m15, Float32(1))  # Orthographic
+    var off = SceneCamera.orthographic(4.0)
+    off.flags = 0
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, flat, cids.camera_cid, off))
+    assert_false(scene_active_camera(w))
     w^.destroy()
 
 

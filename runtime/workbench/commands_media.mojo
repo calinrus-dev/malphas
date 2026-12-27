@@ -201,6 +201,7 @@ def dispatch_media_command(
         if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), CAM_DIST_MAX)
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
             st.cam_target_x = cmd.f3; st.cam_target_y = cmd.f4; st.cam_target_z = cmd.f5
+        st.orbit_leads = 1  # During Play too, where the view is otherwise that of the `SceneCamera`.
         scene_state_set(state.ecs, st)
         if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
             state.ortho_zoom = min(max(zoom, Float32(0.4)), Float32(30.0))

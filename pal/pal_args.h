@@ -23,6 +23,7 @@ static inline int32_t pal_unclaimed_arg(const char* arg) {
         "  --resource-dir DIR   folder that holds assets/\n"
         "  --width N            window or image width\n"
         "  --height N           window or image height\n"
+        "  --fullscreen         open the window in fullscreen\n"
         "  --max-frames N       exit after N frames\n"
         "  --headless-render    draw without a window\n"
         "  --screenshot FILE    write the last frame as PPM\n"

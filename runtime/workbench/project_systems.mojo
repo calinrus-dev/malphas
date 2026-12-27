@@ -1,18 +1,24 @@
 """Run an explicitly selected project's module on the disposable Play world."""
 
 from std.sys import size_of
-from abi.host import FRAME_FLAG_PROJECT, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn
+from abi.host import (
+    FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn,
+)
 from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
+from renderer.planner import SceneView
+from scene.scene_camera import scene_active_camera
+from scene.scene_state import scene_state_get
 from sim_runtime import (
     ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
     sim_clips, sim_clips_overflowed, sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_motions_overflowed,
     sim_tick_project_systems,
 )
-from ui.ui import UiRect
+from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import (
-    EDITOR_MODE_PLAY, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag, append_log_line, editor_set_status,
+    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag,
+    append_log_line, editor_set_status,
 )
 
 
@@ -100,6 +106,39 @@ def project_has_keys(state: EditorWorldState, frame: FrameState) -> Bool:
     """Whether project systems are playing. The editor then keeps only F1, F5, F11, Escape and its Ctrl shortcuts."""
     var matched = current_project_io(state, frame)
     return state.mode == EDITOR_MODE_PLAY and Bool(matched) and matched.value().tick != 0
+
+
+def play_view(state: EditorWorldState) -> SceneView:
+    if state.mode == EDITOR_MODE_EDIT:
+        return SceneView.editor
+    return SceneView.game if state.mode == EDITOR_MODE_PLAY else SceneView.paused
+
+
+def game_takes_pointer(mut state: EditorWorldState, mut frame: FrameState, vp: UiRect, modal: Bool) -> Bool:
+    """Whether the pointer is for the game and not for the navigation of the editor.
+
+    It is while a `SceneCamera` draws the view, and while the game holds the pointer. A click on the viewport captures it
+    for a project that asked, and a menu, Pause and Stop release it.
+    """
+    if modal or state.mode != EDITOR_MODE_PLAY or scene_state_get(state.ecs).capture_pointer == 0:
+        state.pointer_held = False
+    elif (
+        not state.pointer_held and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not state.ui_ctx.input.hover_consumed
+        and vp.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
+    ):
+        state.pointer_held = True
+        editor_set_status(state, "The game has the pointer. Escape releases it")
+    if state.pointer_held:
+        frame.frame_flags |= FRAME_FLAG_POINTER_CAPTURE
+        state.ui_ctx.input.hover_consumed = True
+    else:
+        frame.frame_flags &= ~FRAME_FLAG_POINTER_CAPTURE
+    var camera_draws = state.view_mode == VIEW_MODE_3D and state.mode == EDITOR_MODE_PLAY and scene_active_camera(state.ecs)
+    if not state.pointer_held and not camera_draws:
+        return False
+    state.vp_drag_mode = ViewportDrag.none
+    state.cam_anim_active = 0
+    return True
 
 
 def drop_closed_systems(mut state: EditorWorldState, frame: FrameState):

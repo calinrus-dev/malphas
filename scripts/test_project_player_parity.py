@@ -11,7 +11,8 @@ from package_project_player import build_project_player_bundle, verify_project_p
 from project_editor import ROOT, build, staged_library
 
 
-# The template with a HUD that leaves the screen on the right, two sounds and a push of the falling box in each tick.
+# The template with a HUD that leaves the screen on the right, two sounds and a push of the falling box in each tick. It asks
+# for the pointer.
 SYSTEMS = """
 from audio import AUDIO_MAT_GLASS
 from ecs import World
@@ -19,6 +20,7 @@ from foley import FoleyKind
 from hud import HudDrawList, HudRect, rgba8
 from input import InputActionMap
 from math.vec import Vec3f
+from scene.scene_state import scene_capture_pointer
 from sim_runtime import sim_apply_impulse, sim_cues, sim_hud
 from .gameplay import tick as tick_template
 
@@ -36,6 +38,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     _ = cues.play_foley(FoleyKind.pickup_chime, Vec3f(1.0, 1.0, 0.0), 0.5)
     _ = cues.strike(AUDIO_MAT_GLASS, Vec3f(0.0, 1.0, 0.0), 0.6)
     _ = sim_apply_impulse(world, FALLING_BOX, Vec3f(0.0, 0.0, -0.2))
+    scene_capture_pointer(world, True)
 """
 
 

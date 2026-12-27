@@ -201,6 +201,26 @@ def _yard_in_one_mesh(stretch: float) -> str:
     })
 
 
+def _with_camera(scene: bytes, back: float = 0.0, **lens: float) -> bytes:
+    """The starter scene with other values in the `SceneCamera`, and its entity moved back along the view."""
+    data = bytearray(scene)
+    at = data.index(struct.pack("<I3f", 0, 45.0, 0.1, 1000.0))  # The component: 12 fields, one after the other.
+    for name, value in lens.items():
+        field = ("proj_kind", "fov_deg", "near_z", "far_z", "ortho_height").index(name)
+        struct.pack_into("<I" if name == "proj_kind" else "<f", data, at + 4 * field, value)
+    eye, target = struct.unpack_from("<3f", data, 16), struct.unpack_from("<3f", data, 28)  # Of the saved orbit.
+    payload, size = struct.unpack_from("<2Q", data, 72)
+    for word in range(payload, payload + size, 4):  # The local and the world position of the entity.
+        for axis in range(3):
+            if back and abs(struct.unpack_from("<f", data, word)[0] - eye[axis]) < 2e-5:
+                struct.pack_into("<f", data, word, eye[axis] + back * (eye[axis] - target[axis]) / math.dist(eye, target))
+    checksum = 0xCBF29CE484222325
+    for byte in data[96:payload + size]:
+        checksum = (checksum ^ byte) * 0x100000001B3 % 2**64
+    struct.pack_into("<Q", data, 88, checksum)
+    return bytes(data)
+
+
 def _find_lavapipe_icd() -> Path | None:
     for icd_dir in (Path("/usr/share/vulkan/icd.d"), Path("/etc/vulkan/icd.d")):
         if not icd_dir.is_dir():
@@ -523,15 +543,32 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             self.skipTest("live headless Vulkan artifacts not present in build/")
         self._run_headless_consistency({}, "default_vk")
 
-    def test_live_project_without_built_systems_shows_its_scene(self) -> None:
+    def test_live_project_without_built_systems_shows_its_scene_through_its_camera(self) -> None:
+        """The field of view and the projection of the `SceneCamera` reach the frame."""
         if _live_render_assets() is None:
             self.skipTest("live headless Vulkan artifacts not present in build/")
+        flat = {"proj_kind": 1, "ortho_height": 5.8}
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "game"
             create_project(project)
+            scene = (project / "main.mscene").read_bytes()
+            orbit = ",".join(map(str, struct.unpack_from("<6f", scene, 16)))
+
+            def view(name: str, camera: dict[str, float], *args: str) -> PpmImage:
+                (project / "main.mscene").write_bytes(_with_camera(scene, **camera))
+                return self._render(Path(tmp) / f"{name}.ppm", {}, "--pak", "@builtin", "--project", str(project), *args)
+
             demo = self._render(Path(tmp) / "demo.ppm", {}, "--pak", "@builtin")
-            game = self._render(Path(tmp) / "game.ppm", {}, "--pak", "@builtin", "--project", str(project))
-            self.assertLess(compare_images(demo, game).psnr, 30.0, "the Player drew its own scene")
+            views = {"45": view("45", {}), "90": view("90", {"fov_deg": 90.0}), "flat": view("flat", flat)}
+            self.assertLess(compare_images(demo, views["45"]).psnr, 30.0, "the Player drew its own scene")
+            for degrees in ("45", "90"):
+                same = view(f"reference_{degrees}", {}, "--cam-lookat", f"{orbit},{degrees}")
+                self.assertGreater(compare_images(views[degrees], same).psnr, 40.0, f"{degrees} degrees")
+            for one, other in (("45", "90"), ("45", "flat"), ("90", "flat")):
+                self.assertLess(compare_images(views[one], views[other]).psnr, 20.0, f"{one} and {other} look alike")
+            # From farther away, an orthographic view shows the same and a perspective one does not.
+            self.assertGreater(compare_images(views["flat"], view("flat_far", {"back": 5.0, **flat})).psnr, 32.0)
+            self.assertLess(compare_images(views["45"], view("45_far", {"back": 5.0})).psnr, 20.0)
 
     def test_live_project_without_its_scene_stops_the_player(self) -> None:
         assets = _live_render_assets()

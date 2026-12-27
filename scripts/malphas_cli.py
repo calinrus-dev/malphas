@@ -28,7 +28,7 @@ PROFILES = ("debug", "release")
 # takes the next word, which is then not the project directory.
 LAUNCH_SWITCHES = frozenset({
     "--demo", "--dry-run", "-h", "--help",
-    "--ai-open", "--check-player", "--guides-overlay", "--headless-check", "--headless-render",
+    "--ai-open", "--check-player", "--fullscreen", "--guides-overlay", "--headless-check", "--headless-render",
     "--hide-ui", "--no-local-lights", "--no-sun", "--outdoor-sky",
 })
 

@@ -86,14 +86,6 @@
       "runtime/abi/host.mojo:StreamTable.submit"
     ]
   },
-  "w8:scene-camera": {
-    "until": "0.4.0",
-    "reason": "The Inspector and MCP edit SceneCamera, but no view is drawn from one.",
-    "symbols": [
-      "modules/renderer/planner.mojo:build_camera_from_component",
-      "modules/scene/scene_components.mojo:Projection"
-    ]
-  },
   "layout-checks": {
     "until": "0.4.0",
     "reason": "Layout assertions that only suites and the package smoke test compile. Call them where the hosts call verify_ecs_layouts at startup.",
@@ -616,7 +608,6 @@
     "symbols": [
       "modules/scene/scene_components.mojo:Joint.hinge",
       "modules/scene/scene_components.mojo:Joint.slider",
-      "modules/scene/scene_components.mojo:SceneCamera.orthographic",
       "modules/scene/scene_components.mojo:SceneEnvironment.outdoor_daylight"
     ]
   },

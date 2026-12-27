@@ -13,7 +13,7 @@ from math.vec import Vec3f
 from physics import PhysicsWorld
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
-from scene.scene_state import scene_set_camera
+from scene.scene_state import scene_capture_pointer, scene_set_camera
 from sim_runtime import (
     GAMEPLAY_ACTION_JUMP, CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, sim_cues, sim_physics,
     third_person_input_from_map,
@@ -154,6 +154,7 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
         _ = ecs_get_pos_checked(world.raw(), avatar, x, y, z)
         _ = ecs_register_resource(world.raw_mut(), PLAYER_RESOURCE_HASH, size_of[SlicePlayer]())
         scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(world, Vec3f(x, y, z))
+        scene_capture_pointer(world, True)
 
     var player = scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)

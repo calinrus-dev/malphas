@@ -14,6 +14,7 @@ from input import (
     INPUT_EVENT_KEY,
     INPUT_EVENT_KEY_UP,
     INPUT_EVENT_POINTER_BTN,
+    INPUT_EVENT_POINTER_DELTA,
     INPUT_EVENT_POINTER_MOV,
     INPUT_EVENT_POINTER_SCROLL,
     INPUT_KEY_SPACE,
@@ -294,6 +295,24 @@ def test_a_touch_far_from_the_last_one_is_not_a_drag() raises:
     inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 503, 298)
     assert_equal(inp.mouse_dx, Float32(3))
     assert_equal(inp.mouse_dy, Float32(-2))
+
+
+def test_captured_motion_turns_without_moving_the_pointer() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_pointer_axis(0, InputDevice.mouse_dx) and inp.bind_pointer_axis(1, InputDevice.mouse_dy))
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 100, 50)
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_DELTA, 0, 900, -20)  # Farther than any window is wide.
+    inp.push_event(INPUT_EVENT_POINTER_BTN, INPUT_MOUSE_LEFT, 100, 50)
+    inp.push_event(INPUT_EVENT_POINTER_DELTA, 0, 0.5, -4)
+    inp.evaluate(0.016)
+    assert_equal((inp.axis(0), inp.axis(1)), (Float32(900.5), Float32(-24)))
+    assert_equal((inp.mouse_x, inp.mouse_y), (Float32(100), Float32(50)))
+    # The release puts the pointer somewhere else, which is not a movement.
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 400, 300)
+    inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 402, 300)
+    assert_equal((inp.mouse_dx, inp.mouse_dy), (Float32(2), Float32(0)))
 
 
 def test_a_button_of_any_gamepad_drives_its_action() raises:

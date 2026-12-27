@@ -82,7 +82,7 @@ def author(ipc: str) -> None:
         send("bind_role", entity_id=entity, role=role)
 
     camera = spawn("camera", (0, 2.3, 4.1))
-    fields(camera, CAMERA, {1: 55, 7: 0.22, 8: 4.2})
+    fields(camera, CAMERA, {1: 45, 7: 0.22, 8: 4.2})
     send("set_camera", yaw=0, pitch=0.22, dist=4.2, target_x=0, target_y=1.37, target_z=0)
     send("save_scene", name="main")
 

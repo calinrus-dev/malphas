@@ -5,8 +5,9 @@ from std.sys import size_of
 from std.utils.numerics import isfinite
 from abi.host import (
     AllocPagesFn, ComponentSchema, FrameState, FreePagesFn, HostTable, InputEvent, MALPHAS_ABI_VERSION,
-    StreamCompletion, CURSOR_DEFAULT, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
-    FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY, verify_abi_sizes,
+    StreamCompletion, CURSOR_DEFAULT, EVENT_FOCUS_LOST, EVENT_KEY, EVENT_POINTER_BTN, FRAME_FLAG_CLOSE_APPROVED,
+    FRAME_FLAG_CLOSE_REQUEST, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY,
+    FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_ESC, KEY_F11, MOUSE_RELEASE_BIT, verify_abi_sizes,
 )
 from input import (
     INPUT_CTX_GAMEPLAY, INPUT_DEV_MOUSE_DX, INPUT_DEV_MOUSE_DY, INPUT_DEV_SCROLL_Y,
@@ -27,7 +28,7 @@ from audio import (
     audio_reset_playback, audio_tick_host, audio_world_destroy, audio_world_init, verify_audio_layouts,
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
-from renderer.planner import rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
+from renderer.planner import SceneView, rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
 from hud_overlay import hud_draw_frame
 from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
@@ -48,7 +49,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x66509F7C0D10F04E
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x95A0F92EF020587A
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -58,6 +59,7 @@ comptime ACT_TOGGLE_GUIDES: Int = 2
 comptime ACT_ORBIT: Int = 3
 comptime ACT_PAN: Int = 4
 comptime ACT_RESTART_PROJECT: Int = 5
+comptime ACT_TOGGLE_FULLSCREEN: Int = 6
 comptime AXIS_MOVE_X: Int = 0
 comptime AXIS_MOVE_Z: Int = 1
 comptime AXIS_MOVE_Y: Int = 2
@@ -156,17 +158,19 @@ struct PlayerWorldState(Movable):
     var last_collision_triggers: UInt32
     var acoustics_mounted: UInt8
     var systems_failed: UInt8
+    var pointer_held: Bool
     var hud_buffer: HudBuffer
     var stream: Optional[OpaquePointer[MutUntrackedOrigin]]
 
 
 def _make_player_input_map() -> InputActionMap:
-    """Controls of the built-in scene. With a project loaded, only `ACT_RESTART_PROJECT` acts."""
+    """Controls of the built-in scene. With a project loaded, only `ACT_RESTART_PROJECT` and `ACT_TOGGLE_FULLSCREEN` act."""
     var m = InputActionMap.empty()
     _ = m.bind_key_action(ACT_TOGGLE_SIM, INPUT_KEY_SPACE)
     _ = m.bind_key_action(ACT_TOGGLE_SIRIUS, UInt32(ord("G")))
     _ = m.bind_key_action(ACT_TOGGLE_GUIDES, UInt32(ord("L")))
     _ = m.bind_key_action(ACT_RESTART_PROJECT, UInt32(ord("R")))
+    _ = m.bind_key_action(ACT_TOGGLE_FULLSCREEN, KEY_F11)
     _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_MIDDLE, INPUT_CTX_GAMEPLAY, 0, 0, True)
     _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_LEFT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
     _ = m.bind_mouse_action(ACT_PAN, INPUT_MOUSE_RIGHT, INPUT_CTX_GAMEPLAY, INPUT_MOD_SHIFT, 0, True)
@@ -309,6 +313,19 @@ def _orbit_player_camera(mut ecs: World, dx: Float32, dy: Float32):
     scene_state_set(ecs, st)
 
 
+def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: Bool) -> Bool:
+    """Whether the game has the pointer. A click takes it if the project asked, and Escape or a lost focus give it back."""
+    if scene_state_get(world).capture_pointer == 0:
+        return False
+    var holds = held
+    for ev in events[: min(len(events), 64)]:
+        if ev.kind == EVENT_POINTER_BTN and (ev.code & MOUSE_RELEASE_BIT) == 0:
+            holds = True
+        elif ev.kind == EVENT_FOCUS_LOST or (ev.kind == EVENT_KEY and ev.code == KEY_ESC):
+            holds = False
+    return holds
+
+
 @export("malphas_init")
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
@@ -347,7 +364,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
-        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, HudBuffer(),
+        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
         _player_stream_init(h[].alloc_pages_fn),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
@@ -393,6 +410,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if len(events) > 0:
         wp[].input_map.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     wp[].input_map.evaluate(dt)
+    if wp[].input_map.action_just_pressed(ACT_TOGGLE_FULLSCREEN):
+        fp[].frame_flags |= FRAME_FLAG_TOGGLE_FULLSCREEN
 
     var moving = False
     var restarted = False
@@ -483,6 +502,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         scene_set_sim_running(wp[].ecs, 0)
     rhi_step_and_sync(
         wp[].ecs, fp[], cam_w, cam_h, h[].dispatch_jobs_fn, True, animate_demo=wp[].project_mode == 0,
+        view=SceneView.game,
     )
     if restarted:
         scene_set_sim_running(wp[].ecs, saved_sim)
@@ -496,6 +516,11 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
+    wp[].pointer_held = _holds_pointer(wp[].ecs, events, wp[].pointer_held)
+    if wp[].pointer_held:
+        fp[].frame_flags |= FRAME_FLAG_POINTER_CAPTURE
+    else:
+        fp[].frame_flags &= ~FRAME_FLAG_POINTER_CAPTURE
 
     fp[].ui_primitive_count = 0
     var hud = sim_hud(wp[].ecs)

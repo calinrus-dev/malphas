@@ -21,6 +21,7 @@ comptime INPUT_EVENT_FOCUS_LOST: UInt32 = 8
 comptime INPUT_EVENT_GAMEPAD_BTN: UInt32 = 9  # code = INPUT_PAD_BTN_*, x = 1 pressed or 0 released, y = pad
 comptime INPUT_EVENT_GAMEPAD_AXIS: UInt32 = 10  # code = INPUT_PAD_AXIS_*, x = normalized value, y = pad
 comptime INPUT_EVENT_GAMEPAD_CONN: UInt32 = 11  # code = pad, x = 1 connected or 0 disconnected
+comptime INPUT_EVENT_POINTER_DELTA: UInt32 = 12  # Motion of a captured pointer, whose position holds still
 
 # Cross-platform key codes (letters use ASCII 'A'..'Z', digits '0'..'9')
 comptime INPUT_KEY_NONE: UInt32 = 0
@@ -574,6 +575,10 @@ struct InputActionMap(Copyable, Movable):
             self.mouse_x = x
             self.mouse_y = y
             self.pointer_valid = 1
+        elif kind == INPUT_EVENT_POINTER_DELTA:
+            self.mouse_dx += x
+            self.mouse_dy += y
+            self.pointer_valid = 0  # The release can put the pointer elsewhere, which is not a movement.
         elif kind == INPUT_EVENT_POINTER_BTN:
             var released = (code & INPUT_MOUSE_RELEASE_BIT) != 0
             var btn = code & 0xFF

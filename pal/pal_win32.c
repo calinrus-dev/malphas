@@ -19,6 +19,7 @@
 #include "pal_win32_core.h"
 #include "pal_win32_host.h"
 #include "pal_win32_project.h"
+#include "pal_win32_window.h"
 #include "vk_bootstrap.h"
 
 #ifndef WM_MOUSEHWHEEL
@@ -123,9 +124,9 @@ typedef struct Win32InputState {
     float             dpi_scale;
     uint32_t          mod_bits;
     uint32_t          buttons;       /* Held buttons, 1 << MALPHAS_MOUSE_* */
-    uint32_t          cursor_shape;
     uint32_t          ev_count;
     MalphasInputEvent events[WIN32_EVENT_CAP];
+    Win32Window       window;
 } Win32InputState;
 
 static Win32InputState g_win32;
@@ -227,9 +228,13 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             g_win32.mouse_x = (float)(int16_t)(uint16_t)(ulp & 0xFFFFu);
             g_win32.mouse_y = (float)(int16_t)(uint16_t)((ulp >> 16u) & 0xFFFFu);
             g_win32.mod_bits = win32_query_mods();
-            win32_push_ev(MALPHAS_EVENT_POINTER_MOV, 0u, g_win32.mouse_x, g_win32.mouse_y);
+            if (!g_win32.window.captured) win32_push_ev(MALPHAS_EVENT_POINTER_MOV, 0u, g_win32.mouse_x, g_win32.mouse_y);
             return 0;
         }
+
+        case WM_INPUT:
+            g_win32.ev_count = win32_push_raw_motion(&g_win32.window, lp, g_win32.events, g_win32.ev_count, WIN32_EVENT_CAP);
+            break; /* DefWindowProc frees the report */
 
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
@@ -262,6 +267,7 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_KILLFOCUS:
             g_win32.mod_bits = 0u;
+            win32_set_pointer_capture(&g_win32.window, 0);
             win32_push_ev(MALPHAS_EVENT_FOCUS_LOST, 0u, g_win32.mouse_x, g_win32.mouse_y);
             return 0;
 
@@ -315,18 +321,7 @@ static LRESULT CALLBACK malphas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_SETCURSOR: {
             if (((uintptr_t)lp & 0xFFFFu) == (uintptr_t)HTCLIENT) {
-                LPCSTR idc = IDC_ARROW;
-                switch (g_win32.cursor_shape) {
-                    case MALPHAS_CURSOR_POINTER:   idc = IDC_HAND;    break;
-                    case MALPHAS_CURSOR_TEXT:      idc = IDC_IBEAM;   break;
-                    case MALPHAS_CURSOR_RESIZE_EW: idc = IDC_SIZEWE;  break;
-                    case MALPHAS_CURSOR_RESIZE_NS: idc = IDC_SIZENS;  break;
-                    case MALPHAS_CURSOR_GRAB:
-                    case MALPHAS_CURSOR_GRABBING:  idc = IDC_SIZEALL; break;
-                    case MALPHAS_CURSOR_CROSSHAIR: idc = IDC_CROSS;   break;
-                    default: break;
-                }
-                SetCursor(LoadCursorA(NULL, idc));
+                win32_show_cursor(&g_win32.window);
                 return TRUE;
             }
             break;
@@ -371,7 +366,7 @@ static double win32_cb_last_gpu_us(void* ctx) {
 
 static void win32_cb_after_tick(void* ctx) {
     Win32FrameContext* f = (Win32FrameContext*)ctx;
-    g_win32.cursor_shape = f->frame->cursor_shape;
+    win32_apply_window_requests(&g_win32.window, f->frame);
     if (f->bench->hide_ui) {
         f->frame->ui_primitive_count = 0u;
         f->frame->vp_x = 0u;
@@ -414,7 +409,7 @@ static const Win32FrameOps g_win32_frame_ops = {
 };
 
 int main(int argc, char** argv) {
-    int headless = 0, check_player = 0, headless_ren = 0;
+    int headless = 0, check_player = 0, headless_ren = 0, fullscreen = 0;
     const char* core_dll = "malphas_core.dll";
     const char* shader_dir = "build/shaders";
     const char* pak_path = NULL;
@@ -435,6 +430,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--headless-render") == 0) headless_ren = 1;
         else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) req_w = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) req_h = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--fullscreen") == 0) fullscreen = 1;
         else if (strcmp(argv[i], "--core") == 0 && i + 1 < argc) core_dll = argv[++i];
         else if (strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shader_dir = argv[++i];
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) project_root = argv[++i];
@@ -602,7 +598,9 @@ int main(int argc, char** argv) {
             exit_code = 3;
             goto shutdown_core;
         }
+        g_win32.window.hwnd = hwnd;
         g_win32.dpi_scale = win32_query_dpi_scale(hwnd);
+        if (fullscreen) frame.frame_flags |= MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
 
         RECT init_rc;
         GetClientRect(hwnd, &init_rc);
