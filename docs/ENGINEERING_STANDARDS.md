@@ -43,7 +43,7 @@ Every subsystem separates infrequent structural management from high-frequency p
 | Plane | Responsibilities | Rules |
 | :--- | :--- | :--- |
 | **Cold Control Plane** | Initialization, `PlanarSchema[T]` reflection registration, archetype transitions, compile-time `AccessSpec` DAG build, schema migration, hot-reload staging, swapchain recreation. | Exhaustive input validation, clear error codes, OS page allocation permitted; never execute inside inner entity/pixel loops. |
-| **Hot SIMD Data Plane** | `W = 8` True Per-Field SoA (`PlanarView[T]`) sweeps, self-healing depth-wave propagation, O(1) `uniform_epoch` stamping, hardware-CTZ 4-channel dirty-tile flush, packed 32B `Aabb32` broadphase, `BoneStreamArena` skinning, wave-coalesced Sirius lookups, GPU SDF UI emission. | Zero heap/OS allocations, zero virtual dispatch, zero `libm`/PLT calls where freestanding SIMD kernels exist (`sincos_tile_fast`), 64B-aligned sequential access, 4x-unrolled FMA where profitable. |
+| **Hot SIMD Data Plane** | `W = 8` True Per-Field SoA (`PlanarView[T]`) sweeps, self-healing depth-wave propagation, O(1) `uniform_epoch` stamping, hardware-CTZ 4-channel dirty-tile flush, eight-lane broadphase and pose sampling, wave-coalesced Sirius lookups, GPU SDF UI emission. | Zero heap/OS allocations, zero virtual dispatch, zero `libm`/PLT calls where freestanding SIMD kernels exist (`sincos_tile_fast`), 64B-aligned sequential access, 4x-unrolled FMA where profitable. |
 
 Benchmark reports identify the actual target, sample count and warmup. Keep GPU pass sums, wall intervals and per-pass snapshots separate. Validate opt-in features by their pass and resource state, since the total graph size varies.
 
@@ -51,7 +51,7 @@ Benchmark reports identify the actual target, sample count and warmup. Keep GPU 
 1. **True Per-Field SoA & Strict Hot/Cold Separation (`STORAGE_TABLE_PLANAR_SOA` + `Cold[T]`):**
    - Route hot scalar POD user structs into 64B-aligned per-leaf SIMD columns (`PlanarView[T]`, matching `GpuPlanarLayoutDesc`).
    - Tag cold gameplay blobs, quest/inventory payloads, or infrequent state with `Cold[T]` (`STORAGE_TABLE_COLD`) so they live in lazily allocated `cold_slab_ptr` sibling chunks; hot `W = 8` SIMD sweeps must touch zero cold cache lines.
-   - Pack hot indirection and spatial structs to cache-line multiples (`EntityRecord` = `16 B`, 4/line; `Aabb32` = `32 B`, 2/line; `LightGuideCell` = `32 B`, 4 per 128B GPU L2 sector; `SlabHeader` = `128 B`).
+   - Pack hot indirection and spatial structs to cache-line multiples (`EntityRecord` = `16 B`, 4/line; `LightGuideCell` = `32 B`, 4 per 128B GPU L2 sector; `SlabHeader` = `128 B`).
 2. **Zero Reads on Write-Combining (WC) PCIe BAR Memory:**
    - Mapped `DEVICE_LOCAL | HOST_VISIBLE` (`ReBAR`) buffers and `UploadRing[2]` upload slots are strictly **write-only** from the CPU using sequential 64B-aligned SIMD stores.
    - Reading write-combined memory can stall the CPU. Keep readback buffers separate. [vk_device.c](../pal/vk_device.c) prefers `HOST_CACHED` for pick and guide readbacks and accepts coherent host-visible memory as a fallback.
@@ -70,10 +70,10 @@ The host supplies runtime page storage through PAL virtual page pools (`alloc_pa
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
    - **Player ownership:** Reject duplicate initialization and incompatible reloads before allocation. Test restart by checking the live byte count after shutdown and a second initialization cycle.
-   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetRegistry`, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
+   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetServer`, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
-   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator in `deps/stolas/pal/stolas_vk_alloc.c`), `BoneStreamArena` streams, `SpatialGrid` tables, level entity populations.
+   - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator in `deps/stolas/pal/stolas_vk_alloc.c`), level entity populations.
 3. **`FrameScratch` Arena:**
    - **Lifetime:** Single frame; O(1) linear bump allocation reset to byte `0` at frame end.
    - **Contents:** Per-frame UI primitive staging (up to `16,384` primitives), render-graph barrier/pass lists, transient query or cascade scratch lists.
@@ -85,7 +85,7 @@ The host supplies runtime page storage through PAL virtual page pools (`alloc_pa
 
 ## 4. Generational handles and transient IDs
 
-- **Persistent handles.** Use an entity or asset handle to refer to an object across frames. Entity handles store an index and generation. Asset handles also carry a kind and flags. The [visibility buffer](../shaders/visibility.slang) carries tagged indices for picking. Resolve a pick against the current scene before using it as a persistent handle.
+- **Persistent handles.** Use an entity or asset handle to refer to an object across frames. Entity handles store an index and generation. Asset handles also carry a kind. The [visibility buffer](../shaders/visibility.slang) carries tagged indices for picking. Resolve a pick against the current scene before using it as a persistent handle.
 - **Handle validation.** Check bounds, liveness and generation at lookup. Include removal and slot reuse in regression tests.
 - **Pointer Scoping:** Raw chunk, `PlanarView[T]`, or BDA pointers are internal to their owning subsystem and valid only within a single synchronized wave/frame.
 

@@ -25,7 +25,7 @@ from math.xform import (
     sincos_tile_fast,
     verify_xform_layouts,
 )
-from physics.spatial import (
+from spatial import (
     INVALID_SPATIAL_SLOT,
     SpatialGrid,
     spatial_destroy,
@@ -41,7 +41,7 @@ from physics.spatial import (
     spatial_update_slot,
     verify_spatial_layouts,
 )
-from animation.rig_pool import (
+from rig_pool import (
     AnimClipAsset,
     AnimRigPool,
     SkeletonAsset,
@@ -62,6 +62,7 @@ from animation.rig_pool import (
     skeleton_set_bone,
     verify_anim_layouts,
 )
+from animation import PoseBuffer, anim_clip_sample_pose, anim_compute_skin_palette
 from animation.curves import (
     CURVE_CUBIC_HERMITE,
     CURVE_EASE_IN_OUT,
@@ -840,6 +841,51 @@ def test_spatial_50k_parity_and_leaks() raises:
     _tracker_end(tr)
 
 
+def test_spatial_crowded_buckets() raises:
+    # Hundreds of entities per cell, under moves, removals and reinserts, against the ids a full scan finds
+    comptime N = 300
+    var g = SpatialGrid.empty()
+    assert_true(spatial_init(g, _tracked_alloc, N + 1, Float32(4.0)))
+    var x = List[Float32](length=N, fill=0.0)
+    var out = List[UInt64](length=N + 1, fill=0)
+    var out_p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(out.unsafe_ptr()))
+    for i in range(N):
+        x[i] = Float32(i % 60) * 0.1 - 3.0
+        assert_true(spatial_insert_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+    for step in range(1, 9):
+        for i in range(step, N, step + 2):
+            if i % 3 == 0:
+                assert_true(spatial_remove_entity(g, UInt64(i)))
+                assert_true(spatial_insert_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+            else:
+                x[i] = -x[i] if i % 2 == 0 else x[i] + 0.2
+                assert_true(spatial_update_entity(g, UInt64(i), x[i], 0.0, 0.0, x[i] + 0.5, 1.0, 1.0))
+        var lo = Float32(step) * 0.5 - 3.0
+        var expected = 0
+        for i in range(N):
+            expected += Int(x[i] <= lo + 1.0 and x[i] + 0.5 >= lo)
+        var n = Int(spatial_query_aabb_simd(g, lo, 0.0, 0.0, lo + 1.0, 1.0, 1.0, out_p, N))
+        assert_equal(n, expected)
+        var seen = List[Bool](length=N, fill=False)
+        for k in range(n):
+            var i = Int(out[k])
+            assert_true(not seen[i] and x[i] <= lo + 1.0 and x[i] + 0.5 >= lo)
+            seen[i] = True
+
+    # The cells of this box do not fit in Int32
+    var nodes = g.free_node_count
+    assert_true(spatial_insert_entity(g, UInt64(N), -1e30, 0.0, 0.0, 1e30, 1.0, 1.0) != INVALID_SPATIAL_SLOT)
+    assert_equal(g.large_count, 1)
+    assert_equal(spatial_query_aabb_simd(g, 50.0, 0.0, 0.0, 51.0, 1.0, 1.0, out_p, N), 1)
+    keep(out)
+    assert_true(spatial_remove_entity(g, UInt64(N)))
+    assert_equal(g.free_node_count, nodes)
+    for i in range(N):
+        assert_true(spatial_remove_entity(g, UInt64(i)))
+    assert_equal(g.free_node_count, g.node_capacity)
+    spatial_destroy(g, _tracked_free)
+
+
 # ==============================================================================
 # Test 5: anim.mojo - 2,000 rigs x 64 hierarchical bones (128k joints) + 0 leaks
 # ==============================================================================
@@ -1058,6 +1104,70 @@ def test_anim_2k_rigs_64_bones_parity_and_leaks() raises:
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])  # allocs == frees
     assert_equal(tr[unsafe_offset=2], UInt64(0))            # live_bytes == 0
     _tracker_end(tr)
+
+
+def _random(mut state: UInt64) -> Float32:
+    state = state * 6364136223846793005 + 1442695040888963407
+    return Float32(Int(state >> 40)) / Float32(1 << 24)
+
+
+def _check_rig_pool(n_bones: Int, n_keys: Int, n_rigs: Int, looping: Bool) raises:
+    """The batched pool against one `anim_clip_sample_pose` and FK pass per rig."""
+    var rng: UInt64 = 7
+    var skel = SkeletonAsset.empty()
+    assert_true(skeleton_init(skel, _tracked_alloc, n_bones))
+    var clip = AnimClipAsset.empty()
+    assert_true(anim_clip_init(clip, _tracked_alloc, n_bones, n_keys, 1.5, looping))
+    for b in range(n_bones):
+        var parent = -1 if b % 9 == 0 else b - 1 - b % 2
+        assert_true(skeleton_set_bone(skel, b, Int16(parent), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+        for k in range(n_keys):
+            var q = Quat(_random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5, _random(rng) - 0.5).normalized()
+            assert_true(anim_clip_set_keyframe(
+                clip, k, b, _random(rng), _random(rng), _random(rng), q.x, q.y, q.z, q.w,
+                0.9 + _random(rng) * 0.2, 0.9 + _random(rng) * 0.2, 0.9 + _random(rng) * 0.2,
+            ))
+    var pool = AnimRigPool.empty()
+    assert_true(anim_pool_init(pool, _tracked_alloc, n_rigs, n_bones))
+    var times = List[Float32]()
+    for r in range(n_rigs):
+        times.append(_random(rng) * 4.0 - 1.0)
+        var x = Float32(100.0 if r % 3 == 1 else 0.0)
+        assert_true(anim_pool_set_rig(pool, r, times[r], 0, x - 1.0, -1.0, -1.0, x + 1.0, 1.0, 1.0))
+    var box = FrustumSIMD.from_planes(
+        1.0, 0.0, 0.0, 9.0, -1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0,
+        0.0, -1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 0.0, 0.0, -1.0, 9.0,
+    )
+    var visible = anim_cull_rigs_frustum_simd(pool, box)
+    assert_equal(Int(visible), n_rigs - (n_rigs + 1) // 3)
+    assert_equal(anim_evaluate_visible_rigs_simd(pool, skel, clip, anim_pool_palettes(pool)), visible)
+
+    var pose = PoseBuffer(0)
+    var model = List[Mat3x4](length=n_bones, fill=Mat3x4.identity())
+    var skin = List[Mat3x4](length=n_bones, fill=Mat3x4.identity())
+    var got = anim_pool_palettes(pool).unsafe_bitcast[Float32]()
+    var next_slot = 0
+    for r in range(n_rigs):
+        if r % 3 == 1:
+            assert_equal(anim_rig_palette_slot(pool, r), -1)
+            continue
+        assert_equal(anim_rig_palette_slot(pool, r), Int32(next_slot))
+        anim_clip_sample_pose(clip, times[r], pose)
+        anim_compute_skin_palette(skel, pose, Span(model), Span(skin))
+        var want = model.unsafe_ptr().unsafe_bitcast[Float32]()
+        for i in range(n_bones * 12):
+            assert_almost_equal(got[unsafe_offset=next_slot * n_bones * 12 + i], want[unsafe_offset=i], atol=2e-5)
+        next_slot += 1
+    anim_pool_destroy(pool, _tracked_free)
+    anim_clip_destroy(clip, _tracked_free)
+    skeleton_destroy(skel, _tracked_free)
+
+
+def test_rig_pool_matches_single_rig_path() raises:
+    # Bone counts around the four-bone emission and 16-bone sampling blocks, rig counts with a partial last batch.
+    for n_bones in [1, 3, 4, 17, 64]:
+        _check_rig_pool(n_bones, 2, 50, True)
+        _check_rig_pool(n_bones, 5, 29, False)
 
 
 # ==============================================================================

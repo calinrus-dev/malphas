@@ -208,22 +208,23 @@ class BenchmarkProtocolTests(unittest.TestCase):
             self.assertTrue(find_benchmark_smoke_violations(bad_snippet), msg=bad_snippet)
 
         malphas_dir = REPO_ROOT / "bench" / "malphas"
-        kernel_files = sorted(p for p in malphas_dir.glob("*.mojo") if p.name != "bench_abi.mojo")
+        # The C-ABI shim, and the grid and rig pool that cases 22 and 23 time, own raw storage. None may hold a benchmark.
+        storage_files = ("bench_abi.mojo", "rig_pool.mojo", "spatial.mojo")
+        kernel_files = sorted(p for p in malphas_dir.glob("*.mojo") if p.name not in storage_files)
         self.assertTrue(kernel_files, "Expected bench/malphas/bench_malphas_lib.mojo")
         for path in kernel_files:
             hits = find_benchmark_smoke_violations(path.read_text(encoding="utf-8"))
             self.assertEqual(hits, [], f"Anti-smoke violation(s) in {path.name}: {hits[:10]}")
 
-        abi_path = malphas_dir / "bench_abi.mojo"
-        if abi_path.is_file():
-            abi_text = abi_path.read_text(encoding="utf-8")
-            self.assertLessEqual(len(abi_text.splitlines()), 220, "bench_abi.mojo must stay a thin C-ABI shim")
-            cleaned_abi = strip_mojo_comments_and_strings(abi_text)
-            self.assertNotIn("@export", cleaned_abi, "bench_abi.mojo must not define @export benchmarks")
+        for name in storage_files:
+            text = (malphas_dir / name).read_text(encoding="utf-8")
+            if name == "bench_abi.mojo":
+                self.assertLessEqual(len(text.splitlines()), 220, "bench_abi.mojo must stay a thin C-ABI shim")
+            self.assertNotIn("@export", strip_mojo_comments_and_strings(text), f"{name} must not define @export benchmarks")
             self.assertEqual(
-                find_benchmark_smoke_violations(abi_text, allow_abi_unsafe=True),
+                find_benchmark_smoke_violations(text, allow_abi_unsafe=True),
                 [],
-                "bench_abi.mojo must not import built-in ECS or renderer shortcuts",
+                f"{name} must not import built-in ECS or renderer shortcuts",
             )
 
 

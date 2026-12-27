@@ -29,8 +29,8 @@ from ecs import (
     With,
     World,
 )
-from physics.spatial import SpatialGrid, spatial_update_slot
-from animation.rig_pool import (
+from spatial import SpatialGrid, spatial_update_slot
+from rig_pool import (
     AnimClipAsset,
     AnimRigPool,
     SkeletonAsset,

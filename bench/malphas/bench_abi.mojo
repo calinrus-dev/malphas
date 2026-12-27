@@ -8,14 +8,14 @@ workload in `bench_malphas_lib.mojo` compiles with zero `unsafe_*` and zero
 from ecs.api import World
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
 from math.xform import Mat3x4
-from physics.spatial import (
+from spatial import (
     SpatialGrid,
     spatial_destroy,
     spatial_init,
     spatial_insert_batch,
     spatial_query_aabb_simd,
 )
-from animation.rig_pool import (
+from rig_pool import (
     AnimClipAsset,
     AnimRigPool,
     SkeletonAsset,

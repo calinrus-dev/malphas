@@ -10,7 +10,7 @@ from math.xform import (
     Mat3x4,
     frustum_test_aabb_tile,
 )
-from .skeleton import (
+from animation.skeleton import (
     AnimClipAsset,
     SkeletonAsset,
     _align64,
@@ -24,7 +24,7 @@ from .skeleton import (
     skeleton_set_bone,
     transpose_lanes,
 )
-from .types import AnimAllocFn, AnimFreeFn
+from animation.types import AnimAllocFn, AnimFreeFn
 
 
 # Rigs evaluated together: one AVX-512 register, else a tile.

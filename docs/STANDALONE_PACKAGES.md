@@ -12,7 +12,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | --- | --- | --- | --- | --- | --- |
 | `malphas_math` (`math`) | [`packages/math/`](../packages/math/) | none | [README](../packages/math/README.md) | Mojo | Vectors, quaternions, `Mat3x4`, `Mat4f`, 8-lane SIMD tiles, octahedral/RGB9E5 packing |
 | `malphas_ecs` (`ecs`) | [`packages/ecs/`](../packages/ecs/) | `math` | [README](../packages/ecs/README.md) | Mojo, C11, Python, Rust, WASM | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, DAG schedules, plugins/states, snapshots |
-| `malphas_vfs` (`vfs`) | [`packages/vfs/`](../packages/vfs/) | none | [README](../packages/vfs/README.md) | Mojo | MPAK archives, binary `.mscene` scenes and prefab overrides, `AssetRegistry`, typed `AssetServer` |
+| `malphas_vfs` (`vfs`) | [`packages/vfs/`](../packages/vfs/) | none | [README](../packages/vfs/README.md) | Mojo | MPAK archives, binary `.mscene` scenes and prefab overrides, typed `AssetServer` |
 | `malphas_input` (`input`) | [`packages/input/`](../packages/input/) | none | [`packages/input/`](../packages/input/) | Mojo | Actions, modifier chords, context priority, axes, deterministic FNV-64 `ReplayStream` |
 
 ### Simulation, Navigation and Gameplay
@@ -20,7 +20,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | Package (`import`) | Source | Requires | Guide | Targets | Scope |
 | --- | --- | --- | --- | --- | --- |
 | `malphas_physics` (`physics`) | [`packages/physics/`](../packages/physics/) | `math` | [README](../packages/physics/README.md) | Mojo, C11, Python, Rust, WASM | SoA 3D rigid bodies, convex hulls, static triangle meshes, CCD, joints, character controller, `VectorizedWorld` |
-| `malphas_animation` (`animation`) | [`packages/animation/`](../packages/animation/) | `math` | [README](../packages/animation/README.md) | Mojo | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, 2-bone/look-at IK, ragdoll blending, XPBD cloth |
+| `malphas_animation` (`animation`) | [`packages/animation/`](../packages/animation/) | `math` | [README](../packages/animation/README.md) | Mojo | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, 2-bone/look-at IK, ragdoll blending |
 | `malphas_nav` (`nav`) | [`packages/nav/`](../packages/nav/) | `math` | [README](../packages/nav/README.md) | Mojo, C11, Python, Rust | Walkable grid baked from AABBs and terrain heights, dynamic obstacles, integer A* with string pulling, caller-owned crowd avoidance |
 | `malphas_behavior` (`behavior`) | [`packages/behavior/`](../packages/behavior/) | `math` | [README](../packages/behavior/README.md) | Mojo | Shared flat behavior trees with per-agent runtime and halt notifications, typed blackboards, utility scoring |
 | `malphas_tween` (`tween`) | [`packages/tween/`](../packages/tween/) | `math` | [README](../packages/tween/README.md) | Mojo | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |

@@ -9,8 +9,8 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | Library | Path | Product name | Symbol prefix | Scope |
 | :--- | :--- | :--- | :--- | :--- |
 | `malphas_math` | `packages/math/` | Malphas Math | *(type-led: `QuatTile`, `aabb_*`, `clarberg_*`)* | `W = 8` SIMD math, floating origin, octahedral mapping, `RGB9E5`. |
-| `malphas_ecs` | `packages/ecs/` | **Planar ECS** | `ecs_*` (`slab_*`, `spatial_*`, `anim_*`, `relation_*` internally) | Entities, archetypes, planar SoA storage, scheduling, snapshots. |
-| `malphas_vfs` | `packages/vfs/` | **Pack & Scene Archive** | `vfs_*`, `mpak_*`, `mscene_*`, `asset_*` | `.mpak` archives, `AssetRegistry`, `.mscene` scenes. |
+| `malphas_ecs` | `packages/ecs/` | **Planar ECS** | `ecs_*` (`slab_*`, `relation_*` internally) | Entities, archetypes, planar SoA storage, scheduling, snapshots. |
+| `malphas_vfs` | `packages/vfs/` | **Pack & Scene Archive** | `vfs_*`, `mpak_*`, `mscene_*` | `.mpak` archives, `AssetServer`, `.mscene` scenes. |
 | `malphas_input` | `packages/input/` | **Action/Axis Input** | `input_*` | Context-layered input maps, chords, 1D/2D axes, buffering, rebinding. |
 | `stolas_ui` *(external)* | `deps/stolas/src/ui/` | **GPU-Agnostic SDF UI** | `ui_*` | Layout, widgets, themes, SDF primitive emission (via `deps/stolas`). |
 | `phoenix_audio` *(external)* | `deps/phoenix/src/phx_audio/` | **Phoenix Spatial Audio** | `phx_*` / type-led | Zero-heap FOA/HRTF DSP, modal/waveguide synth, FDTD, true-peak limiter (via `deps/phoenix`). |
@@ -52,7 +52,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 - Use `mecs_*`, `mphys_*`, and `mnav_*` for the C11 SDK, and `malphas-ecs`, `malphas-physics`, and `malphas-nav` for pkg-config.
 - **Prefix by owner.** Public free functions carry their library prefix (`ecs_`, `ui_`, `sirius_`, `rhi_`, `vfs_`/`mpak_`/`mscene_`). Exported C ABI symbols use `malphas_`.
 - **Name the unit or layout when it matters.** Sizes and layouts are part of the name only when they are part of the contract: `FramePushConstants128`, `LightGuideBucket128`, `Aabb32`, `CompMask256`.
-- **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetRegistry`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.
+- **No opaque abbreviations.** Do not use `Mgr`, `Manager`, `Util`, `Helper`, `Misc`, `FS`, `Tmp`, or `Data2`. Use what the thing does: `AssetServer`, not `AssetMgr`; `vfs`, not `FS`. Established domain acronyms (`SoA`, `AABB`, `BDA`, `SDF`, `MTSDF`, `PIE`, `DAG`, `LRU`, `EMA`, `MIS`) are allowed.
 - **No version or age suffixes.** Identifiers never end in `_v2`, `_v5`, `_new`, `_old`, `_tmp`, or `_legacy`. Replace the old symbol instead of adding a sibling. **(gated for `_vN`)**
 - **Qualifiers describe the algorithm, not its speed.** Prefer `_approx`, `_minimax`, `_simd`, `_tile` to `_fast`. Existing `_fast` names (`sincos_tile_fast`) are kept for API stability; do not add new ones.
 - **Format magics and version fields are data, not names.** `"MSCENE01"`, `"MALPSNAP"`, and `SNAPSHOT_VERSION` encode on-disk format revisions and are allowed.

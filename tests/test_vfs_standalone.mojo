@@ -5,7 +5,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuit
 from vfs.vfs import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
-    VFS_ERR_DUPLICATE, VFS_ERR_STALE,
+    VFS_ERR_DUPLICATE,
     VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode, AssetKind,
     MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
@@ -15,12 +15,7 @@ from vfs.vfs import (
     mpak_write_add_entry_path, mpak_write_add_span, mpak_write_finish, mpak_write_finish_status,
     mpak_open, mpak_open_span, mpak_find,
     mpak_read_slice, mpak_entry_at, mpak_load_via_io, mpak_unload_io,
-    ASSET_KIND_MESH, ASSET_KIND_TEXTURE, ASSET_KIND_SHADER, ASSET_FLAG_RELOADED,
-    INVALID_ASSET_HANDLE, AssetHandle, AssetSlot, AssetRegistry,
-    asset_reg_init, asset_reg_destroy, asset_is_valid, asset_find_by_hash,
-    asset_register, asset_register_kind, asset_acquire, asset_release, asset_get_slot,
-    asset_set_payload, asset_mark_reloaded, asset_needs_reload,
-    asset_clear_reloaded_flag,
+    ASSET_KIND_MESH,
     MSCENE_MAGIC, MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED,
     MsceneCamera, MsceneSchemaEntry, MsceneView,
     mscene_required_size, mscene_save, mscene_save_span, mscene_load, mscene_load_span,
@@ -340,69 +335,6 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
     _tracker_end(blk)
 
 
-def test_asset_registry_generational_refcount_reload() raises:
-    var blk = _tracker_begin()
-    var reg = AssetRegistry.empty()
-    assert_equal(asset_reg_init(reg, _mock_alloc, 64), VFS_OK)
-
-    var h_hash = vfs_fnv1a_64(String("textures/albedo.ktx2"))
-    var h1 = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x1000, 4096, 100)
-    assert_true(h1.is_valid())
-    assert_true(asset_is_valid(reg, h1))
-    assert_true(AssetHandle.from_u64(h1.to_u64()).equals(h1))
-
-    # Deduplication bumps refcount; kind mismatch rejected
-    var h1_dup = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x1000, 4096, 100)
-    assert_true(h1_dup.equals(h1))
-    assert_true(not asset_register(reg, h_hash, ASSET_KIND_MESH, 0x1000, 4096, 100).is_valid())
-    assert_equal(asset_acquire(reg, h1), 3)
-
-    # Reload tracking & mtime detection
-    assert_true(not asset_needs_reload(reg, h1, 100))
-    assert_true(asset_needs_reload(reg, h1, 250))
-    assert_equal(asset_mark_reloaded(reg, h1, 0x2000, 8192, 250), 2)
-    var slot = AssetSlot.empty()
-    assert_equal(asset_get_slot(reg, h1, slot), VFS_OK)
-    assert_equal(slot.data_ptr, UInt64(0x2000))
-    assert_equal(slot.reload_version, UInt32(2))
-    assert_true((slot.flags & ASSET_FLAG_RELOADED) != 0)
-    assert_equal(asset_clear_reloaded_flag(reg, h1), VFS_OK)
-
-    # Release down to 0 -> eviction & ABA stale rejection
-    var evicted: UInt64 = 0
-    assert_equal(asset_release(reg, h1, evicted), 2)
-    assert_equal(evicted, UInt64(0))
-    assert_equal(asset_release(reg, h1, evicted), 1)
-    assert_equal(asset_release(reg, h1, evicted), 0)
-    assert_equal(evicted, UInt64(0x2000))
-    assert_true(not asset_is_valid(reg, h1))
-    assert_equal(asset_acquire(reg, h1), VFS_ERR_STALE)
-    assert_equal(asset_mark_reloaded(reg, h1, 0x3000, 128, 300), VFS_ERR_STALE)
-
-    # Reuse slot -> generation bumped -> old handle stays stale!
-    var h2 = asset_register(reg, h_hash, ASSET_KIND_TEXTURE, 0x4000, 512, 400)
-    assert_equal(h2.index, h1.index)
-    assert_true(h2.generation != h1.generation)
-    assert_true(not asset_is_valid(reg, h1))
-    assert_true(asset_is_valid(reg, h2))
-    assert_true(asset_find_by_hash(reg, h_hash).equals(h2))
-    assert_equal(asset_release(reg, h2, evicted), 0)
-
-    # Churn 600 register/release cycles (triggers tombstone reuse + rehash)
-    for c in range(600):
-        var ph = vfs_fnv1a_64(String("churn_") + String(c))
-        var hc = asset_register(reg, ph, ASSET_KIND_SHADER, UInt64(0x5000 + c), 64, UInt64(c))
-        assert_true(hc.is_valid())
-        assert_equal(asset_release(reg, hc, evicted), 0)
-        assert_equal(evicted, UInt64(0x5000 + c))
-    assert_equal(reg.live_count, UInt32(0))
-
-    asset_reg_destroy(reg, _mock_free)
-    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
-    assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
-    _tracker_end(blk)
-
-
 def test_mscene_roundtrip_io_and_fuzz() raises:
     var blk = _tracker_begin()
     var cam = MsceneCamera(1.5, 2.75, -4.25, 0.0, 0.72, 0.25, 0.4, -0.25, 6.2, 55.0)
@@ -542,18 +474,11 @@ def test_vfs_span_and_enum_api() raises:
     assert_true(not vfs_rd_u32_span(Span(scratch), 14))
     assert_equal(vfs_fnv1a_64_span(String("mesh/hero.mmesh").as_bytes()), vfs_fnv1a_64(String("mesh/hero.mmesh")))
 
-    # AssetKind & MpakEntryMode enums + AssetHandle equality
+    # AssetKind & MpakEntryMode enums
     assert_true(AssetKind.from_u8(AssetKind.shader.to_u8()) == AssetKind.shader)
     assert_true(AssetKind.from_u8(99) == AssetKind.none)
     assert_true(MpakEntryMode.from_u32(MpakEntryMode.compressed.to_u32()) == MpakEntryMode.compressed)
     assert_true(VfsStatus.from_i32(VfsStatus.corrupt.to_i32()) == VfsStatus.corrupt)
-    var reg = AssetRegistry.empty()
-    assert_equal(asset_reg_init(reg, _mock_alloc, 16), VFS_OK)
-    var h = asset_register_kind(reg, vfs_fnv1a_64(String("shaders/gi.spv")), AssetKind.shader, 0x1000, 64, 10)
-    assert_true(h.is_valid())
-    assert_true(h.kind_enum() == AssetKind.shader)
-    assert_true(h == asset_find_by_hash(reg, vfs_fnv1a_64(String("shaders/gi.spv"))))
-    asset_reg_destroy(reg, _mock_free)
 
     # Zero-unsafe .mpak Span roundtrip
     var out = List[UInt8](capacity=2048)
