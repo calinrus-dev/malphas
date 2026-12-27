@@ -556,6 +556,14 @@ int main(int argc, char** argv) {
     uint32_t last_h = req_h;
     void* vk_renderer = NULL;
     int use_headless = 0;
+    Win32ProjectIo project;
+    Win32ProjectSystems project_sys;
+    memset(&project, 0, sizeof(project));
+    memset(&project_sys, 0, sizeof(project_sys));
+    project.root = project_root;
+    const Win32ProjectOps proj_ops = {
+        win32_stat_module_file, win32_stage_and_load_module, win32_resolve_module_sym, win32_unload_module
+    };
 
     if (vk_rc != 0) {
         fprintf(stderr, "error: Malphas requires Vulkan 1.3: no loader, driver or device found (vk_rc=%d)\n", vk_rc);
@@ -624,14 +632,6 @@ int main(int argc, char** argv) {
 
     MalphasBenchStats bench_stats;
     malphas_bench_stats_init(&bench_stats, bench.bench_frames);
-    Win32ProjectIo project;
-    Win32ProjectSystems project_sys;
-    memset(&project, 0, sizeof(project));
-    memset(&project_sys, 0, sizeof(project_sys));
-    project.root = project_root;
-    const Win32ProjectOps proj_ops = {
-        win32_stat_module_file, win32_stage_and_load_module, win32_resolve_module_sym, win32_unload_module
-    };
     MalphasAssetReloader asset_reloader;
     const MalphasAssetReloaderConfig reload_cfg = { shader_dir, resource_dir, g_resources.pak, project_root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u };
     Win32AssetReloadCtx reload_ctx = { vk_renderer, &vk_caps };
@@ -771,11 +771,12 @@ int main(int argc, char** argv) {
     malphas_bench_stats_destroy(&bench_stats);
     stolas_gamepad_destroy(pad_host);
     malphas_reloader_destroy(&asset_reloader);
-    win32_project_unload(&project, &project_sys, &proj_ops, g_win32_systems_stem);
     if (ai_rt) pal_ai_destroy(ai_rt);
 
 shutdown_core:
     if (core.shutdown_fn) core.shutdown_fn(&host);
+    /* The world that the core just destroyed can hold hooks of the project. */
+    win32_project_unload(&project, &project_sys, &proj_ops, g_win32_systems_stem);
     io_table.render_table_ptr = 0ULL;
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     pal_stream_detach(stream_host);

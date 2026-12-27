@@ -1,23 +1,48 @@
 """Hash of the types that a host shares with the systems module of a project."""
 
+from std.reflection import reflect
 from std.sys import size_of
 from ecs import World
+from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from hud import HudQuad
 from input import InputActionMap
-from physics import PHYSICS_WORLD_SCHEMA_HASH
+from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsMesh
+from physics.mesh import MeshNode, MeshTriangle
 from .cue_resource import CueQueue
 from .hud_resource import HudOverlay
+from .level_colliders import LevelColliderBank
+
+
+def _fold[T: AnyType](seed: UInt64) -> UInt64:
+    """Adds the size of `T`, and the name and offset of each field: two fields of one size can trade places."""
+    var hash = _fnv_u64(seed, UInt64(size_of[T]()))
+    comptime names = reflect[T].field_names()
+    comptime for i in range(reflect[T].field_count()):
+        comptime name = names[i]
+        comptime offset = reflect[T].field_offset[index=i]()
+        hash = _fnv_u64(_fnv_slice(hash, name), UInt64(offset))
+    return hash
+
+
+def _shared_types() -> UInt64:
+    var hash: UInt64 = 0xCBF29CE484222325
+    hash = _fnv_u64(hash, ECS_WORLD_SCHEMA_HASH)
+    hash = _fnv_u64(hash, PHYSICS_WORLD_SCHEMA_HASH)
+    hash = _fold[World](hash)
+    hash = _fold[InputActionMap](hash)
+    hash = _fold[CueQueue](hash)
+    hash = _fold[HudOverlay](hash)
+    hash = _fold[HudQuad](hash)
+    hash = _fold[LevelColliderBank](hash)
+    hash = _fold[PhysicsHull](hash)
+    hash = _fold[PhysicsMesh](hash)
+    hash = _fold[MeshTriangle](hash)
+    hash = _fold[MeshNode](hash)
+    return hash
 
 
 def project_layout_hash() -> UInt64:
     """Equal in a host and a module that can share a world. A module built from other engine sources refuses to run."""
-    var words: Array[UInt64, 7] = [
-        ECS_WORLD_SCHEMA_HASH, PHYSICS_WORLD_SCHEMA_HASH, UInt64(size_of[World]()),
-        UInt64(size_of[InputActionMap]()), UInt64(size_of[CueQueue]()),
-        UInt64(size_of[HudOverlay]()), UInt64(size_of[HudQuad]()),
-    ]
-    var hash: UInt64 = 0xCBF29CE484222325
-    for i in range(len(words)):
-        hash = (hash ^ words[i]) * 0x100000001B3
+    comptime hash = _shared_types()
     return hash

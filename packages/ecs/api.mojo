@@ -707,6 +707,8 @@ struct World(Movable):
 
     @always_inline
     def swap_events(mut self): ecs_events_swap_frame(self._raw)
+    @always_inline
+    def set_dispatch_jobs(mut self, dispatch_jobs: Optional[DispatchJobsFn]): self._dispatch = dispatch_jobs
 
     def observe[T: Copyable & Deinitable, kind: TriggerKind, cb: def(mut WorldRef, Entity) thin -> None](mut self) -> Bool:
         var cid = _ensure_comp_id[T](self._raw, self._alloc, self._free)

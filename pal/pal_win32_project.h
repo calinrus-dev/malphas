@@ -107,7 +107,8 @@ static inline void win32_project_unload(
 
 /*
  * Loads and validates a replacement project systems DLL (malphas_reload + malphas_system_tick)
- * BEFORE unloading the currently active systems DLL.
+ * BEFORE unloading the currently active systems DLL. The callbacks of the old one are still in the
+ * world. The core clears them at the start of its next tick, so nothing may use the world before that.
  */
 static inline int32_t win32_project_load_library(
     Win32ProjectIo*        io,

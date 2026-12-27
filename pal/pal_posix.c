@@ -661,7 +661,6 @@ int main(int argc, char** argv) {
         malphas_reloader_destroy(&asset_reloader);
         if (inotify_fd >= 0) close(inotify_fd);
         if (ai_rt) pal_ai_destroy(ai_rt);
-        if (project.systems) dlclose(project.systems);
         io_table.render_table_ptr = 0ULL; malphas_vk_renderer_destroy(vk_renderer);
         if (!use_headless) {
             if (use_wayland) pal_wl_close(&wl_win);
@@ -682,13 +681,13 @@ int main(int argc, char** argv) {
         swarm_n, swarm_mode, headless_ren, vk_rc
     };
     if (malphas_macos_run_workbench(&md) != 0) result = 3;
-    if (project.systems) dlclose(project.systems);
 #else
     (void)project_tick(&project, core.tick_fn, &host, 0u);
 #endif
 
 shutdown:
     core.shutdown_fn(&host);
+    if (project.systems) dlclose(project.systems); /* The world that the core just destroyed can hold hooks of the project. */
     if (check_player && frame.world_state_ptr) result = 4;
     core_unload(&core);
     pal_stream_detach(stream_host);

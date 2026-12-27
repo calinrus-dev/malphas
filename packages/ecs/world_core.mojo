@@ -540,15 +540,37 @@ def ecs_register_observer_comp_id(
     fn_addr: UInt64,
     user_ctx: UInt64 = 0,
 ) -> Int:
-    """Registers a reactive observer on any 256-ID component (0..255)."""
+    """Registers a reactive observer on any 256-ID component (0..255). One that is already there keeps its slot."""
     var n = Int(world.observer_count)
-    if n >= MAX_OBSERVERS or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+    if comp_id < 0 or comp_id >= MAX_COMPONENTS:
+        return -1
+    var obs = world.observers()
+    for i in range(n):
+        var o = obs[unsafe_offset=i]
+        if Int(o.comp_id) == comp_id and o.hook_kind == hook_kind and o.fn_addr == fn_addr and o.user_ctx == user_ctx:
+            return i
+    if n >= MAX_OBSERVERS:
         return -1
     var lo_bit = (UInt64(1) << UInt64(comp_id)) if comp_id < 64 else UInt64(0)
-    world.observers()[unsafe_offset=n] = ObserverEntry(lo_bit, fn_addr, user_ctx, hook_kind, 1, UInt16(comp_id))
+    obs[unsafe_offset=n] = ObserverEntry(lo_bit, fn_addr, user_ctx, hook_kind, 1, UInt16(comp_id))
     world.observer_count = UInt32(n + 1)
     world.observer_mask |= lo_bit if comp_id < 64 else HOOK_MASK_DYN_SENTINEL
     return n
+
+
+def ecs_clear_callbacks(mut world: EcsWorld):
+    """Forgets every observer, world hook and component hook. Calls none, because their code may be gone."""
+    world.observer_count = 0
+    world.observer_mask = 0
+    world.world_hook_count = 0
+    world.comp_hook_mask_lo = 0
+    var descs = world.comp_descs()
+    for cid in range(Int(world.comp_count)):
+        ref desc = descs[unsafe_offset=cid]
+        desc.on_add_fn = 0
+        desc.on_remove_fn = 0
+        desc.on_set_fn = 0
+        desc.dtor_fn = 0
 
 
 @always_inline

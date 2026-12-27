@@ -112,7 +112,7 @@ from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
-from workbench.project_systems import draw_project_hud, project_has_keys, sync_project, tick_project
+from workbench.project_systems import draw_project_hud, drop_closed_systems, project_has_keys, sync_project, tick_project
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -450,6 +450,7 @@ def step_workbench_world(
     - Exact-handle binary snapshot Undo/Redo + Play-in-Editor Sandbox + .mscene VFS Save/Load
     - pick_drain_frames=2 race-free GPU pick readback + 0.0% idle poll() gate
     """
+    drop_closed_systems(state, frame)
     # Upload baked 1024x1024 FiraSans+Icons SDF atlas if present, else embedded 512x512 fallback
     if state.atlas_uploaded == 0 and state.ui_atlas_ptr != 0:
         var aw: UInt32 = UInt32(UI_ATLAS_W)
@@ -689,7 +690,7 @@ def step_workbench_world(
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
-        tick_project(state, frame)
+        tick_project(state, frame, dispatch_fn if has_dispatch else None)
         pie_mark_synced_positions(state)
     else:
         state.play_keys.release_all()

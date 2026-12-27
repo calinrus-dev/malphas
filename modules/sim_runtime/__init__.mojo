@@ -45,6 +45,7 @@ from .project_runtime import (
     SystemsTick,
     sim_bind_host_swarm_resource,
     sim_build_physics,
+    sim_drop_closed_systems,
     sim_load_mscene,
     sim_mark_synced_positions,
     sim_restart_authored,

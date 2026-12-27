@@ -570,8 +570,9 @@ def test_observers_fire_on_every_route() raises:
     var world = _make_world()
     _ = world.spawn(Hits(0))
     _ = world.register[ActiveTag]()
-    assert_true(world.observe[ActiveTag, TriggerKind.on_add, _count_hit]())
-    assert_true(world.observe[DataVal, TriggerKind.on_add, _count_hit]())
+    for _ in range(2):                      # the second call finds both observers in place
+        assert_true(world.observe[ActiveTag, TriggerKind.on_add, _count_hit]())
+        assert_true(world.observe[DataVal, TriggerKind.on_add, _count_hit]())
     var sp = world.spawner[Pos, ActiveTag]()
     _ = sp.spawn(world, Pos(0.0, 0.0, 0.0), ActiveTag())
     var ents = List[Entity](length=4, fill=Entity.INVALID)

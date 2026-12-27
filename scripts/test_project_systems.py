@@ -1,6 +1,7 @@
-"""Compile every project template, then play the blank and the third-person one."""
+"""Compile every project template, play the blank and the third-person one, and reload systems over a running world."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -8,15 +9,33 @@ from build_core import build_project_systems
 from new_project import TEMPLATES, create_project
 from project_editor import ROOT, build, fingerprint, staged_library
 
+# A type that the host and the systems read in place, by its file, and two of its fields that have one size.
+SHARED_FIELDS = (
+    ("packages/ecs/api.mojo", "var _alloc: AllocPagesFn", "var _free: FreePagesFn"),
+    ("packages/physics/hull.mojo", "var nx: Array", "var ny: Array"),
+    ("packages/physics/mesh.mojo", "var triangle_count: Int", "var node_count: Int"),
+    ("modules/sim_runtime/level_colliders.mojo", "var hull_count: UInt32", "var mesh_count: UInt32"),
+)
+PRINT_LAYOUT = """from sim_runtime.project_layout import project_layout_hash
+
+
+def main():
+    print(project_layout_hash())
+"""
+
+
+def compile_systems(stage: Path, generation: int, owner: str) -> None:
+    job = build_project_systems(stage, staged_library(stage, generation))
+    if job.returncode != 0:
+        raise AssertionError(f"The systems of the {owner} do not compile:\n{job.stderr or job.stdout}")
+
 
 def scaffold(stage: Path, template: str) -> Path:
     """Creates a project and builds its systems as generation 1."""
     project = stage / "Test Game"
     create_project(project, template)
     (stage / "game_systems").symlink_to(project / "systems", target_is_directory=True)
-    job = build_project_systems(stage, staged_library(stage, 1))
-    if job.returncode != 0:
-        raise AssertionError(f"The systems of the {template} template do not compile:\n{job.stderr or job.stdout}")
+    compile_systems(stage, 1, f"{template} template")
     return project
 
 
@@ -44,6 +63,43 @@ def play_third_person(stage: Path, project: Path) -> None:
                     str(project / "main.mscene")], cwd=ROOT, check=True)
 
 
+def play_world(stage: Path) -> None:
+    """Loads two builds of the probe systems over one world, as a hot reload does."""
+    systems = stage / "game_systems"
+    systems.mkdir()
+    code = (ROOT / "tests" / "project_world_probe.mojo").read_text(encoding="utf-8")
+    for generation in (1, 2):
+        (systems / "__init__.mojo").write_text(
+            code.replace("BUILD: UInt32 = 1", f"BUILD: UInt32 = {generation}"), encoding="utf-8")
+        compile_systems(stage, generation, "probe")
+    subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
+                    "-I", str(stage), "tests/test_project_world.mojo", str(staged_library(stage, 1)),
+                    str(staged_library(stage, 2))], cwd=ROOT, check=True)
+
+
+def check_layout_hash(stage: Path) -> None:
+    """Prints the hash from engine sources in which two fields of a shared type traded places. It has to change."""
+    for folder in ("packages", "modules"):
+        shutil.copytree(ROOT / folder, stage / folder)
+    program = stage / "print_layout.mojo"
+    program.write_text(PRINT_LAYOUT, encoding="utf-8")
+
+    def layout() -> str:
+        return subprocess.run(["mojo", "run", "-O0", "-I", "packages", "-I", "modules", program.name],
+                              cwd=stage, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+    ours = layout()
+    for path, first, second in SHARED_FIELDS:
+        source = stage / path
+        code = source.read_text(encoding="utf-8")
+        if code.count(first) != 1 or code.count(second) != 1:
+            raise AssertionError(f"{path} no longer has one {first!r} and one {second!r}. Update SHARED_FIELDS")
+        source.write_text(code.replace(first, "\0").replace(second, first).replace("\0", second), encoding="utf-8")
+        if layout() == ours:
+            raise AssertionError(f"project_layout_hash() accepts {path} with {first!r} and {second!r} swapped")
+        source.write_text(code, encoding="utf-8")
+
+
 def main() -> None:
     play = {"blank": play_blank, "third-person": play_third_person}
     for template in TEMPLATES:
@@ -52,6 +108,9 @@ def main() -> None:
             project = scaffold(stage, template)
             if template in play:
                 play[template](stage, project)
+    for check in (play_world, check_layout_hash):
+        with tempfile.TemporaryDirectory() as directory:
+            check(Path(directory))
 
 
 if __name__ == "__main__":
