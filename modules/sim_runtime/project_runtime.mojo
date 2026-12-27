@@ -48,7 +48,6 @@ from scene.scene_refs import AuthoredMeshRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
-from sim_runtime.gameplay import GAMEPLAY_ACTION_JUMP
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
 from sim_runtime.project_layout import project_layout_hash
@@ -62,15 +61,6 @@ from vfs.vfs import (
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
 comptime MAX_FRAME_STEPS: Int = 5
-
-
-def make_gameplay_input_map() -> InputActionMap:
-    """Project input map for Workbench Play and the Player: axis 0 = D/A, axis 1 = W/S, jump = J (Space pauses in both)."""
-    var m = InputActionMap.empty()
-    _ = m.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
-    _ = m.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
-    _ = m.bind_key_action(GAMEPLAY_ACTION_JUMP, UInt32(ord("J")))
-    return m^
 
 
 def _sim_parent(world: World, eid: UInt64) -> UInt64:

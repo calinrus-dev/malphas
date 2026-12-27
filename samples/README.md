@@ -20,11 +20,10 @@ pixi run play-slice
 
 | Input | Action |
 | --- | --- |
-| W A S D | Move relative to the camera |
+| W A S D, left stick or D-pad | Move relative to the camera |
 | Shift | Run. Stamina lasts 2.5 s and refills in 4 s. Once empty, it has to reach 30% before the next run |
-| J | Jump |
+| Space, J or gamepad A | Jump |
 | Mouse | Orbit the camera |
-| Space | Pause and resume the simulation |
 | R | Restart from the authored scene |
 
 The task builds the Player and packages the project in `build/playable_slice`. To play again without a build, run `build/playable_slice/bin/malphas-project-player`. To edit the slice, run `pixi run project-editor samples/playable_slice` and press F5 to play it.
@@ -41,7 +40,7 @@ LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.j
 VK_ICD_FILENAMES="$LVP_ICD" MALPHAS_DISABLE_RT=1 pixi run test-slice
 ```
 
-[`tests/test_playable_slice.py`](../tests/test_playable_slice.py) opens the packaged Player in an X11 window under Xvfb. It presses keys through the XTEST extension, so the X server delivers them and the XCB host reads them as it does on a desktop. One test falls to the floor, walks right with D over the checkpoint and into a beacon, stops at the wall without entering it, jumps with J and lands. The pickup burst and the landing dust have to appear in the window captures. Another test turns the camera with the mouse, backs into the wall and checks that the arm shortens in small steps with the eye inside the room. Then it jumps over the low wall and has to return to the checkpoint. The third test measures the bob and the pulse of a beacon over a few seconds of captures and follows the drone past both pillars. It then walks up to the drone until it gives chase, walks into it until it flees, and runs until the stamina bar shortens. A fourth one fails on purpose with a key down and checks that no process or display is left. The tests read positions, camera, score, sounds and drone state from the `PLAYER`, `BURST`, `CUE`, `DRONE` and `GUARD` lines that the project prints. The captures are saved as `build/visual-ci/slice_*.png`, and [Visual CI](../docs/VISUAL_TESTING.md) runs it on Lavapipe.
+[`tests/test_playable_slice.py`](../tests/test_playable_slice.py) opens the packaged Player in an X11 window under Xvfb. It presses keys through the XTEST extension, so the X server delivers them and the XCB host reads them as it does on a desktop. One test falls to the floor, walks right with D over the checkpoint and into a beacon, stops at the wall without entering it, jumps with Space and lands. The pickup burst and the landing dust have to appear in the window captures. Another test turns the camera with the mouse, backs into the wall and checks that the arm shortens in small steps with the eye inside the room. Then it jumps over the low wall with J and has to return to the checkpoint. The third test measures the bob and the pulse of a beacon over a few seconds of captures and follows the drone past both pillars. It then walks up to the drone until it gives chase, walks into it until it flees, and runs until the stamina bar shortens. A fourth one fails on purpose with a key down and checks that no process or display is left. The tests read positions, camera, score, sounds and drone state from the `PLAYER`, `BURST`, `CUE`, `DRONE` and `GUARD` lines that the project prints. The captures are saved as `build/visual-ci/slice_*.png`, and [Visual CI](../docs/VISUAL_TESTING.md) runs it on Lavapipe.
 
 NVIDIA driver 580.82.07 did not present to Xvfb, and 620.85.02 does. On a driver that does not, render the fall, the landing burst and its shake without a window:
 

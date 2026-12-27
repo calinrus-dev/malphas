@@ -79,15 +79,25 @@ The status bar shows the project folder and scene, with `*` for unsaved edits. *
 
 Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root — deleting and recreating an entity in a reused slot invalidates stale bindings until explicitly rebound (`{"tool":"bind_role","role":"move","entity_id":3}`). Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 
-In the Player, Space pauses or resumes the simulation, G toggles Sirius GI and L toggles the guide lobes. With a project loaded, R restarts it from the authored scene.
+Workbench Play and the Player pass a project the same input map, `make_third_person_input_map` of `sim_runtime`, fed with the same key, mouse and gamepad events:
 
-The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. The first two axes are D/A and W/S, and J is `GAMEPLAY_ACTION_JUMP`. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 sounds. Workbench shows the HUD inside the viewport, also while Play is paused. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
+| Input of `keys` | Keyboard | Gamepad |
+|---|---|---|
+| Axis 0, right is positive | D and A | Left stick or D-pad |
+| Axis 1, forward is positive | W and S | Left stick or D-pad |
+| `GAMEPLAY_ACTION_JUMP` | Space or J | A |
+| `GAMEPLAY_ACTION_SPRINT` | Q. `third_person_input_from_map` also takes Shift | |
+
+- In the Player, R restarts the project from the authored scene. No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
+- In Workbench Play, the editor keeps F1, F5, F11, Escape and the Ctrl shortcuts while project systems run. Every other key goes to the project, so pause with the **Pause** button. Once paused, Space resumes. Without systems, as in **Data only**, Space also pauses.
+
+The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the Play physics step, before rendering. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 sounds. Workbench shows the HUD inside the viewport, also while Play is paused. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
 
 To check live reload, keep Play running and change `var step = 2 * dt` in `systems/gameplay.mojo` to `var step = -2 * dt`. Save, wait for **Project systems loaded** and press D. The sphere now moves left. Restore the original expression and save again. The launcher checks Mojo sources every 400 ms and compiles outside the editor process. The host checks a complete candidate at a frame boundary and calls `malphas_reload` before replacing the active module. A compiler or loader failure keeps the last good module and the live world. With no successful build yet, Play runs without user systems. Changing the manifest or systems directory requires relaunching the project.
 
 ## Viewport and keyboard controls
 
-Finish text entry with Enter or cancel with Escape before using shortcuts. F1 opens the shortcut overlay. Use Ctrl+K to search commands. Some entries depend on the selection and playback mode.
+Finish text entry with Enter or cancel with Escape before using shortcuts. F1 opens the shortcut overlay. Use Ctrl+K to search commands. Some entries depend on the selection and playback mode. During Play, [project systems](#play-with-project-systems) take most keys.
 
 | Task | Input |
 |---|---|
@@ -97,10 +107,10 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
 | Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport. |
 | Transform in Edit | W selects Move, E rotates and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
-| Duplicate or delete | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
+| Duplicate or delete in Edit | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
-| Add an object | N spawns the next prefab. |
-| Play | F5 starts and stops Play. Space plays and pauses, and Escape stops. |
+| Add an object in Edit | N spawns the next prefab. |
+| Play | F5 starts and stops Play, and Escape stops it. Space starts and resumes. It also pauses when no project systems run. |
 | Restore panels | Ctrl+1 toggles Scene, Ctrl+2 Inspector, Ctrl+3 Assets and Ctrl+I the AI Assistant. B also toggles Assets. P toggles the profiler. The backtick key toggles Console. |
 | Change the theme | T switches between dark and light. |
 
@@ -202,7 +212,7 @@ Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","fiel
 | Save | Ctrl+S | Write the current scene in Edit. Save refuses a file that changed on disk, or one this document never read. Use Save As to replace it. The asterisk tracks edits, camera changes, Sirius GI and guide lobes since the last successful save or open. |
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
 | Reload current file | Ctrl+O | Save changes first. Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. |
-| Play or pause | Space | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
+| Play or pause | Space, or **Pause** while project systems run | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
 | Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. Also available via the agent bridge as `play_step`. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
 | Stop | Stop or Escape after closing menus, help and the enlarged view | Discard the simulation and return to the original world and selection. |
@@ -228,7 +238,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 - Bodies follow what the project does to its entities: a spawned, despawned, resized or moved entity has its new collider at the next physics step. A child with Velocity keeps the pose of its body, so moving its transform has no effect. The world holds 64 bodies more than the scene had entities at startup, and never fewer than 256.
 - A collider takes the rotation of its entity. An object with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The overlay checks at most the first 96 body slots.
 - With a skinned mesh in the asset pack, **+Cue** in the **Animation & Morphs** card of the Inspector marks the current time of the clip. During Play the mark sounds as a footstep at the animated object each time the clip crosses it. The preview in Edit stays silent. Cues last until the editor closes: a scene does not store them, and the Player has none.
-- Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys. Release the drag or finish the edit, then press the movement key again.
+- Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys, buttons and sticks. Release the drag or finish the edit, then press the key or move the stick again.
 
 ### Closing the Linux window
 

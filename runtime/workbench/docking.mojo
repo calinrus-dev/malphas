@@ -63,6 +63,7 @@ from ui.ui import (
 )
 from scene.gpu_slots import scene_gpu_slot_count
 from workbench.documents import run_file_action, draw_document_name
+from workbench.project_systems import project_has_keys
 from workbench.project_updates import draw_update_button
 from workbench.commands import (
     CMD_FLAG_HAS_ACCENT,
@@ -343,6 +344,8 @@ def draw_topbar(
     var icon = ICON_PAUSE if playing else ICON_PLAY
     var toggle: Bool
     var tip = String("Play (F5 / Space)") if editing else (String("Pause (Space)") if playing else String("Resume (Space)"))
+    if project_has_keys(state, frame):
+        tip = String("Pause")
     if show_labels:
         var label = String("Play") if editing else (String("Pause") if playing else String("Resume"))
         toggle = ui_toggle_pill(state.ui_ctx, play_id, play_r, label, True, icon, th.warning if playing else th.accent)

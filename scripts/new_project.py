@@ -132,7 +132,7 @@ THIRD_PERSON_README = """# Malphas Third-Person Project
 
 Scaffolded with the `third-person` template: a kinematic character controller and a spring-arm camera, both swept against the physics world. The [playable slice](https://github.com/calinrus-dev/malphas/tree/main/samples/playable_slice) builds a small game on the same controller and camera.
 
-WASD moves, Shift sprints, J jumps and the mouse orbits the camera. Space pauses.
+WASD, the left stick or the D-pad moves. Space, J or gamepad A jumps, Shift sprints and the mouse orbits the camera. In the Player, R restarts from the authored scene.
 
 ## Quick Commands
 

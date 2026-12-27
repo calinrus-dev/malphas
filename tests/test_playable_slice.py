@@ -29,7 +29,7 @@ from visual_diff import PpmImage, compare_images, write_png  # noqa: E402
 
 WIDTH, HEIGHT = 640, 360
 FRAMES = ROOT / "build" / "visual-ci"
-KEY_W, KEY_A, KEY_S, KEY_D, KEY_J, KEY_SHIFT = 25, 38, 39, 40, 44, 50  # X keycodes: evdev + 8.
+KEY_W, KEY_A, KEY_S, KEY_D, KEY_J, KEY_SHIFT, KEY_SPACE = 25, 38, 39, 40, 44, 50, 65  # X keycodes: evdev + 8.
 KEY_PRESS, KEY_RELEASE, MOTION = 2, 3, 6
 WALL_X, RADIUS, REST_Y = 4.8, 0.35, 0.915  # build_scene.py and CharacterConfig.humanoid().
 PROBE, ARM = 0.22, 4.2  # SpringArmConfig.default().
@@ -340,9 +340,9 @@ class PlayableSliceTest(unittest.TestCase):
         x11.key(KEY_RELEASE, KEY_D)
         stopped = player.until("a stop", lambda s: s.gait == "idle" and s.trauma == 0.0)
 
-        x11.key(KEY_PRESS, KEY_J)
+        x11.key(KEY_PRESS, KEY_SPACE)
         player.until("a jump", lambda s: s.gait == "jump")
-        x11.key(KEY_RELEASE, KEY_J)
+        x11.key(KEY_RELEASE, KEY_SPACE)
         apex = player.until("the top of the jump", lambda s: s.gait == "fall")
         impact = player.until("the impact", lambda s: s.gait == "land")
         dust = self.capture_until("landing", lambda image: len(warm_dust(image)) > len(warm_dust(wall)) + 100)
