@@ -261,7 +261,6 @@
       "packages/tween/spring.mojo:springs_advance",
       "packages/vfs/archive.mojo:MpakEntryMode",
       "packages/vfs/archive.mojo:MpakWriter",
-      "packages/vfs/archive.mojo:mpak_open_span",
       "packages/vfs/archive.mojo:mpak_read_slice",
       "packages/vfs/archive.mojo:mpak_read_slice_hash",
       "packages/vfs/archive.mojo:mpak_write_abort",
@@ -577,13 +576,6 @@
       "packages/ecs/world_storage.mojo:ecs_register_event_channel"
     ]
   },
-  "methods:foley": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under foley on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
-    "symbols": [
-      "packages/foley/bank.mojo:FoleyBank.active_voices"
-    ]
-  },
   "methods:gameplay": {
     "until": "0.4.0",
     "reason": "Public methods and helpers under gameplay on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
@@ -696,9 +688,7 @@
     "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
     "symbols": [
       "packages/vfs/archive.mojo:MpakReader.slice_span",
-      "packages/vfs/archive.mojo:MpakReader.slice_span_hash",
       "packages/vfs/archive.mojo:mpak_find",
-      "packages/vfs/archive.mojo:mpak_find_hash",
       "packages/vfs/archive.mojo:vfs_fnv1a_64",
       "packages/vfs/handles.mojo:AssetKind.from_u8",
       "packages/vfs/scene_fmt.mojo:MscenePrefabOverride.from_paths",

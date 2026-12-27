@@ -6,7 +6,8 @@ from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
 from sim_runtime import (
     ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
-    sim_drop_closed_systems, sim_hud, sim_motions_overflowed, sim_tick_project_systems,
+    sim_clips, sim_clips_overflowed, sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_motions_overflowed,
+    sim_tick_project_systems,
 )
 from ui.ui import UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -114,6 +115,12 @@ def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: 
     if rc != 0 and not state.systems_refused:
         state.systems_refused = True
         editor_set_status(state, "Incompatible project module", LOG_ERR)
+    for i in range(sim_drain_clips(state.ecs, state.audio, service.base, _launched_root(service))):
+        var path = sim_clips(state.ecs).value()[].requests[i].path
+        editor_set_status(state, path, LOG_ERR)
+        editor_set_status(state, "Cannot load this clip: missing, too large or not a PCM16 or Float32 WAV", LOG_ERR)
+    if sim_clips_overflowed(state.ecs):
+        editor_set_status(state, "Too many clips. Limits: 32 requests per tick, 32 voices, 64 files", LOG_ERR)
     if sim_motions_overflowed(state.ecs):
         editor_set_status(state, "Too many body motions in one tick. The rest were dropped", LOG_ERR)
 

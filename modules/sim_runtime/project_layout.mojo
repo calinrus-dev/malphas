@@ -10,6 +10,7 @@ from input import InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
 from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
+from .clip_resource import ClipQueue, ClipRequest
 from .cue_resource import CueQueue
 from .hud_resource import HudOverlay
 from .joint_resource import JointBankHandle, SceneJoints
@@ -35,6 +36,8 @@ def _shared_types() -> UInt64:
     hash = _fold[World](hash)
     hash = _fold[InputActionMap](hash)
     hash = _fold[CueQueue](hash)
+    hash = _fold[ClipQueue](hash)
+    hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)
     hash = _fold[HudQuad](hash)
     hash = _fold[MotionQueue](hash)

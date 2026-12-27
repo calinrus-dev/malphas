@@ -2,9 +2,9 @@
 
 ![The avatar collects a beacon in a burst of particles. The checkpoint pad, the patrol drone and the HUD are in view](../docs/assets/playable_slice.webp)
 
-[`playable_slice/`](playable_slice/) is a small game made as an ordinary Malphas project: a walled room, obstacles, a character that walks, runs and jumps, three beacons to collect, a checkpoint pad and a patrol drone. The camera follows on a spring arm that shortens in front of a wall and shakes on landings and bumps. Footsteps, takeoffs, landings, pickups and the checkpoint each emit a burst of GPU particles and a sound. A bump into a wall only sounds. The beacons bob and pulse until they are collected.
+[`playable_slice/`](playable_slice/) is a small game made as an ordinary Malphas project: a walled room, obstacles, a character that walks, runs and jumps, three beacons to collect, a checkpoint pad and a patrol drone. The camera follows on a spring arm that shortens in front of a wall and shakes on landings and bumps. Footsteps, takeoffs, landings, pickups and the checkpoint each emit a burst of GPU particles and a sound. A bump into a wall only sounds. The beacons bob and pulse until they are collected. A theme plays in a loop.
 
-The drone flies between three posts and plans its way around the obstacles on a navigation grid baked from the physics bodies. It follows a player it sees within 2.5 m, but not one who touches a pillar, because the grid is blocked there. It flees to a post when the player comes closer than 1.2 m. A patrol that the player cuts short ends with an alert.
+The drone flies between three posts and plans its way around the obstacles on a navigation grid baked from the physics bodies. It follows a player it sees within 2.5 m, but not one who touches a pillar, because the grid is blocked there. It flees to a post when the player comes closer than 1.2 m. A patrol that the player cuts short ends with an alert. A siren sounds over a quieter theme for as long as the drone gives chase.
 
 The HUD shows the beacons collected, the stamina and whether the next respawn is at the start or on the pad. The Player and Workbench draw it.
 
@@ -24,6 +24,7 @@ pixi run play-slice
 | Shift | Run. Stamina lasts 2.5 s and refills in 4 s. Once empty, it has to reach 30% before the next run |
 | Space, J or gamepad A | Jump |
 | Mouse | Orbit the camera |
+| M | Mute or unmute all sound |
 | R | Restart from the authored scene |
 
 The task builds the Player and packages the project in `build/playable_slice`. To play again without a build, run `build/playable_slice/bin/malphas-project-player`. To edit the slice, run `pixi run project-editor samples/playable_slice` and press F5 to play it.
@@ -53,6 +54,8 @@ build/playable_slice/bin/malphas-project-player --headless-render --max-frames 9
 [`systems/__init__.mojo`](playable_slice/systems/__init__.mojo) runs the systems of the slice in order. A new one is a file beside [`character.mojo`](playable_slice/systems/character.mojo) and one more call in `tick`. State that outlives a frame goes in an ECS resource, as `SlicePlayer` does, so that R clears it.
 
 [`arena.mojo`](playable_slice/systems/arena.mojo) finds the beacons and the pad by the role that the scene gives them, and [`effects.mojo`](playable_slice/systems/effects.mojo) holds the look of each burst. For a new effect, add a `Burst` there and pass it to `emit_burst` where the event happens. `emit_foley` and `emit_strike` queue its sound in `sim_cues(world)`, which the host plays after the tick. [`motion.mojo`](playable_slice/systems/motion.mojo) holds the tweens.
+
+[`sound.mojo`](playable_slice/systems/sound.mojo) plays the WAV files of `assets/` with `sim_play_music` and `sim_play_clip`, and turns the music bus down during a chase. [`build_sounds.py`](playable_slice/build_sounds.py) writes both files. Run it after an edit.
 
 [`readout.mojo`](playable_slice/systems/readout.mojo) draws the HUD with `malphas_hud` into `sim_hud(world)`, which holds up to 512 quads. Each filled pixel run of a letter costs the host one rectangle, since the Player uploads no font atlas.
 

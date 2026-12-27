@@ -18,6 +18,17 @@ from .audio import (
     audio_world_init,
     verify_audio_layouts,
 )
+from .clip_playback import (
+    ClipId,
+    VoiceHandle,
+    audio_find_clip,
+    audio_load_wav_clip,
+    audio_play_clip,
+    audio_set_bus_gain,
+    audio_set_bus_mute,
+    audio_stop_clip,
+)
+from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AudioBus
 from .foley_bridge import foley_kind_from_u32
 from .impact_material import AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AUDIO_MAT_WOOD
 from .modal_synth import (

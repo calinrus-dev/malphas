@@ -23,6 +23,7 @@ from .arena import SliceArena
 from .drone import tick_drone
 from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst, emit_foley
 from .readout import Readout, draw_readout
+from .sound import SliceSound
 
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
 comptime STEP: Float32 = 1.0 / 60.0
@@ -44,6 +45,7 @@ struct SlicePlayer(Copyable, Movable):
     var controller: ThirdPersonController
     var camera: SpringArmCamera
     var arena: SliceArena
+    var sound: SliceSound
     var jump_held: Bool
     var blocked: Bool
     var reported_arm: Float32
@@ -57,6 +59,7 @@ struct SlicePlayer(Copyable, Movable):
         self.controller = ThirdPersonController.spawn(position, grounded=False)
         self.camera = SpringArmCamera(position)
         self.arena = SliceArena(world, position)
+        self.sound = SliceSound()
         self.jump_held = False
         self.blocked = False
         self.reported_arm = self.camera.arm_length
@@ -179,7 +182,8 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
     ecs_set_local_pos(world.raw_mut(), avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
     var flashes = player.arena.show(world, player.respawned, elapsed)
-    tick_drone(world, physics.value()[], at, elapsed)
+    var chased = tick_drone(world, physics.value()[], at, elapsed)
+    player.sound.tick(world, keys, chased)
     draw_readout(world, Readout(
         player.arena.beacons.collected_count(), player.arena.beacons.total_count(), player.stamina,
         Bool(player.arena.checkpoints.active), flashes[0], flashes[1], player.seconds,

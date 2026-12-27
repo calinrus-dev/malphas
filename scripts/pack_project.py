@@ -47,6 +47,8 @@ from project_update import _scene_pack, read_manifest  # noqa: E402
 
 PROFILES = ("debug", "release")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
+# The Player opens packs and sounds by path, and nothing unpacks project.mpak.zst for it.
+LOOSE_SUFFIXES = (".mpak", ".wav")
 
 
 def _mpak_kind_for_path(rel_posix: str) -> int:
@@ -173,8 +175,8 @@ def _pack_project_mpak(
         for fpath in _asset_files(project_dir, assets_src):
             rel = fpath.relative_to(project_dir).as_posix()
             _check_no_editor_path(rel)
-            if rel == _scene_pack(fields):
-                continue  # ships loose: the launcher hands it to --pak as it is
+            if fpath.suffix.lower() in LOOSE_SUFFIXES:
+                continue
             entries.append((rel, _mpak_kind_for_path(rel), fpath.read_bytes()))
     if len(entries) == 1 + len(scenes):
         return None  # no assets, and the manifest and scenes ship loose
@@ -406,10 +408,11 @@ def pack_project(
         for scene_name in fields["scenes"].split(","):
             src = project_dir / f"{scene_name}.mscene"
             shutil.copy2(src, proj_dst / src.name)
-        pak = _scene_pack(fields)
-        if pak:
-            (proj_dst / fields["assets"]).mkdir()
-            shutil.copy2(project_dir / pak, proj_dst / pak)
+        for fpath in _asset_files(project_dir, project_dir / fields["assets"]):
+            if fpath.suffix.lower() in LOOSE_SUFFIXES:
+                dst = proj_dst / fpath.relative_to(project_dir)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fpath, dst)
         mpak_meta = _pack_project_mpak(
             project_dir,
             fields,

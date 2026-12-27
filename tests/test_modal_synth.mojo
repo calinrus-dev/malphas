@@ -39,6 +39,7 @@ from audio import (
     audio_world_init,
 )
 from audio.audio import audio_spawn_voice_3d
+from audio.modal_synth import FEM_GAIN_SUM, MODAL_MODES
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from foley import FoleyKind
 from math.vec import Vec3f
@@ -123,10 +124,14 @@ def _check_voices(
         var f = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_freq_addr)
         var tau = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_tau_addr)
         var amp = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=synth.base_amp_addr)
+        var sum = Float32(0.0)
+        for k in range(MODAL_MODES):
+            sum += amp[unsafe_offset=k]
+        assert_almost_equal(sum, FEM_GAIN_SUM, atol=1e-5)
         for k in range(len(freqs)):
             assert_almost_equal(f[unsafe_offset=k], freqs[k], atol=0.006)
             assert_almost_equal(tau[unsafe_offset=k], 1.0 / decays[k], rtol=0.001)
-            assert_almost_equal(amp[unsafe_offset=k], Float32(edge[k]) / 255.0, atol=1e-6)
+            assert_almost_equal(amp[unsafe_offset=k] / amp[], Float32(edge[k]) / Float32(edge[0]), atol=1e-6)
 
 
 def _test_startup_banks() raises:
@@ -169,6 +174,37 @@ def _test_ring_out() raises:
     assert_equal(a.active_voice_count, UInt32(0))
     audio_world_destroy(a, _test_free)
     audio_world_destroy(b, _test_free)
+
+
+def _peak(samples: List[Float32]) -> Float32:
+    var peak = Float32(0.0)
+    for s in samples:
+        peak = max(peak, abs(s))
+    return peak
+
+
+def _test_four_strikes_at_once_leave_headroom() raises:
+    # Issue #275: one strike per material at full speed, 1 m ahead, took the limiter down to 0.31. To one side they are
+    # louder in the near ear.
+    for spot in [(Vec3f(0.0, 0.0, -1.0), Float64(0.95)), (Vec3f(1.0, 0.0, 0.0), Float64(0.65))]:
+        var world = _mounted_world()
+        for material in range(4):
+            _ = audio_trigger_modal_impact(world, Int32(material), spot[0], 1.8)
+        var gain = Float64(1.0)
+        var peak = Float32(0.0)
+        for _ in range(300):  # 0.2 s, one control step at a time, so that the gain is read before it recovers
+            peak = max(peak, _peak(_render(world, 32, 32)))
+            gain = min(gain, world.limiter.gain_cur)
+        assert_true(gain > spot[1], String(gain))
+        assert_true(peak > 0.3 and peak < 0.8913, String(peak))  # The ceiling is -1 dBTP.
+        audio_world_destroy(world, _test_free)
+
+    # One of them alone still peaks above -20 dBFS.
+    var world = _mounted_world()
+    _ = audio_trigger_modal_impact(world, AUDIO_MAT_METAL, Vec3f(0.0, 0.0, -1.0), 1.8)
+    var alone = _peak(_render(world, 9600, AUDIO_BLOCK_FRAMES))
+    assert_true(alone > 0.1, String(alone))
+    audio_world_destroy(world, _test_free)
 
 
 def _test_hostile_modal_bytes(valid: List[UInt8]) raises:
@@ -224,6 +260,7 @@ def main() raises:
     _test_a_full_mixer_drops_the_least_audible_voice()
     _test_reset_keeps_banks()
     _test_ring_out()
+    _test_four_strikes_at_once_leave_headroom()
     _test_hostile_modal_bytes(_read_file_bytes("assets/acoustics/phoenix_fem_modal_72.bin"))
 
     var raw = _read_file_bytes("assets/acoustics/phoenix_fem_modal_72.bin")

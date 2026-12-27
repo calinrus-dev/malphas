@@ -174,6 +174,8 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
         s.physics_bodies = UInt32(max(state.physics.body_count, 0))
     if state.audio.arena_base != 0:
         s.audio_bytes = state.audio.arena_bytes
+        if state.audio.clips:
+            s.audio_bytes += UInt64(state.audio.clips.value()[].samples.used_bytes())
     if state.skin.block_ptr != 0:
         s.skin_bytes = state.skin.block_bytes
     s.ui_atlas_bytes = state.ui_atlas_bytes

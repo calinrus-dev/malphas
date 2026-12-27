@@ -38,8 +38,9 @@ from scene.scene_components import (
 from sim_runtime import (
     HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path, read_project_manifest,
     sim_build_physics, sim_joints_refused, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
-    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_drop_closed_systems, sim_hud,
-    sim_restart_authored, sim_step_physics_with_audio, sim_tick_project_systems, sim_world_destroy,
+    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_clips, sim_clips_overflowed,
+    sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_restart_authored, sim_step_physics_with_audio,
+    sim_tick_project_systems, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.asset_server import AnyAssetHandle, AssetServer
@@ -47,7 +48,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x6A0989C913A316D2
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x5F3363E3E9B09AE0
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -199,6 +200,11 @@ def _project_service(frame: FrameState) -> ProjectIo:
     return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
 
+def _project_root(service: ProjectIo) -> Pointer[UInt8, ImmAnyOrigin]:
+    """The folder of the project as a C string. Only while `root` is not 0."""
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+
+
 def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> StaticString:
     """Loads the first scene of the project, if the host has one. Returns why it cannot, or an empty string."""
     var fp = h[].frame_state
@@ -207,7 +213,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var service = _project_service(fp[])
     guard service.root != 0 else:
         return ""
-    var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+    var root = _project_root(service)
     var n = 0
     while n <= 240 and root[unsafe_offset=n] != 0:
         n += 1
@@ -263,6 +269,11 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
     if problem and wp.systems_failed == 0:
         wp.systems_failed = 1
         _log_error(h, problem)
+    for i in range(sim_drain_clips(wp.ecs, wp.audio, service.base, _project_root(service))):
+        _log_error(h, "Cannot load a sound clip. It is missing, too large or not a PCM16 or Float32 WAV:")
+        _log_error(h, sim_clips(wp.ecs).value()[].requests[i].path)
+    if sim_clips_overflowed(wp.ecs):
+        _log_error(h, "Too many sound clips. The limits are 32 requests per tick, 32 voices and 64 files")
     if sim_motions_overflowed(wp.ecs):
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
     if sim_joints_refused(wp.ecs):

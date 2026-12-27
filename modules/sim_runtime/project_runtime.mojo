@@ -48,6 +48,7 @@ from scene.scene_components import (
 from scene.scene_refs import AuthoredMeshRef
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from sim_runtime.clip_resource import sim_bind_clip_resource
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
@@ -608,12 +609,13 @@ def sim_tick_project_systems(
 
     The library works on `ecs` itself, so a query with `Changed[T]` knows what it read in earlier ticks, and parallel
     ones run on `dispatch_jobs`. An event can be read until the end of the tick after the one that sent it. Impulses and
-    velocities wait for the next physics step.
+    velocities wait for the next physics step, and clips and bus volumes for `sim_drain_clips`.
     Returns -1 when the library was built from engine sources with other shared types. It then does nothing.
     """
     guard tick_fn_addr != 0 else:
         return 0
     sim_bind_cue_resource(ecs)
+    sim_bind_clip_resource(ecs)
     sim_bind_motion_resource(ecs)
     ecs.set_dispatch_jobs(dispatch_jobs)
     var fn_addr = tick_fn_addr
