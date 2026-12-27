@@ -3,11 +3,10 @@
 from std.math import sqrt
 from math.vec import TILE_WIDTH, TileF32, Vec3Tile
 from math.xform import QuatTile, TileBool, TileU32
-from .jobs import LoopArgs
 from .storage import COL_REACH, COL_START, _align64
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_JOINED, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING,
-    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
+    BODY_SPEED_LIMIT, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE, LoopArgs,
 )
 from .world import PhysicsWorld
 

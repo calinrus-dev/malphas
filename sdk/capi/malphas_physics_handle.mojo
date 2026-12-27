@@ -168,7 +168,7 @@ def verify_physics_abi():
 # =========================================================================
 # World handle and storage layout
 # =========================================================================
-struct PhysicsHandle(Copyable, Movable):
+struct PhysicsHandle(Movable):
     """The world and fixed-step clock behind one `MphysWorld*`."""
 
     var world: PhysicsWorld

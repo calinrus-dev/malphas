@@ -12,8 +12,25 @@ from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
 from math.xform import TileBool, TileU32
 from .distance import Vec3d, _cross, _dot, _wide
-from .queries import _across_ray, _edge_side
 from .types import BODY_COORD_LIMIT, PhysicsAllocFn, PhysicsFreeFn, RaycastHit, _vec3_within
+
+
+@always_inline
+def _across_ray(p: Vec3f, d: Vec3f, along: Int) -> Vec3f:
+    """`p` sheared so that the ray `d` runs along z, which then is the distance on the ray."""
+    if along == 0:
+        var t = p.x / d.x
+        return Vec3f(p.y - d.y * t, p.z - d.z * t, t)
+    if along == 1:
+        var t = p.y / d.y
+        return Vec3f(p.z - d.z * t, p.x - d.x * t, t)
+    var t = p.z / d.z
+    return Vec3f(p.x - d.x * t, p.y - d.y * t, t)
+
+
+@always_inline
+def _edge_side(p: Vec3f, q: Vec3f) -> Float64:
+    return Float64(p.x) * Float64(q.y) - Float64(p.y) * Float64(q.x)
 
 comptime MESH_OK: Int32 = 0
 comptime MESH_NO_MEMORY: Int32 = -1

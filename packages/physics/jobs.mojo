@@ -10,6 +10,7 @@ from std.atomic import Atomic, Ordering
 from std.sys import CompilationTarget
 from std.sys.intrinsics import llvm_intrinsic
 from .joint_bank import PhysicsJointBank
+from .types import LoopArgs
 from .world import PhysicsWorld
 
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
@@ -27,20 +28,6 @@ comptime TILE_GRAIN: Int = 4   # Even, because contact tiles are solved in twos
 
 comptime STEP_OVER: UInt64 = 1 << 63
 comptime NEXT_BLOCK: UInt64 = 0xFFFFFFFF
-
-
-@fieldwise_init
-struct LoopArgs(TrivialRegisterPassable):
-    """What a loop body needs besides the world."""
-    var h: Float32
-    var first: Int  # Tile, or pair, of item 0, or the number of substeps
-    var at: Int     # Patch slot of item 0, a time of the impacts, or the address of the joints
-    var mask: Int   # Of the pair table
-
-    @staticmethod
-    @always_inline
-    def of(h: Float32 = 0.0, first: Int = 0, at: Int = 0) -> Self:
-        return Self(h, first, at, 0)
 
 
 comptime LoopBody = def(PhysicsWorld, LoopArgs, Int, Int) thin -> Int
