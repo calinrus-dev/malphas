@@ -1,0 +1,169 @@
+"""Agent tools of a Play session: `play_step` with ticks and held keys, `play_state` and `read_log`."""
+
+from std.benchmark import keep
+from std.testing import assert_equal, assert_true
+from std.utils import StaticTuple
+from abi.host import FRAME_FLAG_PROJECT, VK_CAP_REBAR, FrameState, VkCaps
+from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
+from ecs.world import ecs_get_pos_checked, ecs_set_local_pos, ecs_spawn_archetype
+from input import INPUT_MOD_SHIFT, InputActionMap
+from scene.gpu_slots import world_from_hook
+from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
+from scene.scene_state import scene_root
+from scene_fixtures import disk_io, run, use_project
+from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick
+from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_workbench_inspect import _check
+from ui.ui import UIPrimitive
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
+from workbench.commands import CMD_NEW_SCENE
+from workbench.state import (
+    EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, LOG_ERR, LOG_INFO, EditorWorldState, editor_log,
+)
+
+
+def _walk(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Moves along X at two units per second, twice as fast with Shift. Z counts jump presses and Y jump releases."""
+    ref w = world_from_hook(world)
+    ref held = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[]
+    var bits = dt_bits
+    var step = Float32(2) * Pointer(to=bits).unsafe_bitcast[Float32]()[] * held.axis(0)
+    if (held.modifiers & INPUT_MOD_SHIFT) != 0:
+        step *= 2
+    var x: Float32 = 0
+    var y: Float32 = 0
+    var z: Float32 = 0
+    var hero = ecs_resolve_role(w, ROLE_MOVE)
+    if not ecs_get_pos_checked(w.raw(), hero, x, y, z):
+        return -1
+    y += Float32(1) if held.action_just_released(GAMEPLAY_ACTION_JUMP) else Float32(0)
+    z += Float32(1) if held.action_just_pressed(GAMEPLAY_ACTION_JUMP) else Float32(0)
+    ecs_set_local_pos(w.raw_mut(), hero, x + step, y, z)
+    return 0
+
+
+def _frames(mut s: EditorWorldState, mut f: FrameState, count: Int):
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    for _ in range(count):
+        _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+        f.frame_index += 1
+
+
+def check_play(mut s: EditorWorldState, mut f: FrameState) raises:
+    var root = scene_root(s.ecs)
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    # Entity 2 rests at (1, 2, 0). Entity 3 has Velocity and falls.
+    s.selected_entity_id = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 1, 2, 0)
+    _check(s, f, '{"tool":"bind_role","role":"move"}', '"ok":true')
+    s.selected_entity_id = ecs_spawn_archetype(
+        s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask | COMP_VELOCITY, 0, root, 9, 90, 0,
+    )
+    _check(s, f, '{"tool":"bind_role","role":"spin"}', '"ok":true')
+
+    # Play starts paused at tick 0 and waits for a step. A repeated pause request is a no-op.
+    _check(s, f, '{"tool":"play_step"}', '"error":"not_playing"', 0)
+    _check(s, f, '{"tool":"play_state"}', '"playing":false,"paused":false,"tick":0,')
+    for _ in range(2):
+        _check(s, f, '{"tool":"play_toggle","paused":true}', '"ok":true')
+        _frames(s, f, 2)
+        _check(s, f, '{"tool":"play_state"}', '"playing":true,"paused":true,"tick":0,"pending_ticks":0,')
+
+    # 60 ticks are one second of game time at any host frame time.
+    f.dt_seconds = 0.5
+    _check(s, f, '{"tool":"play_step","ticks":60,"keys":["D"]}', '"ok":true')
+    _frames(s, f, 1)
+    _check(s, f, '{"tool":"play_state"}', '"tick":1,"pending_ticks":59,')
+    _frames(s, f, 62)
+    _check(s, f, '{"tool":"play_state"}', '"paused":true,"tick":60,"pending_ticks":0,"generation":1,"systems_status":"Systems ready",')
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"error_count":0,"roles":[{"role":"move","entity_id":2,"position":[3.0000,')
+    _check(s, f, '{"tool":"play_state","role":"move"}', ',2.0000,0.0000],"velocity":[0.0000,0.0000,0.0000]}]}')
+    _check(s, f, '{"tool":"play_state"}', '{"role":"spin","entity_id":3,"position":[9.0000,')
+    _check(s, f, '{"tool":"play_state"}', '"velocity":[0.0000,-')
+    _check(s, f, '{"tool":"play_state","role":"nobody"}', '"roles":[]}')
+
+    # A key held by consecutive steps is a single press, even with idle frames between them. The next step releases it.
+    for keys in ['["SPACE"]', '["SPACE","SHIFT","d"]', '[]']:
+        var hold = String('{"tool":"play_step","ticks":3,"keys":') + String(keys) + "}"
+        _check(s, f, hold, '"ok":true')
+        _frames(s, f, 6)
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"tick":69,')
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[3.2000,3.0000,1.0000]')
+
+    # During a running Play, a step holds its keys for its ticks only.
+    _check(s, f, '{"tool":"play_toggle"}', '"ok":true')
+    _check(s, f, '{"tool":"play_step","ticks":3,"keys":["A"]}', '"ok":true')
+    _frames(s, f, 5)
+    assert_equal(s.mode, EDITOR_MODE_PLAY)
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"paused":false,"tick":74,"pending_ticks":0,')
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"systems_status":"Systems active"')
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[3.1000,3.0000,1.0000]')
+
+    # Pausing cancels the remaining ticks.
+    _check(s, f, '{"tool":"play_step","ticks":600}', '"ok":true')
+    _check(s, f, '{"tool":"play_toggle","paused":true}', '"ok":true')
+    _frames(s, f, 2)
+    assert_equal(s.mode, EDITOR_MODE_PAUSED)
+    _check(s, f, '{"tool":"play_state"}', '"tick":74,"pending_ticks":0,')
+
+    for args in ['"ticks":0', '"ticks":601', '"ticks":1.5', '"ticks":"9"', '"keys":"D"', '"keys":["F13"]', '"keys":[""]',
+                 '"keys":[4]', '"keys":[["D"]]', '"keys":["A","B","C","D","E","F","G","H","I"]', '"keys":["D"],"keys":["A"]']:
+        var bad = String('{"tool":"play_step",') + String(args) + "}"
+        _check(s, f, bad, '"error":"unknown_or_malformed_tool"', 0)
+    assert_equal(s.pie_steps, UInt32(0))
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    _frames(s, f, 1)
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[1.0000,2.0000,0.0000]')
+
+
+def check_log(mut s: EditorWorldState, mut f: FrameState) raises:
+    """The newest page by default, or lines from an offset. Clear keeps the error count."""
+    s.log_total = 0
+    s.now_s = 1.5
+    for i in range(20):
+        editor_log(s, LOG_ERR if i == 3 else LOG_INFO, 'bad "name"' if i == 3 else "fine")
+    _check(s, f, '{"tool":"play_state"}', '"error_count":1,')
+    _check(s, f, '{"tool":"read_log"}', '"total":20,"lines":[{"line":4,')
+    _check(s, f, '{"tool":"read_log"}', '],"next_offset":20}')
+    _check(
+        s, f, '{"tool":"read_log","offset":3,"limit":1}',
+        '"lines":[{"line":3,"time_s":1.50,"level":"error","text":"bad \\"name\\""}],"next_offset":4}',
+    )
+    _check(s, f, '{"tool":"read_log","offset":99}', '"lines":[],"next_offset":20}')
+    for args in ['"limit":0', '"limit":65', '"offset":-1', '"offset":"3"']:
+        var bad = String('{"tool":"read_log",') + String(args) + "}"
+        _check(s, f, bad, '"error":"invalid_page"', 0)
+
+    # The ring keeps 64 lines. Long lines overflow one reply, and the next page resumes at `next_offset`.
+    for _ in range(64):
+        editor_log(s, LOG_INFO, "a line with as many bytes as the Console keeps, which is eighty of them in each line")
+    _check(s, f, '{"tool":"read_log","offset":0,"limit":64}', '"total":84,"lines":[{"line":20,', absent='"next_offset":84}')
+    _check(s, f, '{"tool":"read_log","offset":68,"limit":64}', '],"next_offset":84}')
+
+
+def main() raises:
+    var track = _trk_begin()
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var root = String("/game\0")
+    var walk: SystemsTick = _walk
+    var service = ProjectIo(
+        disk_io(), UInt64(Int(root.as_bytes().unsafe_ptr())), Pointer(to=walk).unsafe_bitcast[UInt64]()[],
+        1, 0, StaticTuple[UInt8, 80](fill=0),
+    )
+    var f = _make_empty_frame()
+    var prims = _test_alloc_pages(16384 * 64, 64).value()
+    f.ui_primitives_ptr = UInt64(Int(prims))
+    assert_true(run(s, f, CMD_NEW_SCENE))
+    use_project(s, "/game")
+    f.frame_index = 1
+    f.frame_flags = FRAME_FLAG_PROJECT
+    f.io_table_ptr = UInt64(Int(Pointer(to=service)))
+    _frames(s, f, 1)
+    check_play(s, f)
+    check_log(s, f)
+    keep(root); keep(service)
+    editor_world_destroy(s, _test_free_pages)
+    _test_free_pages(prims, 16384 * 64)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)

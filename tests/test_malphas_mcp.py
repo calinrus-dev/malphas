@@ -27,7 +27,7 @@ class _MockIpcServer:
         self.sock_path = sock_path
         self.ppm_path = ppm_path
         self.received: list[dict] = []
-        self.canned: dict[str, dict] = {}
+        self.canned: dict[str, dict | list[dict]] = {}
         self._stop = threading.Event()
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._srv.bind(str(sock_path))
@@ -56,6 +56,8 @@ class _MockIpcServer:
                 tool = req.get("tool")
                 if tool in self.canned:
                     reply = self.canned[tool]
+                    if isinstance(reply, list):  # One reply per request.
+                        reply = reply.pop(0)
                 elif req.get("action") == "status":
                     reply = {"ok": True, "state": "idle", "writes_locked": True}
                 elif tool == "capture_viewport":
@@ -414,6 +416,34 @@ class MalphasMcpSessionTests(unittest.TestCase):
         for path in ("src/env.txt", "docs/a..b.md", ".github/workflows/ci.yml"):
             self._tool(self.a, "malphas_workspace_read", path=path)
         self.assertEqual(len(self.srv.received), 3)
+
+    def test_play_step_returns_the_state_after_its_last_tick(self) -> None:
+        last = {"ok": True, "tick": 60, "pending_ticks": 0, "roles": [{"role": "move", "position": [3.35, 0.65, 0.0]}]}
+        self.srv.canned["play_state"] = [{"ok": True, "tick": tick, "pending_ticks": 60 - tick} for tick in (1, 37)] + [last]
+        self.assertEqual(self._tool(self.a, "malphas_play_step", ticks=60, keys=["d", "SPACE"]), last)
+        sent = [{key: value for key, value in request.items() if key != "session_id"} for request in self.srv.received]
+        self.assertEqual(sent, [{"tool": "play_step", "ticks": 60, "keys": ["D", "SPACE"]}, *[{"tool": "play_state"}] * 3])
+
+        refused = {"ok": False, "tool": "play_step", "error": "not_playing"}
+        self.srv.canned["play_step"] = refused
+        self.srv.received.clear()
+        self.assertEqual(self._tool(self.a, "malphas_play_step"), refused)
+        for arguments in ({"ticks": 0}, {"ticks": 601}, {"ticks": "9"}, {"keys": "D"}, {"keys": [1]}, {"key": ["D"]}):
+            self.assertEqual(self._tool(self.a, "malphas_play_step", **arguments)["error"]["code"], -32602, arguments)
+        self.assertEqual([request["tool"] for request in self.srv.received], ["play_step"])
+
+    def test_play_state_and_log_requests_reach_the_editor(self) -> None:
+        self._tool(self.a, "malphas_play_state", role="move")
+        self._tool(self.a, "malphas_read_log", offset=16, limit=64)
+        self._scene(self.a, "play_toggle", paused=True)
+        self._scene(self.a, "play_step", ticks=2, keys=["D"])
+        sent = [{key: value for key, value in request.items() if key != "session_id"} for request in self.srv.received]
+        self.assertEqual(sent, [
+            {"tool": "play_state", "role": "move"}, {"tool": "read_log", "offset": 16, "limit": 64},
+            {"tool": "play_toggle", "paused": True}, {"tool": "play_step", "ticks": 2, "keys": ["D"]},
+        ])
+        for limit in (0, 65):
+            self.assertEqual(self._tool(self.a, "malphas_read_log", limit=limit)["error"]["code"], -32602)
 
     def test_an_argument_cannot_replace_the_checked_tool(self) -> None:
         arguments = {"tool": "undo", "args": {"tool": "write_file", "path": "a.txt"}}

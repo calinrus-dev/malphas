@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,14 +28,37 @@ static uint32_t g_schema_count = 0u;
 static int32_t  g_schema_validating_reload = 0;
 static MalphasResourceRoots g_resources = { NULL, NULL };
 
+/* Pages held by the core and the project systems, which allocate from any thread. */
+static _Atomic int64_t g_live_page_allocs;
+static _Atomic int64_t g_live_page_bytes;
+static _Atomic int64_t g_total_page_allocs;
+static _Atomic int64_t g_total_page_frees;
+
 static void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
     void* p = mmap(NULL, (size_t)size_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
+    if (p == MAP_FAILED) return NULL;
+    atomic_fetch_add(&g_total_page_allocs, 1);
+    atomic_fetch_add(&g_live_page_allocs, 1);
+    atomic_fetch_add(&g_live_page_bytes, (int64_t)size_bytes);
+    return p;
 }
 
 static void host_free_pages(void* ptr, uint64_t size_bytes) {
-    if (ptr && size_bytes > 0ULL) munmap(ptr, (size_t)size_bytes);
+    if (!ptr || size_bytes == 0ULL || munmap(ptr, (size_t)size_bytes) != 0) return;
+    atomic_fetch_add(&g_total_page_frees, 1);
+    atomic_fetch_sub(&g_live_page_allocs, 1);
+    atomic_fetch_sub(&g_live_page_bytes, (int64_t)size_bytes);
+}
+
+/* Reports pages still live after core shutdown. Returns the host exit code: 6 for a leak if `strict`, the value of
+   MALPHAS_STRICT, is "1", else 0. Bytes also expose a free with a size other than the allocated one. */
+static int32_t host_check_page_leaks(const char* strict) {
+    const int64_t allocs = atomic_load(&g_live_page_allocs), bytes = atomic_load(&g_live_page_bytes);
+    if (allocs == 0 && bytes == 0) return 0;
+    fprintf(stderr, "LEAK PAL PAGES | live_allocs=%" PRId64 " live_bytes=%" PRId64 " allocs=%" PRId64 " frees=%" PRId64 "\n",
+            allocs, bytes, atomic_load(&g_total_page_allocs), atomic_load(&g_total_page_frees));
+    return strict && strcmp(strict, "1") == 0 ? 6 : 0;
 }
 
 static int32_t host_register_schema(const void* schema_ptr, uint32_t count) {

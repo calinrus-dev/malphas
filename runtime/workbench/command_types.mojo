@@ -27,7 +27,7 @@ comptime CMD_UNDO: UInt16 = 16
 comptime CMD_REDO: UInt16 = 17
 comptime CMD_CHECKPOINT_SAVE: UInt16 = 18
 comptime CMD_CHECKPOINT_RESTORE: UInt16 = 19
-comptime CMD_PLAY_TOGGLE: UInt16 = 20
+comptime CMD_PLAY_TOGGLE: UInt16 = 20  # arg0: 1 = end up paused, at tick 0 if this starts Play
 comptime CMD_PLAY_STOP: UInt16 = 21
 comptime CMD_SAVE_SCENE: UInt16 = 22
 comptime CMD_LOAD_SCENE: UInt16 = 23
@@ -52,11 +52,13 @@ comptime CMD_SET_MATERIAL_PREVIEW: UInt16 = 51
 comptime CMD_SET_INSPECTOR_SECTION: UInt16 = 52
 comptime CMD_OPEN_PROJECT: UInt16 = 53
 comptime CMD_SET_SCENE_ICONS: UInt16 = 54
-comptime CMD_PLAY_STEP: UInt16 = 55
+comptime CMD_PLAY_STEP: UInt16 = 55  # arg0: ticks, 0 = one. tag: codes of the held keys. flags: held modifiers
 comptime CMD_BIND_ROLE: UInt16 = 56
 comptime CMD_SET_ROTATION: UInt16 = 57
 comptime CMD_ANIM_CUE: UInt16 = 58
 comptime CMD_IMPORT_GLB: UInt16 = 59  # arg0: 0 = the next dropped file, 1 = the last one again
+
+comptime MAX_STEP_TICKS: UInt32 = 600  # Per agent request: 10 s of game time.
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
 comptime CMD_FLAG_REPLACE: UInt8 = 2  # CMD_SAVE_SCENE: the user confirmed replacing the file
@@ -79,6 +81,7 @@ comptime CMD_ERR_HISTORY: UInt32 = 6
 comptime CMD_ERR_UNSAVED: UInt32 = 7
 comptime CMD_ERR_FILE_EXISTS: UInt32 = 8
 comptime CMD_ERR_SCENE_NAME: UInt32 = 9
+comptime CMD_ERR_NOT_PLAYING: UInt32 = 10
 
 
 @fieldwise_init

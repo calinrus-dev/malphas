@@ -91,7 +91,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x6631B223ECFC15EF
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x7A97C0DD14D2E25A
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -334,6 +334,7 @@ struct EditorWorldState(Movable):
     var pak_name_len: Int32
     var log_lines: StaticTuple[LogLine, LOG_CAP]
     var log_total: UInt32
+    var log_errors: UInt32  # Errors logged since startup, including those dropped by the ring or Clear.
 
     var ctx_menu_open: UInt32
     var ctx_menu_x: Float32
@@ -365,7 +366,11 @@ struct EditorWorldState(Movable):
     var palette_row: Int
     var palette_first: Int
     var palette_count: Int
-    var pie_step_once: Bool
+    # Remaining ticks of a step, and its held keys and modifiers in the layout of `InputActionMap.keys_down`.
+    var pie_steps: UInt32
+    var pie_step_keys: Array[UInt64, 4]
+    var pie_step_mods: UInt32
+    var pie_step_has_keys: Bool  # `play_keys` holds the keys of the last step instead of the user's.
     var pie_bounds: Bool
     var log_query: StaticTuple[UInt8, 64]
     var log_query_len: Int32
@@ -508,6 +513,7 @@ struct EditorWorldState(Movable):
         self.pak_name_len = 0
         self.log_lines = StaticTuple[LogLine, LOG_CAP](fill=LogLine.empty())
         self.log_total = 0
+        self.log_errors = 0
         self.ctx_menu_open = 0
         self.ctx_menu_x = 0.0
         self.ctx_menu_y = 0.0
@@ -539,7 +545,10 @@ struct EditorWorldState(Movable):
         self.palette_row = 0
         self.palette_first = 0
         self.palette_count = 0
-        self.pie_step_once = False
+        self.pie_steps = 0
+        self.pie_step_keys = Array[UInt64, 4](fill=0)
+        self.pie_step_mods = 0
+        self.pie_step_has_keys = False
         self.pie_bounds = False
         self.log_query = StaticTuple[UInt8, 64](fill=0)
         self.log_query_len = 0
@@ -615,6 +624,8 @@ def append_log_line(mut state: EditorWorldState, level: UInt8, var line: LogLine
     line.time_s = state.now_s
     state.log_lines[Int(state.log_total % UInt32(LOG_CAP))] = line
     state.log_total += 1
+    if level == LOG_ERR:
+        state.log_errors += 1
     if state.console_open != 0:
         state.console_scroll.scroll_y = 1e9  # follow tail; clamped by ui_scroll_begin
 

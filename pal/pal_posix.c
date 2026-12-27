@@ -65,6 +65,15 @@ static int32_t posix_reload_pak_cb(void* user, const char* ppath) {
     return malphas_vk_renderer_load_pak(ctx->vk_renderer, ppath);
 }
 
+/* SIGTERM ends the frame loop so that the core shuts down and the leak check runs. A second one kills a hung host.
+   Win32 and macOS have no assistant socket: scripted runs there end with --max-frames. */
+static volatile sig_atomic_t g_terminated;
+
+static void request_exit(int sig) {
+    (void)sig;
+    g_terminated = 1;
+}
+
 static double now_monotonic_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -426,8 +435,10 @@ int main(int argc, char** argv) {
         int core_changed = 1;
         uint32_t loop_count = 0u;
         const char* init_keys = getenv("MALPHAS_INIT_KEYS");
+        const struct sigaction on_term = { .sa_handler = request_exit, .sa_flags = (int)SA_RESETHAND };
+        (void)sigaction(SIGTERM, &on_term, NULL);
 
-        while (running) {
+        while (running && !g_terminated) {
             uint32_t need_resize = 0u, closed = 0u, ev_count = 0u;
             if (!use_headless) {
                 ev_count = use_wayland
@@ -643,7 +654,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (result == 0 && use_headless && (rendered_frames == 0u || (max_frames > 0u && rendered_frames < max_frames))) {
+        if (result == 0 && use_headless && !g_terminated && (rendered_frames == 0u || (max_frames > 0u && rendered_frames < max_frames))) {
             fprintf(stderr, "error: headless render completed %u/%u frames\n", rendered_frames, max_frames);
             result = 4;
         }
@@ -694,6 +705,8 @@ shutdown:
     core.shutdown_fn(&host);
     if (project.systems) dlclose(project.systems); /* The world that the core just destroyed can hold hooks of the project. */
     if (check_player && frame.world_state_ptr) result = 4;
+    const int32_t leak_rc = host_check_page_leaks(getenv("MALPHAS_STRICT"));
+    if (!result) result = leak_rc;
     core_unload(&core);
     pal_stream_detach(stream_host);
     pal_audio_detach(audio_host);

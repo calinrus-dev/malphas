@@ -66,7 +66,7 @@ def check_play_motion() raises:
             if tick == 3:
                 assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
             if tick == 5:
-                state.pie_step_once = True
+                state.pie_steps = 1
             var advance = tick < 3 or tick == 5
             if advance:
                 elapsed += frame.dt_seconds if tick < 3 else Float32(1.0 / 60.0)

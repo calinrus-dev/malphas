@@ -19,6 +19,7 @@ python3 -m unittest discover -s tests -p test_build_tools.py
 python3 -m unittest discover -s tests -p test_compare_traces.py
 python3 -m unittest discover -s tests -p test_native_core_launch.py
 python3 -m unittest discover -s tests -p test_malphas_cli.py
+python3 -m unittest discover -s tests -p test_playtest_runner.py
 python3 -m unittest discover -s tests -p test_mutation_check.py
 python3 scripts/update_status_charts.py --check
 python3 -m unittest discover -s tests -p test_status_charts.py
@@ -67,6 +68,8 @@ It changes up to ten added lines, one at a time, in temporary clones of `HEAD` a
 Hosted macOS runners are not always assigned, so no pull request waits for one. A [separate workflow](../.github/workflows/macos.yml) builds the Cocoa and MoltenVK PAL and runs the C gates on pushes to `main`, every night and on demand. On a Mac, run `python3 scripts/verify_abi.py --compile-pal`.
 
 For local Linux verification, initialize recursive submodules, run `pixi install --locked`, then `pixi run --frozen test`, `pixi run --frozen dist` and `pixi run --frozen package-sdk` in order. They share build paths. A cross-build still needs a device run for any hardware claim.
+
+After core shutdown, the POSIX and Win32 hosts print `LEAK PAL PAGES` if any page is still allocated. With `MALPHAS_STRICT=1` they also exit with code 6, so every host run doubles as a leak test. Visual CI sets it for the whole job.
 
 ## Inspect the candidate
 

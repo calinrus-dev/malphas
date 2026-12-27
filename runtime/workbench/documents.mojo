@@ -7,7 +7,7 @@ from ui.ui import (
     ui_measure_text_ctx, ui_overlay_begin, ui_overlay_end, ui_toggle_pill,
 )
 from workbench.project import valid_scene_name
-from workbench.project_systems import current_project_io
+from workbench.project_systems import systems_status
 from workbench.project_updates import FILE_UPDATES, draw_updates
 from workbench.tool_args import find_argument
 from workbench.commands import (
@@ -15,7 +15,7 @@ from workbench.commands import (
     CMD_LOAD_SCENE, CMD_SAVE_SCENE, CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import document_dirty, scene_file, scene_path
-from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, LOG_WARN, EditorWorldState, editor_set_status
+from workbench.state import ui_label_bytes, EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, editor_set_status
 from workbench.state_fmt import LabelText, text_ptr, ui_text_field
 
 comptime FILE_SAVE_AS: UInt8 = 1
@@ -296,20 +296,10 @@ def draw_document_name(mut state: EditorWorldState, frame: FrameState, rect: UiR
     var color = th.text_secondary
     var end = Int(state.document.project.length)
     if end > 0:
-        var io = current_project_io(state, frame)
-        if not io or (io.value().tick == 0 and io.value().status == 0):
-            systems = String("Data only")
-        elif io.value().status == 1:
-            systems = String("Compiling systems")
-        elif io.value().tick == 0 or state.systems_refused:
-            systems = String("Systems failed")
-            color = th.danger
-        elif io.value().status != 0:
-            systems = String("Last good build")
-            color = th.warning
-        else:
-            systems = String("Systems active") if state.mode == EDITOR_MODE_PLAY else String("Systems ready")
-            color = th.accent
+        var status = systems_status(state, frame)
+        systems = String(status[0])
+        if status[1] != 0:
+            color = th.accent if status[1] == 1 else (th.warning if status[1] == 2 else th.danger)
         var root = text_ptr(state.document.project.root)
         while end > 1 and (root[unsafe_offset=end - 1] == 47 or root[unsafe_offset=end - 1] == 92): end -= 1
         var start = end - 1

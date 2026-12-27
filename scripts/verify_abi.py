@@ -145,14 +145,19 @@ class GateQueue:
             self.pool.shutdown(cancel_futures=True)
 
 
-def check_host_exit(pal: Path, core: Path | None = None) -> None:
-    """Checks the exit code and message of a host that stops before its first frame. `core` runs without a display."""
+def check_host_exit(pal: Path, core: Path | None = None, leaky: Path | None = None) -> None:
+    """Checks the exit code and message of a host that stops before its first frame. `core` runs without a display.
+    Every run is strict about page leaks, and only `leaky` has one."""
     project = ["--project", "game", "--systems-stage", "stage", "--systems-lib", "lib"]
     cases = [(["--help"], 0, "usage: "), (["--no-such-option"], 2, "error: unknown option"),
              ([*project, "--headless-check"], 0, "PAL=")]
     if core:
         cases.append((["--core", str(core)], 3, "error: (Malphas requires Vulkan|cannot open a window)"))
+        cases.append((["--check-player", "--core", str(core)], 0, "PASS PLAYER"))
+    if leaky:
+        cases.append((["--check-player", "--core", str(leaky)], 6, r"LEAK PAL PAGES \| live_allocs=1 live_bytes=4096 "))
     env = {key: value for key, value in os.environ.items() if key not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env["MALPHAS_STRICT"] = "1"
     for args, code, message in cases:
         res = subprocess.run([str(pal), *args], env=env, capture_output=True, text=True, timeout=60)
         if res.returncode != code or not re.search(message, res.stderr if code else res.stdout):
@@ -825,10 +830,10 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
         for version, fixture in zip((1, 2), fixtures):
             gates.compile([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
-                           str(ROOT / "tests" / "test_pal_sandbox.c"), "-o", str(fixture)])
+                           f"-I{ROOT / 'pal'}", f"-I{stolas_pal}", str(ROOT / "tests" / "test_pal_sandbox.c"), "-o", str(fixture)])
         gates.compile(
             [
-                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-O2",
+                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wpedantic", "-Wno-unused-function", "-O2",
                 *stress_flags,
                 f"-I{ROOT / 'pal'}",
                 f"-I{stolas_pal}",
@@ -850,7 +855,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         if platform.system() == "Linux":
             gates.then(build_core.check_linux_linkage, exe_pal)
         gates.run([str(exe_pal), "--headless-check"], check=True)
-        gates.then(check_host_exit, exe_pal, fixtures[0] if platform.system() == "Linux" else None)
+        gates.then(check_host_exit, exe_pal, *(fixtures if platform.system() == "Linux" else ()))
         gates.run([str(exe_stress)], check=True)
         gates.finish()
         stamp_path.write_text(

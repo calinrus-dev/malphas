@@ -56,6 +56,21 @@ def fmt_bytes(
     pos += n
 
 
+def fmt_json_text(
+    buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int,
+    src: Pointer[UInt8, ImmAnyOrigin], src_len: Int,
+):
+    """Escapes `src` for the body of a JSON string. Control bytes become spaces."""
+    for k in range(src_len):
+        var ch = src[unsafe_offset=k]
+        if ch == 34 or ch == 92:
+            fmt_str(buf, pos, cap, "\\")
+        if ch < 32:
+            fmt_str(buf, pos, cap, " ")
+        else:
+            fmt_bytes(buf, pos, cap, src.unsafe_offset(k), 1)
+
+
 def fmt_u64(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, val: UInt64):
     if pos >= cap:
         return

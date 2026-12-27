@@ -53,6 +53,7 @@ PRECOMPILE_PACKAGES: tuple[tuple[str, Path], ...] = (
 COUPLED_TESTS: tuple[tuple[str, str], ...] = (
     ("test_workbench_documents", "test_workbench_revisions"),
     ("test_workbench_play_recovery", "test_workbench_impacts"),
+    ("test_workbench_inspect", "test_workbench_playtest"),
 )
 
 _IMPORT_RE = re.compile(r"^from\s+(test_[a-zA-Z0-9_]+)\s+import\s+main\s+as\s+([a-zA-Z0-9_]+)\s*$")

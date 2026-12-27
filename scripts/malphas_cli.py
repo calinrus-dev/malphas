@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, build, check, pack."""
+"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, build, check, playtest, pack."""
 
 from __future__ import annotations
 
@@ -775,6 +775,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     return _checkout_script(args, "project_build").report(project, args.json, launch if args.command == "check" else None)
 
 
+def cmd_playtest(args: argparse.Namespace) -> int:
+    launch = partial(build_launch_command, "dev", engine_root=args.engine_root)
+    project = args.project_dir.expanduser().resolve()
+    return _checkout_script(args, "playtest_runner").playtest(args.script, project, launch, args.json)
+
+
 def cmd_pack(args: argparse.Namespace) -> int:
     mod = _checkout_script(args, "pack_project")
     project_dir = args.project_dir.expanduser().resolve()
@@ -799,7 +805,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="malphas",
-        description="Unified CLI for Malphas (doctor, new, dev, play, build, check, pack).",
+        description="Unified CLI for Malphas (doctor, new, dev, play, build, check, playtest, pack).",
     )
     parser.add_argument("--version", action="version", version=f"malphas {ENGINE_VERSION}")
     parser.add_argument(
@@ -841,6 +847,11 @@ def build_parser() -> argparse.ArgumentParser:
         p_build = sub.add_parser(name, help=help_text)
         p_build.add_argument("project_dir", **here)
         p_build.add_argument("--json", action="store_true", help="Print the result and the compiler diagnostics as JSON")
+
+    p_test = sub.add_parser("playtest", help="Build a project and run a scripted playtest in a headless Workbench")
+    p_test.add_argument("script", type=Path, help="JSON script with the steps to run")
+    p_test.add_argument("project_dir", **here)
+    p_test.add_argument("--json", action="store_true", help="Print the result as JSON")
 
     p_pack = sub.add_parser("pack", help="Package a project into a zero-editor debug or release Player bundle")
     p_pack.add_argument("project_dir", type=Path, help="Project directory containing malphas.project")
@@ -904,6 +915,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_new(args)
     if args.command in ("build", "check"):
         return cmd_build(args)
+    if args.command == "playtest":
+        return cmd_playtest(args)
     if args.command == "pack":
         return cmd_pack(args)
     parser.error(f"unknown command: {args.command}")

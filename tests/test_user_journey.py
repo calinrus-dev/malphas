@@ -1,6 +1,7 @@
-"""Walk through `malphas new`, `cd` and `malphas play` with the real CLI, compiler, host and Vulkan driver.
+"""Walk through `malphas new`, `cd`, `malphas play` and `malphas playtest` with the real CLI, compiler, host and Vulkan driver.
 
-Needs build-pal, build-shaders and build-player. Without them the test fails, because so does a person at this point.
+Needs build-pal, build-shaders, build-player and build-editor. Without them the test fails, because so does a person at this
+point.
 """
 
 import json
@@ -35,6 +36,17 @@ class UserJourney(unittest.TestCase):
     def libraries(self) -> dict[Path, int]:
         return {file: file.stat().st_mtime_ns for file in self.folder.glob(".malphas/systems/*")}
 
+    def playtest(self) -> None:
+        """The sphere, entity 3, moves two units per second. The strict host fails if any of the 20 restarts leaks a page."""
+        steps = [{"tool": "bind_role", "entity_id": 3, "role": "move"}, {"play": True}, {"ticks": 60, "keys": ["D"]},
+                 {"expect": {"role": "move", "axis": "x", "delta": 2.0, "tolerance": 0.001}}, {"capture": "walk.png"},
+                 {"restart": 20}, {"expect": {"role": "move", "axis": "x", "delta": 0.0, "errors": 0}}]
+        (self.folder / "walk.json").write_text(json.dumps({"scene": "main", "steps": steps}), encoding="utf-8")
+        result = json.loads(self.malphas("playtest", "walk.json", "--json").stdout)
+        self.assertEqual((result["ok"], result["passed"], result["ticks"], result["console"]), (True, 7, 60, []))
+        self.assertGreater((self.folder / "walk.png").stat().st_size, 1000)
+        self.assertEqual(list(self.folder.glob("*.recovery")), [])
+
     def test_new_play_edit_and_break(self) -> None:
         directory = tempfile.TemporaryDirectory(prefix="malphas-journey-")
         self.addCleanup(directory.cleanup)
@@ -61,6 +73,7 @@ class UserJourney(unittest.TestCase):
 
         report = json.loads(self.malphas("check", "--json").stdout)
         self.assertEqual(report, {"schema": 1, "ok": True, "generation": 1, "compile_s": 0.0, "diagnostics": []})
+        self.playtest()
         authored = scene.read_bytes()
         scene.write_bytes(authored[:-64])
         self.assertIn("Cannot load the first scene", self.malphas("check", code=1).stderr)

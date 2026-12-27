@@ -23,6 +23,7 @@ from workbench.command_types import (
     CMD_ERR_INVALID_ENTITY,
     CMD_ERR_NON_FINITE,
     CMD_ERR_NONE,
+    CMD_ERR_NOT_PLAYING,
     CMD_ERR_PIE_ACTIVE,
     CMD_ERR_SCENE_NAME,
     CMD_ERR_UNSAVED,
@@ -99,7 +100,7 @@ from workbench.play_session import (
 )
 from workbench.state import (
     EDITOR_MODE_EDIT,
-    EDITOR_MODE_PAUSED,
+    EDITOR_MODE_PLAY,
     LOG_WARN,
     EditorWorldState,
     editor_set_status,
@@ -267,7 +268,9 @@ def editor_dispatch_command(
         if state.mode == EDITOR_MODE_EDIT:
             guard pie_enter(state, alloc_fn, free_fn) else:
                 return CommandResult.fail()
-        else:
+            if cmd.arg0 != 0:
+                pie_toggle_pause(state)
+        elif cmd.arg0 == 0 or state.mode == EDITOR_MODE_PLAY:
             pie_toggle_pause(state)
         return CommandResult.success()
 
@@ -278,9 +281,13 @@ def editor_dispatch_command(
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STEP:
-        guard state.mode == EDITOR_MODE_PAUSED else:
-            return CommandResult.fail(CMD_ERR_FAILED)
-        state.pie_step_once = True
+        guard state.mode != EDITOR_MODE_EDIT else:
+            return CommandResult.fail(CMD_ERR_NOT_PLAYING)
+        state.pie_steps = max(cmd.arg0, UInt32(1))
+        state.pie_step_mods = UInt32(cmd.flags)
+        state.pie_step_keys = Array[UInt64, 4](fill=0)
+        for i in range(Int(cmd.tag_len)):
+            state.pie_step_keys[Int(cmd.tag[i] >> 6)] |= UInt64(1) << UInt64(cmd.tag[i] & 63)
         state.layout_dirty = 1
         return CommandResult.success()
 

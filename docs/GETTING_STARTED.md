@@ -113,6 +113,7 @@ malphas dev      # opens at once, builds the systems and builds them again after
 malphas play     # builds the systems if something changed, then runs the game
 malphas build    # only builds
 malphas check    # builds, loads the first scene and runs one tick without a window
+malphas playtest walk.json    # builds, then runs a scripted playtest without a window
 ```
 
 Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
@@ -128,7 +129,7 @@ A build error names the file and line in the project, in the terminal and in the
 
 `generation` counts the libraries built for the project, and stays at the last good one after an error. `compile_s` is 0 when nothing had to be compiled. `file` is empty for a problem outside the sources, such as a missing scene.
 
-See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, and IPC automation.
+See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, [playtest scripts](WORKBENCH.md#test-a-project-with-a-script), and IPC automation.
 
 ---
 

@@ -93,6 +93,7 @@ jobs:
     timeout-minutes: 20
     env:
       MALPHAS_DISABLE_RT: "1"
+      MALPHAS_STRICT: "1" # Page leaks at shutdown exit with code 6.
     steps:
       - uses: actions/checkout@v7
         with:
@@ -138,7 +139,7 @@ jobs:
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py
 
-      - name: Create, play, edit and break a project with the malphas command
+      - name: Create, play, playtest, edit and break a project with the malphas command
         run: python3 -m unittest -v tests/test_user_journey.py
 
       - name: Play the vertical slice in an Xvfb window with real key events

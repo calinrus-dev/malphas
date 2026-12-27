@@ -78,7 +78,7 @@ class ViewportCaptureTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.ipc = self.dir / "ai.sock"
-        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.dir), "MALPHAS_AUDIO_BACKEND": "null"}
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.dir), "MALPHAS_AUDIO_BACKEND": "null", "MALPHAS_STRICT": "1"}
         with open(self.dir / "host.log", "wb") as log:
             self.host = subprocess.Popen(
                 [str(HOST), "--core", str(CORE), "--shaders", str(SHADERS), "--pak", str(PAK), "--headless-render",
@@ -130,7 +130,11 @@ class ViewportCaptureTests(unittest.TestCase):
         self.assertEqual((w, h), (w_b, h_b))
         self.assertGreater(statistics.fmean(abs(p - q) for p, q in zip(viewport, moved)), 2.0)
 
+        # SIGTERM shuts the editor down cleanly. Strict mode fails the exit code on a page leak.
         self.assertIsNone(self.host.poll())
+        self.host.terminate()
+        code = self.host.wait(20)
+        self.assertEqual(code, 0, (self.dir / "host.log").read_text(errors="replace"))
         self.assertEqual(list(self.dir.glob("malphas-vp-*")), [])
 
 

@@ -6,6 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 ## [Unreleased]
 
 ### Added
+- CLI: `malphas playtest script.json` builds a project and runs a scripted playtest in a headless Workbench: ticks with held keys, expected displacement and error count, restarts and PNG captures. It exits non-zero on a failed step, a crash or a page leak, and `--json` prints the result.
+- Assistant tools: `play_step` takes `ticks` and `keys` and also works while Play runs, `play_toggle` takes `paused` to start at tick 0, `play_state` returns the tick, the systems status and the kinematics of bound roles, and `read_log` pages through the Console. The MCP server exposes them as `malphas_play_step`, `malphas_play_state` and `malphas_read_log`.
+- PAL: the POSIX and Win32 hosts count the pages that the core allocates and report those still live after shutdown. With `MALPHAS_STRICT=1`, which Visual CI sets, a leak exits with code 6. SIGTERM shuts the Linux host down cleanly.
 - CLI: `malphas build` compiles the systems of a project and `malphas check` also has the Player load it and run a tick. With `--json`, both print each compiler diagnostic with the file, line and column in the project.
 - Navigation: `NavGrid.bake_heights` bakes terrain heightfields with slope and cliff rejection, `NavGrid.height_at` queries ground height, and `NavObstacles` adds refcounted dynamic box and circle obstacles over caller-owned storage (#535).
 - Networking: `packages/net` adds freestanding packet links (`NetLink`) with selective ACKs, sequence wrapping, and disconnect tracking (#536).

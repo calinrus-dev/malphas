@@ -485,6 +485,9 @@ def step_workbench_world(
     state.now_s = frame.time_seconds
     asset_import_tick(state, frame, alloc_fn, free_fn)
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)
+    var host_dt = frame.dt_seconds
+    if state.pie_steps != 0:
+        frame.dt_seconds = 1.0 / 60.0  # A step advances by fixed ticks, not by the frame time of the host.
     var console_before = _console_h(state)
 
     var picked_live = resolve_picked_entity(state.ecs, caps.picked_entity_id)
@@ -525,7 +528,7 @@ def step_workbench_world(
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
         and scene_sim_running(state.ecs) == 0
         and skin_animated == 0
-        and not state.pie_step_once
+        and state.pie_steps == 0
         and not ai_active
         and state.cam_anim_active == 0
         and frame.input_count == 0
@@ -680,9 +683,7 @@ def step_workbench_world(
         state.layout_dirty = 1
 
     # 4. Step PIE SoA physics + spatial audio + ECS simulation + sync dirty UploadRing packets & camera
-    var single_step = state.mode == EDITOR_MODE_PAUSED and state.pie_step_once
-    var saved_dt = frame.dt_seconds
-    state.pie_step_once = False
+    var single_step = state.mode == EDITOR_MODE_PAUSED and state.pie_steps != 0
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
         _ = skin_runtime_sync_ecs(state.ecs, state.skin)
@@ -693,7 +694,9 @@ def step_workbench_world(
         pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
         tick_project(state, frame, dispatch_fn if has_dispatch else None)
         pie_mark_synced_positions(state)
-    else:
+        if state.pie_steps != 0:
+            state.pie_steps -= 1
+    elif not state.pie_step_has_keys:  # A key held by consecutive steps stays down in the frames between them.
         state.play_keys.release_all()
     if not modal:
         draw_project_hud(state, vp)
@@ -716,7 +719,7 @@ def step_workbench_world(
     if single_step:
         scene_set_sim_running(state.ecs, 0)
         state.mode = EDITOR_MODE_PAUSED
-        frame.dt_seconds = saved_dt
+    frame.dt_seconds = host_dt
     _write_ortho_camera(state, frame, aspect)
     rhi_sync_frame_inputs(state.ecs, frame)
 
