@@ -677,21 +677,67 @@ struct Box(Drawable):
         aligned = {
             "scripts/package_common.py": tool, "scripts/build_sdk.py": tool, "scripts/malphas_cli.py": tool,
             "scripts/malphas_mcp.py": 'SERVER_INFO = {"name": "malphas-mcp", "version": "0.2.0"}\n',
-            "docs/maturity.json": '{\n  "release": "0.2.0",\n  "subsystems": []\n}\n',
+            "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.2.0",\n  "subsystems": []\n}\n',
             "README.md": "tar -xzf malphas-0.2.0-linux-x86_64.tar.gz\n",
         }
         cases = [
             ("aligned", {}, []),
             ("stale tool", {"scripts/malphas_cli.py": tool.replace("0.2", "0.1")}, ["scripts/malphas_cli.py"]),
             ("stale server", {"scripts/malphas_mcp.py": 'SERVER_INFO = {"version": "0.1.0"}\n'}, ["scripts/malphas_mcp.py"]),
-            ("suffix", {"docs/maturity.json": '{\n  "release": "0.2.0-dev"\n}\n'}, ["docs/maturity.json"]),
+            ("suffix", {"docs/maturity.json": '{\n  "release": "0.2.0-dev",\n  "published": "0.2.0"\n}\n'}, ["docs/maturity.json"]),
+            ("missing published", {"docs/maturity.json": '{\n  "release": "0.2.0",\n  "subsystems": []\n}\n'}, ["docs/maturity.json"]),
+            ("invalid published", {"docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "v0.2.0"\n}\n'}, ["docs/maturity.json"]),
             ("no constant", {"scripts/build_sdk.py": "import package_common\n"}, ["scripts/build_sdk.py"]),
-            ("new release", {"pixi.toml": '[workspace]\nversion = "0.3.0"\n'}, [*list(aligned)[:5], "README.md:1"]),
+            ("new release", {"pixi.toml": '[workspace]\nversion = "0.3.0"\n', "README.md": "dist/malphas-0.2.0-linux-x86_64.tar.gz\n"}, [*list(aligned)[:5], "README.md:1"]),
             ("stale archive", {"docs/GUIDE.md": "\nmalphas-player-0.1.0-win64-x86_64.zip\n"}, ["docs/GUIDE.md:2"]),
             ("archive that no script writes", {"README.md": "malphas-engine-0.2.0-linux-x86_64.tar.gz\n"}, ["README.md:1"]),
             ("other archives", {"README.md": "malphas-libs-src-0.2.0.tar.gz malphas-sdk-0.2.0-alpha-linux-x86_64-v3.tar.gz\n"}, []),
             ("history", {"CHANGELOG.md": "malphas-0.1.0-linux-x86_64.tar.gz\n"}, []),
             ("migration guide", {"docs/MIGRATION.md": "malphas-0.1.0-linux-x86_64.tar.gz\n"}, []),
+            (
+                "published download and local dist archive coexist",
+                {
+                    "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.1.5",\n  "subsystems": []\n}\n',
+                    "README.md": (
+                        "curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.1.5/malphas-0.1.5-linux-x86_64.tar.gz\n"
+                        "tar -xzf malphas-0.1.5-linux-x86_64.tar.gz\n"
+                        "tar -xzf dist/malphas-0.2.0-linux-x86_64.tar.gz\n"
+                    ),
+                },
+                [],
+            ),
+            (
+                "unpublished release download URL fails VER-001",
+                {
+                    "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.1.5",\n  "subsystems": []\n}\n',
+                    "README.md": "curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.2.0/malphas-0.2.0-linux-x86_64.tar.gz\n",
+                },
+                ["README.md:1", "README.md:1"],
+            ),
+            (
+                "non-dist dev archive fails when published differs",
+                {
+                    "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.1.5",\n  "subsystems": []\n}\n',
+                    "README.md": "tar -xzf malphas-0.2.0-linux-x86_64.tar.gz\n",
+                },
+                ["README.md:1"],
+            ),
+            (
+                "trailing bad archive on same line as good URL still fails",
+                {
+                    "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.1.5",\n  "subsystems": []\n}\n',
+                    "README.md": "curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.1.5/malphas-0.1.5-linux-x86_64.tar.gz && tar -xzf malphas-0.2.0-linux-x86_64.tar.gz\n",
+                },
+                ["README.md:1"],
+            ),
+            (
+                "malformed release tag in URL fails VER-001",
+                {
+                    "docs/maturity.json": '{\n  "release": "0.2.0",\n  "published": "0.1.5",\n  "subsystems": []\n}\n',
+                    "README.md": "curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/0.1.5/malphas-0.1.5-linux-x86_64.tar.gz\n",
+                },
+                ["README.md:1"],
+            ),
         ]
         for name, edits, sites in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
