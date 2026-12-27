@@ -1,4 +1,4 @@
-from std.math import cos, sin, sqrt, tan
+from std.math import sqrt
 from std.memory import pack_bits
 from std.sys import size_of
 from abi.host import (
@@ -7,7 +7,8 @@ from abi.host import (
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
-from scene.scene_components import Projection, SceneCamera, SURFACE_BYTES, rhi_sync_world_lights_and_env
+from scene.scene_camera import CameraView, scene_active_camera, scene_follow_camera
+from scene.scene_components import Projection, SURFACE_BYTES, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
 from ecs import World
 from ecs.slab import (
@@ -536,14 +537,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
     arch_count: Int,
     mut frame: FrameState,
     max_gpu_slots: UInt32,
-    cam_yaw: Float32,
-    cam_pitch: Float32,
-    cam_dist: Float32,
-    cam_target_x: Float32,
-    cam_target_y: Float32,
-    cam_target_z: Float32,
-    vp_w: Float32,
-    vp_h: Float32,
+    camera: CameraDataGPU,
     sim_running: UInt32,
     basis_cid: Int = -1,
 ) -> UInt32:
@@ -565,11 +559,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
 
     if frame.camera_gpu_ptr != 0:
         var cam_ptr = Pointer[CameraDataGPU, origin_of(frame)](unsafe_from_address=Int(frame.camera_gpu_ptr))
-        var aspect = vp_w / max(vp_h, Float32(1.0))
-        cam_ptr[] = build_orbit_camera_gpu(
-            aspect, cam_yaw, cam_pitch, cam_dist,
-            cam_target_x, cam_target_y, cam_target_z,
-        )
+        cam_ptr[] = camera
         frame.frame_flags |= FRAME_FLAG_CAMERA_WRITTEN
     if sim_running != 0:
         frame.frame_flags |= FRAME_FLAG_SIM_RUNNING
@@ -591,6 +581,28 @@ def rhi_sync_frame_inputs(world: World, frame: FrameState):
     _ = rhi_sync_world_lights_and_env(world, frame.camera_gpu_ptr, surfaces)
 
 
+enum SceneView(TrivialRegisterPassable, Equatable):
+    """Whose eyes the 3D view is drawn from."""
+
+    case editor  # The orbit, at 45 degrees
+    case paused  # The orbit, through the lens of the active `SceneCamera`
+    case game  # The active `SceneCamera`, or the orbit through its lens once the project leads with it
+
+
+def rhi_view_camera(world: World, aspect: Float32, view: SceneView) -> CameraDataGPU:
+    """The camera of `view`. Without an active `SceneCamera` it is always the orbit at 45 degrees."""
+    var st = scene_state_get(world)
+    var found = scene_active_camera(world) if view != SceneView.editor else Optional[CameraView]()
+    if not found:
+        return build_orbit_camera_gpu(
+            aspect, st.cam_yaw, st.cam_pitch, st.cam_dist, st.cam_target_x, st.cam_target_y, st.cam_target_z
+        )
+    var camera = found.value()
+    if view == SceneView.paused or st.orbit_leads != 0:
+        camera = CameraView.on_orbit(camera.lens, st)
+    return build_camera_from_component(camera, aspect)
+
+
 def rhi_step_and_sync(
     mut world: World,
     mut frame: FrameState,
@@ -599,11 +611,15 @@ def rhi_step_and_sync(
     dispatch_jobs: Optional[DispatchJobsFn],
     has_dispatch: Bool,
     animate_demo: Bool = False,
+    view: SceneView = SceneView.editor,
 ):
     """Steps standalone ECS simulation and flushes dirty renderable tiles into GPU UploadRing."""
     var active_gpu = scene_step_simulation(
         world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
     )
+    if view == SceneView.game:
+        scene_follow_camera(world)
+    var camera = rhi_view_camera(world, vp_w / max(vp_h, Float32(1.0)), view)
     var st = scene_state_get(world)
     ref raw = world.raw_mut()
     raw.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
@@ -611,14 +627,7 @@ def rhi_step_and_sync(
         Int(raw.archetype_count),
         frame,
         raw.max_entities,
-        st.cam_yaw,
-        st.cam_pitch,
-        st.cam_dist,
-        st.cam_target_x,
-        st.cam_target_y,
-        st.cam_target_z,
-        vp_w,
-        vp_h,
+        camera,
         st.sim_running,
         ecs_basis_component(raw),
     )
@@ -636,70 +645,30 @@ def verify_rhi_layouts():
     comptime assert size_of[DirtyWorldAabb]() == 32, "DirtyWorldAabb must be 32 bytes"
 
 
-def build_camera_from_component(
-    cam: SceneCamera,
-    eye_x: Float32,
-    eye_y: Float32,
-    eye_z: Float32,
-    aspect: Float32,
-) -> CameraDataGPU:
-    """Builds a 96-byte Vulkan col-major Perspective or Orthographic CameraDataGPU from SceneCamera."""
-    var cy = cos(cam.yaw)
-    var sy = sin(cam.yaw)
-    var cp = cos(cam.pitch)
-    var sp = sin(cam.pitch)
-    var fx = -sy * cp
-    var fy = sp
-    var fz = -cy * cp
-    var fl = sqrt(fx * fx + fy * fy + fz * fz)
-    var inv_f = 1.0 / max(fl, Float32(1e-5))
-    fx *= inv_f; fy *= inv_f; fz *= inv_f
-
-    # cross(f, +Y) / |cos pitch|, from yaw alone so it stays unit length at 90 degrees.
-    var side: Float32 = -1.0 if cp < -1e-6 else 1.0
-    var rx = cy * side
-    var ry: Float32 = 0.0
-    var rz = -sy * side
-
-    var ux = ry * fz - rz * fy
-    var uy = rz * fx - rx * fz
-    var uz = rx * fy - ry * fx
-
-    var tx = -(rx * eye_x + ry * eye_y + rz * eye_z)
-    var ty = -(ux * eye_x + uy * eye_y + uz * eye_z)
-    var tz = (fx * eye_x + fy * eye_y + fz * eye_z)
-
-    var asp = max(aspect, Float32(0.1))
-    var zn = max(cam.near_z, Float32(0.01))
-    var zf = max(cam.far_z, zn + Float32(1.0))
-
-    if Projection.from_u32(cam.proj_kind) == Projection.orthographic:
-        var half_h = max(cam.ortho_height * 0.5, Float32(0.25))
-        var half_w = half_h * asp
-        var p00 = 1.0 / half_w
-        var p11 = -1.0 / half_h
-        var p22 = 1.0 / (zn - zf)
-        var p23 = zn / (zn - zf)
-        return CameraDataGPU(
-            p00 * rx, p11 * ux, p22 * (-fx), 0.0,
-            p00 * ry, p11 * uy, p22 * (-fy), 0.0,
-            p00 * rz, p11 * uz, p22 * (-fz), 0.0,
-            p00 * tx, p11 * ty, p22 * tz + p23, 1.0,
-            0, 0, 0, 0,
-            eye_x, eye_y, eye_z, 0.0,
-        )
-
-    var fov_rad = min(max(cam.fov_deg, Float32(10.0)), Float32(160.0)) * Float32(0.0174532925)
-    var tn = tan(fov_rad * 0.5)
-    var p00 = 1.0 / (asp * tn)
-    var p11 = -1.0 / tn
-    var p22 = zf / (zn - zf)
-    var p23 = (zf * zn) / (zn - zf)
+def build_camera_from_component(view: CameraView, aspect: Float32) -> CameraDataGPU:
+    """Builds the column-major Vulkan [0,1] Y-flipped projection and view of a `SceneCamera`. The limits of the lens are
+    those of the Inspector."""
+    var right, back = view.axes()
+    var up = back.cross(right)
+    var eye = view.eye
+    var near = max(view.lens.near_z, Float32(0.001))
+    var far = max(view.lens.far_z, near + Float32(1.0))
+    var ortho = Projection.from_u32(view.lens.proj_kind) == Projection.orthographic
+    # Half the height of the view, in the whole scene or at one unit from the eye.
+    var half = max(view.lens.ortho_height, Float32(0.001)) * 0.5
+    if not ortho:
+        var half_fov = min(max(view.lens.fov_deg, Float32(1.0)), Float32(179.0)) * Float32(0.00872664626)
+        var s, c = sincos_tile(TileF32(half_fov))
+        half = s[0] / c[0]
+    var sx = Float32(1.0) / (half * max(aspect, Float32(0.1)))
+    var sy = Float32(-1.0) / half
+    var sz = (Float32(1.0) if ortho else far) / (near - far)
+    var sw = Float32(0.0) if ortho else Float32(-1.0)
     return CameraDataGPU(
-        p00 * rx, p11 * ux, p22 * (-fx), fx,
-        p00 * ry, p11 * uy, p22 * (-fy), fy,
-        p00 * rz, p11 * uz, p22 * (-fz), fz,
-        p00 * tx, p11 * ty, p22 * tz + p23, -tz,
+        sx * right.x, sy * up.x, sz * back.x, sw * back.x,
+        sx * right.y, sy * up.y, sz * back.y, sw * back.y,
+        sx * right.z, sy * up.z, sz * back.z, sw * back.z,
+        -sx * right.dot(eye), -sy * up.dot(eye), sz * (near - back.dot(eye)), Float32(1.0) if ortho else back.dot(eye),
         0, 0, 0, 0,
-        eye_x, eye_y, eye_z, 0.0,
+        eye.x, eye.y, eye.z, 0.0,
     )

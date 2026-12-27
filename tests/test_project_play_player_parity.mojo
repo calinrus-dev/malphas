@@ -7,8 +7,9 @@ from std.sys import argv
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
-    EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, FRAME_FLAG_PROJECT, KEY_DELETE, MALPHAS_ABI_VERSION,
-    VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
+    EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
+    FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC, KEY_F11,
+    MALPHAS_ABI_VERSION, MOUSE_LEFT, VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
 )
 from audio import (
     AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
@@ -30,7 +31,10 @@ from input import (
 )
 from math.vec import Vec3f
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
-from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, rhi_register_scene_components
+from renderer.planner import CameraDataGPU
+from scene.scene_components import (
+    PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
+)
 from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_register_level_hull, sim_set_joint
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from ui.ui import UIPrimitive, rgba8
@@ -177,6 +181,13 @@ def _presses() -> List[Press]:
     ]
 
 
+def _assert_wide_view(frame: FrameState) raises:
+    """The frame looks through the camera of the scene: 90 degrees from (1, 2, 8)."""
+    var view = Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(frame.camera_gpu_ptr))[]
+    assert_equal((view.cam_local_x, view.cam_local_y, view.cam_local_z), (Float32(1), Float32(2), Float32(8)))
+    assert_almost_equal(view.m5, Float32(-1), atol=1e-5)
+
+
 def _yaw(world: World, eid: UInt64) -> Float32:
     var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
@@ -255,6 +266,9 @@ def main() raises:
     var anim = SceneAnimator.default()
     anim.clip_index = 2
     assert_true(ecs_set_typed[SceneAnimator](author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, sphere, sc_cids.animator_cid, anim))
+    var camera = ecs_spawn_primitive(author.ecs, sc_cids, PRIM_CAMERA, 1.0, 2.0, 8.0, _test_alloc_pages, _test_free_pages, root)
+    var wide = SceneCamera.perspective(90.0)
+    assert_true(ecs_set_typed[SceneCamera](author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, camera, sc_cids.camera_cid, wide))
     assert_equal(
         scene_save_mscene_path(
             author, af, _test_alloc_pages, _test_free_pages,
@@ -273,6 +287,8 @@ def main() raises:
     wf.frame_flags = FRAME_FLAG_PROJECT
     var ui_mem = _test_alloc_pages(16384 * 64, 64).value()
     var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ui_mem))
+    var camera_mem = _test_alloc_pages(20480, 64).value()
+    wf.camera_gpu_ptr = UInt64(Int(camera_mem))
     var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
 
     # Frame 0 opens project via sync_project; then enter Play.
@@ -323,6 +339,7 @@ def main() raises:
             assert_true(ecs_get_typed[SceneAnimator](wb.ecs.raw(), sphere, a_cid, a_out))
             wb_clip.append(a_out.clip_index)
 
+    _assert_wide_view(wf)
     assert_true(wb_had_impact)
     assert_true(wb_dvz[len(wb_dvz) - 1] < -1.0)  # 29 impulses of 0.2 N s on 1 kg, less the friction of the floor
     assert_true(wb_modal[len(wb_modal) - 1] > 0)
@@ -388,6 +405,7 @@ def main() raises:
     pf.io_table_ptr = UInt64(Int(Pointer(to=pio)))
     pf.frame_flags = FRAME_FLAG_PROJECT
     pf.ui_primitives_ptr = UInt64(Int(ui_mem))
+    pf.camera_gpu_ptr = UInt64(Int(camera_mem))
     var host = HostTable(
         MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages,
         _dummy_dispatch, _dummy_reg_schema, _count_log,
@@ -439,6 +457,7 @@ def main() raises:
     assert_equal(_tail_frames(wp[].audio, AUDIO_MAT_GLASS), glass)
     assert_equal(pf.ui_primitive_count, UInt32(2))
     _assert_hud(prims, pf.ui_primitive_count, 0, 0, 1280)
+    _assert_wide_view(pf)
     # The same inputs reach the project here, and none of them pauses the game or toggles an overlay of the Player.
     guiding = pf.sirius_guiding_enabled
     for press in _presses():
@@ -453,6 +472,31 @@ def main() raises:
             assert_equal(pf.sirius_guiding_enabled, guiding)
             assert_equal(wp[].show_guides, UInt32(0))
             assert_equal(pf.ui_primitive_count, UInt32(2))
+
+    # A click gives the pointer to the game, and Escape or a lost focus take it back. The motion goes past the window.
+    for release in [InputEvent(EVENT_KEY, KEY_ESC, 0.0, 0.0), InputEvent(EVENT_FOCUS_LOST, 0, 0.0, 0.0)]:
+        assert_equal(pf.frame_flags & FRAME_FLAG_POINTER_CAPTURE, UInt32(0))
+        var evs = [InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT, 640.0, 360.0), InputEvent(EVENT_POINTER_DELTA, 0, 2000.0, -5.0)]
+        pf.input_count = 2
+        pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr()))
+        assert_equal(malphas_tick(hptr), Int32(0))
+        assert_equal((wp[].play_keys.mouse_dx, wp[].play_keys.mouse_dy), (Float32(2000), Float32(-5)))
+        pf.input_count = 0
+        assert_equal(malphas_tick(hptr), Int32(0))
+        assert_equal(pf.frame_flags & FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_POINTER_CAPTURE)
+        evs[0] = release
+        pf.input_count = 1
+        assert_equal(malphas_tick(hptr), Int32(0))
+        keep(evs)
+    # F11 asks once however long it is held. The restart below keeps the pointer of this last click.
+    for i in range(3):
+        var evs = [InputEvent(EVENT_POINTER_BTN, MOUSE_LEFT, 640.0, 360.0), InputEvent(EVENT_KEY, KEY_F11, 0.0, 0.0)]
+        pf.input_count = 2
+        pf.input_events_ptr = UInt64(Int(evs.unsafe_ptr()))
+        assert_equal(malphas_tick(hptr), Int32(0))
+        keep(evs)
+        assert_equal((pf.frame_flags & FRAME_FLAG_TOGGLE_FULLSCREEN) != 0, i == 0)
+        pf.frame_flags &= ~FRAME_FLAG_TOGGLE_FULLSCREEN
 
     # R with a damaged snapshot leaves the game running, and the log says it once.
     var snapshot = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(wp[].authored_snap_ptr))
@@ -485,6 +529,7 @@ def main() raises:
     assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wp[].audio)
     assert_equal(pf.ui_primitive_count, UInt32(0))
+    assert_equal(pf.frame_flags & FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_POINTER_CAPTURE)
 
     # Shutdown has to free a hull and the joint that the next ticks build. The tracker compares every page at the end.
     var cloud: Array[Vec3f, 4] = [Vec3f(0.5, 0.5, 0.5), Vec3f(-0.5, -0.5, 0.5), Vec3f(-0.5, 0.5, -0.5), Vec3f(0.5, -0.5, -0.5)]
@@ -524,8 +569,9 @@ def main() raises:
         malphas_shutdown(hptr)
         keep(folder); keep(pio)
     _test_free_pages(ui_mem, 16384 * 64)
+    _test_free_pages(camera_mem, 20480)
     keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
     _ = external_call["dlclose", Int32](dl_handle)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, project HUD and sounds, modal audio & clean restart match 100%")
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio & clean restart match 100%")

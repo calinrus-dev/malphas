@@ -40,6 +40,9 @@ extern "C" {
 #define MALPHAS_FRAME_FLAG_SHOW_GUIDES    2u
 #define MALPHAS_FRAME_FLAG_SIM_RUNNING    4u
 #define MALPHAS_FRAME_FLAG_SCENE_WRITTEN  8u /* The submitted instance count can be zero. */
+/* Window requests of the core. 32 and 256 are private to pal_project.h and window_close.mojo. */
+#define MALPHAS_FRAME_FLAG_POINTER_CAPTURE   512u  /* Hide the pointer and send its motion as POINTER_DELTA while set. The host refuses without the focus. */
+#define MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN 1024u /* The host clears it when it asks the window to enter or leave. */
 
 /* Input event kinds (forwarded from Stolas ABI) */
 #define MALPHAS_EVENT_NONE           STOLAS_EVENT_NONE
@@ -54,6 +57,7 @@ extern "C" {
 #define MALPHAS_EVENT_GAMEPAD_BTN    STOLAS_EVENT_GAMEPAD_BTN
 #define MALPHAS_EVENT_GAMEPAD_AXIS   STOLAS_EVENT_GAMEPAD_AXIS
 #define MALPHAS_EVENT_GAMEPAD_CONN   STOLAS_EVENT_GAMEPAD_CONN
+#define MALPHAS_EVENT_POINTER_DELTA  STOLAS_EVENT_POINTER_DELTA
 
 /* Normalized cross-platform key codes (forwarded from Stolas ABI) */
 #define MALPHAS_KEY_NONE      STOLAS_KEY_NONE

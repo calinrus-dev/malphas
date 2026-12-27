@@ -65,6 +65,28 @@ typedef struct Win32FrameLoopState {
     int32_t           last_error_rc;
 } Win32FrameLoopState;
 
+/* Position of a mouse that reports positions, in pixels. */
+typedef struct Win32RawMouse {
+    float   at[2];
+    int32_t has_position;
+} Win32RawMouse;
+
+/* Motion of a raw mouse report in pixels. Most mice report counts. Tablets, remote desktops and virtual machines report a
+ * position from 0 to 65535 over the screen, and the first one after a capture only tells where they are. */
+static inline void win32_raw_motion(
+    Win32RawMouse* mouse, int32_t is_position, int32_t x, int32_t y, int32_t screen_w, int32_t screen_h, float out[2]
+) {
+    out[0] = (float)x;
+    out[1] = (float)y;
+    if (!is_position) return;
+    const float at[2] = { (float)x * (float)screen_w / 65535.0f, (float)y * (float)screen_h / 65535.0f };
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        out[i]       = mouse->has_position ? at[i] - mouse->at[i] : 0.0f;
+        mouse->at[i] = at[i];
+    }
+    mouse->has_position = 1;
+}
+
 static inline int32_t win32_core_resolve_exports(
     Win32CoreLib* dst, void* handle, const Win32CoreOps* ops, void* ops_ctx
 ) {

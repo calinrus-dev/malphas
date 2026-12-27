@@ -17,6 +17,8 @@ typedef StolasXcbWindow MalphasXcbWindow;
 #define malphas_xcb_window_create  stolas_xcb_window_create
 #define malphas_xcb_drain_events   stolas_xcb_drain_events
 #define malphas_xcb_set_cursor     stolas_xcb_set_cursor
+#define malphas_xcb_set_pointer_capture stolas_xcb_set_pointer_capture
+#define malphas_xcb_set_fullscreen stolas_xcb_set_fullscreen
 #define malphas_xcb_window_destroy stolas_xcb_window_destroy
 
 /* poll(2) on the X connection and an optional extra fd. Returns -1 once the server is gone: the socket

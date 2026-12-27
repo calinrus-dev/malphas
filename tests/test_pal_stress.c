@@ -324,6 +324,7 @@ static int test_keys_and_io_table(void) {
 /* packages/input/input.mojo repeats these numbers, because a package cannot import the ABI. */
 MALPHAS_STATIC_ASSERT(MALPHAS_EVENT_GAMEPAD_BTN == 9u && MALPHAS_EVENT_GAMEPAD_AXIS == 10u && MALPHAS_EVENT_GAMEPAD_CONN == 11u,
                       "gamepad event kinds");
+MALPHAS_STATIC_ASSERT(MALPHAS_EVENT_POINTER_DELTA == 12u, "captured motion event kind");
 MALPHAS_STATIC_ASSERT(MALPHAS_PAD_BTN_A == 0u && MALPHAS_PAD_BTN_Y == 3u && MALPHAS_PAD_BTN_START == 7u &&
                       MALPHAS_PAD_BTN_RS == 10u && MALPHAS_PAD_BTN_RIGHT == 14u && MALPHAS_PAD_BTN_COUNT == 15u, "gamepad buttons");
 MALPHAS_STATIC_ASSERT(MALPHAS_PAD_AXIS_LX == 0u && MALPHAS_PAD_AXIS_RY == 3u && MALPHAS_PAD_AXIS_RT == 5u &&

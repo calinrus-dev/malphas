@@ -87,7 +87,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x1B147421790BB129
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xC806C6B8297DC6F7
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -279,6 +279,7 @@ struct EditorWorldState(Movable):
     var systems_refused: Bool
     var play_keys: InputActionMap
     var keys_held_mask: UInt32
+    var pointer_held: Bool  # The game has the pointer
     var pending_pick_click: UInt32
     var last_cam: CameraDataGPU
 
@@ -459,6 +460,7 @@ struct EditorWorldState(Movable):
         self.systems_refused = False
         self.play_keys = make_third_person_input_map()
         self.keys_held_mask = 0
+        self.pointer_held = False
         self.pending_pick_click = 0
         self.last_cam = CameraDataGPU.identity()
         self.pie_snapshot_ptr = 0

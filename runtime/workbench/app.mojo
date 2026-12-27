@@ -11,6 +11,7 @@ from abi.host import (
     EVENT_KEY_UP,
     EVENT_RESIZE,
     FRAME_FLAG_SHOW_GUIDES_OVERLAY, FRAME_FLAG_CLOSE_REQUEST,
+    FRAME_FLAG_TOGGLE_FULLSCREEN,
     KEY_BACKSPACE,
     KEY_DELETE,
     KEY_ESC,
@@ -35,9 +36,8 @@ from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running, scene_state_get
 from renderer.planner import (
     CameraDataGPU,
-    build_orbit_camera_gpu,
     build_ortho_2d_camera_gpu,
-    rhi_step_and_sync, rhi_sync_frame_inputs,
+    rhi_step_and_sync, rhi_sync_frame_inputs, rhi_view_camera,
     write_ortho_2d_camera_gpu,
 )
 from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs
@@ -113,7 +113,9 @@ from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
-from workbench.project_systems import draw_project_hud, drop_closed_systems, project_has_keys, sync_project, tick_project
+from workbench.project_systems import (
+    draw_project_hud, drop_closed_systems, game_takes_pointer, play_view, project_has_keys, sync_project, tick_project,
+)
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
@@ -270,6 +272,7 @@ def _update_held_keys_and_resize(mut state: EditorWorldState, frame: FrameState)
                 state.keys_held_mask &= ~fb
         elif ev.kind == EVENT_FOCUS_LOST:
             state.keys_held_mask = 0
+            state.pointer_held = False
 
 
 def _process_shortcuts(
@@ -338,6 +341,8 @@ def _process_shortcuts(
                     state.console_open = 1
                     state.bottom_tab = BOTTOM_TAB_ASSETS
                 state.layout_dirty = 1
+            elif c == KEY_F11:
+                frame.frame_flags |= FRAME_FLAG_TOGGLE_FULLSCREEN
             continue
         if project_has_keys(state, frame) and c != KEY_F1 and c != KEY_F5 and c != KEY_F11 and c != KEY_ESC:
             continue
@@ -368,7 +373,9 @@ def _process_shortcuts(
             _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
             state.ui_ctx.input.keyboard_consumed = True  # The press that starts Play is not a jump.
         elif c == KEY_ESC:
-            if state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.create_menu_open != 0 or state.add_comp_open != 0 or state.ctx_menu_open != 0:
+            if state.pointer_held:
+                state.pointer_held = False
+            elif state.cmd_palette_open != 0 or state.app_menu_open != 0 or state.create_menu_open != 0 or state.add_comp_open != 0 or state.ctx_menu_open != 0:
                 state.cmd_palette_open = 0; state.app_menu_open = 0; state.create_menu_open = 0
                 state.add_comp_open = 0; state.ctx_menu_open = 0
                 state.layout_dirty = 1
@@ -546,7 +553,7 @@ def step_workbench_world(
     frame.request_idle_wait = 0
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
-        rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+        rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, view=play_view(state))
         _write_ortho_camera(state, frame, vp.w / max(vp.h, Float32(1.0)))
         rhi_sync_frame_inputs(state.ecs, frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
@@ -642,18 +649,14 @@ def step_workbench_world(
     _process_shortcuts(state, frame, alloc_fn, free_fn)
 
     # 3. Viewport camera + smooth eased focus + 3D/2D Gizmo interaction & overlay + GPU pick drain
-    if not modal:
+    if not game_takes_pointer(state, frame, vp, modal) and not modal:
         viewport_update_camera(state, vp, frame.dt_seconds)
     _ = step_camera_focus_anim(state, frame.dt_seconds)
     var aspect = vp.w / max(vp.h, Float32(1.0))
     if state.view_mode != VIEW_MODE_3D:
         state.last_cam = build_ortho_2d_camera_gpu(aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y)
     else:
-        var cam_st = scene_state_get(state.ecs)
-        state.last_cam = build_orbit_camera_gpu(
-            aspect, cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
-            cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z,
-        )
+        state.last_cam = rhi_view_camera(state.ecs, aspect, play_view(state))
     if not modal:
         draw_viewport_icons(state, frame, vp, alloc_fn, free_fn)
     gizmo_interact_and_draw(state, frame, vp, alloc_fn, free_fn)
@@ -715,7 +718,9 @@ def step_workbench_world(
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
+    rhi_step_and_sync(
+        state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo, play_view(state),
+    )
     if single_step:
         scene_set_sim_running(state.ecs, 0)
         state.mode = EDITOR_MODE_PAUSED

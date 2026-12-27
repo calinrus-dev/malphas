@@ -6,10 +6,10 @@
     "project_boundary_o3": 3,
     "raw_address_engine": 170,
     "raw_address_sdk": 38,
-    "total_mojo_suites": 78,
+    "total_mojo_suites": 79,
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
-    "unused_symbols": 401,
+    "unused_symbols": 398,
     "user_raw_world_calls": 26,
     "visual_ci_skips": 11
   },
@@ -86,10 +86,10 @@
     },
     "renderer": {
       "Q": 9.7,
-      "R": 7.12,
-      "gap": 2.58,
-      "prod_symbols": 122,
-      "symbols": 155
+      "R": 7.22,
+      "gap": 2.48,
+      "prod_symbols": 134,
+      "symbols": 164
     },
     "vfs": {
       "Q": 9.06,
@@ -102,8 +102,8 @@
       "Q": 6.0,
       "R": 9.9,
       "gap": -3.9,
-      "prod_symbols": 404,
-      "symbols": 410
+      "prod_symbols": 406,
+      "symbols": 412
     }
   },
   "schema": 1

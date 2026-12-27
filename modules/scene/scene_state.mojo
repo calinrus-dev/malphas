@@ -17,7 +17,7 @@ struct SceneState(Copyable, Movable, TrivialRegisterPassable):
 
     var root_entity_id: UInt64
     var sim_running: UInt32
-    var pad0: UInt32
+    var capture_pointer: UInt32  # 1 while the project asks for the pointer, see `scene_capture_pointer`
     var sim_time: Float32
     var cam_yaw: Float32
     var cam_pitch: Float32
@@ -25,7 +25,7 @@ struct SceneState(Copyable, Movable, TrivialRegisterPassable):
     var cam_target_x: Float32
     var cam_target_y: Float32
     var cam_target_z: Float32
-    var pad1: Float32
+    var orbit_leads: UInt32  # 1 once the orbit draws the game in place of the `SceneCamera`, see `scene_set_camera`
 
     @staticmethod
     @always_inline
@@ -41,7 +41,7 @@ struct SceneState(Copyable, Movable, TrivialRegisterPassable):
             Float32(0.08),
             Float32(1.06),
             Float32(-0.35),
-            Float32(0.0),
+            0,
         )
 
 
@@ -133,6 +133,8 @@ def scene_set_camera(
     target_y: Float32,
     target_z: Float32,
 ):
+    """Moves the orbit. In Play and in the Player it then draws the view until the restart, through the lens of the
+    active `SceneCamera` if the scene has one."""
     var st = scene_state_get(world)
     st.cam_yaw = yaw
     st.cam_pitch = pitch
@@ -140,6 +142,17 @@ def scene_set_camera(
     st.cam_target_x = target_x
     st.cam_target_y = target_y
     st.cam_target_z = target_z
+    st.orbit_leads = 1
+    scene_state_set(world, st)
+
+
+def scene_capture_pointer(mut world: World, capture: Bool):
+    """Asks the host for the pointer, so that `mouse_dx` and `mouse_dy` go on past the edge of the window.
+
+    A click in the game hides it. Escape, Pause and losing the focus give it back until the next click.
+    """
+    var st = scene_state_get(world)
+    st.capture_pointer = 1 if capture else 0
     scene_state_set(world, st)
 
 

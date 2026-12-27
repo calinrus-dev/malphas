@@ -38,7 +38,10 @@ typedef struct StubState {
     uint32_t draw_status_count;
     uint32_t close_on_drain;  /* drain call that reports a click on the close button, or 0 */
     uint32_t approve_on_tick; /* tick in which the core approves the close, or 0 */
+    uint32_t requests[4];     /* window requests of the core in the first ticks */
 
+    const StolasMacosWindow* window;
+    uint32_t window_states[4]; /* in each draw: 1 with the pointer captured, plus 2 in fullscreen */
     float    longest_dt;
     uint32_t close_requests;
     uint32_t request_tick;
@@ -74,8 +77,16 @@ int32_t stolas_macos_open(StolasMacosWindow* out_win, uint32_t width, uint32_t h
     out_win->width = width;
     out_win->height = height;
     out_win->dpi_scale = 2.0f;
+    g_stub.window = out_win;
     return STOLAS_OK;
 }
+
+int32_t stolas_macos_set_pointer_capture(StolasMacosWindow* win, int32_t captured) {
+    win->pointer_captured = captured != 0;
+    return STOLAS_OK;
+}
+
+void stolas_macos_set_fullscreen(StolasMacosWindow* win, int32_t fullscreen) { win->fullscreen = fullscreen != 0; }
 
 uint32_t stolas_macos_drain_events(
     StolasMacosWindow* win, StolasInputEvent* out_events, uint32_t max_events,
@@ -152,6 +163,7 @@ int32_t malphas_vk_renderer_draw_frame(
     (void)renderer; (void)caps; (void)sel; (void)guides; (void)x; (void)y; (void)w; (void)h; (void)ppm;
     const uint32_t idx = g_stub.draw_calls++;
     if (idx < 16u) g_stub.draw_frame_indices[idx] = frame->frame_index;
+    if (idx < 4u && g_stub.window) g_stub.window_states[idx] = g_stub.window->pointer_captured + 2u * g_stub.window->fullscreen;
     if (idx < g_stub.draw_status_count) return g_stub.draw_statuses[idx];
     return 0;
 }
@@ -172,6 +184,8 @@ static int32_t stub_tick(MalphasHostTable* host) {
         g_stub.request_tick = g_stub.tick_calls;
     }
     if (g_stub.tick_calls == g_stub.approve_on_tick) frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_APPROVED;
+    frame->frame_flags &= ~MALPHAS_FRAME_FLAG_POINTER_CAPTURE;
+    if (g_stub.tick_calls <= 4u) frame->frame_flags |= g_stub.requests[g_stub.tick_calls - 1u];
     frame->request_idle_wait = 1u;
     return g_stub.tick_rc;
 }
@@ -368,6 +382,18 @@ int main(void) {
         CHECK(frame.time_seconds == (closes[i].max_frames ? 0.0f : (float)(IDLE_WAIT_SEC * (closes[i].ticks - 1u))));
     }
 
-    puts("PASS MACOS LOOP | tick/draw errors, retry accounting, headless startup, close protocol, idle time");
+    /* 12. The window follows the capture that the core holds, and toggles fullscreen once for each request. */
+    stub_reset();
+    g_stub.requests[0] = MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
+    g_stub.requests[1] = MALPHAS_FRAME_FLAG_POINTER_CAPTURE;
+    g_stub.requests[2] = MALPHAS_FRAME_FLAG_POINTER_CAPTURE | MALPHAS_FRAME_FLAG_TOGGLE_FULLSCREEN;
+    {
+        static const uint32_t states[4] = { 2u, 3u, 1u, 0u };
+        MalphasMacosRunDesc d = make_desc(&host, &io, &rt, &caps, &frame, 4u, 0);
+        CHECK(malphas_macos_run_workbench(&d) == 0);
+        CHECK(memcmp(g_stub.window_states, states, sizeof(states)) == 0);
+    }
+
+    puts("PASS MACOS LOOP | tick/draw errors, retry accounting, headless startup, close protocol, idle time, window requests");
     return 0;
 }

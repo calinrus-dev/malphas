@@ -518,7 +518,7 @@ def draw_shortcuts_overlay(mut state: EditorWorldState, fb_w: Float32, fb_h: Flo
     _draw_shortcut_row(state, x1, y0 + rh * 0.0, col_w, rh, String("Ctrl+K"), String("Bilingual Command Palette"))
     _draw_shortcut_row(state, x1, y0 + rh * 1.0, col_w, rh, String("Ctrl+I"), String("Toggle AI Assistant panel"))
     _draw_shortcut_row(state, x1, y0 + rh * 2.0, col_w, rh, String("Enter / Ctrl+Ent"), String("Send / Steer AI prompt"))
-    _draw_shortcut_row(state, x1, y0 + rh * 3.0, col_w, rh, String("F11 / Shift+Spc"), String("Maximize / Restore viewport"))
+    _draw_shortcut_row(state, x1, y0 + rh * 3.0, col_w, rh, String("F11 / Ctrl+F11"), String("Maximize viewport / Full screen"))
     _draw_shortcut_row(state, x1, y0 + rh * 4.0, col_w, rh, String("Ctrl+1 / 2 / 3"), String("Scene / Inspector / Assets"))
     _draw_shortcut_row(state, x1, y0 + rh * 5.0, col_w, rh, String("2 / 3"), String("Switch 2D Ortho / 3D Persp"))
     _draw_shortcut_row(state, x1, y0 + rh * 6.0, col_w, rh, String("` / B"), String("Console / Asset Browser"))

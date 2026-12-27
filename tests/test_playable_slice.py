@@ -32,7 +32,7 @@ from visual_diff import PpmImage, compare_images, write_png  # noqa: E402
 WIDTH, HEIGHT = 640, 360
 FRAMES = ROOT / "build" / "visual-ci"
 KEY_W, KEY_A, KEY_S, KEY_D, KEY_J, KEY_SHIFT, KEY_SPACE = 25, 38, 39, 40, 44, 50, 65  # X keycodes: evdev + 8.
-KEY_PRESS, KEY_RELEASE, MOTION = 2, 3, 6
+KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION = 2, 3, 4, 5, 6
 WALL_X, RADIUS, REST_Y = 4.8, 0.35, 0.915  # build_scene.py and CharacterConfig.humanoid().
 PROBE, ARM = 0.22, 4.2  # SpringArmConfig.default().
 PAD_X, SPAWN_X = 1.2, 0.0
@@ -94,8 +94,8 @@ class X11:
         """XTEST FakeInput: the server handles it as a key of its keyboard and sends it to the focused window."""
         self._send(self.xtest, 2, struct.pack("<BBxxII8xhh8x", kind, keycode, 0, 0, 0, 0))
 
-    def move_pointer(self, x: int, y: int) -> None:
-        self._send(self.xtest, 2, struct.pack("<BBxxII8xhh8x", MOTION, 0, 0, self.root, x, y))
+    def push_mouse(self, dx: int, dy: int) -> None:
+        self._send(self.xtest, 2, struct.pack("<BBxxII8xhh8x", MOTION, 1, 0, 0, dx, dy))
 
     def screenshot(self, window: int) -> PpmImage:
         reply = self._ask(73, 2, struct.pack("<IhhHHI", window, 0, 0, WIDTH, HEIGHT, 0xFFFFFFFF))
@@ -410,8 +410,11 @@ class PlayableSliceTest(unittest.TestCase):
     def test_camera_arm_against_wall_and_respawn(self) -> None:
         x11, player = self.x11, self.player
         self.start()
-        for x in range(620, 226, -8):  # The mouse turns the camera a quarter to the left, 0.004 rad per pixel.
-            x11.move_pointer(x, HEIGHT // 2)
+        x11.key(BUTTON_PRESS, 1)  # The click captures the pointer, in the middle of the window.
+        x11.key(BUTTON_RELEASE, 1)
+        time.sleep(0.5)
+        for _ in range(49):  # A quarter to the left, 0.004 rad per pixel. A free pointer stops at the edge after 320.
+            x11.push_mouse(-8, 0)
         time.sleep(0.5)
 
         x11.key(KEY_PRESS, KEY_S)  # Toward the camera, which has the teal wall behind.

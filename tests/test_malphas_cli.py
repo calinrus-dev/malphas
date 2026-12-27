@@ -265,6 +265,7 @@ class TestMalphasCLI(unittest.TestCase):
             (["--demo", "--max-frames", "60"], None, ["--max-frames", "60"]),
             (["--max-frames", "60", str(proj)], opened, ["--max-frames", "60"]),
             (["--headless-check", str(proj), "--pick-at", "-5,3"], opened, ["--pick-at", "-5,3", "--headless-check"]),
+            (["--fullscreen", str(proj)], opened, ["--fullscreen"]),
         ):
             with self.subTest(words=words):
                 res = self._run_cli("--engine-root", str(bundle), "play", "--dry-run", *words)
