@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
 import platform
 import re
 import shutil
@@ -104,8 +108,8 @@ def _lower_ir_to_obj(
     *,
     fast_isel: bool,
     extra_flags: list[str],
-) -> None:
-    """Lowers cleaned Mojo LLVM IR to an object file (FastISel for large editor modules)."""
+) -> list[Path]:
+    """Lowers cleaned Mojo LLVM IR to one or more object files (parallel llvm-split for FastISel editor builds)."""
     compile_in = ir_path
     opt = shutil.which("opt")
     if fast_isel and opt:
@@ -117,7 +121,29 @@ def _lower_ir_to_obj(
         ])
         compile_in = bc_path
     opt_flag = "-O0" if fast_isel else "-O3"
+    lsplit = shutil.which("llvm-split") if fast_isel else None
+    if fast_isel and lsplit and compile_in.suffix == ".bc":
+        workers = min(12, max(2, os.cpu_count() or 4))
+        split_dir = obj_path.parent / "split"
+        if split_dir.exists():
+            shutil.rmtree(split_dir)
+        split_dir.mkdir(parents=True, exist_ok=True)
+        run_cmd([lsplit, "-j", str(workers), "-o", str(split_dir / "part"), str(compile_in)])
+        parts = sorted(split_dir.glob("part*"))
+        if parts:
+            obj_ext = obj_path.suffix or ".o"
+            def _compile_part(part: Path) -> Path:
+                out = part.with_suffix(obj_ext)
+                subprocess.run(
+                    [cc, *extra_flags, "-x", "ir", opt_flag, "-Wno-override-module", "-c", str(part), "-o", str(out)],
+                    check=True,
+                )
+                return out
+            print(f"+ {cc} (x{len(parts)} parallel {opt_flag} split lowering)")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                return list(pool.map(_compile_part, parts))
     run_cmd([cc, *extra_flags, opt_flag, "-Wno-override-module", "-c", str(compile_in), "-o", str(obj_path)])
+    return [obj_path]
 
 
 def scrub_llvm_ir_for_win64(ir_text: str) -> str:
@@ -217,29 +243,39 @@ ALLOWED_WEAK_CRT_SYMBOLS = frozenset({
 })
 
 
-def check_symbol_whitelist(obj_path: Path, require_tool: bool = True) -> None:
+def check_symbol_whitelist(obj_paths: Path | list[Path], require_tool: bool = True) -> None:
     nm = shutil.which("llvm-nm") or shutil.which("nm")
     if not nm:
         if require_tool:
             raise RuntimeError("llvm-nm / nm not found; cannot verify freestanding symbol whitelist")
         return
-    res = subprocess.run([nm, "-u", str(obj_path)], check=True, capture_output=True, text=True)
+    paths = [obj_paths] if isinstance(obj_paths, Path) else list(obj_paths)
+    defined: set[str] = set()
+    if len(paths) > 1:
+        for obj_path in paths:
+            res = subprocess.run([nm, "--defined-only", str(obj_path)], check=True, capture_output=True, text=True)
+            for raw_line in res.stdout.splitlines():
+                parts = raw_line.strip().split()
+                if parts:
+                    defined.add(parts[-1].split("@")[0])
     violations: list[str] = []
-    for raw_line in res.stdout.splitlines():
-        parts = raw_line.strip().split()
-        if not parts:
-            continue
-        sym_type = parts[0] if len(parts) >= 2 else "U"
-        raw_sym = parts[-1].split("@")[0]
-        if raw_sym in ("U", "w"):
-            continue
-        if sym_type == "w" and raw_sym in ALLOWED_WEAK_CRT_SYMBOLS:
-            continue
-        sym = raw_sym.lstrip("_")
-        if not (raw_sym.startswith(ALLOWED_UNDEF_PREFIXES) or sym.startswith(ALLOWED_UNDEF_PREFIXES)):
-            violations.append(raw_sym)
+    for obj_path in paths:
+        res = subprocess.run([nm, "-u", str(obj_path)], check=True, capture_output=True, text=True)
+        for raw_line in res.stdout.splitlines():
+            parts = raw_line.strip().split()
+            if not parts:
+                continue
+            sym_type = parts[0] if len(parts) >= 2 else "U"
+            raw_sym = parts[-1].split("@")[0]
+            if raw_sym in ("U", "w") or raw_sym in defined:
+                continue
+            if sym_type == "w" and raw_sym in ALLOWED_WEAK_CRT_SYMBOLS:
+                continue
+            sym = raw_sym.lstrip("_")
+            if not (raw_sym.startswith(ALLOWED_UNDEF_PREFIXES) or sym.startswith(ALLOWED_UNDEF_PREFIXES)):
+                violations.append(f"{obj_path.name}:{raw_sym}")
     if violations:
-        raise RuntimeError(f"Non-freestanding undefined symbols in {obj_path.name}: {violations}")
+        raise RuntimeError(f"Non-freestanding undefined symbols: {violations}")
 
 
 def host_core_ext(system: str | None = None) -> str:
@@ -279,10 +315,75 @@ def run_cmd(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True)
 
 
+def _read_abi_version(root: Path) -> int:
+    header = root / "pal" / "malphas_abi.h"
+    if not header.is_file():
+        return 0
+    match = re.search(r"#define\s+MALPHAS_ABI_VERSION\s+(\d+)", header.read_text(encoding="utf-8"))
+    return int(match[1]) if match else 0
+
+
+def _tool_version_line(tool: str) -> str:
+    res = subprocess.run([tool, "--version"], capture_output=True, text=True, check=False)
+    text = (res.stdout or res.stderr).strip()
+    return text.splitlines()[0] if text else ""
+
+
+def compute_core_stamp(root: Path, target: str, entry: str, mojo: str, cc: str) -> dict:
+    """Computes a deterministic content-hash stamp for host core builds."""
+    h = hashlib.sha256()
+    h.update(f"{target}:{entry}:{platform.system()}:{platform.machine()}\n".encode("utf-8"))
+    h.update(f"mojo={_tool_version_line(mojo)}\ncc={_tool_version_line(cc)}\n".encode("utf-8"))
+    roots = ["packages", "modules", "runtime/abi", "deps/stolas/src", "deps/phoenix/src"]
+    roots.append("runtime/workbench" if entry == "editor" else "runtime/player")
+    extra_files = [
+        root / "pal" / "malphas_abi.h",
+        root / "deps" / "stolas" / "pal" / "stolas_kgen_shim.c",
+        root / "scripts" / "build_core.py",
+    ]
+    seen: list[Path] = []
+    for rel in roots:
+        base = root / rel
+        if base.is_dir():
+            seen.extend(sorted(base.rglob("*.mojo")))
+    for path in extra_files:
+        if path.is_file():
+            seen.append(path)
+    for path in seen:
+        rel = path.relative_to(root).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(path.read_bytes())
+        h.update(b"\0")
+    return {
+        "schema": 1,
+        "target": target,
+        "entry": entry,
+        "abi_version": _read_abi_version(root),
+        "digest": h.hexdigest(),
+    }
+
+
+def _stamp_matches(stamp_path: Path, out_lib: Path, expected: dict) -> bool:
+    if not out_lib.is_file() or not stamp_path.is_file():
+        return False
+    try:
+        saved = json.loads(stamp_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    st = out_lib.stat()
+    return (
+        saved.get("digest") == expected["digest"]
+        and saved.get("abi_version") == expected["abi_version"]
+        and saved.get("output_size") == st.st_size
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=["host", "win64", "android-arm64"], default="host")
     parser.add_argument("--entry", choices=["editor", "player"], default="editor")
+    parser.add_argument("--force", action="store_true", help="Rebuild even if content-hash stamp matches")
     args = parser.parse_args()
 
     mojo = shutil.which("mojo")
@@ -306,6 +407,11 @@ def main() -> int:
         cc = shutil.which("clang") or shutil.which("cc")
         if not cc:
             raise RuntimeError("A C compiler is required to link the host core")
+        stamp_path = build_dir / "build_stamp.json"
+        expected_stamp = compute_core_stamp(ROOT, args.target, args.entry, mojo, cc)
+        if not args.force and _stamp_matches(stamp_path, out_lib, expected_stamp):
+            print(f"PASS CORE CACHE | host-{args.entry} up to date (abi={expected_stamp['abi_version']}, 0 compilers)")
+            return 0
         require_llvm(cc)
         if args.entry == "editor" and (opt := shutil.which("opt")):
             require_llvm(opt)
@@ -314,9 +420,9 @@ def main() -> int:
         obj = build_dir / "malphas_core.o"
         run_cmd([mojo, "build", *host_cpu_flags(), *mojo_includes, "-D", "ASSERT=none", "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
         clean_ir.write_text(strip_freestanding_abort_io(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
-        _lower_ir_to_obj(cc, clean_ir, obj, fast_isel=(args.entry == "editor"), extra_flags=["-fPIC"])
-        check_symbol_whitelist(obj)
-        link_inputs = [str(obj)]
+        objs = _lower_ir_to_obj(cc, clean_ir, obj, fast_isel=(args.entry == "editor"), extra_flags=["-fPIC"])
+        check_symbol_whitelist(objs)
+        link_inputs = [str(o) for o in objs]
         if args.entry == "editor":
             shim_obj = build_dir / "stolas_kgen_shim.o"
             run_cmd([
@@ -339,6 +445,8 @@ def main() -> int:
             staged.replace(out_lib)
         finally:
             staged.unlink(missing_ok=True)
+        final_stamp = {**expected_stamp, "output_size": out_lib.stat().st_size}
+        stamp_path.write_text(json.dumps(final_stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 0
 
     clang = shutil.which("clang")
@@ -365,14 +473,14 @@ def main() -> int:
         shim_obj = build_dir / "kgen_rt_shim.obj"
         out_dll = build_dir / "malphas_core.dll"
 
-        _lower_ir_to_obj(
+        win_objs = _lower_ir_to_obj(
             clang,
             win_ir,
             obj_file,
             fast_isel=(args.entry == "editor"),
             extra_flags=["--target=x86_64-pc-windows-msvc", "-fno-stack-protector"],
         )
-        check_symbol_whitelist(obj_file)
+        check_symbol_whitelist(win_objs)
         run_cmd([
             clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
             "-fno-builtin", "-fno-stack-protector", "-DSTOLAS_WIN64_FREESTANDING_DLL",
@@ -389,12 +497,12 @@ def main() -> int:
                 "/EXPORT:malphas_reload",
                 "/EXPORT:malphas_shutdown",
                 f"/OUT:{out_dll}",
-                str(obj_file), str(shim_obj),
+                *[str(o) for o in win_objs], str(shim_obj),
             ])
         else:
             run_cmd([
                 clang, "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-shared",
-                str(obj_file), str(shim_obj),
+                *[str(o) for o in win_objs], str(shim_obj),
                 "-Wl,/NOENTRY",
                 "-Wl,/EXPORT:malphas_init",
                 "-Wl,/EXPORT:malphas_tick",

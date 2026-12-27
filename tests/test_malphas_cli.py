@@ -162,6 +162,27 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertTrue(data["artifacts"]["pal"].endswith("libexec/malphas_pal"))
         self.assertIsNotNone(data["artifacts"]["editor_lib"])
         self.assertIsNotNone(data["artifacts"]["player_lib"])
+        by_id = {c["id"]: c for c in data["checks"]}
+        self.assertEqual(by_id["pal_probe"]["status"], "ok")
+        self.assertEqual(by_id["abi_player"]["status"], "ok")
+
+    def test_doctor_fails_when_player_core_abi_mismatches_pal(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp)
+        pal = bundle / "libexec" / "malphas_pal"
+        pal.write_text(
+            "#!/usr/bin/env sh\n"
+            "if [ \"$1\" = \"--check-player\" ]; then echo 'error: malphas_init failed' >&2; exit 2; fi\n"
+            "echo 'ABI=2 VK_RC=0'\n",
+            encoding="utf-8",
+        )
+        pal.chmod(0o755)
+        res = self._run_cli("--engine-root", str(bundle), "doctor", "--json")
+        data = json.loads(res.stdout)
+        self.assertFalse(data["ok"])
+        by_id = {c["id"]: c for c in data["checks"]}
+        self.assertEqual(by_id["pal_probe"]["status"], "ok")
+        self.assertEqual(by_id["abi_player"]["status"], "fail")
+        self.assertIn("build-player", by_id["abi_player"]["hint"])
 
     def test_new_templates_blank_third_person_voxel(self) -> None:
         for template, expected_token in (

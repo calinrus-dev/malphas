@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
+import json
 import os
 import platform
 import re
@@ -158,7 +160,30 @@ def check_host_exit(pal: Path, core: Path | None = None) -> None:
     print(f"PASS HOST EXIT | {len(cases)} early exits report their reason")
 
 
-def compile_and_run_c_gates() -> bool:
+def _pal_host_stamp(cc: str) -> dict:
+    """Computes a content-hash stamp across PAL C/ObjC sources and headers."""
+    h = hashlib.sha256()
+    h.update(f"{platform.system()}:{platform.machine()}:{build_core._tool_version_line(cc)}\n".encode("utf-8"))
+    roots = (
+        ROOT / "pal",
+        ROOT / "deps" / "stolas" / "pal",
+        ROOT / "deps" / "phoenix" / "pal",
+    )
+    files: list[Path] = []
+    for base in roots:
+        if base.is_dir():
+            for ext in ("*.c", "*.h", "*.m"):
+                files.extend(base.glob(ext))
+    files.append(ROOT / "scripts" / "verify_abi.py")
+    for path in sorted(set(p for p in files if p.is_file())):
+        h.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(path.read_bytes())
+        h.update(b"\0")
+    return {"schema": 1, "digest": h.hexdigest()}
+
+
+def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> bool:
     build_dir = ROOT / "build" / "verify"
     build_dir.mkdir(parents=True, exist_ok=True)
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
@@ -455,6 +480,17 @@ def compile_and_run_c_gates() -> bool:
         return True
 
     if cc is not None and os.name != "nt":
+        exe_pal = build_dir / "pal_posix"
+        stamp_path = build_dir / "pal_host_stamp.json"
+        host_stamp = _pal_host_stamp(cc)
+        if host_only and not force and exe_pal.is_file() and stamp_path.is_file():
+            try:
+                saved = json.loads(stamp_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                saved = {}
+            if saved.get("digest") == host_stamp["digest"] and saved.get("output_size") == exe_pal.stat().st_size:
+                print("PASS PAL CACHE | pal_posix up to date (0 compilers)")
+                return True
         gates = GateQueue(build_dir / "objects")
         exe_test = build_dir / "test_abi_and_furnace"
         exe_alloc = build_dir / "test_vk_alloc"
@@ -464,7 +500,6 @@ def compile_and_run_c_gates() -> bool:
         exe_audio = build_dir / "test_pal_audio"
         exe_stream = build_dir / "test_pal_stream"
         exe_win32_gates = build_dir / "test_win32_pal_gates"
-        exe_pal = build_dir / "pal_posix"
         exe_sandbox = build_dir / "test_pal_sandbox"
         exe_stress = build_dir / "test_pal_stress"
         extra_libs = ["-lm"] if platform.system() == "Darwin" else ["-lm", "-ldl", "-lpthread"]
@@ -483,18 +518,19 @@ def compile_and_run_c_gates() -> bool:
             )
             darwin_pal_objs.append(str(macos_obj))
             darwin_link_flags.extend(["-framework", "Cocoa", "-framework", "QuartzCore"])
-        gates.compile(
-            [
-                cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                f"-I{ROOT / 'pal'}",
-                f"-I{stolas_pal}",
-                str(ROOT / "tests" / "test_abi_and_furnace.c"),
-                str(stolas_pal / "stolas_kgen_shim.c"),
-                str(ROOT / "pal" / "vk_bootstrap.c"),
-                *extra_libs,
-                "-o", str(exe_test),
-            ],
-        )
+        if not host_only:
+            gates.compile(
+                [
+                    cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+                    f"-I{ROOT / 'pal'}",
+                    f"-I{stolas_pal}",
+                    str(ROOT / "tests" / "test_abi_and_furnace.c"),
+                    str(stolas_pal / "stolas_kgen_shim.c"),
+                    str(ROOT / "pal" / "vk_bootstrap.c"),
+                    *extra_libs,
+                    "-o", str(exe_test),
+                ],
+            )
         gates.compile(
             [
                 cc, *build_core.host_link_flags(cc), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
@@ -548,6 +584,16 @@ def compile_and_run_c_gates() -> bool:
                 "-o", str(exe_pal),
             ],
         )
+        if host_only:
+            if platform.system() == "Linux":
+                gates.then(build_core.check_linux_linkage, exe_pal)
+            gates.finish()
+            stamp_path.write_text(
+                json.dumps({**host_stamp, "output_size": exe_pal.stat().st_size}, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            print("PASS PAL HOST | built pal_posix (--host-only)")
+            return True
         if platform.system() == "Linux":
             from build_android_pal import ANDROID_C_SOURCES
 
@@ -792,6 +838,10 @@ def compile_and_run_c_gates() -> bool:
         gates.then(check_host_exit, exe_pal, fixtures[0] if platform.system() == "Linux" else None)
         gates.run([str(exe_stress)], check=True)
         gates.finish()
+        stamp_path.write_text(
+            json.dumps({**host_stamp, "output_size": exe_pal.stat().st_size}, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
         return True
 
     return False
@@ -826,21 +876,24 @@ def check_win32_syntax() -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--compile-pal", action="store_true", help="Fail if no native C11 compiler is found")
+    parser.add_argument("--host-only", action="store_true", help="Compile only the host PAL binary (skip C gate test suites)")
+    parser.add_argument("--force", action="store_true", help="Rebuild host PAL even if content-hash stamp matches")
     parser.add_argument("--require-win32-headers", action="store_true", help="Fail if the Win32 syntax check cannot run")
     args = parser.parse_args()
 
-    verify_editor_isolation()
-    verify_header_rules(ROOT)
-    verify_ir_scrubber()
-    print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, SDK struct sizes, Win64 IR scrubber")
+    if not args.host_only:
+        verify_editor_isolation()
+        verify_header_rules(ROOT)
+        verify_ir_scrubber()
+        print("PASS STATIC GATES | editor isolation, <=4-reg ABI contract, <stdint.h> portability, SDK struct sizes, Win64 IR scrubber")
 
-    if os.name != "nt" and not check_win32_syntax():
-        if args.require_win32_headers:
-            print("error: --require-win32-headers needs clang and MinGW-w64 or Wine headers", file=sys.stderr)
-            return 1
-        print("SKIP WIN32 SYNTAX | clang with MinGW-w64 or Wine headers not found")
+        if os.name != "nt" and not check_win32_syntax():
+            if args.require_win32_headers:
+                print("error: --require-win32-headers needs clang and MinGW-w64 or Wine headers", file=sys.stderr)
+                return 1
+            print("SKIP WIN32 SYNTAX | clang with MinGW-w64 or Wine headers not found")
 
-    compiled = compile_and_run_c_gates()
+    compiled = compile_and_run_c_gates(host_only=args.host_only, force=args.force)
     if not compiled and args.compile_pal:
         print("error: --compile-pal requested but no C11 compiler found", file=sys.stderr)
         return 1
