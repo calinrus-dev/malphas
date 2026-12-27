@@ -74,9 +74,11 @@ def _mojo_version_stamp() -> str:
     return res.stdout.strip()
 
 
-def _dir_fingerprint(src_dir: Path, stamp: str) -> str:
+def _dir_fingerprint(src_dir: Path, stamp: str, dep_fps: tuple[str, ...] = ()) -> str:
     h = hashlib.sha256()
     h.update(stamp.encode("utf-8"))
+    for dep_fp in dep_fps:
+        h.update(f"dep:{dep_fp}\n".encode("utf-8"))
     for p in sorted(src_dir.rglob("*.mojo")):
         st = p.stat()
         h.update(f"{p.relative_to(src_dir)}:{st.st_mtime_ns}:{st.st_size}\n".encode("utf-8"))
@@ -94,20 +96,33 @@ def ensure_precompiled_packages(cache_dir: Path = CACHE_DIR, jobs: int = 4) -> P
             old.unlink()
         meta_file.write_text(stamp + "\n", encoding="utf-8")
 
-    # Layer 0 (zero internal deps) can precompile in parallel; Layer 1 (depends on math/ecs) follows.
+    # Remove stale .mojoc/.hash artifacts from retired or renamed packages.
+    expected_names = {name for name, _ in PRECOMPILE_PACKAGES}
+    for artifact in (*cache_dir.glob("*.mojoc"), *cache_dir.glob("*.hash")):
+        if artifact.stem not in expected_names:
+            artifact.unlink()
+
+    # Layer 0 (zero internal deps) can precompile in parallel; Layer 1 (depends on math) follows.
     layers = (
         PRECOMPILE_PACKAGES[:3] + PRECOMPILE_PACKAGES[7:],  # math, vfs, input, ui, phx_audio
         PRECOMPILE_PACKAGES[3:7],                           # sirius, ecs, physics, animation
     )
+    dep_map: dict[str, tuple[str, ...]] = {
+        "sirius": ("math",),
+        "ecs": ("math",),
+        "physics": ("math",),
+        "animation": ("math",),
+    }
+    fingerprints: dict[str, str] = {}
     built = 0
     t0 = time.monotonic()
 
-    def _compile_one(name: str, src_dir: Path) -> bool:
+    def _compile_one(name: str, src_dir: Path, dep_fps: tuple[str, ...]) -> tuple[str, str, bool]:
         out_pkg = cache_dir / f"{name}.mojoc"
         hash_file = cache_dir / f"{name}.hash"
-        fp = _dir_fingerprint(src_dir, stamp)
+        fp = _dir_fingerprint(src_dir, stamp, dep_fps)
         if out_pkg.exists() and hash_file.exists() and hash_file.read_text(encoding="utf-8").strip() == fp:
-            return False
+            return name, fp, False
         cmd = [
             "mojo", "precompile",
             "-I", str(cache_dir),
@@ -121,13 +136,18 @@ def ensure_precompiled_packages(cache_dir: Path = CACHE_DIR, jobs: int = 4) -> P
         if res.returncode != 0:
             raise RuntimeError(f"mojo precompile failed for {name}:\n{res.stdout}\n{res.stderr}")
         hash_file.write_text(fp + "\n", encoding="utf-8")
-        return True
+        return name, fp, True
 
     for layer in layers:
         with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(layer)))) as pool:
-            futs = [pool.submit(_compile_one, name, src_dir) for name, src_dir in layer]
+            futs = [
+                pool.submit(_compile_one, name, src_dir, tuple(fingerprints[d] for d in dep_map.get(name, ())))
+                for name, src_dir in layer
+            ]
             for fut in as_completed(futs):
-                if fut.result():
+                pkg_name, pkg_fp, did_build = fut.result()
+                fingerprints[pkg_name] = pkg_fp
+                if did_build:
                     built += 1
 
     if built > 0:

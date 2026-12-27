@@ -56,7 +56,7 @@ def main() -> None:
 
         subprocess.run(
             [
-                "mojo", "run", "-O0",
+                "mojo", "run", "-O0", "--Werror",
                 "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "tests",
                 "-I", "deps/stolas/src", "-I", "deps/phoenix/src",
                 "tests/test_project_play_player_parity.mojo",

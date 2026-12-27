@@ -1,9 +1,9 @@
 {
   "metrics": {
     "demo_only_symbols": 112,
-    "docs_truth_errors": 2,
-    "o3_werror_suites": 39,
-    "project_boundary_o3": 0,
+    "docs_truth_errors": 0,
+    "o3_werror_suites": 45,
+    "project_boundary_o3": 3,
     "raw_address_engine": 172,
     "raw_address_sdk": 38,
     "total_mojo_suites": 77,
@@ -36,9 +36,9 @@
       "symbols": 126
     },
     "ecs": {
-      "Q": 6.3,
+      "Q": 8.4,
       "R": 8.07,
-      "gap": -1.77,
+      "gap": 0.33,
       "prod_symbols": 438,
       "symbols": 660
     },
@@ -71,9 +71,9 @@
       "symbols": 471
     },
     "player": {
-      "Q": 6.93,
+      "Q": 9.03,
       "R": 9.88,
-      "gap": -2.95,
+      "gap": -0.85,
       "prod_symbols": 57,
       "symbols": 58
     },
