@@ -45,7 +45,7 @@ struct HudQuad(TrivialRegisterPassable):
     var color: UInt32
     var shape: UInt8
     var glyph: UInt8
-    """ASCII code when `shape` is `HUD_SHAPE_GLYPH`."""
+    """ASCII or Latin-1 code when `shape` is `HUD_SHAPE_GLYPH`."""
     var dir_x: Int8
     """Unit direction of an arrow in snorm8, with +Y down."""
     var dir_y: Int8

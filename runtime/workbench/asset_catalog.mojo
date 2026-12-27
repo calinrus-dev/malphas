@@ -2,11 +2,24 @@
 
 from std.utils import StaticTuple
 from scene.scene_prefabs import PREFAB_GOLD_ORB
+from ui.input import ui_is_text_code
+from ui.utf8 import utf8_decode
 from workbench.state_fmt import text_span
 
 comptime ASSET_CATALOG_COUNT: Int = Int(PREFAB_GOLD_ORB)
 comptime ASSET_FAVORITES: UInt32 = 4
 comptime ASSET_RECENT: UInt32 = 5
+
+
+def _has_glyphs(name: Span[UInt8, _]) -> Bool:
+    """Whether a name in UTF-8 only has printable ASCII and Latin-1, which the fonts of the interface cover."""
+    var i = 0
+    while i < len(name):
+        var ch = utf8_decode(name.unsafe_ptr().as_imm(), len(name), i)
+        if not ui_is_text_code(UInt32(ch.code)):
+            return False
+        i += ch.size
+    return True
 
 
 struct AssetShelf(Copyable, Movable):
@@ -50,11 +63,8 @@ struct AssetShelf(Copyable, Movable):
     def set_name(mut self, prefab: UInt32, name: StringSpan) -> Bool:
         """Accept only a resolved, spawnable prefab ID. Copy the name before the pack unloads."""
         var b = name.as_bytes()
-        if prefab == 0 or prefab > UInt32(ASSET_CATALOG_COUNT) or len(b) == 0 or len(b) > 48:
+        if prefab == 0 or prefab > UInt32(ASSET_CATALOG_COUNT) or len(b) == 0 or len(b) > 48 or not _has_glyphs(b):
             return False
-        for i in range(len(b)):
-            if b[i] < 32 or b[i] > 126:
-                return False
         var slot = Int(prefab) - 1
         for i in range(len(b)):
             self.names[slot * 48 + i] = b[i]
@@ -97,11 +107,9 @@ struct MaterialShelf(Copyable, Movable):
         var bytes = name.as_bytes()
         if not self.published or self.count == MATERIAL_CHOICES or handle == 0 or handle > 65535:
             return False
-        if self.find(handle) >= 0 or len(bytes) < 1 or len(bytes) > 48:
+        if self.find(handle) >= 0 or len(bytes) < 1 or len(bytes) > 48 or not _has_glyphs(bytes):
             return False
         for i in range(len(bytes)):
-            if bytes[i] < 32 or bytes[i] > 126:
-                return False
             self.names[self.count * 48 + i] = bytes[i]
         self.handles[self.count] = handle
         self.lengths[self.count] = UInt8(len(bytes))

@@ -3,7 +3,10 @@
 from std.benchmark import keep
 from std.math import sqrt
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
-from hud import HUD_SHAPE_ARROW, HUD_SHAPE_DIAMOND, HUD_SHAPE_DISC, HUD_SHAPE_GLYPH, HUD_SHAPE_RECT, HudQuad
+from hud import (
+    HUD_SHAPE_ARROW, HUD_SHAPE_DIAMOND, HUD_SHAPE_DISC, HUD_SHAPE_GLYPH, HUD_SHAPE_RECT, HudDrawList, HudQuad, HudRect,
+    draw_text_ascii, hud_glyph_bits,
+)
 from hud_overlay import hud_draw_viewport
 from ui.primitive import UIPrimitive
 from ui.ui import UiContext, UiRect
@@ -72,6 +75,24 @@ def test_an_oversized_shape_costs_what_the_view_shows() raises:
             assert_almost_equal(alpha(disc, Float32(col) + 0.5, Float32(row) + 0.5), Float32(1.0), atol=1e-3)
     # The view is on a corner that the diamond leaves empty.
     assert_equal(len(draw(quad(HUD_SHAPE_DIAMOND, 0.0, 0.0, 8000.0, 8000.0), view, capacity=64)), 0)
+
+
+def test_latin1_text_shows_the_cells_of_its_glyphs() raises:
+    comptime PIXEL = 4
+    var text = "\u00e1\u00e9\u00ed\u00f3\u00fa\u00f1\u00bf\u00a1\u00c1\u00c9\u00cd\u00d3\u00da\u00d1\u00dc\u00fc"
+    var quads = List[HudQuad](length=16, fill=HudQuad.EMPTY)
+    var list = HudDrawList(Span(quads), HudRect(0.0, 0.0, 400.0, 28.0))
+    draw_text_ascii(list, text, 0.0, 0.0, Float32(PIXEL), 0xFFFFFFFF)
+    assert_equal(list.count, 16)
+    for i in range(16):
+        var prims = draw(quads[i], UiRect(0.0, 0.0, 400.0, 28.0))
+        var shown = UInt64(0)
+        for cell in range(35):
+            var x = Float32((i * 6 + cell % 5) * PIXEL) + 1.5
+            var y = Float32(cell // 5 * PIXEL) + 1.5
+            shown |= UInt64(alpha(prims, x, y) > 0.5) << UInt64(cell)
+        assert_equal(shown, hud_glyph_bits(quads[i].glyph))
+        assert_true(shown != hud_glyph_bits(UInt8(ord("?"))))
 
 
 def main() raises:

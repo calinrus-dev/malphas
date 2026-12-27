@@ -9,6 +9,7 @@
 #include <string.h>
 #include "malphas_abi.h"
 #include "pal_bench.h"
+#include "stolas_keys.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,12 @@ static inline void win32_raw_motion(
         mouse->at[i] = at[i];
     }
     mouse->has_position = 1;
+}
+
+/* Codepoint that a WM_CHAR unit of a Unicode window types, or 0. AltGr reports Ctrl and Alt together. */
+static inline uint32_t win32_text_char(uint32_t unit, uint32_t mods) {
+    const uint32_t chord = mods & (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT);
+    return stolas_is_text(unit) && (chord == 0u || chord == (MALPHAS_MOD_CTRL | MALPHAS_MOD_ALT)) ? unit : 0u;
 }
 
 static inline int32_t win32_core_resolve_exports(

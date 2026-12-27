@@ -47,6 +47,7 @@ from ui.ui import (
     ui_scroll_begin,
     ui_scroll_end,
 )
+from ui.utf8 import utf8_fit
 from workbench.state import (
     AI_PROVIDER_ANTHROPIC,
     AI_PROVIDER_ANTIGRAVITY,
@@ -174,7 +175,7 @@ def _submit_prompt(mut state: EditorWorldState, frame: FrameState, mode: UInt32)
     ai_chat_append_bytes(state, AI_ROLE_USER, text_ptr(state.ai.prompt_buf), n)
 
     # Save short preview when queued behind active work
-    var qn = min(n, 120)
+    var qn = utf8_fit(text_ptr(state.ai.prompt_buf), n, 120)
     for i in range(qn):
         state.ai.queued_preview[i] = state.ai.prompt_buf[i]
     state.ai.queued_preview[qn] = 0

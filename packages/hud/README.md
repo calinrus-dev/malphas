@@ -35,5 +35,6 @@ Verified at `-O0` and `-O3` with `--Werror` (`tests/test_hud_standalone.mojo`), 
 ## Limits
 
 - `HudCanvas.fit` scales directly from framebuffer pixel dimensions; do not multiply `user_scale` by `dpi_scale`.
-- Built-in bitmap text is 5x7 ASCII only; `HudText` replaces non-ASCII bytes with `?` so truncation never splits a multi-byte UTF-8 sequence.
+- Built-in bitmap text is 5x7 and covers printable ASCII and Latin-1 (`U+00A0..U+00FF`), read as UTF-8. Other characters are drawn as `?`.
+- `HudText` counts its capacity in bytes. A Latin-1 character takes two, and truncation never splits it.
 - Engine tools and editor panels use `ui` (Stolas); `hud` is reserved for in-game overlays (`modules/sim_runtime/`, `modules/hud_overlay/`, `samples/`, and projects).

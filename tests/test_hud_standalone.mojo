@@ -217,7 +217,7 @@ def test_text_quads() raises:
     assert_rect(rect_of(quads[0]), 10.0, 20.0, 10.0, 14.0)
     assert_rect(rect_of(quads[1]), 34.0, 20.0, 10.0, 14.0)
     assert_rect(rect_of(quads[2]), 10.0, 38.0, 10.0, 14.0)
-    assert_equal(quads[2].glyph, UInt8(ord("?")))
+    assert_equal(quads[2].glyph, UInt8(0xE9))
     var size = measure_text_ascii("A g\n\u00e9", 2.0)
     assert_equal(size.x, Float32(34.0))
     assert_equal(size.y, Float32(32.0))
@@ -227,10 +227,6 @@ def test_text_quads() raises:
         for column in range(5):
             var ink = quads[0].covers((Float32(column) + 0.5) / 5.0, (Float32(row) + 0.5) / 7.0)
             assert_equal(ink, rows[row].as_bytes()[column] == 35)
-    for a in range(33, 127):
-        for b in range(32, a):
-            assert_true(hud_glyph_bits(UInt8(a)) != hud_glyph_bits(UInt8(b)))
-
     var label = HudText("FPS ")
     label.append_int(0)
     label.append(" ")
@@ -242,10 +238,52 @@ def test_text_quads() raises:
     assert_equal(String(label.view()), "FPS 0 -42 007 -9223372036854775808")
     var short = HudText[4]("12345")
     assert_equal(String(short.view()), "1234")
-    # Two, three and four bytes of UTF-8 take one `?` each, also in the last place.
-    for text in ["abc\u00e9", "abc\u20ac", "abc\U0001F600!"]:
+    # Two, three and four bytes of UTF-8 that the font lacks take one `?` each, also in the last place.
+    for text in ["abc\u0100", "abc\u20ac", "abc\U0001F600!", "abc\u0085"]:
         assert_equal(String(HudText[4](text).view()), "abc?")
-    assert_equal(String(HudText("a\n\u00e9\u00e8z").view()), "a\n??z")
+
+
+def test_latin1_text() raises:
+    for a in range(33, 256):
+        if 127 <= a <= 160:
+            continue
+        for b in range(32, a):
+            assert_true(hud_glyph_bits(UInt8(a)) != hud_glyph_bits(UInt8(b)))
+
+    var text = "\u00e1\u00e9\u00ed\u00f3\u00fa\u00f1\u00bf\u00a1\u00c1\u00c9\u00cd\u00d3\u00da\u00d1\u00dc\u00fc"
+    var codes: List[UInt8] = [
+        0xE1, 0xE9, 0xED, 0xF3, 0xFA, 0xF1, 0xBF, 0xA1, 0xC1, 0xC9, 0xCD, 0xD3, 0xDA, 0xD1, 0xDC, 0xFC,
+    ]
+    var quads = storage()
+    var list = HudDrawList(Span(quads), SCREEN)
+    var label = HudText(text)
+    assert_equal(String(label.view()), text)
+    draw_text_ascii(list, label.view(), 10.0, 20.0, 2.0, WHITE)
+    assert_equal(list.count, len(codes))
+    for i in range(len(codes)):
+        assert_equal(quads[i].glyph, codes[i])
+        assert_rect(rect_of(quads[i]), 10.0 + 12.0 * Float32(i), 20.0, 10.0, 14.0)
+    assert_equal(measure_text_ascii(text, 2.0).x, Float32(16 * 12 - 2))
+    var rows = ["...#.", "..#..", ".###.", "....#", ".####", "#...#", ".####"]
+    for row in range(7):
+        for column in range(5):
+            var ink = quads[0].covers((Float32(column) + 0.5) / 5.0, (Float32(row) + 0.5) / 7.0)
+            assert_equal(ink, rows[row].as_bytes()[column] == 35)
+
+    # A space that does not break advances like the other one, and the ends of the range are not `?`.
+    list.count = 0
+    draw_text_ascii(list, "\u00a0\u00ff\u0100\u007f", 10.0, 20.0, 2.0, WHITE)
+    assert_equal(list.count, 3)
+    assert_equal(quads[0].x, Float32(22.0))
+    assert_equal(quads[0].glyph, UInt8(0xFF))
+    assert_equal(quads[1].glyph, UInt8(ord("?")))
+    assert_equal(quads[2].glyph, UInt8(ord("?")))
+
+    # A cut drops the whole character and what follows it.
+    var cut = HudText[4]("abc\u00e9d")
+    cut.append_int(5)
+    assert_equal(String(cut.view()), "abc")
+    assert_equal(String(HudText[5]("abc\u00e9d").view()), "abc\u00e9")
 
 
 def build_widgets(mut list: HudDrawList, blips: Span[HudBlip, _]):
@@ -311,7 +349,8 @@ def test_clamps_glyph_bounds_and_tiny_widgets() raises:
     assert_equal(quads[1].dir_x, Int8(0))
 
     assert_equal(hud_glyph_bits(0), UInt64(0))
-    assert_equal(hud_glyph_bits(127), UInt64(0))
+    for code in range(127, 161):  # Up to the space that does not break
+        assert_equal(hud_glyph_bits(UInt8(code)), UInt64(0))
     var g0 = HudQuad(0.0, 0.0, 5.0, 7.0, 0, 0, 65535, 65535, WHITE, HUD_SHAPE_GLYPH, 0, 0, 0)
     var g127 = HudQuad(0.0, 0.0, 5.0, 7.0, 0, 0, 65535, 65535, WHITE, HUD_SHAPE_GLYPH, 127, 0, 0)
     var ga = HudQuad(0.0, 0.0, 5.0, 7.0, 0, 0, 65535, 65535, WHITE, HUD_SHAPE_GLYPH, UInt8(ord("A")), 0, 0)

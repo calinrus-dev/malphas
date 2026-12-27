@@ -1,9 +1,9 @@
-"""Built-in 5x7 bitmap font for printable ASCII."""
+"""Built-in 5x7 bitmap font for printable ASCII and Latin-1."""
 
 from std.builtin.globals import global_constant
 
-# Glyphs 32 to 126. Bit `row * 5 + column` is set where the glyph has ink, from the top left.
-comptime _GLYPHS: Array[UInt64, 95] = [
+# Glyphs 32 to 126, then 160 to 255. Bit `row * 5 + column` is set where the glyph has ink, from the top left.
+comptime _GLYPHS: Array[UInt64, 191] = [
     0x000000000, 0x100421084, 0x00000294A, 0x295F57D4A, 0x11F4717C4,  # space ! " # $
     0x632222263, 0x593511526, 0x000001084, 0x208210888, 0x088842082,  # % & ' ( )
     0x009575480, 0x0084F9080, 0x088C00000, 0x0000F8000, 0x18C000000,  # * + , - .
@@ -23,12 +23,33 @@ comptime _GLYPHS: Array[UInt64, 95] = [
     0x042F8BC00, 0x421ECD800, 0x04219B400, 0x3E0E0B800, 0x324211C42,  # p q r s t
     0x5B318C400, 0x11518C400, 0x2AB58C400, 0x454454400, 0x3A1E8C400,  # u v w x y
     0x7C4447C00, 0x208411088, 0x108421084, 0x088441082, 0x0008A8800,  # z { | } ~
+    # Latin-1 Supplement, by the code of the first glyph of each row
+    0x000000000, 0x108421004, 0x11D5295C4, 0x7C4238A4C, 0x022E53A20,  # A0
+    0x109F27D51, 0x108401084, 0x3E0E8B83E, 0x00000000A, 0x3A3DAF62E,  # A5
+    0x001E0714C, 0x028A2AA80, 0x0210F8000, 0x000070000, 0x3A3BBEEEE,  # AA
+    0x00000001F, 0x000001144, 0x7C0427C84, 0x000E11106, 0x000641906,  # AF
+    0x000000888, 0x06E94A400, 0x5294B5EFE, 0x000020000, 0x188000000,  # B4
+    0x000E210C4, 0x000E01144, 0x00AAA28A0, 0x439511531, 0x610D11531,  # B9
+    0x439511D53, 0x3A2111004, 0x463F8B882, 0x463F8B888, 0x463F8B944,  # BE
+    0x463F8B954, 0x463F8B80A, 0x463F8B94E, 0x74A5F94BE, 0x188E8862E,  # C3
+    0x7C2F0FC82, 0x7C2F0FC88, 0x7C2F0FD44, 0x7C2F0FC0A, 0x388423882,  # C8
+    0x388423888, 0x388423944, 0x38842380A, 0x3A52BCA4E, 0x47359C554,  # CD
+    0x3A318C5C2, 0x3A318C5C8, 0x3A318C5C4, 0x3A318C5D6, 0x3A318C5D1,  # D2
+    0x000A22800, 0x3E75AD73E, 0x3A318C482, 0x3A318C488, 0x3A318C544,  # D7
+    0x3A318C40A, 0x108454488, 0x042F8C5E1, 0x15292A526, 0x7A3E83882,  # DC
+    0x7A3E83888, 0x7A3E83944, 0x7A3E83954, 0x7A3E8380A, 0x7A3E8394E,  # E1
+    0x68BFA2C00, 0x188E085C0, 0x383F8B882, 0x383F8B888, 0x383F8B944,  # E6
+    0x383F8B80A, 0x388421882, 0x388421888, 0x388421944, 0x38842180A,  # EB
+    0x3A3E8288A, 0x46319B554, 0x3A318B882, 0x3A318B888, 0x3A318B944,  # F0
+    0x3A318B954, 0x3A318B80A, 0x0080F8080, 0x3E75CF800, 0x5B318C482,  # F5
+    0x5B318C488, 0x5B318C544, 0x5B318C40A, 0x3A1E8C488, 0x042F8BC21,  # FA
+    0x3A1E8C40A,  # FF
 ]
 
 
 @always_inline
 def hud_glyph_bits(code: UInt8) -> UInt64:
-    """The 35 bits of a glyph, row by row from the top left. `code` must be printable ASCII."""
-    if code < 32 or code > 126:
+    """The 35 bits of a glyph, row by row from the top left. No bits for a control code."""
+    if code < 32 or (code > 126 and code < 160):
         return 0
-    return global_constant[_GLYPHS]()[Int(code) - 32]
+    return global_constant[_GLYPHS]()[Int(code) - (32 if code < 127 else 65)]

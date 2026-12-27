@@ -27,6 +27,7 @@ from ui.ui import (
     rgba8,
     ui_set_theme,
 )
+from ui.utf8 import utf8_fit
 from workbench.asset_catalog import AssetShelf, MaterialShelf
 from workbench.mesh_sources import MeshSources
 from workbench.tree_selection import TreeSelection
@@ -606,7 +607,7 @@ def editor_log(mut state: EditorWorldState, level: UInt8, msg: StringSpan):
     """Appends a timestamped entry to the fixed Console ring buffer (oldest overwritten)."""
     var line = LogLine.empty()
     var b = msg.as_bytes()
-    var n = min(len(b), LOG_TEXT_CAP)
+    var n = utf8_fit(b.unsafe_ptr(), len(b), LOG_TEXT_CAP)
     for i in range(n):
         line.text[i] = b[i]
     line.length = UInt8(n)
@@ -638,7 +639,7 @@ def editor_log_at(state: EditorWorldState, i: Int) -> LogLine:
 
 def editor_set_status(mut state: EditorWorldState, msg: StringSpan, level: UInt8 = LOG_INFO):
     var b = msg.as_bytes()
-    var n = min(len(b), 95)
+    var n = utf8_fit(b.unsafe_ptr(), len(b), 95)
     for i in range(n):
         state.status_buf[i] = b[i]
     state.status_buf[n] = 0
@@ -661,7 +662,7 @@ def ai_chat_append_bytes(
     if length <= 0:
         return
     var msg = AiChatMessage.empty()
-    var n = min(length, AI_MSG_CAP - 1)
+    var n = utf8_fit(ptr, length, AI_MSG_CAP - 1)
     for i in range(n):
         var ch = ptr[unsafe_offset=i]
         msg.text[i] = 32 if (ch == 10 or ch == 13 or ch == 9) else ch
