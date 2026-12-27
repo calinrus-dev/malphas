@@ -58,8 +58,8 @@
 Prebuilt Linux x86-64 release archive ([releases](https://github.com/calinrus-dev/malphas/releases), [Getting Started](docs/GETTING_STARTED.md), Windows [`scripts/install.ps1`](scripts/install.ps1)). The engine cores need an `x86-64-v3` CPU, with AVX2, FMA and BMI2:
 
 ```bash
-curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.2.1/malphas-0.2.1-linux-x86_64.tar.gz
-mkdir malphas-0.2.1 && tar -xzf malphas-0.2.1-linux-x86_64.tar.gz -C malphas-0.2.1 --strip-components=1 && cd malphas-0.2.1
+curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.3.0/malphas-0.3.0-linux-x86_64.tar.gz
+mkdir malphas-0.3.0 && tar -xzf malphas-0.3.0-linux-x86_64.tar.gz -C malphas-0.3.0 --strip-components=1 && cd malphas-0.3.0
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL and cores
 malphas new ~/games/my-game --template third-person    # blank | third-person | voxel
@@ -114,7 +114,7 @@ Subsystem status tracked in [`docs/maturity.json`](docs/maturity.json) with clos
 | Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal; 48 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
 | Vulkan 1.3 and Sirius GI | `CI verified` | [`vk_sirius.c`](pal/vk_sirius.c), [`test_vk_render_gates`](tests/test_vk_render_gates.c), [`visual-ci.yml`](.github/workflows/visual-ci.yml), [`SIRIUS_CALIBRATION`](docs/SIRIUS_CALIBRATION.md) | Tier 0 (SDF): thin-occluder proxy fidelity remains open and lags hardware RT on narrow slits. Tier 1 (HW RT): VK_EXT_opacity_micromap is wired, VK_KHR_opacity_micromap remains open. |
 | 3D Physics and Batched Sim | `CI verified` | [`packages/physics`](packages/physics/README.md), [`test_physics_batch`](tests/test_physics_batch.mojo), [`examples/sim_batch`](examples/sim_batch/README.md), [`bench/PHYSICS`](bench/PHYSICS.md) | Unbraced 40-box columns topple with sleep disabled (12311 mm drift); one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T. |
-| Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | Audio listener tracks camera target rather than eye; timeline cues act only in Workbench Play, and scenes do not store them; per-entity acoustic materials wait for v0.3. |
+| Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | Timeline cues act only in Workbench Play, and scenes do not store them. |
 | Standalone Packages (17) and SDK | `CI verified` | [`STANDALONE_PACKAGES`](docs/STANDALONE_PACKAGES.md), [`sdk`](sdk/README.md), [`check_standalone_packages`](scripts/check_standalone_packages.py), [`sdk/wasm`](sdk/wasm/README.md) | net, procgen, NavCrowd, and AssetServer are verified standalone and via SDK tests without an engine-runtime consumer yet. |
 | Playable Slice and Gameplay Kit | `CI verified` | [`samples`](samples/README.md), [`test_playable_slice`](tests/test_playable_slice.py), [`test_project_parity`](tests/test_project_play_player_parity.mojo) | JumpAssist has no runtime consumer yet. |
 | Malphas Workbench and Player | `CI verified` | [`WORKBENCH`](docs/WORKBENCH.md), [`test_player_lifecycle`](tests/test_player_lifecycle.c), [`test_malphas_mcp`](tests/test_malphas_mcp.py), [`test_pal_watcher`](tests/test_pal_watcher.c) | 15 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC, mid-Play scrubbing, and dropped-.glb textures remain open. |
@@ -171,7 +171,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | --- | --- | --- | --- |
 | `math` | [`packages/math/`](packages/math/README.md) | - | Transforms, projections, quaternions, bounded SIMD trig and 8-lane tiles |
 | `ecs` | [`packages/ecs/`](packages/ecs/README.md) | `math` | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, `Plugin`/`State`, snapshots, C11 & WASM SDK |
-| `vfs` | [`packages/vfs/`](packages/vfs/README.md) | - | MPAK archives, `.mscene` binary scenes and prefab overrides, `AssetRegistry` and `AssetServer` |
+| `vfs` | [`packages/vfs/`](packages/vfs/README.md) | - | MPAK archives, `.mscene` binary scenes and prefab overrides, typed `AssetServer` |
 | `input` | [`packages/input/`](packages/input/) | - | Actions, modifier chords, context priority, axes and deterministic FNV-64 `ReplayStream` |
 
 ### Simulation, Navigation and Gameplay
@@ -179,7 +179,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |
 | `physics` | [`packages/physics/`](packages/physics/README.md) | `math` | 3D rigid bodies, hulls, triangle meshes, CCD, joints, character controller, `VectorizedWorld`, C11 & WASM SDK |
-| `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, IK, ragdoll blending and XPBD cloth |
+| `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, IK and ragdoll blending |
 | `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | Walkable grid baked from boxes and terrain heights, dynamic obstacles, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
 | `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, typed blackboards and utility AI |
 | `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
@@ -218,8 +218,8 @@ Current subsystem limits are tracked in [Status](#status) (`docs/maturity.json`,
 
 See [Verifying a contribution](docs/CI.md) for CI scope selection and revision checks.
 
-- Linux host and archives (`pixi run dist`): `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.2.1-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.2.1-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Archive checks verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
-- Standalone Mojo packages: `pixi run build-packages` emits `.mojoc` artifacts (matching Mojo `1.3.0`) and `dist/malphas-libs-src-0.2.1.tar.gz`.
+- Linux host and archives (`pixi run dist`): `pixi run build-editor` and `pixi run build-player` produce separate `libmalphas_core.so` libraries (CI verifies zero editor symbols in Player). Produces `dist/malphas-0.3.0-linux-x86_64.tar.gz` (editor, Player, tools, shaders, packages, `pkg-config` headers, checksums) and `dist/malphas-player-0.3.0-linux-x86_64.tar.gz` (zero-editor Player, compressed showcase, shaders, checksums). Archive checks verify zero build-tree `RPATH`/`NEEDED`, preserve caller working directory via `MALPHAS_RESOURCE_DIR`, and fail nonzero if `--headless-render` fails.
+- Standalone Mojo packages: `pixi run build-packages` emits `.mojoc` artifacts (matching Mojo `1.3.0`) and `dist/malphas-libs-src-0.3.0.tar.gz`.
 - Windows x64: `pixi run build-win64` and `pixi run build-win64-player` cross-compile the cores. On Windows, `python3 scripts/verify_abi.py --compile-pal` builds `build/verify/pal_win32.exe`; stage it with `build/win64-player/malphas_core.dll`, `build/shaders/*.spv`, and `build/assets/showcase.mpak` before `python3 scripts/package_dist.py --win64-zip`.
 - Android ARM64: run `pixi run build-android`, `pixi run build-android-shaders` (requires SPIRV-Tools), and `python3 scripts/build_android_pal.py --api 31 --require-ndk` to link `libmalphas_android_pal.so`.
 - macOS Apple Silicon (experimental): `python3 scripts/verify_abi.py --compile-pal` compiles `pal/pal_macos_win.c` + Stolas.

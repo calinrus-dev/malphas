@@ -22,7 +22,7 @@ _ = ecs_world_init(world, alloc, 4096, free)     # v0.2
 | v0.1 export of `ecs` | v0.2 |
 | --- | --- |
 | `ScalarKeyframe`, `TransformKeyframe`, `eval_scalar_curve`, `eval_transform_curve`, `curve_wrap_time`, `CURVE_*`, `WRAP_*` | `animation`. The interpolation and wrap parameters take `CurveInterp` and `CurveWrap`. |
-| `SpatialGrid`, `Aabb32`, `spatial_*` | the internal module `physics.spatial` |
+| `SpatialGrid`, `Aabb32`, `spatial_*` | the internal module `physics.spatial`, which v0.3 moves to `bench/malphas/spatial.mojo` |
 | `ecs_apply_transform_curve` | `modules/anim_runtime/curve_sync.mojo` |
 | `SceneRoleBindings`, `AuthoredMeshRef`, `ecs_bind_role`, `ecs_resolve_role` and the other scene references | `modules/scene/scene_refs.mojo` |
 | `replay_encode`, `replay_decode`, `replay_fnv64_*`, `ecs_world_state_hash_fnv64` | `modules/sim_runtime/replay.mojo` |

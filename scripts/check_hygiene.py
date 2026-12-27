@@ -114,7 +114,7 @@ ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 # Per-directory budgets for pointers created via unsafe_from_address. Lower with every site removed.
 RAW_ADDRESS_BUDGETS: dict[str, int] = {
-    "packages/animation": 17,
+    "packages/animation": 7,
     "packages/behavior": 0,
     "packages/ecs": 48,
     "packages/foley": 0,
@@ -123,11 +123,11 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "packages/math": 0,
     "packages/nav": 0,
     "packages/net": 0,
-    "packages/physics": 60,
+    "packages/physics": 58,
     "packages/procgen": 0,
     "packages/sirius": 0,
     "packages/tween": 0,
-    "packages/vfs": 31,
+    "packages/vfs": 26,
     "modules/anim_runtime": 7,
     "modules/audio": 13,
     "modules/gameplay": 0,

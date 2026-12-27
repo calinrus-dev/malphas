@@ -99,7 +99,7 @@ from ecs.access import (
     assert_disjoint_access,
     ecs_schedule_add_typed,
 )
-from physics.spatial import (
+from spatial import (
     Aabb32,
     SpatialGrid,
     spatial_init,

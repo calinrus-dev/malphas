@@ -8,7 +8,7 @@ verification, and tick-level desync detection without requiring a GPU.
 
 from std.memory import bitcast
 from std.sys import size_of
-from std.sys.intrinsics import likely
+from std.sys.intrinsics import likely, unlikely
 from .input import INPUT_EVENT_NONE, RawInputEvent, InputActionMap
 
 comptime REPLAY_MAGIC: UInt32 = 0x504C524D  # "MRLP"
@@ -95,6 +95,8 @@ def fnv1a_64_mix_u8(h: UInt64, b: UInt8) -> UInt64:
 
 
 def fnv1a_64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
+    if unlikely(v < 256):  # A zero byte only multiplies, so the three high ones fold into the first.
+        return (h_in ^ UInt64(v)) * (FNV64_PRIME * FNV64_PRIME * FNV64_PRIME * FNV64_PRIME)
     var h = fnv1a_64_mix_u8(h_in, UInt8(v & 0xFF))
     h = fnv1a_64_mix_u8(h, UInt8((v >> 8) & 0xFF))
     h = fnv1a_64_mix_u8(h, UInt8((v >> 16) & 0xFF))

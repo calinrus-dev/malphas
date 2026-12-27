@@ -21,12 +21,7 @@ from vfs.archive import (
 from vfs.handles import (
     ASSET_KIND_NONE, ASSET_KIND_MESH, ASSET_KIND_TEXTURE, ASSET_KIND_MATERIAL,
     ASSET_KIND_SHADER, ASSET_KIND_SCENE, ASSET_KIND_FONT, ASSET_KIND_AUDIO, ASSET_KIND_RAW,
-    ASSET_FLAG_NONE, ASSET_FLAG_LOADED, ASSET_FLAG_DIRTY, ASSET_FLAG_PINNED, ASSET_FLAG_RELOADED,
-    AssetKind, INVALID_ASSET_HANDLE, AssetHandle, AssetSlot, AssetRegistry,
-    asset_reg_init, asset_reg_destroy, asset_is_valid, asset_find_by_hash,
-    asset_register, asset_register_kind, asset_acquire, asset_release, asset_get_slot,
-    asset_set_payload, asset_mark_reloaded, asset_needs_reload,
-    asset_clear_reloaded_flag, verify_vfs_handle_layouts,
+    AssetKind,
 )
 from vfs.scene_fmt import (
     MSCENE_MAGIC, MSCENE_VERSION, MSCENE_HEADER_BYTES, MSCENE_SCHEMA_ENTRY_BYTES,
@@ -45,5 +40,4 @@ from vfs.scene_fmt import (
 
 def verify_vfs_layouts():
     verify_mpak_layouts()
-    verify_vfs_handle_layouts()
     verify_mscene_layouts()

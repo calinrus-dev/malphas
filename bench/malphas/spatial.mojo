@@ -4,7 +4,7 @@ from std.bit import count_trailing_zeros
 from std.memory import OpaquePointer, pack_bits
 from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
-from .types import PhysicsAllocFn, PhysicsFreeFn, _f32_finite
+from physics.types import PhysicsAllocFn, PhysicsFreeFn, _f32_finite
 
 comptime INVALID_SPATIAL_SLOT: UInt32 = 0xFFFFFFFF
 comptime SPATIAL_NODE_NULL: Int32 = -1

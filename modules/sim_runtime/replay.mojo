@@ -6,7 +6,7 @@ and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 
 from std.memory import bitcast
 from std.sys import size_of
-from std.sys.intrinsics import unlikely
+from input import FNV64_OFFSET_BASIS, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
 from ecs.archetype import make_entity_id
 from ecs.slab import (
     COL_DATA_0, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_PACKED_META,
@@ -21,9 +21,6 @@ comptime REPLAY_VERSION: UInt32 = 1
 comptime REPLAY_HEADER_BYTES: Int = 64
 comptime REPLAY_EVENT_BYTES: Int = 32
 comptime REPLAY_CHECKPOINT_BYTES: Int = 24
-comptime REPLAY_FNV64_OFFSET: UInt64 = 0xCBF29CE484222325
-comptime REPLAY_FNV64_PRIME: UInt64 = 0x100000001B3
-comptime REPLAY_FNV64_PRIME_POW4: UInt64 = REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME * REPLAY_FNV64_PRIME
 
 
 enum ReplayStatus(Copyable, Movable, Equatable):
@@ -56,7 +53,7 @@ struct ReplayHeader(Copyable, Movable, TrivialRegisterPassable):
     def empty() -> Self:
         return Self(
             REPLAY_MAGIC, REPLAY_VERSION, Float32(1.0 / 60.0), 0,
-            0, 0, 0, 0, REPLAY_FNV64_OFFSET, REPLAY_FNV64_OFFSET, REPLAY_FNV64_OFFSET,
+            0, 0, 0, 0, FNV64_OFFSET_BASIS, FNV64_OFFSET_BASIS, FNV64_OFFSET_BASIS,
         )
 
 
@@ -95,22 +92,17 @@ struct ReplayCheckpoint(Copyable, Movable, TrivialRegisterPassable):
 
 @always_inline
 def replay_fnv64_mix_u8(h: UInt64, b: UInt8) -> UInt64:
-    return (h ^ UInt64(b)) * REPLAY_FNV64_PRIME
+    return fnv1a_64_mix_u8(h, b)
 
 
 @always_inline
 def replay_fnv64_mix_u32(h_in: UInt64, v: UInt32) -> UInt64:
-    if unlikely(v < 256):  # A zero byte only multiplies, so the three high ones fold into the first.
-        return (h_in ^ UInt64(v)) * REPLAY_FNV64_PRIME_POW4
-    var h = replay_fnv64_mix_u8(h_in, UInt8(v & 0xFF))
-    h = replay_fnv64_mix_u8(h, UInt8((v >> 8) & 0xFF))
-    h = replay_fnv64_mix_u8(h, UInt8((v >> 16) & 0xFF))
-    return replay_fnv64_mix_u8(h, UInt8((v >> 24) & 0xFF))
+    return fnv1a_64_mix_u32(h_in, v)
 
 
 @always_inline
 def replay_fnv64_mix_u64(h_in: UInt64, v: UInt64) -> UInt64:
-    return replay_fnv64_mix_u32(replay_fnv64_mix_u32(h_in, UInt32(v & 0xFFFFFFFF)), UInt32((v >> 32) & 0xFFFFFFFF))
+    return fnv1a_64_mix_u64(h_in, v)
 
 
 @always_inline
@@ -127,7 +119,7 @@ def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
 @always_inline
 def _fnv64_records(data: Span[UInt8, _]) -> UInt64:
     """FNV-1a over the bytes of records whose fields are all 4-byte words."""
-    var h = REPLAY_FNV64_OFFSET
+    var h = FNV64_OFFSET_BASIS
     for off in range(0, len(data), 4):
         h = replay_fnv64_mix_u32(h, _get_u32_le(data, off))
     return h
@@ -179,7 +171,7 @@ def _mix_vec3_cols(h_in: UInt64, slab: UInt64, row: Int, cx: Int, cy: Int, cz: I
 
 def ecs_world_state_hash_fnv64(world: EcsWorld) -> UInt64:
     """Deterministic FNV-1a 64-bit world hash over alive entities and planar simulation state."""
-    var h = replay_fnv64_mix_u32(REPLAY_FNV64_OFFSET, world.alive_entity_count)
+    var h = replay_fnv64_mix_u32(FNV64_OFFSET_BASIS, world.alive_entity_count)
     guard world.entities_ptr != 0 else:
         return h
 

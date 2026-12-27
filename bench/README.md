@@ -138,6 +138,10 @@ change detection, zero `unsafe_*`/`MutUntrackedOrigin`, zero built-in `COMP_*`
 shortcuts, and zero `modules/renderer` imports, enforced by
 `tests/test_ecs_bench.py`.
 
+Case 22 also times the grid in [spatial.mojo](malphas/spatial.mojo), and case
+23 the rig pool in [rig_pool.mojo](malphas/rig_pool.mojo). Both own raw storage
+and live in this harness. The engine ships neither.
+
 Interpret cases 01, 02 and 18 with their allocation and registration paths
 in mind. In case 02 Bevy allocates an ID vector in the timed interval,
 Malphas reuses a buffer and Flecs returns an internal pointer. Cases 06

@@ -1,6 +1,6 @@
 {
-  "release": "0.2.1",
-  "updated": "2026-12-26",
+  "release": "0.3.0",
+  "updated": "2026-12-27",
   "statuses": [
     "CI verified",
     "Measured manually",
@@ -140,13 +140,12 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "Audio listener tracks camera target rather than eye; timeline cues act only in Workbench Play, and scenes do not store them; per-entity acoustic materials wait for v0.3.",
+      "known_limit": "Timeline cues act only in Workbench Play, and scenes do not store them.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",
           "packages/animation/blend_tree.mojo",
           "packages/animation/ragdoll.mojo",
-          "packages/animation/cloth.mojo",
           "packages/foley/bank.mojo",
           "modules/audio/audio.mojo",
           "pal/pal_audio.c"
@@ -154,7 +153,7 @@
         "test_file": [
           "tests/test_animation_standalone.mojo",
           "tests/test_animation_blend_tree.mojo",
-          "tests/test_animation_ragdoll_cloth.mojo",
+          "tests/test_animation_ragdoll.mojo",
           "tests/test_skin_runtime.mojo",
           "tests/test_foley_standalone.mojo",
           "tests/test_audio_host.mojo",
