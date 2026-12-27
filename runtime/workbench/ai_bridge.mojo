@@ -71,7 +71,7 @@ def _resolve_entity_arg(
         return state.selected_entity_id if key == "entity_id" else INVALID_ENTITY
     var index = read_uint32(ptr, length, offset)
     if index == 0 and key == "parent_id":
-        return scene_root(state.ecs.raw())
+        return scene_root(state.ecs)
     if index <= 0 or index >= Int(state.ecs.raw().max_entities):
         return INVALID_ENTITY
     var rec = state.ecs.raw().entities()[unsafe_offset=index]
@@ -116,7 +116,7 @@ def ai_serialize_spatial_view_json(
     fmt_u64(out_buf, pos, cap, UInt64(frame.vp_h))
     fmt_str(out_buf, pos, cap, "],\"objects\":[")
 
-    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
     ref raw = state.ecs.raw()
     var ents = raw.entities()
     var archs = raw.archetypes()
@@ -392,7 +392,7 @@ def ai_execute_tool_json(
         known &= scene_choice_command(state.ecs, field.ptr(), field.length, value, cmd)
     elif tool == "set_coverage":
         cmd.entity_id = target
-        var cid = rhi_lookup_scene_comp_ids(state.ecs.raw()).coverage_cid
+        var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
         known = cmd.entity_id != INVALID_ENTITY and cid >= 0
         cmd.arg0 = UInt32(max(cid, 0))
         var field = json_text[24](req_ptr, req_len, "field")
@@ -446,7 +446,7 @@ def ai_execute_tool_json(
         var ty_ok = _json_get_f32(req_ptr, req_len, "target_y", cmd.f4)
         var tz_ok = _json_get_f32(req_ptr, req_len, "target_z", cmd.f5)
         if tx_ok or ty_ok or tz_ok:
-            var cam_st = scene_state_get(state.ecs.raw())
+            var cam_st = scene_state_get(state.ecs)
             if not tx_ok: cmd.f3 = cam_st.cam_target_x
             if not ty_ok: cmd.f4 = cam_st.cam_target_y
             if not tz_ok: cmd.f5 = cam_st.cam_target_z

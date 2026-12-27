@@ -6,7 +6,7 @@ from abi.host import AllocPagesFn, FreePagesFn
 from ecs import World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.planar_meta import schema_hash_of
-from ecs.world import EcsWorld, ecs_get_typed, ecs_register_resource, ecs_register_typed, ecs_set_typed
+from ecs.world import ecs_get_typed, ecs_register_resource, ecs_register_typed, ecs_set_typed
 from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash
 from math.vec import Vec3f
@@ -50,15 +50,15 @@ struct _SimJointState:
     var seen: Array[UInt8, MAX_SCENE_JOINTS]
 
 
-def _alloc_of(ecs: EcsWorld) -> AllocPagesFn:
-    var addr = ecs.alloc_fn_addr
+def _alloc_of(ecs: World) -> AllocPagesFn:
+    var addr = ecs.raw().alloc_fn_addr
     return Pointer(to=addr).unsafe_bitcast[AllocPagesFn]()[]
 
 
-def _ensure_state(mut ecs: EcsWorld) -> Optional[Pointer[_SimJointState, MutUntrackedOrigin]]:
+def _ensure_state(mut ecs: World) -> Optional[Pointer[_SimJointState, MutUntrackedOrigin]]:
     var handle_opt = scene_resource[_JointBankHandle](ecs, RESOURCE_JOINT_BANK_HASH)
     if not handle_opt:
-        if ecs_register_resource(ecs, RESOURCE_JOINT_BANK_HASH, size_of[_JointBankHandle](), 8) < 0:
+        if ecs_register_resource(ecs.raw_mut(), RESOURCE_JOINT_BANK_HASH, size_of[_JointBankHandle](), 8) < 0:
             return None
         handle_opt = scene_resource[_JointBankHandle](ecs, RESOURCE_JOINT_BANK_HASH)
         if not handle_opt:
@@ -66,7 +66,7 @@ def _ensure_state(mut ecs: EcsWorld) -> Optional[Pointer[_SimJointState, MutUntr
         handle_opt.value()[] = _JointBankHandle.empty()
     ref handle = handle_opt.value()[]
     if not handle.storage:
-        if ecs.alloc_fn_addr == 0:
+        if ecs.raw().alloc_fn_addr == 0:
             return None
         var alloc_fn = _alloc_of(ecs)
         var bytes = UInt64((size_of[_SimJointState]() + 63) & ~63)
@@ -75,7 +75,7 @@ def _ensure_state(mut ecs: EcsWorld) -> Optional[Pointer[_SimJointState, MutUntr
             return None
         var state_ptr = mem.value().unsafe_bitcast[_SimJointState]()
         if physics_joint_bank_init(state_ptr[].bank, alloc_fn, MAX_SCENE_JOINTS, 128) != 0:
-            var free_addr = ecs.free_fn_addr
+            var free_addr = ecs.raw().free_fn_addr
             if free_addr != 0:
                 Pointer(to=free_addr).unsafe_bitcast[FreePagesFn]()[] (mem.value(), bytes)
             return None
@@ -86,7 +86,7 @@ def _ensure_state(mut ecs: EcsWorld) -> Optional[Pointer[_SimJointState, MutUntr
     return handle.storage.value().unsafe_bitcast[_SimJointState]()
 
 
-def _state_ptr(ecs: EcsWorld) -> Optional[Pointer[_SimJointState, MutUntrackedOrigin]]:
+def _state_ptr(ecs: World) -> Optional[Pointer[_SimJointState, MutUntrackedOrigin]]:
     var handle_opt = scene_resource[_JointBankHandle](ecs, RESOURCE_JOINT_BANK_HASH)
     if not handle_opt or not handle_opt.value()[].storage:
         return None
@@ -124,10 +124,10 @@ def _ground_body(physics: PhysicsWorld) -> UInt64:
     return INVALID_BODY
 
 
-def _resolve_body_a(ecs: EcsWorld, physics: PhysicsWorld, eid: UInt64, comp: Joint) -> UInt64:
+def _resolve_body_a(ecs: World, physics: PhysicsWorld, eid: UInt64, comp: Joint) -> UInt64:
     if comp.target_entity != 0:
         return sim_body_of(physics, comp.target_entity)
-    var parent = _parent_of(ecs, eid)
+    var parent = _parent_of(ecs.raw(), eid)
     if parent != INVALID_ENTITY:
         var pb = sim_body_of(physics, parent)
         if pb != INVALID_BODY:
@@ -135,26 +135,23 @@ def _resolve_body_a(ecs: EcsWorld, physics: PhysicsWorld, eid: UInt64, comp: Joi
     return _ground_body(physics)
 
 
-def sim_set_joint(mut ecs: EcsWorld, entity: UInt64, joint: Joint) -> Bool:
+def sim_set_joint(mut ecs: World, entity: UInt64, joint: Joint) -> Bool:
     """Attaches or updates a `Joint` component on `entity`."""
-    if ecs.alloc_fn_addr == 0 or ecs.free_fn_addr == 0:
+    ref raw = ecs.raw_mut()
+    if raw.alloc_fn_addr == 0 or raw.free_fn_addr == 0:
         return False
     var alloc_fn = _alloc_of(ecs)
-    var free_addr = ecs.free_fn_addr
+    var free_addr = raw.free_fn_addr
     var free_fn = Pointer(to=free_addr).unsafe_bitcast[FreePagesFn]()[]
-    var cid = ecs_find_component_by_hash(ecs, schema_hash_of[Joint]())
+    var cid = ecs_find_component_by_hash(raw, schema_hash_of[Joint]())
     if cid < 0:
-        cid = ecs_register_typed[Joint](ecs, alloc_fn, free_fn)
+        cid = ecs_register_typed[Joint](raw, alloc_fn, free_fn)
     if cid < 0:
         return False
-    return ecs_set_typed(ecs, alloc_fn, free_fn, entity, cid, joint)
+    return ecs_set_typed(raw, alloc_fn, free_fn, entity, cid, joint)
 
 
-def sim_set_joint(mut world: World, entity: UInt64, joint: Joint) -> Bool:
-    return sim_set_joint(world.raw_mut(), entity, joint)
-
-
-def sim_joint_travel(ecs: EcsWorld, entity: UInt64) -> Float32:
+def sim_joint_travel(ecs: World, entity: UInt64) -> Float32:
     """Returns the current hinge angle or slider displacement for `entity`'s active joint, or 0."""
     var st = _state_ptr(ecs)
     if not st:
@@ -166,27 +163,23 @@ def sim_joint_travel(ecs: EcsWorld, entity: UInt64) -> Float32:
     return Float32(0.0)
 
 
-def sim_joint_travel(world: World, entity: UInt64) -> Float32:
-    return sim_joint_travel(world.raw(), entity)
-
-
 def sim_sync_joints(
-    mut ecs: EcsWorld, physics: PhysicsWorld
+    mut ecs: World, physics: PhysicsWorld
 ) -> Optional[Pointer[PhysicsJointBank, MutUntrackedOrigin]]:
     """Synchronizes ECS `Joint` components into the world's `PhysicsJointBank`."""
-    var jcid = ecs_find_component_by_hash(ecs, schema_hash_of[Joint]())
+    var jcid = ecs_find_component_by_hash(ecs.raw(), schema_hash_of[Joint]())
     if jcid < 0 and not _state_ptr(ecs):
         return None
     var st = _state_ptr(ecs)
     var has_any = False
     if jcid >= 0:
         var probe = Joint.fixed(0, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0))
-        for idx in range(1, Int(ecs.next_entity_index)):
-            var rec = ecs.entities()[unsafe_offset=idx]
+        for idx in range(1, Int(ecs.raw().next_entity_index)):
+            var rec = ecs.raw().entities()[unsafe_offset=idx]
             if not rec.is_alive() or rec.slab_ptr == 0:
                 continue
-            var eid = make_entity_id(UInt32(idx), ecs.generation_of(idx))
-            if ecs_get_typed[Joint](ecs, eid, jcid, probe):
+            var eid = make_entity_id(UInt32(idx), ecs.raw().generation_of(idx))
+            if ecs_get_typed[Joint](ecs.raw(), eid, jcid, probe):
                 has_any = True
                 break
     if not has_any and not st:
@@ -199,13 +192,13 @@ def sim_sync_joints(
     for k in range(MAX_SCENE_JOINTS):
         state.seen[k] = 0
     if jcid >= 0:
-        for idx in range(1, Int(ecs.next_entity_index)):
-            var rec = ecs.entities()[unsafe_offset=idx]
+        for idx in range(1, Int(ecs.raw().next_entity_index)):
+            var rec = ecs.raw().entities()[unsafe_offset=idx]
             if not rec.is_alive() or rec.slab_ptr == 0:
                 continue
-            var eid = make_entity_id(UInt32(idx), ecs.generation_of(idx))
+            var eid = make_entity_id(UInt32(idx), ecs.raw().generation_of(idx))
             var comp = Joint.fixed(0, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0))
-            if not ecs_get_typed[Joint](ecs, eid, jcid, comp):
+            if not ecs_get_typed[Joint](ecs.raw(), eid, jcid, comp):
                 continue
             var body_b = sim_body_of(physics, eid)
             var body_a = _resolve_body_a(ecs, physics, eid, comp)
@@ -249,7 +242,7 @@ def sim_sync_joints(
     return Pointer(to=state.bank).unsafe_origin_cast[MutUntrackedOrigin]()
 
 
-def sim_joints_destroy(mut ecs: EcsWorld, free_fn: FreePagesFn):
+def sim_joints_destroy(mut ecs: World, free_fn: FreePagesFn):
     """Destroys the world's PhysicsJointBank and frees its backing block."""
     var handle_opt = scene_resource[_JointBankHandle](ecs, RESOURCE_JOINT_BANK_HASH)
     if not handle_opt:

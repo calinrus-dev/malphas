@@ -9,7 +9,8 @@ from audio import AUDIO_MAT_GLASS
 from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
 )
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from ecs import World
+from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from math.vec import Vec3f
 from nav import NavAgentShape, NavGrid, NavNode, NavPathStatus, NavScratch, nav_find_path
 from physics import BODY_FLAG_ALIVE, PhysicsWorld
@@ -258,14 +259,14 @@ def _corner(physics: PhysicsWorld, x: Int, y: Int, z: Int, body: Int) -> Vec3f:
     )
 
 
-def tick_drone(mut world: EcsWorld, physics: PhysicsWorld, player: Vec3f, dt: Float32):
+def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float32):
     var entity = ecs_resolve_role(world, ecs_role_hash_bytes(ROLE.unsafe_ptr(), ROLE.byte_length()))
     if not scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH):
         var at = Vec3f(0.0, 0.0, 0.0)
-        _ = ecs_get_pos_checked(world, entity, at.x, at.y, at.z)
+        _ = ecs_get_pos_checked(world.raw(), entity, at.x, at.y, at.z)
         try:
             var sentry = SliceGuard(at)
-            _ = ecs_register_resource(world, DRONE_RESOURCE_HASH, size_of[SliceGuard]())
+            _ = ecs_register_resource(world.raw_mut(), DRONE_RESOURCE_HASH, size_of[SliceGuard]())
             scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH).value()[] = sentry^
         except:
             print("GUARD error: malformed tree")
@@ -277,4 +278,4 @@ def tick_drone(mut world: EcsWorld, physics: PhysicsWorld, player: Vec3f, dt: Fl
     if sentry.drone.alarmed:
         sentry.drone.alarmed = False
         emit_strike(sim_cues(world).value()[], "alert", AUDIO_MAT_GLASS, at, ALERT_STRIKE)
-    ecs_set_local_pos(world, entity, at.x, at.y, at.z)
+    ecs_set_local_pos(world.raw_mut(), entity, at.x, at.y, at.z)

@@ -1,12 +1,9 @@
 """Scene-level camera, simulation clock, and root-entity state stored as an ECS Resource."""
 
 from std.sys import size_of
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, WorldHookFn
-from ecs.world import (
-    EcsWorld,
-    ecs_register_resource,
-    ecs_register_world_hook,
-)
+from ecs.world import ecs_register_resource, ecs_register_world_hook
 from ecs.world_storage import ecs_find_resource_by_hash
 from scene.gpu_slots import scene_resource, world_from_hook
 
@@ -49,7 +46,7 @@ struct SceneState(Copyable, Movable, TrivialRegisterPassable):
 
 
 @always_inline
-def _scene_state(ref world: EcsWorld) -> Optional[Pointer[SceneState, origin_of(world)]]:
+def _scene_state(ref world: World) -> Optional[Pointer[SceneState, origin_of(world)]]:
     return scene_resource[SceneState](world, SCENE_STATE_RESOURCE_HASH)
 
 
@@ -63,28 +60,28 @@ def scene_state_on_reset(world_addr: UInt64, aux_addr: UInt64) abi("C"):
         state.value()[].root_entity_id = INVALID_ENTITY
 
 
-def scene_state_bind_hooks(mut world: EcsWorld):
+def scene_state_bind_hooks(mut world: World):
     """Points the SceneState reset hook at this core image (idempotent)."""
     var reset_fn: WorldHookFn = scene_state_on_reset
     var reset_addr = Pointer(to=reset_fn).unsafe_bitcast[UInt64]()[]
-    _ = ecs_register_world_hook(world, SCENE_STATE_RESOURCE_HASH, reset_addr, 0, 0)
+    _ = ecs_register_world_hook(world.raw_mut(), SCENE_STATE_RESOURCE_HASH, reset_addr, 0, 0)
 
 
-def _ensure_scene_state_rid(mut world: EcsWorld, default_sim_running: UInt32 = 0) -> Int:
-    var rid = ecs_find_resource_by_hash(world, SCENE_STATE_RESOURCE_HASH)
+def _ensure_scene_state_rid(mut world: World, default_sim_running: UInt32 = 0) -> Int:
+    var rid = ecs_find_resource_by_hash(world.raw(), SCENE_STATE_RESOURCE_HASH)
     if rid >= 0:
         return rid
-    if world.archetypes_ptr == 0:
+    if world.raw().archetypes_ptr == 0:
         return -1
-    rid = ecs_register_resource(world, SCENE_STATE_RESOURCE_HASH, size_of[SceneState](), 8)
+    rid = ecs_register_resource(world.raw_mut(), SCENE_STATE_RESOURCE_HASH, size_of[SceneState](), 8)
     if rid >= 0:
         _scene_state(world).value()[] = SceneState.default(default_sim_running)
-        world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
+        world.raw().resources()[unsafe_offset=rid].changed_epoch = world.epoch()
         scene_state_bind_hooks(world)
     return rid
 
 
-def scene_state_init(mut world: EcsWorld, sim_running: UInt32 = 0) -> Bool:
+def scene_state_init(mut world: World, sim_running: UInt32 = 0) -> Bool:
     """Idempotently registers SceneState resource on world and sets its simulation running flag."""
     if _ensure_scene_state_rid(world, sim_running) < 0:
         return False
@@ -92,58 +89,58 @@ def scene_state_init(mut world: EcsWorld, sim_running: UInt32 = 0) -> Bool:
     return True
 
 
-def scene_state_get(world: EcsWorld) -> SceneState:
+def scene_state_get(world: World) -> SceneState:
     """Returns the world's SceneState resource value, or SceneState.default() if unregistered."""
     var state = _scene_state(world)
     return state.value()[] if state else SceneState.default()
 
 
-def scene_state_set(mut world: EcsWorld, state: SceneState):
+def scene_state_set(mut world: World, state: SceneState):
     """Writes SceneState into the world's ECS resource arena (auto-registering if absent)."""
     var rid = _ensure_scene_state_rid(world, state.sim_running)
     if rid < 0:
         return
     _scene_state(world).value()[] = state
-    world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
+    world.raw().resources()[unsafe_offset=rid].changed_epoch = world.epoch()
 
 
-def scene_copy_state(src: EcsWorld, mut dst: EcsWorld):
+def scene_copy_state(src: World, mut dst: World):
     """Copies camera, simulation clock, and root entity state from src world to dst world."""
     scene_state_set(dst, scene_state_get(src))
 
 
-def scene_root(world: EcsWorld) -> UInt64:
+def scene_root(world: World) -> UInt64:
     return scene_state_get(world).root_entity_id
 
 
-def scene_set_root(mut world: EcsWorld, root: UInt64):
+def scene_set_root(mut world: World, root: UInt64):
     var st = scene_state_get(world)
     st.root_entity_id = root
     scene_state_set(world, st)
 
 
-def scene_sim_running(world: EcsWorld) -> UInt32:
+def scene_sim_running(world: World) -> UInt32:
     return scene_state_get(world).sim_running
 
 
-def scene_set_sim_running(mut world: EcsWorld, running: UInt32):
+def scene_set_sim_running(mut world: World, running: UInt32):
     var st = scene_state_get(world)
     st.sim_running = running
     scene_state_set(world, st)
 
 
-def scene_sim_time(world: EcsWorld) -> Float32:
+def scene_sim_time(world: World) -> Float32:
     return scene_state_get(world).sim_time
 
 
-def scene_set_sim_time(mut world: EcsWorld, sim_time: Float32):
+def scene_set_sim_time(mut world: World, sim_time: Float32):
     var st = scene_state_get(world)
     st.sim_time = sim_time
     scene_state_set(world, st)
 
 
 def scene_set_camera(
-    mut world: EcsWorld,
+    mut world: World,
     yaw: Float32,
     pitch: Float32,
     dist: Float32,

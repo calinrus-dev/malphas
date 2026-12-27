@@ -148,7 +148,7 @@ def rebind_scene_meshes(mut world: World, src: MeshSources) -> Int:
         if not rec.is_alive():
             continue
         var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
-        var kind = ecs_get_authored_mesh(world.raw(), eid)
+        var kind = ecs_get_authored_mesh(world, eid)
         if kind >= PRIM_CUBE and kind <= PRIM_PLANE and src.available(kind):
             var want = Int(src.slots[Int(kind) - 1])
             if object_mesh(world, eid) != want and change_mesh(world, eid, want):

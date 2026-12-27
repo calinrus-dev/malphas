@@ -7,6 +7,7 @@ and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 from std.memory import bitcast
 from std.sys import size_of
 from input import FNV64_OFFSET_BASIS, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
+from ecs import World
 from ecs.archetype import make_entity_id
 from ecs.slab import (
     COL_DATA_0, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_PACKED_META,
@@ -14,7 +15,6 @@ from ecs.slab import (
     COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_YAW,
     slab_col_f32, slab_col_u32, slab_has_col, slab_header,
 )
-from ecs.world_core import EcsWorld
 
 comptime REPLAY_MAGIC: UInt64 = 0x3130303050524C4D  # "MLRP0001"
 comptime REPLAY_VERSION: UInt32 = 1
@@ -169,16 +169,17 @@ def _mix_vec3_cols(h_in: UInt64, slab: UInt64, row: Int, cx: Int, cy: Int, cz: I
     return replay_fnv64_mix_f32(h, slab_col_f32(slab, cz)[unsafe_offset=row])
 
 
-def ecs_world_state_hash_fnv64(world: EcsWorld) -> UInt64:
+def ecs_world_state_hash_fnv64(world: World) -> UInt64:
     """Deterministic FNV-1a 64-bit world hash over alive entities and planar simulation state."""
-    var h = replay_fnv64_mix_u32(FNV64_OFFSET_BASIS, world.alive_entity_count)
-    guard world.entities_ptr != 0 else:
+    ref raw = world.raw()
+    var h = replay_fnv64_mix_u32(FNV64_OFFSET_BASIS, raw.alive_entity_count)
+    guard raw.entities_ptr != 0 else:
         return h
 
-    var ents = world.entities()
-    var limit = Int(world.next_entity_index)
-    if limit > Int(world.max_entities):
-        limit = Int(world.max_entities)
+    var ents = raw.entities()
+    var limit = Int(raw.next_entity_index)
+    if limit > Int(raw.max_entities):
+        limit = Int(raw.max_entities)
 
     for idx in range(1, limit):
         var rec = ents[unsafe_offset=idx]
@@ -188,7 +189,7 @@ def ecs_world_state_hash_fnv64(world: EcsWorld) -> UInt64:
         var hdr = slab_header(slab)[]
         var row = Int(rec.row_in_slab)
 
-        h = replay_fnv64_mix_u64(h, make_entity_id(UInt32(idx), world.generation_of(idx)))
+        h = replay_fnv64_mix_u64(h, make_entity_id(UInt32(idx), raw.generation_of(idx)))
         h = replay_fnv64_mix_u64(h, hdr.comp_mask)
         if slab_has_col(hdr, COL_LOCAL_X):
             h = _mix_vec3_cols(h, slab, row, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z)

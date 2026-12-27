@@ -77,6 +77,7 @@ from animation.curves import (
     eval_transform_curve,
     verify_curve_layouts,
 )
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
@@ -84,7 +85,6 @@ from ecs.slab import (
     slab_col_f32,
 )
 from ecs.world import (
-    EcsWorld,
     WorldBasis,
     ecs_basis_component,
     ecs_despawn,
@@ -102,8 +102,6 @@ from ecs.world import (
     ecs_set_rotation,
     ecs_set_typed,
     ecs_spawn_archetype,
-    ecs_world_destroy,
-    ecs_world_init,
     ecs_world_reset,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
@@ -266,6 +264,13 @@ def _tracked_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) ab
         tr[unsafe_offset=1] += 1            # frees
         tr[unsafe_offset=2] -= size_bytes   # live_bytes
     external_call["free", NoneType](ptr)
+
+
+def _tracked_world(max_entities: Int) raises -> World:
+    try:
+        return World.create(_tracked_alloc, _tracked_free, max_entities)
+    except:
+        raise Error("World.create failed")
 
 
 # --- Deterministic LCG PRNG ---
@@ -1177,8 +1182,7 @@ def test_rig_pool_matches_single_rig_path() raises:
 def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() raises:
     verify_scene_component_layouts()
     var tr = _tracker_begin()
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 256, _tracked_free), Int32(0))
+    var w = _tracked_world(256)
 
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     assert_true(cids.light_cid >= 64)
@@ -1202,9 +1206,9 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     for cid, read_only in [(mesh_cid, True), (role_cid, True), (cids.light_cid, False)]:
         var first = 0
         var count = 0
-        assert_true(ecs_get_component_field_range(w, cid, first, count) and count > 0)
+        assert_true(ecs_get_component_field_range(w.raw(), cid, first, count) and count > 0)
         for i in range(first, first + count):
-            assert_equal((w.field_descs()[unsafe_offset=i].flags & FIELD_FLAG_UI_READONLY) != 0, read_only)
+            assert_equal((w.raw().field_descs()[unsafe_offset=i].flags & FIELD_FLAG_UI_READONLY) != 0, read_only)
 
     # Spawn all 11 data-oriented 1-click primitives (meshes, lights, camera, group)
     var e_cube = ecs_spawn_primitive(w, cids, PRIM_CUBE, 0.0, 1.0, 0.0, _tracked_alloc, _tracked_free)
@@ -1218,16 +1222,16 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     var e_dir = ecs_spawn_primitive(w, cids, PRIM_DIR_LIGHT, 0.0, 10.0, 0.0, _tracked_alloc, _tracked_free)
     var e_cam = ecs_spawn_primitive(w, cids, PRIM_CAMERA, 0.0, 2.0, 6.0, _tracked_alloc, _tracked_free)
     var e_grp = ecs_spawn_primitive(w, cids, PRIM_EMPTY_GROUP, 0.0, 0.0, 0.0, _tracked_alloc, _tracked_free)
-    assert_equal(w.alive_entity_count, UInt32(11))
-    assert_true(ecs_is_alive(w, e_cube) and ecs_is_alive(w, e_sph) and ecs_is_alive(w, e_tor))
-    assert_true(ecs_is_alive(w, e_cap) and ecs_is_alive(w, e_cyl) and ecs_is_alive(w, e_pln))
-    assert_true(ecs_is_alive(w, e_pt) and ecs_is_alive(w, e_sp) and ecs_is_alive(w, e_dir))
-    assert_true(ecs_is_alive(w, e_cam) and ecs_is_alive(w, e_grp))
+    assert_equal(w.entity_count(), 11)
+    assert_true(ecs_is_alive(w.raw(), e_cube) and ecs_is_alive(w.raw(), e_sph) and ecs_is_alive(w.raw(), e_tor))
+    assert_true(ecs_is_alive(w.raw(), e_cap) and ecs_is_alive(w.raw(), e_cyl) and ecs_is_alive(w.raw(), e_pln))
+    assert_true(ecs_is_alive(w.raw(), e_pt) and ecs_is_alive(w.raw(), e_sp) and ecs_is_alive(w.raw(), e_dir))
+    assert_true(ecs_is_alive(w.raw(), e_cam) and ecs_is_alive(w.raw(), e_grp))
 
     # Attach Outdoor Daylight SceneEnvironment + custom metal PbrMaterial
     var env = SceneEnvironment.outdoor_daylight()
-    assert_true(ecs_set_typed[SceneEnvironment](w, _tracked_alloc, _tracked_free, e_grp, cids.env_cid, env))
-    assert_true(ecs_set_typed[PbrMaterial](w, _tracked_alloc, _tracked_free, e_sph, cids.material_cid, PbrMaterial.metal()))
+    assert_true(ecs_set_typed[SceneEnvironment](w.raw_mut(), _tracked_alloc, _tracked_free, e_grp, cids.env_cid, env))
+    assert_true(ecs_set_typed[PbrMaterial](w.raw_mut(), _tracked_alloc, _tracked_free, e_sph, cids.material_cid, PbrMaterial.metal()))
 
     # Verify Multi-Light BDA packing at +96 header / +128 light array
     var cam_mem = _tracked_alloc(20480, 64)
@@ -1253,7 +1257,7 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     assert_equal(Pointer(to=k2_f).unsafe_bitcast[UInt32]()[], LIGHT_KIND_DIRECTIONAL)
 
     # Disabling a light excludes it cleanly on the next BDA sync
-    var p_lflags = ecs_get_planar_leaf_ptr(w, e_sp, cids.light_cid, 11)
+    var p_lflags = ecs_get_planar_leaf_ptr(w.raw(), e_sp, cids.light_cid, 11)
     assert_true(p_lflags != 0)
     Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(p_lflags))[] = 0
     assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(2))
@@ -1277,11 +1281,11 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     var snap_mem = _tracked_alloc(snap_cap, 64)
     assert_true(Bool(snap_mem))
     var snap_addr = UInt64(Int(snap_mem.value()))
-    var snap_len = ecs_world_snapshot_save(w, snap_addr, snap_cap, False)
+    var snap_len = ecs_world_snapshot_save(w.raw(), snap_addr, snap_cap, False)
     assert_true(snap_len > 0)
-    ecs_world_reset(w, _tracked_free)
-    assert_equal(w.alive_entity_count, UInt32(0))
-    var restored = ecs_world_snapshot_load(w, _tracked_alloc, _tracked_free, snap_addr, snap_len, 0)
+    ecs_world_reset(w.raw_mut(), _tracked_free)
+    assert_equal(w.entity_count(), 0)
+    var restored = ecs_world_snapshot_load(w.raw_mut(), _tracked_alloc, _tracked_free, snap_addr, snap_len, 0)
     assert_equal(restored, Int32(11))
     assert_equal(rhi_sync_world_lights_and_env(w, cam_addr), UInt32(3))
     var hdr2 = Pointer[GpuLightEnvHeader32, ImmAnyOrigin](unsafe_from_address=Int(cam_addr) + CAMERA_LIGHT_HEADER_OFFSET)[]
@@ -1290,47 +1294,45 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
 
     _tracked_free(snap_mem.value(), snap_cap)
     _tracked_free(cam_mem.value(), 20480)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
 
 
 def test_a_spot_light_aims_with_its_entity() raises:
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     var arm = ecs_spawn_archetype(
-        w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 2, 0
+        w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 2, 0
     )
     var lamp = ecs_spawn_primitive(w, cids, PRIM_SPOT_LIGHT, 1, 0, 0, _tracked_alloc, _tracked_free, arm)
     # It points down. Its arm turns a quarter about Z and carries it along.
-    assert_true(ecs_place_entity(w, _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(0, 0, 1), PI * 0.5)))
-    _ = ecs_propagate_waves(w)
+    assert_true(ecs_place_entity(w.raw_mut(), _tracked_alloc, _tracked_free, arm, Vec3f(0, 2, 0), Quat.from_axis_angle(Vec3f(0, 0, 1), PI * 0.5)))
+    _ = ecs_propagate_waves(w.raw_mut())
     comptime bytes = UInt64(CAMERA_LIGHT_ARRAY_OFFSET + 64)
     var mem = _tracked_alloc(bytes, 64).value()
     assert_equal(rhi_sync_world_lights_and_env(w, UInt64(Int(mem))), UInt32(1))
     var light = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)[]
     assert_true((Vec3f(light.dir_x, light.dir_y, light.dir_z) - Vec3f(1, 0, 0)).length() < 1e-5)
     assert_true((Vec3f(light.pos_x, light.pos_y, light.pos_z) - Vec3f(0, 3, 0)).length() < 1e-5)
-    assert_true(ecs_is_alive(w, lamp))
+    assert_true(ecs_is_alive(w.raw(), lamp))
     _tracked_free(mem, bytes)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_light_counts_and_gpu_capacity() raises:
     var tr = _tracker_begin()
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 512, _tracked_free), Int32(0))
+    var w = _tracked_world(512)
     var cids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
     # Disabled entities, prefabs and lights with the enabled flag cleared never consume a slot.
     var excluded: List[UInt64] = [COMP_DISABLED, COMP_PREFAB, 0]
     for mask in excluded:
-        var eid = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | mask, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+        var eid = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | mask, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
         var light = SceneLight.point(1.0, 1.0, 1.0)
         if mask == 0:
             light.flags = 0
-        assert_true(ecs_set_typed[SceneLight](w, _tracked_alloc, _tracked_free, eid, cids.light_cid, light))
+        assert_true(ecs_set_typed[SceneLight](w.raw_mut(), _tracked_alloc, _tracked_free, eid, cids.light_cid, light))
 
     # Include a guard record after the 256 slots. Poison both runs independently.
     comptime capacity = CAMERA_LIGHT_ARRAY_OFFSET + 257 * 64
@@ -1345,12 +1347,12 @@ def test_scene_light_counts_and_gpu_capacity() raises:
         while spawned < requested:
             spawned += 1
             var eid = ecs_spawn_primitive(w, cids, PRIM_POINT_LIGHT, Float32(spawned), 0.0, 0.0, _tracked_alloc, _tracked_free)
-            assert_true(ecs_is_alive(w, eid))
+            assert_true(ecs_is_alive(w.raw(), eid))
             if spawned == 257:
                 # The light cap must not hide a later environment.
                 var env = SceneEnvironment.outdoor_daylight()
                 env.sun_intensity = 0.0
-                assert_true(ecs_set_typed[SceneEnvironment](w, _tracked_alloc, _tracked_free, eid, cids.env_cid, env))
+                assert_true(ecs_set_typed[SceneEnvironment](w.raw_mut(), _tracked_alloc, _tracked_free, eid, cids.env_cid, env))
         var packed = min(requested, 256)
         for run in range(2):
             for i in range(capacity // 4):
@@ -1379,7 +1381,7 @@ def test_scene_light_counts_and_gpu_capacity() raises:
                 assert_equal(words[unsafe_offset=i], UInt32(0xDEADBEEF))
 
     _tracked_free(mem, UInt64(capacity))
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
@@ -1387,19 +1389,19 @@ def test_scene_light_counts_and_gpu_capacity() raises:
 
 def test_planner_empties_the_gpu_slots_of_prefabs() raises:
     comptime MESH = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _tracked_alloc, 0, 64, _tracked_free), Int32(0))
-    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, MESH, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
-    var prefab = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, MESH | COMP_PREFAB, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
-    assert_equal(ecs_instantiate_prefab(w, _tracked_alloc, _tracked_free, prefab, 2), 2)
-    _ = ecs_propagate_waves(w, True)
+    _ = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, MESH, 0, INVALID_ENTITY, 1.0, 0.0, 0.0)
+    var prefab = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, MESH | COMP_PREFAB, 0, INVALID_ENTITY, 2.0, 0.0, 0.0)
+    assert_equal(ecs_instantiate_prefab(w.raw_mut(), _tracked_alloc, _tracked_free, prefab, 2), 2)
+    _ = ecs_propagate_waves(w.raw_mut(), True)
 
     # A slot shows the last entity that had it until a packet replaces the instance, so a prefab needs one too.
     var left_behind = DirtyXformPacket(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
     var instances = List[DirtyXformPacket](length=4, fill=left_behind)
     var ring = List[DirtyXformPacket](length=4, fill=left_behind)
     var sent = rhi_pack_dirty_xform_packets(
-        w.archetypes(), Int(w.archetype_count), ring.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 4, 4
+        w.raw().archetypes(), w.archetype_count(), ring.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 4, 4
     )
     keep(ring)
     for i in range(Int(sent)):
@@ -1409,7 +1411,7 @@ def test_planner_empties_the_gpu_slots_of_prefabs() raises:
         var shown = scene_gpu_slot_owner(w, slot) != prefab
         assert_equal(instances[slot].sphere_r > 0.0, shown)
         assert_equal(instances[slot].c0x, Float32(1.0) if shown else Float32(0.0))
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 # ==============================================================================
@@ -1437,14 +1439,13 @@ def test_milestone10_keyframe_scalar_and_transform_curves() raises:
 
 def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:
     comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     # A 4 m wall turned by 45 degrees, with a box above its far end
     _ = ecs_spawn_archetype(
-        w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 0, 1, 0, sx=4, sy=2, sz=0.4, yaw=0.7853982
+        w.raw_mut(), _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 0, 1, 0, sx=4, sy=2, sz=0.4, yaw=0.7853982
     )
     var box = ecs_spawn_archetype(
-        w, _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, 1.2, 2.55, -1.2
+        w.raw_mut(), _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, 1.2, 2.55, -1.2
     )
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
@@ -1454,12 +1455,12 @@ def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:
     for _ in range(180):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
     assert_equal(physics.stats.sleeping_count, UInt32(1))
-    var pose = ecs_get_telemetry(w, box)
+    var pose = ecs_get_telemetry(w.raw(), box)
     assert_almost_equal(pose.world_y, Float32(2.5), atol=5e-3)
     assert_equal(pose.world_y, physics.f32_col(physics.off_py)[unsafe_offset=2])
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_physics_keeps_real_time_at_low_frame_rates() raises:
@@ -1467,18 +1468,17 @@ def test_scene_physics_keeps_real_time_at_low_frame_rates() raises:
     var scratch = Array[UInt8, 64](fill=255)
     var sp = UInt64(Int(scratch.unsafe_ptr()))
     for fps in [60, 10, 4]:
-        var w = EcsWorld.empty()
-        assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+        var w = _tracked_world(64)
         var box = ecs_spawn_archetype(
-            w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
+            w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
         )
         var physics = PhysicsWorld.empty()
         assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
         for _ in range(fps):
             _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0) / Float32(fps))
-        assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(15.176), atol=5e-3)
+        assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(15.176), atol=5e-3)
         physics_world_destroy(physics, _tracked_free)
-        ecs_world_destroy(w, _tracked_free)
+        w^.destroy()
     keep(scratch)
 
 
@@ -1486,22 +1486,21 @@ def test_scene_resize_keeps_the_motion_of_a_falling_box() raises:
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
     var sp = UInt64(Int(scratch.unsafe_ptr()))
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     var box = ecs_spawn_archetype(
-        w, _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
+        w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
     )
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
     for i in range(60):
         if i == 30:
-            var rec = w.entities()[unsafe_offset=Int(entity_index(box))]
+            var rec = w.raw().entities()[unsafe_offset=Int(entity_index(box))]
             slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=Int(rec.row_in_slab)] = 2.0
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
-    assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(15.176), atol=5e-3)  # one second of fall
+    assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(15.176), atol=5e-3)  # one second of fall
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_boxes_fall_asleep_on_turned_walls() raises:
@@ -1509,40 +1508,38 @@ def test_scene_boxes_fall_asleep_on_turned_walls() raises:
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
     var sp = UInt64(Int(scratch.unsafe_ptr()))
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     var walls = List[UInt64]()
     for i in range(16):
         var x = Float32(i * 8)
-        walls.append(ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, x, 1, 0, sx=4, sy=2, sz=4))
-        _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, x, 2.55, 0)
+        walls.append(ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, x, 1, 0, sx=4, sy=2, sz=4))
+        _ = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, STATIC | COMP_VELOCITY, 0, INVALID_ENTITY, x, 2.55, 0)
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
     # Turn the walls after the build, so the colliders follow the new yaws.
     for i in range(16):
-        var rec = w.entities()[unsafe_offset=Int(entity_index(walls[i]))]
+        var rec = w.raw().entities()[unsafe_offset=Int(entity_index(walls[i]))]
         slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)] = Float32(i + 1) * 0.37
     for _ in range(180):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
     assert_equal(physics.stats.sleeping_count, UInt32(16))
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_colliders_follow_what_the_project_changes() raises:
     comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
     comptime DT = Float32(1.0 / 60.0)
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     var ids = List[UInt64]()
     for x in [0, 10, 20]:
         ids.append(ecs_spawn_archetype(
-            w, _tracked_alloc, _tracked_free, STATIC | (COMP_VELOCITY if x == 20 else UInt64(0)), 0, INVALID_ENTITY, Float32(x), 0.5, 0
+            w.raw_mut(), _tracked_alloc, _tracked_free, STATIC | (COMP_VELOCITY if x == 20 else UInt64(0)), 0, INVALID_ENTITY, Float32(x), 0.5, 0
         ))
     # A part of the dynamic box, which must not carry it away
-    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC | COMP_HIERARCHY, 0, ids[2], 0, 0.5, 0)
-    _ = ecs_propagate_waves(w)
+    _ = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, STATIC | COMP_HIERARCHY, 0, ids[2], 0, 0.5, 0)
+    _ = ecs_propagate_waves(w.raw_mut())
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
@@ -1550,32 +1547,31 @@ def test_scene_colliders_follow_what_the_project_changes() raises:
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
     for _ in range(120):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
-        _ = ecs_propagate_waves(w)
+        _ = ecs_propagate_waves(w.raw_mut())
     assert_equal(physics.stats.sleeping_count, UInt32(1))
 
-    ecs_set_local_pos(w, ids[0], 5, 0.5, 0)
-    ecs_set_local_pos(w, ids[2], 30, 0.5, 0)
-    _ = ecs_despawn(w, ids[1])
-    _ = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 40, 0.5, 0)
-    _ = ecs_propagate_waves(w)
+    ecs_set_local_pos(w.raw_mut(), ids[0], 5, 0.5, 0)
+    ecs_set_local_pos(w.raw_mut(), ids[2], 30, 0.5, 0)
+    _ = ecs_despawn(w.raw_mut(), ids[1])
+    _ = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, STATIC, 0, INVALID_ENTITY, 40, 0.5, 0)
+    _ = ecs_propagate_waves(w.raw_mut())
     for _ in range(3):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
-        _ = ecs_propagate_waves(w)
+        _ = ecs_propagate_waves(w.raw_mut())
     assert_equal(physics.body_count, 4)  # The ground and one box each at 5, 30 and 40
     for x in [0, 5, 10, 20, 30, 40]:
         var hit = physics_raycast(physics, Vec3f(Float32(x), 5, 0), Vec3f(0, -1, 0), 4.5)
         assert_equal(hit.hit != 0, x == 5 or x == 30 or x == 40)
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_gives_a_body_to_every_spawn() raises:
     """The physics world starts with room for 256 bodies, and the project fills the 1023 entity slots."""
     comptime BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY
     var tr = _tracker_begin()
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 1024, _tracked_free), Int32(0))
+    var w = _tracked_world(1024)
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 128](fill=255)
@@ -1587,16 +1583,16 @@ def test_scene_gives_a_body_to_every_spawn() raises:
         for _ in range(min(1023 - len(boxes), 32)):
             var n = len(boxes)
             boxes.append(ecs_spawn_archetype(
-                w, _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, Float32(n % 32) * 2, 1, Float32(n // 32) * 2
+                w.raw_mut(), _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, Float32(n % 32) * 2, 1, Float32(n // 32) * 2
             ))
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 128, Float32(1.0 / 60.0))
     assert_equal(physics.body_count, 1024)  # With the ground
     for box in boxes:
-        assert_almost_equal(ecs_get_telemetry(w, box).world_y, Float32(0.5), atol=5e-3)
+        assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(0.5), atol=5e-3)
     keep(scratch)
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))  # As a restart does
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
     assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
     assert_equal(tr[unsafe_offset=2], UInt64(0))
     _tracker_end(tr)
@@ -1604,16 +1600,15 @@ def test_scene_gives_a_body_to_every_spawn() raises:
 
 def test_scene_bodies_fall_over_with_their_parts() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _tracked_alloc, 64, _tracked_free), Int32(0))
+    var w = _tracked_world(64)
     # A post pushed at its foot, with a lamp on top. Nothing in the scene has a basis yet.
     var post = ecs_spawn_archetype(
-        w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 1.5, 0, 6, 0, 1.5, 0.4, 3, 0.4, 0.5
+        w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 1.5, 0, 6, 0, 1.5, 0.4, 3, 0.4, 0.5
     )
-    var lamp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, post, 0.1, 1.6, 0, 0, 0, 0, 0.3, 0.2, 0.3, 0.9)
+    var lamp = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, post, 0.1, 1.6, 0, 0, 0, 0, 0.3, 0.2, 0.3, 0.9)
     # A body that hangs from another one is drawn at its own pose, also asleep while the other moves, and only turns by its yaw.
-    var rider = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, post, 20, -1, 0)
-    _ = ecs_propagate_waves(w)
+    var rider = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, post, 20, -1, 0)
+    _ = ecs_propagate_waves(w.raw_mut())
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
@@ -1625,16 +1620,16 @@ def test_scene_bodies_fall_over_with_their_parts() raises:
     for i in range(361):
         # The project stands it up again. Then it falls the other way.
         if i == 180:
-            assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, post, leaning))
-            ecs_set_local_pos(w, post, 0, 1.6, 0)
-        _ = ecs_propagate_waves(w)
-        var basis = ecs_basis_component(w)
+            assert_true(ecs_set_rotation(w.raw_mut(), _tracked_alloc, _tracked_free, post, leaning))
+            ecs_set_local_pos(w.raw_mut(), post, 0, 1.6, 0)
+        _ = ecs_propagate_waves(w.raw_mut())
+        var basis = ecs_basis_component(w.raw())
         if i > 0 and i != 180:
             var q = body_quat(physics, 1)
             var pos = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 1)
             for part in range(2):
-                var b = ecs_get_planar_fast[WorldBasis](w, lamp if part else post, basis).value()
-                var at = ecs_get_telemetry(w, lamp if part else post)
+                var b = ecs_get_planar_fast[WorldBasis](w.raw(), lamp if part else post, basis).value()
+                var at = ecs_get_telemetry(w.raw(), lamp if part else post)
                 var turn = q.mul(start.conjugate()).mul(Quat.from_yaw(0.9)) if part else q
                 var size = Vec3f(0.3, 0.2, 0.3) if part else Vec3f(0.4, 3, 0.4)
                 assert_true((Vec3f(b.xx, b.xy, b.xz) - turn.rotate_vec3(Vec3f(size.x, 0, 0))).length() < 1e-4)
@@ -1643,25 +1638,25 @@ def test_scene_bodies_fall_over_with_their_parts() raises:
                 assert_true((Vec3f(at.world_x, at.world_y, at.world_z) - pos - (q.rotate_vec3(away) if part else Vec3f(0, 0, 0))).length() < 1e-4)
         if i == 179 or i == 360:
             # It lies on the floor, and it is drawn there.
-            assert_almost_equal(ecs_get_telemetry(w, post).world_y, Float32(0.2), atol=0.01)
-            assert_true(abs(ecs_get_planar_fast[WorldBasis](w, post, basis).value().yy) < 0.1)
+            assert_almost_equal(ecs_get_telemetry(w.raw(), post).world_y, Float32(0.2), atol=0.01)
+            assert_true(abs(ecs_get_planar_fast[WorldBasis](w.raw(), post, basis).value().yy) < 0.1)
             var own = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 2)
-            var drawn = ecs_get_telemetry(w, rider)
+            var drawn = ecs_get_telemetry(w.raw(), rider)
             assert_true((Vec3f(drawn.world_x, drawn.world_y, drawn.world_z) - own).length() < 1e-4)
-            assert_false(Bool(ecs_get_planar_fast[WorldBasis](w, rider, basis)))
+            assert_false(Bool(ecs_get_planar_fast[WorldBasis](w.raw(), rider, basis)))
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
         if i == 180:
             assert_true(abs(body_quat(physics, 1).dot(leaning)) > 0.999)
 
     # A static ramp in a turned group: its collider has the rotation that it shows, also after the project turns it.
-    var group = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN & ~COMP_RENDER, 0, INVALID_ENTITY, 10, 4, 0)
-    var ramp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, group, 1, 0, 0, 0, 0, 0, 4, 0.5, 1)
+    var group = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN & ~COMP_RENDER, 0, INVALID_ENTITY, 10, 4, 0)
+    var ramp = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, group, 1, 0, 0, 0, 0, 0, 4, 0.5, 1)
     var base = Quat.from_yaw(0.6)
-    assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, group, base))
+    assert_true(ecs_set_rotation(w.raw_mut(), _tracked_alloc, _tracked_free, group, base))
     for k in range(2):
         var own = Quat.from_axis_angle(Vec3f(1, 0, 0) if k == 0 else Vec3f(0, 0, 1), 0.9)
-        assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, ramp, own))
-        _ = ecs_propagate_waves(w)
+        assert_true(ecs_set_rotation(w.raw_mut(), _tracked_alloc, _tracked_free, ramp, own))
+        _ = ecs_propagate_waves(w.raw_mut())
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
         assert_almost_equal(abs(body_quat(physics, 3).dot(base.mul(own))), Float32(1), atol=1e-5)
         var at = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 3)
@@ -1669,29 +1664,29 @@ def test_scene_bodies_fall_over_with_their_parts() raises:
         assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, 3) - Vec3f(2, 0.25, 0.5)).length() < 1e-4)
 
     # A body in the turned group moves in the world, and its local values are in the axes of the group.
-    var parcel = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, group, 0, 3, 6, 0, 0, 0, 1, 2, 1)
-    _ = ecs_propagate_waves(w)
+    var parcel = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, group, 0, 3, 6, 0, 0, 0, 1, 2, 1)
+    _ = ecs_propagate_waves(w.raw_mut())
     for _ in range(90):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0 / 60.0))
-        _ = ecs_propagate_waves(w)
-        var at = ecs_get_telemetry(w, parcel)
+        _ = ecs_propagate_waves(w.raw_mut())
+        var at = ecs_get_telemetry(w.raw(), parcel)
         assert_true((Vec3f(at.world_x, at.world_y, at.world_z) - load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, 4)).length() < 1e-4)
-        assert_true((ecs_frame(w, parcel).y - body_quat(physics, 4).rotate_vec3(Vec3f(0, 2, 0))).length() < 1e-4)
-    assert_true(ecs_has_component(w, parcel, ecs_basis_component(w)))
+        assert_true((ecs_frame(w.raw(), parcel).y - body_quat(physics, 4).rotate_vec3(Vec3f(0, 2, 0))).length() < 1e-4)
+    assert_true(ecs_has_component(w.raw(), parcel, ecs_basis_component(w.raw())))
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_colliders_take_the_shape_of_the_mesh() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     comptime DT = Float32(1.0 / 60.0)
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
     var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
 
-    def spawn(mut w: EcsWorld, mask: UInt64, mesh: UInt32, x: Float32, y: Float32, size: Vec3f) raises -> UInt64:
-        var eid = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, mask, 0, INVALID_ENTITY, x, y, 0, 0, 0, 0, size.x, size.y, size.z)
+    def spawn(mut w: World, mask: UInt64, mesh: UInt32, x: Float32, y: Float32, size: Vec3f) raises -> UInt64:
+        var eid = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, mask, 0, INVALID_ENTITY, x, y, 0, 0, 0, 0, size.x, size.y, size.z)
         if mesh != 0:
             assert_true(ecs_set_authored_mesh(w, _tracked_alloc, _tracked_free, eid, mesh))
         return eid
@@ -1705,12 +1700,12 @@ def test_scene_colliders_take_the_shape_of_the_mesh() raises:
     var ghost = spawn(w, DRAWN, PRIM_CUBE, 50, 5, Vec3f(1, 1, 1))
     _ = spawn(w, DRAWN & ~COMP_RENDER, 0, 60, 5, Vec3f(1, 1, 1))  # A group without a collider
     var ramp = spawn(w, DRAWN, PRIM_CUBE, 0, 4, Vec3f(20, 0.4, 4))
-    assert_true(ecs_set_rotation(w, _tracked_alloc, _tracked_free, ramp, Quat.from_axis_angle(Vec3f(0, 0, 1), -0.3)))
+    assert_true(ecs_set_rotation(w.raw_mut(), _tracked_alloc, _tracked_free, ramp, Quat.from_axis_angle(Vec3f(0, 0, 1), -0.3)))
     var look = Collider(COLLIDER_BOX, 6, 4, 0.1, 0.9, 0.0, 1.0)
-    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, wall, ids.collider_cid, look))
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, wall, ids.collider_cid, look))
     look.shape = COLLIDER_NONE
-    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, ghost, ids.collider_cid, look))
-    _ = ecs_propagate_waves(w)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, ghost, ids.collider_cid, look))
+    _ = ecs_propagate_waves(w.raw_mut())
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
@@ -1726,7 +1721,7 @@ def test_scene_colliders_take_the_shape_of_the_mesh() raises:
     # The ball rolls down the ramp without slipping: it turns as fast as it advances.
     for _ in range(100):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
-        _ = ecs_propagate_waves(w)
+        _ = ecs_propagate_waves(w.raw_mut())
     var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, 1)
     var spin = load_vec3(physics, physics.off_wx, physics.off_wy, physics.off_wz, 1)
     assert_true(vel.x > 1.0)
@@ -1734,7 +1729,7 @@ def test_scene_colliders_take_the_shape_of_the_mesh() raises:
 
     # An edit while it runs takes effect at the next step, and the body keeps its motion.
     var heavy = Collider(COLLIDER_CAPSULE, 1, 2, 1, 0.3, 0.4, 5.0)
-    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, ball, ids.collider_cid, heavy))
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, ball, ids.collider_cid, heavy))
     for _ in range(3):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
     var hit = -1
@@ -1747,13 +1742,13 @@ def test_scene_colliders_take_the_shape_of_the_mesh() raises:
     assert_true(load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, hit).length() > 0.7 * vel.length())
     keep(scratch)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_level_hull_and_trimesh_colliders() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     comptime DT = Float32(1.0 / 60.0)
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
     var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
 
@@ -1780,13 +1775,13 @@ def test_level_hull_and_trimesh_colliders() raises:
     assert_true(hull_id > 0)
     _ = hull_verts[0]
 
-    var ramp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0, 0, 0)
+    var ramp = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0, 0, 0)
     assert_true(sim_set_level_collider(w, ramp, COLLIDER_TRIMESH, mesh_id, 0.15, 0.0, 0.0))
-    var slider = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 2.35, 0)
+    var slider = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 2.35, 0)
     assert_true(sim_set_level_collider(w, slider, COLLIDER_HULL, hull_id, 0.12, 0.0, 2.0))
-    var morph = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 10, 6.0, 0)
-    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, morph, ids.collider_cid, Collider(COLLIDER_BOX, 1, 1, 1, 0.5, 0.0, 1.0)))
-    _ = ecs_propagate_waves(w)
+    var morph = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 10, 6.0, 0)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, morph, ids.collider_cid, Collider(COLLIDER_BOX, 1, 1, 1, 0.5, 0.0, 1.0)))
+    _ = ecs_propagate_waves(w.raw_mut())
 
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
@@ -1811,9 +1806,9 @@ def test_level_hull_and_trimesh_colliders() raises:
 
     for _ in range(90):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
-        _ = ecs_propagate_waves(w)
+        _ = ecs_propagate_waves(w.raw_mut())
 
-    var end_pos = ecs_get_telemetry(w, slider)
+    var end_pos = ecs_get_telemetry(w.raw(), slider)
     var ramp_y_at_x = Float32(2.0) - Float32(0.35) * end_pos.world_x
     assert_true(end_pos.world_x > Float32(0.4))
     assert_true(end_pos.world_y >= ramp_y_at_x - Float32(0.25))
@@ -1838,26 +1833,26 @@ def test_level_hull_and_trimesh_colliders() raises:
     keep(scratch)
     sim_level_colliders_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_scene_joint_component_hinge_and_distance() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     comptime DT = Float32(1.0 / 60.0)
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
     _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
 
     # Distance pendulum: static anchor at (0, 6, 0), dynamic bob at (2, 6, 0) suspended at length 2.0.
-    var pivot = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0.0, 6.0, 0.0)
-    var bob = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 2.0, 6.0, 0.0)
+    var pivot = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0.0, 6.0, 0.0)
+    var bob = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 2.0, 6.0, 0.0)
     assert_true(sim_set_joint(w, bob, Joint.distance(pivot, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0)))
 
     # Motorized hinge with limits: static post at (8, 4, 0), dynamic arm at (8, 4, 0) rotating around +Y.
-    var post = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
-    var arm = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
+    var post = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
+    var arm = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
     assert_true(sim_set_joint(w, arm, Joint.hinge(post, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), -0.6, 0.6, 3.0, 25.0)))
-    _ = ecs_propagate_waves(w)
+    _ = ecs_propagate_waves(w.raw_mut())
 
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld.empty()
@@ -1867,9 +1862,9 @@ def test_scene_joint_component_hinge_and_distance() raises:
 
     for _ in range(90):
         _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
-        _ = ecs_propagate_waves(w)
+        _ = ecs_propagate_waves(w.raw_mut())
 
-    var bp = ecs_get_telemetry(w, bob)
+    var bp = ecs_get_telemetry(w.raw(), bob)
     var dist = (Vec3f(bp.world_x, bp.world_y, bp.world_z) - Vec3f(0.0, 6.0, 0.0)).length()
     assert_almost_equal(dist, Float32(2.0), atol=0.08)
     assert_true(bp.world_y > Float32(3.8))  # Held aloft by the joint instead of falling to the ground.
@@ -1881,21 +1876,21 @@ def test_scene_joint_component_hinge_and_distance() raises:
     keep(scratch)
     sim_joints_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
     comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
     comptime DT = Float32(1.0 / 60.0)
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
     _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
 
-    var wood_box = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, -4.0, 0.56, 0.0, material_id=4)
+    var wood_box = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, -4.0, 0.56, 0.0, material_id=4)
     assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, wood_box, AcousticMaterial.wood(1.2, 1.1)))
-    var glass_box = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 4.0, 0.56, 0.0, material_id=4)
+    var glass_box = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 4.0, 0.56, 0.0, material_id=4)
     assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, glass_box, AcousticMaterial.glass(1.0, 0.95)))
-    _ = ecs_propagate_waves(w)
+    _ = ecs_propagate_waves(w.raw_mut())
 
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
@@ -1917,7 +1912,7 @@ def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
     keep(scratch)
     audio_world_destroy(audio, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
-    ecs_world_destroy(w, _tracked_free)
+    w^.destroy()
 
 
 def main() raises:

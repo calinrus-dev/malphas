@@ -187,7 +187,7 @@ struct PlayScrubTimeline(Movable):
         for i in range(byte_len):
             self._arena[unsafe_offset=offset + i] = self._staging[unsafe_offset=i]
         self._frames[unsafe_offset=self._slot(self._count)] = PlayScrubFrame(
-            tick, sim_time_s, ecs_world_state_hash_fnv64(world.raw()), offset, byte_len,
+            tick, sim_time_s, ecs_world_state_hash_fnv64(world), offset, byte_len,
         )
         self._count += 1
         self._cursor = self._count - 1
@@ -206,7 +206,7 @@ struct PlayScrubTimeline(Movable):
             _ = target_world.load_snapshot(bytes)
         except:
             return ScrubStatus.snapshot_error
-        if ecs_world_state_hash_fnv64(target_world.raw()) != frame.state_hash:
+        if ecs_world_state_hash_fnv64(target_world) != frame.state_hash:
             return ScrubStatus.snapshot_error
         return ScrubStatus.ok
 

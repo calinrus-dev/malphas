@@ -3,10 +3,11 @@
 from std.testing import assert_equal, assert_true, assert_almost_equal
 from audio import AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_world_destroy, audio_world_init
 from audio.modal_voices import MODAL_MAX_VOICES, MODAL_VOICES_PER_MATERIAL
+from ecs import World
 from ecs.archetype import INVALID_ENTITY
 from ecs.planar_typed import ecs_set_typed
 from ecs.slab import COMP_RENDER, COMP_WORLD, COMP_TRANSFORM, COMP_HIERARCHY, COMP_VELOCITY
-from ecs.world import EcsWorld, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init
+from ecs.world import EcsWorld, ecs_spawn_archetype, ecs_world_init
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_components import COLLIDER_BOX, Collider, rhi_register_scene_components
 from scene.scene_state import scene_root
@@ -21,13 +22,14 @@ from workbench.state import EditorWorldState
 
 def _strike_velocity(mass: Float32) raises -> Float32:
     """Strikes the stone with a box of `mass` that falls 5 cm onto the ground."""
-    var world = EcsWorld.empty()
-    assert_equal(ecs_world_init(world, _test_alloc_pages, 64, _test_free_pages), Int32(0))
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _test_alloc_pages, 64, _test_free_pages), Int32(0))
+    var world = World.from_raw(raw^)
     var ids = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
     var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY
-    var box = ecs_spawn_archetype(world, _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 0, 0.55, 0, material_id=4)
+    var box = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 0, 0.55, 0, material_id=4)
     var collider = Collider(COLLIDER_BOX, 1, 1, 1, 0.6, 0.0, mass)
-    assert_true(ecs_set_typed(world, _test_alloc_pages, _test_free_pages, box, ids.collider_cid, collider))
+    assert_true(ecs_set_typed(world.raw_mut(), _test_alloc_pages, _test_free_pages, box, ids.collider_cid, collider))
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, world, _test_alloc_pages, _test_free_pages))
     var audio = MalphasAudioWorld.empty()
@@ -40,7 +42,7 @@ def _strike_velocity(mass: Float32) raises -> Float32:
     _test_free_pages(scratch, 64)
     audio_world_destroy(audio, _test_free_pages)
     physics_world_destroy(physics, _test_free_pages)
-    ecs_world_destroy(world, _test_free_pages)
+    world^.destroy()
     return velocity
 
 
@@ -56,7 +58,7 @@ def main() raises:
         var frame = _make_empty_frame()
         assert_true(play_command(state, frame, CMD_NEW_SCENE))
         var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_VELOCITY
-        var root = scene_root(state.ecs.raw())
+        var root = scene_root(state.ecs)
         var box: UInt64 = 0
         var raised = scene == 2
         for i in range(2):

@@ -2,7 +2,7 @@
 
 from std.sys import size_of
 from ecs import World
-from ecs.world import EcsWorld, ecs_register_resource
+from ecs.world import ecs_register_resource
 from foley import FoleyKind
 from math.vec import Vec3f
 from scene.gpu_slots import scene_resource
@@ -57,21 +57,14 @@ struct CueQueue(Copyable, Movable):
         return True
 
 
-def sim_bind_cue_resource(mut ecs: EcsWorld):
+def sim_bind_cue_resource(mut ecs: World):
     """Publishes an empty queue. `sim_tick_project_systems` binds it before each tick and plays it after."""
     if not sim_cues(ecs):
-        _ = ecs_register_resource(ecs, RESOURCE_CUES_HASH, size_of[CueQueue]())
+        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_CUES_HASH, size_of[CueQueue]())
         sim_cues(ecs).value()[] = CueQueue()
     sim_cues(ecs).value()[].count = 0
 
 
-def sim_cues(ref world: EcsWorld) -> Optional[Pointer[CueQueue, origin_of(world)]]:
+def sim_cues(ref world: World) -> Optional[Pointer[CueQueue, origin_of(world)]]:
     """The queue to push sounds into during a project tick. None before the first one."""
     return scene_resource[CueQueue](world, RESOURCE_CUES_HASH)
-
-
-def sim_cues(ref world: World) -> Optional[Pointer[CueQueue, origin_of(world)]]:
-    var p = scene_resource[CueQueue](world._raw, RESOURCE_CUES_HASH)
-    if not p:
-        return None
-    return p.value().unsafe_origin_cast[origin_of(world)]()

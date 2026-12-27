@@ -28,7 +28,7 @@ def scene_attachment_command(
 def scene_choice_command(
     world: World, name: Pointer[UInt8, ImmAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
 ) -> Bool:
-    var ids = rhi_lookup_scene_comp_ids(world.raw())
+    var ids = rhi_lookup_scene_comp_ids(world)
     var cid = ids.env_cid
     if bytes_eq(name, length, "proj_kind"): cid = ids.camera_cid
     if bytes_eq(name, length, "shape"): cid = ids.collider_cid

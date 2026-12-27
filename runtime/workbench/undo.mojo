@@ -45,15 +45,6 @@ def _find_restored_root(world: World) -> UInt64:
     return INVALID_ENTITY
 
 
-def create_scene_world(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int) -> Bool:
-    """Replaces `world` with a new scene world that owns its pages."""
-    var fresh = World.empty()
-    if scene_world_init(fresh.raw_mut(), alloc_fn, 0, max_entities, free_fn) != 0:
-        return False
-    world = World(fresh^.into_raw(), alloc_fn, free_fn)
-    return True
-
-
 def restore_world_exact_snapshot(
     mut world: World,
     alloc_fn: AllocPagesFn,
@@ -70,7 +61,7 @@ def restore_world_exact_snapshot(
     )
     if rc < 0:
         return False
-    scene_set_root(world.raw_mut(), _find_restored_root(world))
+    scene_set_root(world, _find_restored_root(world))
     _ = ecs_propagate_waves(world.raw_mut(), True)
     ecs_mark_all_sim_dirty(world.raw_mut())
     return True
@@ -102,14 +93,14 @@ def copy_scene_types(
 
 
 def restore_draw_order(src: World, mut dst: World) -> Bool:
-    return scene_restore_draw_order(src.raw(), dst.raw_mut())
+    return scene_restore_draw_order(src, dst)
 
 
 def stage_snapshot(
     src: World, mut incoming: World, alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
 ) -> Bool:
-    if not create_scene_world(incoming, alloc_fn, free_fn, Int(src.raw().max_entities)):
+    if scene_world_init(incoming, alloc_fn, 0, Int(src.raw().max_entities), free_fn) != 0:
         return False
     if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(
         incoming, alloc_fn, free_fn, buf_ptr, byte_len
@@ -121,15 +112,15 @@ def stage_snapshot(
     if require_exact_slots and not restore_draw_order(src, incoming):
         incoming.destroy_in_place()
         return False
-    var src_st = scene_state_get(src.raw())
-    var dst_st = scene_state_get(incoming.raw())
+    var src_st = scene_state_get(src)
+    var dst_st = scene_state_get(incoming)
     dst_st.cam_yaw = src_st.cam_yaw
     dst_st.cam_pitch = src_st.cam_pitch
     dst_st.cam_dist = src_st.cam_dist
     dst_st.cam_target_x = src_st.cam_target_x
     dst_st.cam_target_y = src_st.cam_target_y
     dst_st.cam_target_z = src_st.cam_target_z
-    scene_state_set(incoming.raw_mut(), dst_st)
+    scene_state_set(incoming, dst_st)
     return True
 
 
@@ -341,10 +332,10 @@ def undo_apply_undo(
     stack.failed = False
     stack.cursor = Int32(target)
     # Keep the object whose edit was undone. A delete selects the root, and undoing a spawn removes its object.
-    if world.is_alive(Entity.from_raw(edited)) and edited != scene_root(world.raw()):
+    if world.is_alive(Entity.from_raw(edited)) and edited != scene_root(world):
         selected_eid = edited
     else:
-        selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world.raw())
+        selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world)
     return True
 
 
@@ -363,7 +354,7 @@ def undo_apply_redo(
         return False
     stack.failed = False
     stack.cursor = Int32(target)
-    selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world.raw())
+    selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world)
     return True
 
 
@@ -412,7 +403,7 @@ def checkpoint_save_slot(
         lbl[i] = label_ptr[unsafe_offset=i]
     var cid = bank.next_id
     bank.next_id += 1
-    var st = scene_state_get(world.raw())
+    var st = scene_state_get(world)
     bank.slots[slot_idx] = CheckpointEntry(
         b_ptr, b_cap, b_len, selected_eid,
         cid, UInt32(world.entity_count()), view_mode, 1, UInt8(ln), 0,
@@ -483,8 +474,8 @@ def checkpoint_restore_slot(
         return False
     if not restore_history(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
         return False
-    selected_eid = cp.selected_eid if world.is_alive(Entity.from_raw(cp.selected_eid)) else scene_root(world.raw())
-    scene_set_camera(world.raw_mut(), cp.cam_yaw, cp.cam_pitch, cp.cam_dist, cp.cam_tx, cp.cam_ty, cp.cam_tz)
+    selected_eid = cp.selected_eid if world.is_alive(Entity.from_raw(cp.selected_eid)) else scene_root(world)
+    scene_set_camera(world, cp.cam_yaw, cp.cam_pitch, cp.cam_dist, cp.cam_tx, cp.cam_ty, cp.cam_tz)
     view_mode = cp.view_mode
     return True
 

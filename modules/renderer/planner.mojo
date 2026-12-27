@@ -9,6 +9,7 @@ from abi.host import (
 )
 from scene.scene_components import Projection, SceneCamera, SURFACE_BYTES, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
+from ecs import World
 from ecs.slab import (
     COMP_WORLD,
     COMP_RENDER,
@@ -31,7 +32,6 @@ from ecs.slab import (
 )
 from ecs.archetype import Archetype
 from ecs.query import sincos_tile
-from ecs.world import EcsWorld
 from ecs.world_basis import BasisCols, ecs_basis_component
 from scene.scene_runtime import arch_slab_ptrs, scene_step_simulation
 from scene.scene_state import scene_state_get
@@ -597,7 +597,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
     return flushed_tiles
 
 
-def rhi_sync_frame_inputs(world: EcsWorld, frame: FrameState):
+def rhi_sync_frame_inputs(world: World, frame: FrameState):
     """Only the renderer interprets optional host services. Scene code receives bounded storage."""
     var io_ptr = frame.io_table_ptr
     var surfaces: UInt64 = 0
@@ -611,7 +611,7 @@ def rhi_sync_frame_inputs(world: EcsWorld, frame: FrameState):
 
 
 def rhi_step_and_sync(
-    mut world: EcsWorld,
+    mut world: World,
     mut frame: FrameState,
     vp_w: Float32,
     vp_h: Float32,
@@ -624,11 +624,12 @@ def rhi_step_and_sync(
         world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
     )
     var st = scene_state_get(world)
-    world.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
-        world.archetypes(),
-        Int(world.archetype_count),
+    ref raw = world.raw_mut()
+    raw.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
+        raw.archetypes(),
+        Int(raw.archetype_count),
         frame,
-        world.max_entities,
+        raw.max_entities,
         st.cam_yaw,
         st.cam_pitch,
         st.cam_dist,
@@ -638,7 +639,7 @@ def rhi_step_and_sync(
         vp_w,
         vp_h,
         st.sim_running,
-        ecs_basis_component(world),
+        ecs_basis_component(raw),
     )
     frame.active_entity_count = active_gpu
     frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN

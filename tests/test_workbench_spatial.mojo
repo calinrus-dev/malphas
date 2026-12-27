@@ -63,7 +63,7 @@ def main() raises:
     assert_equal(state.selected_entity_id, eid)
     assert_equal(snap_value(-1.25, 0.5), Float32(-1.5))
     var tel = ecs_get_telemetry(state.ecs.raw(), eid)
-    var length = scene_state_get(state.ecs.raw()).cam_dist * Float32(0.18)
+    var length = scene_state_get(state.ecs).cam_dist * Float32(0.18)
     var vx = Float32(frame.vp_x)
     var vy = Float32(frame.vp_y)
     var vw = Float32(frame.vp_w)
@@ -141,11 +141,11 @@ def main() raises:
     assert_true(read_render_transform(state, eid, sx, sy, sz, yaw))
     assert_equal(yaw, old_yaw)
     # Shift turns by a quarter past half a circle, and the ring follows the pointer from above and below
-    var above = scene_state_get(state.ecs.raw())
+    var above = scene_state_get(state.ecs)
     for pitch in [Float32(0.5), Float32(-0.5)]:
         var cam = above
         cam.cam_pitch = pitch
-        scene_state_set(state.ecs.raw_mut(), cam)
+        scene_state_set(state.ecs, cam)
         send(state, frame, EVENT_POINTER_MOV, 0)
         var c = project_world_to_screen(state.last_cam, tel.world_x, tel.world_y, tel.world_z, vx, vy, vw, vh)
         tip = project_world_to_screen(state.last_cam, tel.world_x + length * Float32(0.92), tel.world_y, tel.world_z, vx, vy, vw, vh)
@@ -160,7 +160,7 @@ def main() raises:
         assert_true(abs(yaw - snap_value(old_yaw + turned, gizmo_step(state))) < 1e-4)
         send(state, frame, EVENT_KEY, KEY_ESC)
         send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, c.sx, c.sy)
-    scene_state_set(state.ecs.raw_mut(), above)
+    scene_state_set(state.ecs, above)
     assert_equal(state.undo.cursor, Int32(0))
 
     frame.fb_width = 800
@@ -174,30 +174,30 @@ def main() raises:
     assert_true(state.grid_visible)
     assert_true(grid_line_alpha(-2.5, 0.5, 1) > grid_line_alpha(-2, 0.5, 1))
     assert_true(grid_line_alpha(5, 1, 0) > grid_line_alpha(5, 1, 10))
-    var orig_cam = scene_state_get(state.ecs.raw())
+    var orig_cam = scene_state_get(state.ecs)
     var original_yaw = orig_cam.cam_yaw
     var original_pitch = orig_cam.cam_pitch
     var original_dist = orig_cam.cam_dist
     var original_x = orig_cam.cam_target_x
     click(state, frame, vx + 45, vy + vh - 73)
-    assert_true(scene_state_get(state.ecs.raw()).cam_pitch > 1.56)
+    assert_true(scene_state_get(state.ecs).cam_pitch > 1.56)
     click(state, frame, vx + 73, vy + vh - 45)
-    assert_true(scene_state_get(state.ecs.raw()).cam_yaw > 1.56)
+    assert_true(scene_state_get(state.ecs).cam_yaw > 1.56)
     click(state, frame, vx + 17, vy + vh - 45)
-    assert_equal(scene_state_get(state.ecs.raw()).cam_yaw, Float32(0))
-    assert_equal(scene_state_get(state.ecs.raw()).cam_pitch, Float32(0))
-    state.selected_entity_id = scene_root(state.ecs.raw())
+    assert_equal(scene_state_get(state.ecs).cam_yaw, Float32(0))
+    assert_equal(scene_state_get(state.ecs).cam_pitch, Float32(0))
+    state.selected_entity_id = scene_root(state.ecs)
     click(state, frame, vx + 172, vy + vh - 20)
-    assert_true(scene_state_get(state.ecs.raw()).cam_dist > 6.7)
+    assert_true(scene_state_get(state.ecs).cam_dist > 6.7)
     click(state, frame, vx + 115, vy + vh - 48)
     assert_true(not state.has_previous_orbit)
-    var restored_cam = scene_state_get(state.ecs.raw())
+    var restored_cam = scene_state_get(state.ecs)
     assert_equal(restored_cam.cam_yaw, original_yaw)
     assert_equal(restored_cam.cam_pitch, original_pitch)
     assert_equal(restored_cam.cam_dist, original_dist)
     assert_equal(restored_cam.cam_target_x, original_x)
     click(state, frame, vx + 115, vy + vh - 20)
-    var reset_cam = scene_state_get(state.ecs.raw())
+    var reset_cam = scene_state_get(state.ecs)
     assert_equal(reset_cam.cam_dist, Float32(6.7))
     assert_equal(reset_cam.cam_pitch, Float32(0.17))
     assert_equal(reset_cam.cam_yaw, Float32(-0.22))
@@ -247,9 +247,9 @@ def main() raises:
     click(state, frame, vx + vw - 200, vy + 20)
     assert_true(state.grid_visible)
     # Far from the origin, a dropped asset lands under the pointer. In 2D, Focus moves the 2D view.
-    var far = scene_state_get(state.ecs.raw())
+    var far = scene_state_get(state.ecs)
     far.cam_target_x = 60
-    scene_state_set(state.ecs.raw_mut(), far)
+    scene_state_set(state.ecs, far)
     var area = UiRect(0, 0, 800, 600)
     var view = build_orbit_camera_gpu(area.w / area.h, far.cam_yaw, far.cam_pitch, far.cam_dist, 60, far.cam_target_y, far.cam_target_z)
     for offset in [(Float32(0), Float32(0)), (Float32(1.5), Float32(1)), (Float32(-1), Float32(-2))]:
@@ -263,7 +263,7 @@ def main() raises:
     state.selected_entity_id = light
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.ortho_pan_x, ecs_get_telemetry(state.ecs.raw(), light).world_x)
-    assert_equal(scene_state_get(state.ecs.raw()).cam_target_x, Float32(60))
+    assert_equal(scene_state_get(state.ecs).cam_target_x, Float32(60))
     assert_equal(state.cam_anim_active, UInt32(0))
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)

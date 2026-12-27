@@ -23,7 +23,7 @@ comptime GROUP_MASK = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
 
 
 def can_ungroup(world: World, eid: UInt64) -> Bool:
-    if eid == scene_root(world.raw()) or not world.is_alive(Entity.from_raw(eid)) or tree_parent(world, eid) == INVALID_ENTITY:
+    if eid == scene_root(world) or not world.is_alive(Entity.from_raw(eid)) or tree_parent(world, eid) == INVALID_ENTITY:
         return False
     ref raw = world.raw()
     var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
@@ -55,7 +55,7 @@ def can_group(state: EditorWorldState) -> Bool:
     if count < 2:
         return False
     var parent = tree_parent(state.ecs, state.selected_entity_id)
-    var root = scene_root(state.ecs.raw())
+    var root = scene_root(state.ecs)
     for i in range(count):
         var eid = selection_at(state.tree_selection, state.ecs, state.selected_entity_id, i)
         if eid == INVALID_ENTITY or eid == root or tree_parent(state.ecs, eid) != parent:
@@ -114,7 +114,7 @@ def _edit_group(
         y += t.world_y
         z += t.world_z
     if parent == INVALID_ENTITY:
-        parent = scene_root(world.raw())
+        parent = scene_root(world)
     var base = ecs_get_telemetry(world.raw(), parent)
     var group = ecs_spawn_archetype(
         world.raw_mut(), alloc_fn, free_fn, GROUP_MASK, 0, parent,
@@ -157,7 +157,7 @@ def scene_group(
     if not ready:
         editor_set_status(state, "Could not stage group edit", LOG_ERR)
         return False
-    scene_set_root(candidate.raw_mut(), scene_root(state.ecs.raw()))
+    scene_set_root(candidate, scene_root(state.ecs))
     var selected = _edit_group(candidate, state, ungroup, alloc_fn, free_fn)
     if selected == INVALID_ENTITY or not restore_draw_order(state.ecs, candidate):
         editor_set_status(state, "Group edit failed. Scene unchanged", LOG_ERR)

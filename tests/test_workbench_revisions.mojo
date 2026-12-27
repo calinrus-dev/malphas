@@ -107,9 +107,9 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     assert_true(ed_a >= 1)
     assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), eid_a)
 
-    var h_before = ecs_world_state_hash_fnv64(state.ecs.raw())
+    var h_before = ecs_world_state_hash_fnv64(state.ecs)
     state.editor_ids.reconcile(state.ecs)
-    assert_equal(ecs_world_state_hash_fnv64(state.ecs.raw()), h_before)
+    assert_equal(ecs_world_state_hash_fnv64(state.ecs), h_before)
     assert_equal(state.editor_ids.get(state.ecs, eid_a), ed_a)
 
     var del_a = EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN)
@@ -129,9 +129,9 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_b), eid_b)
 
     var next_before_undo = state.editor_ids.next_id
-    var h_before_undo = ecs_world_state_hash_fnv64(state.ecs.raw())
+    var h_before_undo = ecs_world_state_hash_fnv64(state.ecs)
     assert_equal(state.editor_ids.get(state.ecs, eid_b), ed_b)
-    assert_equal(ecs_world_state_hash_fnv64(state.ecs.raw()), h_before_undo)
+    assert_equal(ecs_world_state_hash_fnv64(state.ecs), h_before_undo)
 
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
@@ -157,7 +157,7 @@ def main() raises:
     for j in range(len(saved)):
         data[unsafe_offset=j] = saved[j]
     assert_true(command(state, frame, CMD_LOAD_SCENE))
-    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
     var sphere = make_entity_id(21, state.ecs.raw().generation_of(21))
     var light = make_entity_id(22, state.ecs.raw().generation_of(22))
     var revisions = Array[UInt64, 3](fill=0)
@@ -181,7 +181,7 @@ def main() raises:
         assert_equal(document_dirty(state), i > 0)
         if i > 0:
             expect_document(state, frame, "scene.mscene*")
-        _ = scene_step_simulation(state.ecs.raw_mut(), 0, 1, None, False)
+        _ = scene_step_simulation(state.ecs, 0, 1, None, False)
         var epoch = state.ecs.epoch() if i > 0 else state.document.saved_epoch
         assert_true(command(state, frame, CMD_SAVE_SCENE))
         assert_true(not document_dirty(state))
@@ -203,7 +203,7 @@ def main() raises:
     assert_true(command(state, frame, CMD_UNDO) and document_dirty(state))
     assert_true(command(state, frame, CMD_REDO) and not document_dirty(state))
     for _ in range(2):
-        _ = scene_step_simulation(state.ecs.raw_mut(), 0, 1, None, False)
+        _ = scene_step_simulation(state.ecs, 0, 1, None, False)
     assert_true(command(state, frame, CMD_SAVE_SCENE))
     assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
     for j in range(len(saved)):

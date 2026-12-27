@@ -37,8 +37,8 @@ from std.math import cos, sin
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_YAW, DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_mark_row_epoch
-from ecs import World
-from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_register_resource, ecs_set_local_pos
+from ecs import Entity, World
+from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
@@ -71,10 +71,9 @@ struct ThirdPersonPlayer(Copyable, Movable):
 
 
 def _resolve(world: World, role: UInt64, starter: UInt64) -> UInt64:
-    ref raw = world.raw()
-    if ecs_has_role_binding(raw, role):
-        return ecs_resolve_role(raw, role)
-    return starter if ecs_is_alive(raw, starter) else INVALID_ENTITY
+    if ecs_has_role_binding(world, role):
+        return ecs_resolve_role(world, role)
+    return starter if world.is_alive(Entity.from_raw(starter)) else INVALID_ENTITY
 
 
 def _yaw(world: World, entity: UInt64) -> Float32:
@@ -104,14 +103,13 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     var physics = sim_physics(world)
     guard avatar != INVALID_ENTITY and physics else:
         return
-    ref raw = world.raw_mut()
-    if not scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH):
+    if not scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH):
         var start = Vec3f(0.0, 0.0, 0.0)
-        _ = ecs_get_pos_checked(raw, avatar, start.x, start.y, start.z)
-        _ = ecs_register_resource(raw, PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
-        scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
+        _ = ecs_get_pos_checked(world.raw(), avatar, start.x, start.y, start.z)
+        _ = ecs_register_resource(world.raw_mut(), PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
+        scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
 
-    var player = scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[].copy()
+    var player = scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
     player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
     var s = sin(player.camera.yaw)
@@ -122,11 +120,11 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     var at = player.controller.body.position
     player.camera.update(physics.value()[], at, dt, own)
 
-    ecs_set_local_pos(raw, avatar, at.x, at.y, at.z)
+    ecs_set_local_pos(world.raw_mut(), avatar, at.x, at.y, at.z)
     var focus, distance = player.camera.orbit_view()
     var facing = player.controller.facing_yaw
-    scene_set_camera(raw, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[] = player^
+    scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
+    scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
     _set_yaw(world, avatar, facing)
 '''
 
@@ -181,7 +179,7 @@ from ecs.slab import (
     slab_col_f32,
     slab_mark_row_epoch,
 )
-from ecs import World
+from ecs import Entity, World
 from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
 from input import InputActionMap
 
@@ -243,10 +241,9 @@ def voxel_index(x: Int, y: Int, z: Int) -> Int:
 
 
 def _resolve_role_or_legacy(world: World, role: UInt64, fallback: UInt64) -> UInt64:
-    ref raw = world.raw()
-    if ecs_has_role_binding(raw, role):
-        return ecs_resolve_role(raw, role)
-    return fallback if ecs_is_alive(raw, fallback) else INVALID_ENTITY
+    if ecs_has_role_binding(world, role):
+        return ecs_resolve_role(world, role)
+    return fallback if world.is_alive(Entity.from_raw(fallback)) else INVALID_ENTITY
 
 
 def tick(mut world: World, keys: InputActionMap, dt: Float32):

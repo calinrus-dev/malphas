@@ -5,7 +5,7 @@ from std.sys import size_of
 from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs.archetype import INVALID_ENTITY
 from ecs import World
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from foley import FoleyKind
 from gameplay import SpringArmCamera
 from input import InputActionMap
@@ -54,7 +54,7 @@ struct SlicePlayer(Copyable, Movable):
     var seconds: Float32
     var steps: UInt32  # They vary the pitch of the sounds.
 
-    def __init__(out self, world: EcsWorld, position: Vec3f):
+    def __init__(out self, world: World, position: Vec3f):
         self.controller = ThirdPersonController.spawn(position, grounded=False)
         self.camera = SpringArmCamera(position)
         self.arena = SliceArena(world, position)
@@ -142,24 +142,23 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var physics = sim_physics(world)
     guard physics and sim_cues(world) else:
         return
-    ref raw = world.raw_mut()
-    var avatar = ecs_resolve_role(raw, ROLE_MOVE)
+    var avatar = ecs_resolve_role(world, ROLE_MOVE)
     guard avatar != INVALID_ENTITY else:
         return
-    if not scene_resource[SlicePlayer](raw, PLAYER_RESOURCE_HASH):
+    if not scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH):
         var x: Float32 = 0
         var y: Float32 = 0
         var z: Float32 = 0
-        _ = ecs_get_pos_checked(raw, avatar, x, y, z)
-        _ = ecs_register_resource(raw, PLAYER_RESOURCE_HASH, size_of[SlicePlayer]())
-        scene_resource[SlicePlayer](raw, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(raw, Vec3f(x, y, z))
+        _ = ecs_get_pos_checked(world.raw(), avatar, x, y, z)
+        _ = ecs_register_resource(world.raw_mut(), PLAYER_RESOURCE_HASH, size_of[SlicePlayer]())
+        scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(world, Vec3f(x, y, z))
 
-    var player = scene_resource[SlicePlayer](raw, PLAYER_RESOURCE_HASH).value()[].copy()
+    var player = scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
     var jump = keys.is_key_down(KEY_JUMP)
     inp.jump_pressed = jump and not player.jump_held
     player.jump_held = jump
-    var table = scene_resource[UInt64](raw, RESOURCE_HOST_SWARM_HASH)
+    var table = scene_resource[UInt64](world, RESOURCE_HOST_SWARM_HASH)
     var swarm = table.value()[] if table else UInt64(0)
     var elapsed = min(dt, MAX_FRAME_TIME)
     var steps = Int(ceil(elapsed / STEP))
@@ -171,7 +170,7 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     player.seconds += elapsed
     player.respawned = False
     for _ in range(steps):
-        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm, sim_cues(raw).value()[])
+        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm, sim_cues(world).value()[])
         inp.jump_pressed = False
         inp.orbit_yaw = 0
         inp.orbit_pitch = 0
@@ -180,13 +179,13 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var eye = player.camera.eye - at
     # The avatar is an ellipsoid 0.7 m wide and 1.8 m high. The margin covers the near plane.
     var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
-    ecs_set_local_pos(raw, avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
-    var flashes = player.arena.show(raw, player.respawned, elapsed)
-    tick_drone(raw, physics.value()[], at, elapsed)
-    draw_readout(raw, Readout(
+    ecs_set_local_pos(world.raw_mut(), avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
+    var flashes = player.arena.show(world, player.respawned, elapsed)
+    tick_drone(world, physics.value()[], at, elapsed)
+    draw_readout(world, Readout(
         player.arena.beacons.collected_count(), player.arena.beacons.total_count(), player.stamina,
         Bool(player.arena.checkpoints.active), flashes[0], flashes[1], player.seconds,
     ))
     var focus, distance = player.camera.orbit_view()
-    scene_set_camera(raw, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    scene_resource[SlicePlayer](raw, PLAYER_RESOURCE_HASH).value()[] = player^
+    scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
+    scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^

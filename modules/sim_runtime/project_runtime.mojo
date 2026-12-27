@@ -6,6 +6,7 @@ from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOU
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
 )
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
@@ -20,10 +21,9 @@ from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
-    EcsWorld, LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
+    LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
-    ecs_register_resource, ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_destroy,
-    ecs_world_snapshot_load,
+    ecs_register_resource, ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_snapshot_load,
 )
 from input import InputActionMap
 from math.vec import Vec3f
@@ -73,8 +73,8 @@ def make_gameplay_input_map() -> InputActionMap:
     return m^
 
 
-def _sim_parent(world: EcsWorld, eid: UInt64) -> UInt64:
-    return _parent_of(world, eid)
+def _sim_parent(world: World, eid: UInt64) -> UInt64:
+    return _parent_of(world.raw(), eid)
 
 
 @fieldwise_init
@@ -87,20 +87,21 @@ struct _BodyIds(TrivialRegisterPassable):
     var level_ref: Int
 
     @staticmethod
-    def of(world: EcsWorld) -> Self:
+    def of(world: World) -> Self:
+        ref raw = world.raw()
         return Self(
-            ecs_basis_component(world),
-            ecs_find_component_by_hash(world, schema_hash_of[LocalRotation]()),
-            ecs_find_component_by_hash(world, schema_hash_of[Collider]()),
-            ecs_find_component_by_hash(world, schema_hash_of[AuthoredMeshRef]()),
-            ecs_find_component_by_hash(world, schema_hash_of[LevelColliderRef]()),
+            ecs_basis_component(raw),
+            ecs_find_component_by_hash(raw, schema_hash_of[LocalRotation]()),
+            ecs_find_component_by_hash(raw, schema_hash_of[Collider]()),
+            ecs_find_component_by_hash(raw, schema_hash_of[AuthoredMeshRef]()),
+            ecs_find_component_by_hash(raw, schema_hash_of[LevelColliderRef]()),
         )
 
 
-def _sim_level_shape(world: EcsWorld, eid: UInt64, moves: Bool, ids: _BodyIds) -> Tuple[UInt32, UInt32, UInt64]:
+def _sim_level_shape(world: World, eid: UInt64, moves: Bool, ids: _BodyIds) -> Tuple[UInt32, UInt32, UInt64]:
     """Returns `(SHAPE_HULL|SHAPE_MESH, shape_id, asset_addr)` when the entity binds a registered hull or trimesh."""
-    var own = ecs_get_planar_fast[Collider](world, eid, ids.collider)
-    var ref_opt = ecs_get_planar_fast[LevelColliderRef](world, eid, ids.level_ref)
+    var own = ecs_get_planar_fast[Collider](world.raw(), eid, ids.collider)
+    var ref_opt = ecs_get_planar_fast[LevelColliderRef](world.raw(), eid, ids.level_ref)
     if not own or not ref_opt or ref_opt.value().shape_id == 0:
         return (UInt32(0), UInt32(0), UInt64(0))
     var sid = ref_opt.value().shape_id
@@ -115,11 +116,11 @@ def _sim_level_shape(world: EcsWorld, eid: UInt64, moves: Bool, ids: _BodyIds) -
     return (UInt32(0), UInt32(0), UInt64(0))
 
 
-def _sim_carried(world: EcsWorld, eid: UInt64) -> Bool:
+def _sim_carried(world: World, eid: UInt64) -> Bool:
     """Whether an entity hangs from one that moves."""
     var parent = _sim_parent(world, eid)
     while parent != INVALID_ENTITY:
-        if (slab_header(world.entities()[unsafe_offset=Int(entity_index(parent))].slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
+        if (slab_header(world.raw().entities()[unsafe_offset=Int(entity_index(parent))].slab_ptr)[].comp_mask & COMP_VELOCITY) != 0:
             return True
         parent = _sim_parent(world, parent)
     return False
@@ -141,9 +142,10 @@ def _sim_shape(shape: UInt32, half: Vec3f, mesh: UInt32) -> Tuple[UInt32, Vec3f]
     return (SHAPE_BOX, half)
 
 
-def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
+def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
     """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none."""
-    var rec = world.entities()[unsafe_offset=idx]
+    ref raw = world.raw()
+    var rec = raw.entities()[unsafe_offset=idx]
     if not rec.is_alive() or rec.slab_ptr == 0:
         return None
     var s = rec.slab_ptr
@@ -151,8 +153,8 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDes
     var hdr = slab_header(s)[]
     if (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not slab_has_col(hdr, COL_LOCAL_X):
         return None
-    var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-    var own = ecs_get_planar_fast[Collider](world, eid, ids.collider)
+    var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+    var own = ecs_get_planar_fast[Collider](raw, eid, ids.collider)
     if (hdr.comp_mask & (COMP_RENDER | COMP_VELOCITY)) == 0 and not own:
         return None
     if own and own.value().shape == COLLIDER_NONE:
@@ -170,7 +172,7 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDes
         )
     var moves = (hdr.comp_mask & COMP_VELOCITY) != 0
     if not moves and ids.basis >= 0:
-        var axes = ecs_get_planar_fast[WorldBasis](world, eid, ids.basis)
+        var axes = ecs_get_planar_fast[WorldBasis](raw, eid, ids.basis)
         if axes:  # The size that its parents give it.
             var b = axes.value()
             size = Vec3f(Vec3f(b.xx, b.xy, b.xz).length(), Vec3f(b.yx, b.yy, b.yz).length(), Vec3f(b.zx, b.zy, b.zz).length())
@@ -181,7 +183,7 @@ def _sim_body_desc(world: EcsWorld, idx: Int, ids: _BodyIds) -> Optional[BodyDes
         half = Vec3f(half.x * look.size_x, half.y * look.size_y, half.z * look.size_z)
     else:
         half = Vec3f(max(half.x, Float32(0.15)), max(half.y, Float32(0.15)), max(half.z, Float32(0.15)))
-    var mesh = ecs_get_planar_fast[AuthoredMeshRef](world, eid, ids.mesh)
+    var mesh = ecs_get_planar_fast[AuthoredMeshRef](raw, eid, ids.mesh)
     var shape = _sim_shape(look.shape, half, mesh.value().kind if mesh else UInt32(0))
     var d = BodyDesc(
         # The world clamps these too. A file may hold any value, and one that changes there would never match its body.
@@ -229,14 +231,15 @@ def _same_build(physics: PhysicsWorld, b: Int, want: BodyDesc, level_shape: UInt
     )
 
 
-def _sim_turn(world: EcsWorld, idx: Int, ids: _BodyIds) -> Quat:
+def _sim_turn(world: World, idx: Int, ids: _BodyIds) -> Quat:
     """Rotation of an entity in the world."""
-    var rec = world.entities()[unsafe_offset=idx]
-    var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-    var own = ecs_get_planar_fast[LocalRotation](world, eid, ids.turn)
+    ref raw = world.raw()
+    var rec = raw.entities()[unsafe_offset=idx]
+    var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+    var own = ecs_get_planar_fast[LocalRotation](raw, eid, ids.turn)
     if own and _sim_parent(world, eid) == INVALID_ENTITY:
         return Quat(own.value().x, own.value().y, own.value().z, own.value().w)
-    var axes = ecs_get_planar_fast[WorldBasis](world, eid, ids.basis)
+    var axes = ecs_get_planar_fast[WorldBasis](raw, eid, ids.basis)
     if axes:
         var b = axes.value()
         return Quat.from_axes(Vec3f(b.xx, b.xy, b.xz), Vec3f(b.yx, b.yy, b.yz))
@@ -249,7 +252,7 @@ def _sim_turn(world: EcsWorld, idx: Int, ids: _BodyIds) -> Quat:
 
 
 def _spawn_desc(
-    mut physics: PhysicsWorld, world: EcsWorld, desc: BodyDesc, turn: Quat, level_shape: UInt32, level_id: UInt32
+    mut physics: PhysicsWorld, world: World, desc: BodyDesc, turn: Quat, level_shape: UInt32, level_id: UInt32
 ) -> UInt64:
     """Spawns a body from `desc`, using a registered hull or static triangle mesh when bound."""
     if level_shape == SHAPE_HULL:
@@ -276,61 +279,61 @@ def _spawn_desc(
     return body
 
 
-def _sim_spawn_body(mut physics: PhysicsWorld, mut world: EcsWorld, idx: Int, mut ids: _BodyIds):
+def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut ids: _BodyIds):
     """Adds the body of an entity slot, if it has one. A dynamic one can then turn about any axis, with its parts."""
     var desc = _sim_body_desc(world, idx, ids)
     if not desc:
         return
-    var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-    var free_fn = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
-    if physics.body_count == physics.capacity and world.free_fn_addr != 0:
+    var alloc_fn = Pointer(to=world.raw().alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
+    var free_fn = Pointer(to=world.raw().free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
+    if physics.body_count == physics.capacity and world.raw().free_fn_addr != 0:
         # Slot 0 holds no entity, so `max_entities` leaves room for the ground.
-        _ = physics_world_grow(physics, alloc_fn, free_fn, min(2 * physics.capacity, Int(world.max_entities)))
+        _ = physics_world_grow(physics, alloc_fn, free_fn, min(2 * physics.capacity, Int(world.raw().max_entities)))
     var eid = desc.value().user_entity_id
     var level = _sim_level_shape(world, eid, desc.value().motion_type == BODY_DYNAMIC, ids)
     var turn = _sim_turn(world, idx, ids)
     var body = _spawn_desc(physics, world, desc.value(), turn, level[0], level[1])
     if body == INVALID_BODY:
         return
-    if desc.value().motion_type != BODY_DYNAMIC or world.free_fn_addr == 0:
+    if desc.value().motion_type != BODY_DYNAMIC or world.raw().free_fn_addr == 0:
         return
     # One that hangs from another body goes on showing its yaw.
     if _sim_carried(world, eid):
         return
-    if ecs_turn_children(world, alloc_fn, free_fn, eid, COMP_VELOCITY):
-        var up = ecs_parent_frame(world, eid).turn
+    if ecs_turn_children(world.raw_mut(), alloc_fn, free_fn, eid, COMP_VELOCITY):
+        var up = ecs_parent_frame(world.raw(), eid).turn
         var q = body_quat(physics, body_handle_index(body))
         if level[0] == SHAPE_HULL:
             q = q.mul(body_hull(physics, body_handle_index(body))[].turn.conjugate())
-        _ = ecs_set_rotation(world, alloc_fn, free_fn, eid, up.conjugate().mul(q))
+        _ = ecs_set_rotation(world.raw_mut(), alloc_fn, free_fn, eid, up.conjugate().mul(q))
     if ids.basis < 0 or ids.turn < 0:  # The first body that turns registers these.
         ids = _BodyIds.of(world)
 
 
 def sim_build_physics(
-    mut physics: PhysicsWorld, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+    mut physics: PhysicsWorld, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Bool:
     """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities."""
     sim_joints_destroy(world, free_fn)
     physics_world_destroy(physics, free_fn)
-    if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256)) != 0:
+    if physics_world_init(physics, alloc_fn, max(world.entity_count() + 64, 256)) != 0:
         return False
     _ = physics_spawn_body(physics, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.25, 0.7))
     var ids = _BodyIds.of(world)
-    for idx in range(1, Int(world.next_entity_index)):
+    for idx in range(1, Int(world.raw().next_entity_index)):
         _sim_spawn_body(physics, world, idx, ids)
     _ = sim_sync_joints(world, physics)
     return True
 
 
-def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWorld, has_body: Span[UInt8, o]):
+def _sim_sync_bodies[o: MutOrigin, //](mut ecs: World, mut physics: PhysicsWorld, has_body: Span[UInt8, o]):
     """Applies what the project did to its entities since the last step: removed, new, resized and moved ones.
 
     A child with a velocity keeps the pose of its body, which its parent also moves. `has_body`
     holds one bit per entity slot, and a slot beyond it gets no new body.
     """
     var ids = _BodyIds.of(ecs)
-    var slots = min(Int(ecs.next_entity_index), len(has_body) * 8)
+    var slots = min(Int(ecs.raw().next_entity_index), len(has_body) * 8)
     for i in range((slots + 7) // 8):
         has_body[i] = 0
     var flags = physics.u32_col(physics.off_flags)
@@ -377,7 +380,7 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWo
             continue
         if not _same(target_pos, load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, b)):
             physics_set_position(physics, body, target_pos)
-        if not dynamic or ecs_get_planar_fast[LocalRotation](ecs, eid, ids.turn):
+        if not dynamic or ecs_get_planar_fast[LocalRotation](ecs.raw(), eid, ids.turn):
             var now = body_quat(physics, b)
             # A body gets back what the core stored. Normalizing it again can change its bits.
             var q = target_turn if dynamic else target_turn.normalized()
@@ -389,14 +392,15 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWo
 
 
 def _sim_impact_material(
-    ecs: EcsWorld, a: UInt64, b: UInt64, acoustic_cid: Int, materials_published: Bool, builtin_pool: Bool
+    ecs: World, a: UInt64, b: UInt64, acoustic_cid: Int, materials_published: Bool, builtin_pool: Bool
 ) -> Tuple[Int32, Float32, Float32]:
+    ref raw = ecs.raw()
     if acoustic_cid >= 0:
         for side in range(2):
             var eid = b if side == 0 else a
-            if eid == 0 or not ecs_is_alive(ecs, eid):
+            if eid == 0 or not ecs_is_alive(raw, eid):
                 continue
-            var am = ecs_get_planar_fast[AcousticMaterial](ecs, eid, acoustic_cid)
+            var am = ecs_get_planar_fast[AcousticMaterial](raw, eid, acoustic_cid)
             if am:
                 var m = am.value()
                 var g = min(max(m.gain, Float32(0.0)), Float32(2.0))
@@ -404,9 +408,9 @@ def _sim_impact_material(
                 return (Int32(m.material), g, p)
     for side in range(2):
         var eid = b if side == 0 else a
-        if eid == 0 or not ecs_is_alive(ecs, eid):
+        if eid == 0 or not ecs_is_alive(raw, eid):
             continue
-        var rec = ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
         if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
             continue
         var slot = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)])
@@ -417,14 +421,14 @@ def _sim_impact_material(
 
 
 def _sim_strike_new_contacts(
-    ecs: EcsWorld, physics: PhysicsWorld, mut audio: MalphasAudioWorld, materials_published: Bool, builtin_pool: Bool
+    ecs: World, physics: PhysicsWorld, mut audio: MalphasAudioWorld, materials_published: Bool, builtin_pool: Bool
 ) -> UInt32:
     """Plays one impact per pair of bodies that began to touch in the last step."""
     var entities = physics.u64_col(physics.off_entity)
     var inv_mass = physics.f32_col(physics.off_inv_mass)
     var contacts = physics.contacts_ptr()
     var total = Int(physics.stats.contact_count)
-    var acoustic_cid = ecs_find_component_by_hash(ecs, schema_hash_of[AcousticMaterial]())
+    var acoustic_cid = ecs_find_component_by_hash(ecs.raw(), schema_hash_of[AcousticMaterial]())
     var triggered = UInt32(0)
     var i = 0
     while i < total:
@@ -453,9 +457,10 @@ def _sim_strike_new_contacts(
     return triggered
 
 
-def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _BodyIds):
+def _sim_write_pose(mut ecs: World, eid: UInt64, pos: Vec3f, q: Quat, ids: _BodyIds):
     """Moves an entity to a world position and rotation. Without a `LocalRotation` it only takes the turn about +Y."""
-    var rec = ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    ref raw = ecs.raw_mut()
+    var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
     if rec.slab_ptr == 0:
         return
     var hdr = slab_header(rec.slab_ptr)[]
@@ -469,23 +474,23 @@ def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _B
     var local = pos
     var own = q
     var parent = _sim_parent(ecs, eid)
-    if ecs_has_component(ecs, parent, ids.basis) and ecs_has_component(ecs, eid, ids.basis):
-        var up = ecs_parent_frame(ecs, eid)
+    if ecs_has_component(raw, parent, ids.basis) and ecs_has_component(raw, eid, ids.basis):
+        var up = ecs_parent_frame(raw, eid)
         local = up.bring(pos - up.at)
         own = up.turn.conjugate().mul(q)
     elif parent != INVALID_ENTITY:
-        var origin = ecs_get_telemetry(ecs, parent)
+        var origin = ecs_get_telemetry(raw, parent)
         local = pos - Vec3f(origin.world_x, origin.world_y, origin.world_z)
-    var turn = ecs_get_planar_leaf_ptr(ecs, eid, ids.turn, 0)
+    var turn = ecs_get_planar_leaf_ptr(raw, eid, ids.turn, 0)
     if turn != 0:
         var leaves = SIMD[DType.float32, 4](own.x, own.y, own.z, own.w)
         for k in range(4):
             f32_column(turn, Int(hdr.col_stride_64) << 6, k)[] = leaves[k]
-    ecs_set_local_pos(ecs, eid, local.x, local.y, local.z)
+    ecs_set_local_pos(raw, eid, local.x, local.y, local.z)
 
 
 def sim_step_physics_with_audio(
-    mut ecs: EcsWorld,
+    mut ecs: World,
     mut physics: PhysicsWorld,
     mut audio: MalphasAudioWorld,
     scratch_ptr: UInt64,
@@ -522,7 +527,7 @@ def sim_step_physics_with_audio(
         if (flg & MOVED) != MOVED:
             continue
         var eid = entities[unsafe_offset=idx]
-        if eid != 0 and ecs_is_alive(ecs, eid):
+        if eid != 0 and ecs_is_alive(ecs.raw(), eid):
             var pos = load_vec3(physics, physics.off_px, physics.off_py, physics.off_pz, idx)
             var q = body_quat(physics, idx)
             if physics.u32_col(physics.off_shape)[unsafe_offset=idx] == SHAPE_HULL:
@@ -534,7 +539,7 @@ def sim_step_physics_with_audio(
     return triggered
 
 
-def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
+def sim_mark_synced_positions(mut ecs: World, physics: PhysicsWorld):
     """Marks physics-owned dynamic bodies so ECS velocity integration does not double-integrate them."""
     guard physics.storage_ptr != 0 else:
         return
@@ -546,29 +551,30 @@ def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
             continue
         var id = went[unsafe_offset=idx]
         if id != 0:
-            ecs_mark_position_synced(ecs, id)
+            ecs_mark_position_synced(ecs.raw_mut(), id)
 
 
-def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):
+def sim_bind_host_swarm_resource(mut ecs: World, gpu_telemetry_ptr: UInt64):
     """Publishes the host MalphasSwarmTable address as a generic ECS resource for project systems."""
     var telemetry = GpuTelemetry.at(gpu_telemetry_ptr)
     var swarm_addr = telemetry.value().swarm_table_ptr if telemetry else UInt64(0)
     var rid = -1
-    var slots = ecs.resources()
-    for i in range(Int(ecs.resource_count)):
+    ref raw = ecs.raw_mut()
+    var slots = raw.resources()
+    for i in range(Int(raw.resource_count)):
         var slot = slots[unsafe_offset=i]
         if slot.active != 0 and slot.type_hash == RESOURCE_HOST_SWARM_HASH:
             rid = i
             break
     if rid < 0:
-        rid = ecs_register_resource(ecs, RESOURCE_HOST_SWARM_HASH, 8, 8)
+        rid = ecs_register_resource(raw, RESOURCE_HOST_SWARM_HASH, 8, 8)
     if rid >= 0:
         var val = swarm_addr
-        _ = ecs_set_resource(ecs, rid, UInt64(Int(Pointer(to=val))), 8)
+        _ = ecs_set_resource(raw, rid, UInt64(Int(Pointer(to=val))), 8)
         keep(val)
 
 
-def _play_cues(ecs: EcsWorld, mut audio: MalphasAudioWorld):
+def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
     ref queue = sim_cues(ecs).value()[]
     for i in range(queue.count):
         var cue = queue.cues[i]
@@ -580,7 +586,7 @@ def _play_cues(ecs: EcsWorld, mut audio: MalphasAudioWorld):
 
 
 def sim_tick_project_systems(
-    mut ecs: EcsWorld, mut audio: MalphasAudioWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64
+    mut ecs: World, mut audio: MalphasAudioWorld, keys: InputActionMap, dt: Float32, tick_fn_addr: UInt64
 ) -> Int32:
     """Runs tick(world, keys, dt) of the project's systems library and plays the sounds it queued.
 
@@ -592,13 +598,13 @@ def sim_tick_project_systems(
     var fn_addr = tick_fn_addr
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]
     var dt_bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
-    var rc = tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
+    var rc = tick(UInt64(Int(Pointer(to=ecs.raw_mut()))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
     _play_cues(ecs, audio)
     return rc
 
 
 def sim_load_mscene(
-    mut ecs: EcsWorld,
+    mut ecs: World,
     io_addr: UInt64,
     path_cstr: Pointer[UInt8, ImmAnyOrigin],
     alloc_fn: AllocPagesFn,
@@ -609,7 +615,7 @@ def sim_load_mscene(
     mut out_snap_cap: UInt64,
     mut out_snap_len: UInt64,
 ) -> Int32:
-    """Loads a .mscene into a fresh EcsWorld and retains a clean authored snapshot for restart."""
+    """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart."""
     var io = HostIoTable.at(io_addr)
     guard io else:
         return VFS_ERR_NULL
@@ -626,7 +632,7 @@ def sim_load_mscene(
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_OVERFLOW
 
-    var incoming = EcsWorld.empty()
+    var incoming = World.empty()
     if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
@@ -634,9 +640,8 @@ def sim_load_mscene(
 
     if (
         not match_scene_components(incoming, view)
-        or ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
+        or ecs_world_snapshot_load(incoming.raw_mut(), alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
     ):
-        ecs_world_destroy(incoming, free_fn)
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_CORRUPT
 
@@ -644,7 +649,6 @@ def sim_load_mscene(
     var copy_cap = (view.payload_size + 4095) & ~UInt64(4095)
     var copy_mem = alloc_fn(copy_cap, 64)
     if not copy_mem:
-        ecs_world_destroy(incoming, free_fn)
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
     vfs_copy_bytes(UInt64(Int(copy_mem.value())), view.payload_ptr, view.payload_size)
@@ -657,8 +661,8 @@ def sim_load_mscene(
     out_sirius_flags = view.header.sirius_flags
 
     var st = scene_state_get(incoming)
-    if incoming.max_entities > 1 and incoming.entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), incoming.generation_of(1))
+    if incoming.raw().max_entities > 1 and incoming.raw().entities()[unsafe_offset=1].is_alive():
+        st.root_entity_id = make_entity_id(UInt32(1), incoming.raw().generation_of(1))
     st.cam_yaw = out_cam.yaw
     st.cam_pitch = out_cam.pitch
     st.cam_dist = min(max(out_cam.dist, Float32(0.5)), CAM_DIST_MAX)
@@ -666,19 +670,18 @@ def sim_load_mscene(
     st.cam_target_y = out_cam.target_y
     st.cam_target_z = out_cam.target_z
     scene_state_set(incoming, st)
-    _ = ecs_propagate_waves(incoming, True)
-    ecs_mark_all_sim_dirty(incoming)
+    _ = ecs_propagate_waves(incoming.raw_mut(), True)
+    ecs_mark_all_sim_dirty(incoming.raw_mut())
 
     sim_joints_destroy(ecs, free_fn)
     sim_level_colliders_destroy(ecs, free_fn)
-    ecs_world_destroy(ecs, free_fn)
-    ecs = incoming^
+    ecs = incoming^  # Destroys the world that it replaces.
     free_pages(free_fn, alloc_ptr, alloc_bytes)
     return VFS_OK
 
 
 def sim_restart_authored(
-    mut ecs: EcsWorld,
+    mut ecs: World,
     mut physics: PhysicsWorld,
     mut audio: MalphasAudioWorld,
     snap_ptr: UInt64,
@@ -693,16 +696,15 @@ def sim_restart_authored(
     physics_world_destroy(physics, free_fn)
     audio_reset_playback(audio)
 
-    var fresh = EcsWorld.empty()
+    var fresh = World.empty()
     guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
         return False
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
-    if ecs_world_snapshot_load(fresh, alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
-        ecs_world_destroy(fresh, free_fn)
+    if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
         return False
     var st = scene_state_get(fresh)
-    if fresh.max_entities > 1 and fresh.entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), fresh.generation_of(1))
+    if fresh.raw().max_entities > 1 and fresh.raw().entities()[unsafe_offset=1].is_alive():
+        st.root_entity_id = make_entity_id(UInt32(1), fresh.raw().generation_of(1))
     st.cam_yaw = cam.yaw
     st.cam_pitch = cam.pitch
     st.cam_dist = min(max(cam.dist, Float32(0.5)), CAM_DIST_MAX)
@@ -711,10 +713,9 @@ def sim_restart_authored(
     st.cam_target_z = cam.target_z
     st.sim_running = 1
     scene_state_set(fresh, st)
-    _ = ecs_propagate_waves(fresh, True)
-    ecs_mark_all_sim_dirty(fresh)
+    _ = ecs_propagate_waves(fresh.raw_mut(), True)
+    ecs_mark_all_sim_dirty(fresh.raw_mut())
     sim_joints_destroy(ecs, free_fn)
     sim_level_colliders_destroy(ecs, free_fn)
-    ecs_world_destroy(ecs, free_fn)
-    ecs = fresh^
+    ecs = fresh^  # Destroys the world that it replaces.
     return sim_build_physics(physics, ecs, alloc_fn, free_fn)

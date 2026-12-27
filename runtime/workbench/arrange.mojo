@@ -35,7 +35,7 @@ def arrangement(state: EditorWorldState, axis: Int) -> Arrangement:
     for i in range(count):
         var eid = ids[unsafe_offset=i]
         var t = ecs_get_telemetry(state.ecs.raw(), eid)
-        if t.alive == 0 or eid == scene_root(state.ecs.raw()) or tree_parent(state.ecs, eid) != parent:
+        if t.alive == 0 or eid == scene_root(state.ecs) or tree_parent(state.ecs, eid) != parent:
             return result
         var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         if (state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_TRANSFORM) == 0:

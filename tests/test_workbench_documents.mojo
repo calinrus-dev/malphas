@@ -13,10 +13,10 @@ from ecs import World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA, COMP_HIERARCHY
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
-from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
+from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner, world_from_hook
 from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_SPHERE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids, rhi_register_scene_components
 from scene.scene_refs import ecs_get_authored_mesh
-from scene.scene_runtime import scene_step_simulation
+from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_root, scene_set_root, scene_sim_time, scene_state_get, scene_state_set
 from sim_runtime import sim_load_mscene
 from vfs.vfs import MsceneCamera
@@ -47,8 +47,8 @@ from workbench.project_updates import (
     ProjectUpdateIo, PROJECT_UPDATES_FLAG, UPDATE_CHECK, UPDATE_APPLY, request_update, sync_updates,
 )
 from workbench.play_session import document_path, scene_path
-from workbench.undo import create_scene_world, undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
-from ecs.world import EcsWorld, ecs_world_destroy, ecs_spawn_archetype, ecs_world_snapshot_save, ecs_register_component, ecs_get_typed, ecs_set_typed
+from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
+from ecs.world import ecs_spawn_archetype, ecs_world_snapshot_save, ecs_register_component, ecs_get_typed, ecs_set_typed
 from workbench.state import CheckpointBank, UNDO_MAX_SNAP_BYTES
 from workbench.undo import checkpoint_save_pre_agent, checkpoint_restore_slot, checkpoint_bank_destroy
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
@@ -57,7 +57,7 @@ from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUS
 def check_checkpoint_capacity() raises:
     # Use a larger ECS fixture than the native editor to exercise the actual 4 MiB limit.
     var world = World.empty()
-    assert_true(create_scene_world(world, _test_alloc_pages, _test_free_pages, 100000))
+    assert_equal(scene_world_init(world, _test_alloc_pages, 0, 100000, _test_free_pages), Int32(0))
     var bank = CheckpointBank()
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY | COMP_DATA
     var first = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, -7, 0, 0)
@@ -133,7 +133,7 @@ def read_mem(
 def command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, x: Float32 = 0) -> Bool:
     var c = EditorCommand.make(kind, CMD_SRC_HUMAN)
     if kind == CMD_SET_TRANSFORM:
-        c.entity_id = scene_root(s.ecs.raw())
+        c.entity_id = scene_root(s.ecs)
         c.flags = CMD_FLAG_HAS_X
         c.f0 = x
     if kind == CMD_SET_SIRIUS_GI:
@@ -149,7 +149,7 @@ def file(mut s: EditorWorldState, mut f: FrameState, kind: UInt8, name: UInt8) r
     assert_true(submit_filename(s, f, _test_alloc_pages, _test_free_pages))
 
 def x_pos(s: EditorWorldState) -> Float32:
-    return ecs_get_telemetry(s.ecs.raw(), scene_root(s.ecs.raw())).local_x
+    return ecs_get_telemetry(s.ecs.raw(), scene_root(s.ecs)).local_x
 
 def check_round_trip() raises:
     var io = HostIoTable(read_mem, save_mem, 0, 0, 0)
@@ -157,7 +157,7 @@ def check_round_trip() raises:
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
-    var ids = rhi_lookup_scene_comp_ids(s.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(s.ecs)
     assert_true(command(s, f, CMD_SPAWN_CHILD))
     var cube = INVALID_ENTITY
     for kind in [PRIM_CUBE, PRIM_SPOT_LIGHT, PRIM_CAMERA, PRIM_CUBE]:
@@ -197,7 +197,7 @@ def check_round_trip() raises:
     assert_equal(red, tint.f0)
     assert_true(command(reopened, f, CMD_SET_TRANSFORM, 19))
     assert_true(command(reopened, f, CMD_UNDO))
-    _ = scene_step_simulation(reopened.ecs.raw_mut(), 0, 1, None, False)
+    _ = scene_step_simulation(reopened.ecs, 0, 1, None, False)
     var live_epoch = reopened.ecs.epoch()
     file(reopened, f, FILE_SAVE_AS, 66)
     assert_equal(reopened.ecs.epoch(), live_epoch)
@@ -205,7 +205,7 @@ def check_round_trip() raises:
     var after = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=bank(66))[]
     var a = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bank(65) + 8)
     var b = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bank(66) + 8)
-    assert_equal(scene_state_get(reopened.ecs.raw()).cam_dist, Float32(73))
+    assert_equal(scene_state_get(reopened.ecs).cam_dist, Float32(73))
     assert_true(size > 0)
     assert_equal(size, after)
     for i in range(Int(size)):
@@ -313,14 +313,14 @@ def check_new_scene() raises:
     assert_true(s.document.untitled and document_can_close(s))
     assert_true(not s.document.animate_demo)
     assert_equal(s.ecs.entity_count(), 1)
-    assert_equal(scene_gpu_slot_count(s.ecs.raw()), UInt32(0))
-    assert_equal(s.selected_entity_id, scene_root(s.ecs.raw()))
+    assert_equal(scene_gpu_slot_count(s.ecs), UInt32(0))
+    assert_equal(s.selected_entity_id, scene_root(s.ecs))
     assert_true(not command(s, f, CMD_DELETE))
     assert_true(not command(s, f, CMD_SAVE_SCENE))
     assert_true(command(s, f, CMD_UNDO))
     assert_equal(scene_path(s)[0], UInt8(65))
     assert_equal(x_pos(s), Float32(9))
-    assert_equal(scene_state_get(s.ecs.raw()).cam_dist, Float32(23))
+    assert_equal(scene_state_get(s.ecs).cam_dist, Float32(23))
     assert_true(s.document.animate_demo)
     assert_true(not s.document.untitled and document_can_close(s))
     assert_true(command(s, f, CMD_REDO))
@@ -332,12 +332,12 @@ def check_new_scene() raises:
     var c = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
     c.arg0 = PRIM_CUBE
     assert_true(editor_dispatch_command(s, f, c, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(scene_gpu_slot_count(s.ecs.raw()), UInt32(1))
+    assert_equal(scene_gpu_slot_count(s.ecs), UInt32(1))
     assert_true(not command(s, f, CMD_LOAD_SCENE))  # Unsaved cube.
-    assert_equal(scene_gpu_slot_count(s.ecs.raw()), UInt32(1))
+    assert_equal(scene_gpu_slot_count(s.ecs), UInt32(1))
     assert_true(command(s, f, CMD_UNDO))
     assert_true(command(s, f, CMD_LOAD_SCENE))
-    assert_equal(scene_gpu_slot_count(s.ecs.raw()), UInt32(0))
+    assert_equal(scene_gpu_slot_count(s.ecs), UInt32(0))
     assert_equal(s.ecs.entity_count(), 1)
     editor_world_destroy(s, _test_free_pages)
     _ = io.audio_table_ptr
@@ -363,14 +363,14 @@ def check_reopened_scene() raises:
             elif not shifted:
                 assert_true(command(s, f, CMD_NEW_SCENE))
             else:
-                assert_true(create_scene_world(s.ecs, _test_alloc_pages, _test_free_pages, 4096))
+                assert_equal(scene_world_init(s.ecs, _test_alloc_pages, 0, 4096, _test_free_pages), Int32(0))
                 var extra = ecs_register_component(s.ecs.raw_mut(), _test_alloc_pages, EXTRA, 4, 4, free_fn=_test_free_pages)
-                var ids = rhi_register_scene_components(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages)
+                var ids = rhi_register_scene_components(s.ecs, _test_alloc_pages, _test_free_pages)
                 assert_equal(ids.light_cid, extra + 1)
                 var root = ecs_spawn_archetype(
                     s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0
                 )
-                scene_set_root(s.ecs.raw_mut(), root)
+                scene_set_root(s.ecs, root)
                 assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, root, extra, UInt32(77)))
             var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
             spawn.arg0 = PRIM_SPHERE if session == 1 else PRIM_CUBE
@@ -378,7 +378,7 @@ def check_reopened_scene() raises:
             assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path), Int32(0))
             editor_world_destroy(s, _test_free_pages)
 
-        var w = EcsWorld.empty()
+        var w = World.empty()
         var cam = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0)
         var flags: UInt32 = 0
         var snap: UInt64 = 0
@@ -388,16 +388,16 @@ def check_reopened_scene() raises:
             sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size), Int32(0)
         )
         var kinds: List[UInt32] = [0, PRIM_CUBE, PRIM_SPHERE]
-        assert_equal(w.alive_entity_count, UInt32(3))
+        assert_equal(w.entity_count(), 3)
         for i in range(3):
-            assert_equal(ecs_get_authored_mesh(w, make_entity_id(UInt32(i + 1), w.generation_of(i + 1))), kinds[i])
+            assert_equal(ecs_get_authored_mesh(w, make_entity_id(UInt32(i + 1), w.raw().generation_of(i + 1))), kinds[i])
         if shifted:
             var kept: UInt32 = 0
             var cid = rhi_lookup_scene_comp_ids(w).light_cid + 12  # The first id after the scene components
-            assert_true(ecs_get_typed(w, scene_root(w), cid, kept))
+            assert_true(ecs_get_typed(w.raw(), scene_root(w), cid, kept))
             assert_equal(kept, UInt32(77))
         _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
-        ecs_world_destroy(w, _test_free_pages)
+        w^.destroy()
     _ = io.audio_table_ptr
     _ = name
 
@@ -411,7 +411,7 @@ def check_primitive_parent(empty: Bool) raises:
     if empty:
         assert_true(command(s, f, CMD_NEW_SCENE))
         assert_true(command(s, f, CMD_SPAWN))
-    var root = scene_root(s.ecs.raw())
+    var root = scene_root(s.ecs)
     var sibling = s.selected_entity_id
     assert_true(command(s, f, CMD_SET_TRANSFORM, 3))
     var root_pos = ecs_get_telemetry(s.ecs.raw(), root)
@@ -452,7 +452,7 @@ def check_primitive_parent(empty: Bool) raises:
     assert_equal(tree_parent(s.ecs, plane), group)
     assert_equal(tree_parent(s.ecs, sibling), group)
     assert_equal(tree_parent(s.ecs, group), root)
-    assert_equal(scene_root(s.ecs.raw()), root)
+    assert_equal(scene_root(s.ecs), root)
     var pose = ecs_get_telemetry(s.ecs.raw(), plane)
     assert_almost_equal(pose.world_x, cmd.f0 + root_pos.local_x, atol=1e-5)
     assert_almost_equal(pose.world_y, cmd.f1 + root_pos.local_y, atol=1e-5)
@@ -473,9 +473,9 @@ def check_named_history() raises:
     assert_true(command(s, f, CMD_SET_TRANSFORM, 22))
     file(s, f, FILE_SAVE_AS, 66)
     assert_true(command(s, f, CMD_SET_TRANSFORM, 11))
-    var st_cam = scene_state_get(s.ecs.raw())
+    var st_cam = scene_state_get(s.ecs)
     st_cam.cam_target_x = 7
-    scene_state_set(s.ecs.raw_mut(), st_cam)
+    scene_state_set(s.ecs, st_cam)
     assert_true(command(s, f, CMD_SET_SIRIUS_GI))
     file(s, f, FILE_SAVE_AS, 65)
     var guiding = f.sirius_guiding_enabled
@@ -484,7 +484,7 @@ def check_named_history() raises:
     assert_true(command(s, f, CMD_UNDO))
     assert_equal(x_pos(s), Float32(11))
     assert_equal(scene_path(s)[0], UInt8(65))
-    assert_equal(scene_state_get(s.ecs.raw()).cam_target_x, Float32(7))
+    assert_equal(scene_state_get(s.ecs).cam_target_x, Float32(7))
     assert_equal(f.sirius_guiding_enabled, guiding)
     assert_true(document_can_close(s))
     assert_true(command(s, f, CMD_SAVE_SCENE))
@@ -499,9 +499,9 @@ def check_named_history() raises:
     assert_true(document_dirty(s) and not document_can_close(s))
     assert_true(command(s, f, CMD_SET_SIRIUS_GI))
     assert_true(document_can_close(s))
-    var st_cam2 = scene_state_get(s.ecs.raw())
+    var st_cam2 = scene_state_get(s.ecs)
     st_cam2.cam_target_x += 1
-    scene_state_set(s.ecs.raw_mut(), st_cam2)
+    scene_state_set(s.ecs, st_cam2)
     assert_true(not document_can_close(s))
     assert_true(command(s, f, CMD_SAVE_SCENE))
     assert_true(document_can_close(s))
@@ -536,8 +536,8 @@ def project_read(
 
 
 def probe_tick(world: UInt64, keys: UInt64, dt: UInt32, layout: UInt64) abi("C") -> Int32:
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world))
-    ecs_set_local_pos(w[], scene_root(w[]), Float32(17), 0, 0)
+    ref w = world_from_hook(world)
+    ecs_set_local_pos(w.raw_mut(), scene_root(w), Float32(17), 0, 0)
     return 0
 
 
@@ -885,15 +885,15 @@ def main() raises:
     v[] = old
     assert_equal(state.ecs.raw().entities_ptr, original)
     assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(38))
-    var first_owner = scene_gpu_slot_owner(state.ecs.raw(), 0)
-    var before_spawn = scene_gpu_slot_count(state.ecs.raw())
+    var first_owner = scene_gpu_slot_owner(state.ecs, 0)
+    var before_spawn = scene_gpu_slot_count(state.ecs)
     send(state, frame, EVENT_KEY, 78)
-    assert_equal(scene_gpu_slot_count(state.ecs.raw()), before_spawn + 1)
+    assert_equal(scene_gpu_slot_count(state.ecs), before_spawn + 1)
     assert_true(not file_command(state, frame, CMD_LOAD_SCENE))
     # The command keeps unsaved edits. Exercise the restore itself.
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
-    assert_equal(scene_gpu_slot_count(state.ecs.raw()), before_spawn)
-    assert_equal(scene_gpu_slot_owner(state.ecs.raw(), 0), first_owner)
+    assert_equal(scene_gpu_slot_count(state.ecs), before_spawn)
+    assert_equal(scene_gpu_slot_owner(state.ecs, 0), first_owner)
     assert_true(not document_dirty(state))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
     assert_true(document_dirty(state))
@@ -906,13 +906,13 @@ def main() raises:
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     send(state, frame, EVENT_KEY, 32)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    var before = scene_sim_time(state.ecs.raw())
+    var before = scene_sim_time(state.ecs)
     send(state, frame, EVENT_KEY, 75, 0, 0, MOD_CTRL)
     for code in [115, 116, 101, 112]:
         send(state, frame, EVENT_TEXT_CHAR, UInt32(code))
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_true(scene_sim_time(state.ecs.raw()) > before)
+    assert_true(scene_sim_time(state.ecs) > before)
     send(state, frame, EVENT_KEY, KEY_ESC)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     editor_world_destroy(state, _test_free_pages)

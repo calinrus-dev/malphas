@@ -75,9 +75,9 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(24))
 
     state.document.untitled = True
-    var st_cam = scene_state_get(state.ecs.raw())
+    var st_cam = scene_state_get(state.ecs)
     st_cam.cam_dist += 1
-    scene_state_set(state.ecs.raw_mut(), st_cam)
+    scene_state_set(state.ecs, st_cam)
     for save in [False, True]:
         assert_true(not request(state, frame))
         assert_true(not request(state, frame, CloseChoice.save))

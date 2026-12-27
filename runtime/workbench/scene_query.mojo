@@ -56,7 +56,7 @@ def ai_serialize_scene_json(
     fmt_u64(out_buf, pos, cap, UInt64(entity_index(state.selected_entity_id)))
     fmt_str(out_buf, pos, cap, ",\"alive\":")
     fmt_u64(out_buf, pos, cap, UInt64(state.ecs.entity_count()))
-    var cam_st = scene_state_get(state.ecs.raw())
+    var cam_st = scene_state_get(state.ecs)
     fmt_str(out_buf, pos, cap, ",\"cam\":[")
     _number(out_buf, pos, cap, cam_st.cam_yaw); fmt_str(out_buf, pos, cap, ",")
     _number(out_buf, pos, cap, cam_st.cam_pitch); fmt_str(out_buf, pos, cap, ",")
@@ -72,7 +72,7 @@ def ai_serialize_scene_json(
         fmt_str(out_buf, pos, cap, "\"")
         first_kind = False
     fmt_str(out_buf, pos, cap, "],\"entities\":[")
-    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
     ref raw = state.ecs.raw()
     var ents = raw.entities()
     var archs = raw.archetypes()

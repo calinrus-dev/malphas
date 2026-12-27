@@ -586,7 +586,7 @@ def draw_status_bar(
     var stats = LabelText[128]()
     stats.text("ENT "); stats.u64(UInt64(state.ecs.entity_count()))
     stats.text("   ARCH "); stats.u64(UInt64(state.ecs.archetype_count()))
-    stats.text("   GPU "); stats.u64(UInt64(scene_gpu_slot_count(state.ecs.raw())))
+    stats.text("   GPU "); stats.u64(UInt64(scene_gpu_slot_count(state.ecs)))
     stats.text("   PKTS "); stats.u64(UInt64(frame.dirty_packet_count))
     stats.text("   ")
     if (caps.transfer_caps & VK_CAP_UMA_COHERENT) != 0:

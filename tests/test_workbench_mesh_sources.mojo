@@ -205,10 +205,10 @@ def main() raises:
     assert_true(tool(s2, f2, String('{"tool":"load_scene","name":"stable_refs"}')))
     assert_equal(object_mesh(s2.ecs, cube_id), 5)
     assert_equal(object_mesh(s2.ecs, sphere_id), 2)
-    assert_equal(ecs_get_authored_mesh(s2.ecs.raw(), cube_id), PRIM_CUBE)
-    assert_equal(ecs_get_authored_mesh(s2.ecs.raw(), sphere_id), PRIM_SPHERE)
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_SPIN), cube_id)
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_MOVE), sphere_id)
+    assert_equal(ecs_get_authored_mesh(s2.ecs, cube_id), PRIM_CUBE)
+    assert_equal(ecs_get_authored_mesh(s2.ecs, sphere_id), PRIM_SPHERE)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_SPIN), cube_id)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), sphere_id)
 
     # Delete sphere and recreate in the reused entity slot; stale binding must not resolve to replacement
     var reused_idx = entity_index(sphere_id)
@@ -218,12 +218,12 @@ def main() raises:
     var new_sphere = s2.selected_entity_id
     assert_equal(entity_index(new_sphere), reused_idx)
     assert_true(new_sphere != sphere_id)
-    assert_true(ecs_has_role_binding(s2.ecs.raw(), ROLE_MOVE))
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_MOVE), INVALID_ENTITY)
+    assert_true(ecs_has_role_binding(s2.ecs, ROLE_MOVE))
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), INVALID_ENTITY)
 
     # Explicit rebinding survives save & reload (even across another catalog reorder)
     assert_true(tool(s2, f2, String('{"tool":"bind_role","role":"move","entity_id":') + String(entity_index(new_sphere)) + '}'))
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_MOVE), new_sphere)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), new_sphere)
     assert_true(tool(s2, f2, String('{"tool":"save_scene","name":"stable_refs","confirm":true}')))
     s2.meshes.begin_pack()
     assert_true(s2.meshes.bind(PRIM_CUBE, 1, 3, -0.5))
@@ -231,8 +231,8 @@ def main() raises:
     assert_true(tool(s2, f2, String('{"tool":"load_scene","name":"stable_refs"}')))
     assert_equal(object_mesh(s2.ecs, cube_id), 1)
     assert_equal(object_mesh(s2.ecs, new_sphere), 0)
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_SPIN), cube_id)
-    assert_equal(ecs_resolve_role(s2.ecs.raw(), ROLE_MOVE), new_sphere)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_SPIN), cube_id)
+    assert_equal(ecs_resolve_role(s2.ecs, ROLE_MOVE), new_sphere)
     _ = rebind_scene_meshes(s2.ecs, s2.meshes)
     _ = io.read_file_fn
     editor_world_destroy(s2, _test_free_pages)

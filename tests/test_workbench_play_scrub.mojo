@@ -76,7 +76,7 @@ struct Sim(Movable):
         var x = List[Float32]()
         for e in self.bodies:
             x.append(ecs_get_telemetry(self.world.raw(), e.raw()).local_x)
-        return Expected(ecs_world_state_hash_fnv64(self.world.raw()), x^)
+        return Expected(ecs_world_state_hash_fnv64(self.world), x^)
 
     def check(self, tick: Int, want: Expected) raises:
         var got = self.expected()
@@ -265,7 +265,7 @@ def test_workbench_pie_scrub_session() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _alloc, _free), Int32(0))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER | COMP_VELOCITY
-    var box = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, scene_root(state.ecs.raw()), 0.0, 5.0, 0.0)
+    var box = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, scene_root(state.ecs), 0.0, 5.0, 0.0)
     assert_true(pie_enter(state, _alloc, _free))
     assert_true(Bool(state.pie_scrub))
     assert_equal(state.pie_scrub.value().frame_count(), 1)

@@ -33,7 +33,7 @@ def _check_symbols() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
     var frame = _make_empty_frame()
-    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
 
     def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, arg: UInt32 = 0, choice: UInt8 = 0) raises:
         var command = EditorCommand.make(kind)
@@ -42,7 +42,7 @@ def _check_symbols() raises:
         assert_true(editor_dispatch_command(s, f, command, _test_alloc_pages, _test_free_pages).ok)
 
     def symbol(s: EditorWorldState) -> UInt32:
-        return scene_symbol(s.ecs, rhi_lookup_scene_comp_ids(s.ecs.raw()), s.selected_entity_id, s.meshes)
+        return scene_symbol(s.ecs, rhi_lookup_scene_comp_ids(s.ecs), s.selected_entity_id, s.meshes)
 
     def matches(s: EditorWorldState, query: StaticString) -> Bool:
         var bytes = query.as_bytes()
@@ -95,7 +95,7 @@ def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = scene_root(state.ecs.raw())
+    var root = scene_root(state.ecs)
     var child = state.selected_entity_id
     var data = _test_alloc_pages(16384 * 64, 64).value()
     var rows = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(data))
@@ -103,13 +103,13 @@ def main() raises:
     var search = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(query.unsafe_ptr()))
     var last = child
     for i in range(510):
-        last = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+        last = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
         # Initial root has three children, one more here makes 129 siblings.
         if i == 125 or i == 508:
             var count = 130 if i == 125 else 513
             assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), count)
             assert_equal(rows[unsafe_offset=count - 1].entity_id, last)
-    var leaf = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
+    var leaf = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
     assert_equal(entity_index(leaf), UInt32(515))
     assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 1024), 515)
     for i in range(515):
@@ -195,7 +195,7 @@ def main() raises:
     assert_equal(state.tree_rows_ptr, cached)
     track[unsafe_offset=5] = 0
     for _ in range(3072 - 515):
-        last = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+        last = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
     assert_equal(entity_index(last), UInt32(3072))
     state.selected_entity_id = last
     send(state, frame, EVENT_POINTER_MOV, 0)
@@ -206,7 +206,7 @@ def main() raises:
     editor_world_destroy(state, _test_free_pages)
     # Move a real row by drag. The command carries both halves of a generation handle.
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    root = scene_root(state.ecs.raw())
+    root = scene_root(state.ecs)
     child = state.selected_entity_id
     click(state, frame, 95, 198)
     var parent = state.selected_entity_id
@@ -300,7 +300,7 @@ def main() raises:
     tap(state, frame, 95, 186)
     assert_equal(state.create_menu_open, UInt32(0))
     assert_equal(state.ecs.entity_count(), count_before + 1)
-    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
     assert_equal(scene_symbol(state.ecs, ids, state.selected_entity_id, state.meshes), PRIM_SPOT_LIGHT)
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.ecs.entity_count(), count_before)

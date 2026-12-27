@@ -1,7 +1,7 @@
 """No path may lose or silently replace a saved or unsaved scene."""
 from std.testing import assert_equal, assert_false, assert_true
 from abi.host import FrameState, HostIoTable
-from ecs.world import EcsWorld, ecs_world_destroy
+from ecs import World
 from scene.scene_runtime import scene_world_init
 from sim_runtime import sim_load_mscene
 from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
@@ -228,9 +228,9 @@ def check_player_rejects_scene(mut state: EditorWorldState, mut frame: FrameStat
     out.shrink(Int(written))
     disk_write(dir + "/bad.mscene", out)
 
-    var world = EcsWorld.empty()
+    var world = World.empty()
     assert_equal(scene_world_init(world, _test_alloc_pages, 1, 4096, _test_free_pages), Int32(0))
-    var before = world.alive_entity_count
+    var before = world.entity_count()
     var cam = MsceneCamera.default()
     var flags = UInt32(0)
     var snap_ptr = UInt64(0)
@@ -243,10 +243,10 @@ def check_player_rejects_scene(mut state: EditorWorldState, mut frame: FrameStat
         _test_alloc_pages, _test_free_pages, cam, flags, snap_ptr, snap_cap, snap_len,
     )
     assert_true(rc != VFS_OK)
-    assert_equal(world.alive_entity_count, before)
+    assert_equal(world.entity_count(), before)
     _ = path.as_bytes()[0]
     _ = table.audio_table_ptr
-    ecs_world_destroy(world, _test_free_pages)
+    world^.destroy()
 
 
 
