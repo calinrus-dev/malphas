@@ -37,7 +37,8 @@ from std.math import cos, sin
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_YAW, DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_mark_row_epoch
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_register_resource, ecs_set_local_pos
+from ecs import World
+from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_register_resource, ecs_set_local_pos
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
@@ -69,25 +70,27 @@ struct ThirdPersonPlayer(Copyable, Movable):
         self.camera = SpringArmCamera(position)
 
 
-def _resolve(world: EcsWorld, role: UInt64, starter: UInt64) -> UInt64:
-    if ecs_has_role_binding(world, role):
-        return ecs_resolve_role(world, role)
-    return starter if ecs_is_alive(world, starter) else INVALID_ENTITY
+def _resolve(world: World, role: UInt64, starter: UInt64) -> UInt64:
+    ref raw = world.raw()
+    if ecs_has_role_binding(raw, role):
+        return ecs_resolve_role(raw, role)
+    return starter if ecs_is_alive(raw, starter) else INVALID_ENTITY
 
 
-def _yaw(world: EcsWorld, entity: UInt64) -> Float32:
-    var rec = world.entities()[unsafe_offset=Int(entity_index(entity))]
+def _yaw(world: World, entity: UInt64) -> Float32:
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity))]
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
 
 
-def _set_yaw(mut world: EcsWorld, entity: UInt64, yaw: Float32):
-    var rec = world.entities()[unsafe_offset=Int(entity_index(entity))]
+def _set_yaw(mut world: World, entity: UInt64, yaw: Float32):
+    ref raw = world.raw_mut()
+    var rec = raw.entities()[unsafe_offset=Int(entity_index(entity))]
     var row = Int(rec.row_in_slab)
     slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = yaw
-    slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    slab_mark_row_epoch(rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
 
 
-def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
+def tick(mut world: World, keys: InputActionMap, dt: Float32):
     """Runs after the physics step of each frame, in Workbench Play and in the Player."""
     if dt <= 0.0:
         return
@@ -101,13 +104,14 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     var physics = sim_physics(world)
     guard avatar != INVALID_ENTITY and physics else:
         return
-    if not scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH):
+    ref raw = world.raw_mut()
+    if not scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH):
         var start = Vec3f(0.0, 0.0, 0.0)
-        _ = ecs_get_pos_checked(world, avatar, start.x, start.y, start.z)
-        _ = ecs_register_resource(world, PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
-        scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
+        _ = ecs_get_pos_checked(raw, avatar, start.x, start.y, start.z)
+        _ = ecs_register_resource(raw, PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
+        scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
 
-    var player = scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
+    var player = scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[].copy()
     var inp = third_person_input_from_map(keys)
     player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
     var s = sin(player.camera.yaw)
@@ -118,11 +122,12 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
     var at = player.controller.body.position
     player.camera.update(physics.value()[], at, dt, own)
 
-    ecs_set_local_pos(world, avatar, at.x, at.y, at.z)
-    _set_yaw(world, avatar, player.controller.facing_yaw)
+    ecs_set_local_pos(raw, avatar, at.x, at.y, at.z)
     var focus, distance = player.camera.orbit_view()
-    scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
+    var facing = player.controller.facing_yaw
+    scene_set_camera(raw, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
+    scene_resource[ThirdPersonPlayer](raw, PLAYER_RESOURCE_HASH).value()[] = player^
+    _set_yaw(world, avatar, facing)
 '''
 
 THIRD_PERSON_README = """# Malphas Third-Person Project
@@ -176,7 +181,8 @@ from ecs.slab import (
     slab_col_f32,
     slab_mark_row_epoch,
 )
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
+from ecs import World
+from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_set_local_pos
 from input import InputActionMap
 
 
@@ -236,21 +242,23 @@ def voxel_index(x: Int, y: Int, z: Int) -> Int:
     return (y * CHUNK_EDGE + z) * CHUNK_EDGE + x
 
 
-def _resolve_role_or_legacy(world: EcsWorld, role: UInt64, fallback: UInt64) -> UInt64:
-    if ecs_has_role_binding(world, role):
-        return ecs_resolve_role(world, role)
-    return fallback if ecs_is_alive(world, fallback) else INVALID_ENTITY
+def _resolve_role_or_legacy(world: World, role: UInt64, fallback: UInt64) -> UInt64:
+    ref raw = world.raw()
+    if ecs_has_role_binding(raw, role):
+        return ecs_resolve_role(raw, role)
+    return fallback if ecs_is_alive(raw, fallback) else INVALID_ENTITY
 
 
-def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
+def tick(mut world: World, keys: InputActionMap, dt: Float32):
     """Fixed-step voxel world tick compatible with Workbench Play and standalone Player."""
     if dt <= Float32(0.0):
         return
 
     # Rotate focus voxel marker so live systems activity is immediately visible.
     var focus = _resolve_role_or_legacy(world, ROLE_SPIN, LEGACY_FOCUS_BLOCK)
-    if focus != INVALID_ENTITY and ecs_is_alive(world, focus):
-        var rec = world.entities()[unsafe_offset=Int(entity_index(focus))]
+    ref raw = world.raw_mut()
+    if focus != INVALID_ENTITY and ecs_is_alive(raw, focus):
+        var rec = raw.entities()[unsafe_offset=Int(entity_index(focus))]
         if rec.slab_ptr != 0:
             var row = Int(rec.row_in_slab)
             var angles = slab_col_f32(rec.slab_ptr, COL_YAW)
@@ -258,20 +266,20 @@ def tick(mut world: EcsWorld, keys: InputActionMap, dt: Float32):
             comptime turn = Float32(6.28318530718)
             angles[unsafe_offset=row] = yaw - turn if yaw >= turn else yaw
             slab_mark_row_epoch(
-                rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
+                rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
             )
 
     # Move explorer rig along XZ via WASD / axis_2d.
     var move = keys.axis_2d(0, 1, True)
     if move[0] != Float32(0.0) or move[1] != Float32(0.0):
         var explorer = _resolve_role_or_legacy(world, ROLE_MOVE, LEGACY_PLAYER_NODE)
-        if explorer != INVALID_ENTITY and ecs_is_alive(world, explorer):
+        if explorer != INVALID_ENTITY and ecs_is_alive(raw, explorer):
             var x: Float32 = 0.0
             var y: Float32 = 0.0
             var z: Float32 = 0.0
-            if ecs_get_pos_checked(world, explorer, x, y, z):
+            if ecs_get_pos_checked(raw, explorer, x, y, z):
                 var speed = Float32(4.0) * dt
-                ecs_set_local_pos(world, explorer, x + speed * move[0], y, z - speed * move[1])
+                ecs_set_local_pos(raw, explorer, x + speed * move[0], y, z - speed * move[1])
 '''
 
 VOXEL_README = """# Malphas Voxel Project
