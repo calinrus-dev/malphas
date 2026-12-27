@@ -6,8 +6,9 @@ from abi.host import (
     MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, InputEvent, VkCaps,
 )
+from ecs import Entity
 from ecs.archetype import INVALID_ENTITY
-from ecs.world import ecs_get_telemetry, ecs_is_alive, ecs_propagate_waves, ecs_set_local_pos
+from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
 from scene.gpu_slots import scene_gpu_slot_owner
 from scene.scene_components import PRIM_CUBE, PRIM_POINT_LIGHT, PRIM_SPHERE
 from scene.scene_state import scene_root
@@ -51,7 +52,7 @@ def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = scene_root(state.ecs)
+    var root = scene_root(state.ecs.raw())
     var first = state.selected_entity_id
     var data = _test_alloc_pages(16384 * 64, 64).value()
     var frame = _make_empty_frame()
@@ -124,15 +125,15 @@ def main() raises:
     send(state, frame, EVENT_KEY, KEY_DOWN, 0, 0, MOD_SHIFT)
     assert_equal(count(state), 3)
     assert_true(can_group(state))
-    var a = ecs_get_telemetry(state.ecs, first)
-    var b = ecs_get_telemetry(state.ecs, second)
-    var c = ecs_get_telemetry(state.ecs, third)
-    var ptr = state.ecs.entities_ptr
+    var a = ecs_get_telemetry(state.ecs.raw(), first)
+    var b = ecs_get_telemetry(state.ecs.raw(), second)
+    var c = ecs_get_telemetry(state.ecs.raw(), third)
+    var ptr = state.ecs.raw().entities_ptr
     track[unsafe_offset=5] = 1
     assert_true(not editor_dispatch_command(state, frame, EditorCommand.make(CMD_GROUP), _test_alloc_pages, _test_free_pages).ok)
     track[unsafe_offset=5] = 0
     assert_equal(count(state), 3)
-    assert_equal(state.ecs.entities_ptr, ptr)
+    assert_equal(state.ecs.raw().entities_ptr, ptr)
     assert_equal(state.undo.cursor, Int32(0))
     click(state, frame, 672, 0, 196)
     var group = state.selected_entity_id
@@ -143,22 +144,22 @@ def main() raises:
     assert_equal(tree_parent(state.ecs, second), group)
     assert_equal(tree_parent(state.ecs, third), group)
     assert_equal(state.undo.cursor, Int32(1))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, first).world_y, a.world_y, atol=1e-5)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, second).world_x, b.world_x, atol=1e-5)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, third).world_z, c.world_z, atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), first).world_y, a.world_y, atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), second).world_x, b.world_x, atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), third).world_z, c.world_z, atol=1e-5)
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
-    assert_true(not ecs_is_alive(state.ecs, group))
+    assert_true(not state.ecs.is_alive(Entity.from_raw(group)))
     assert_equal(tree_parent(state.ecs, second), root)
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
     assert_equal(tree_parent(state.ecs, second), group)
     assert_equal(state.selected_entity_id, group)
     click(state, frame, 672, 0, 196)
-    assert_true(not ecs_is_alive(state.ecs, group))
+    assert_true(not state.ecs.is_alive(Entity.from_raw(group)))
     assert_equal(tree_parent(state.ecs, first), root)
     assert_equal(tree_parent(state.ecs, second), root)
     assert_equal(tree_parent(state.ecs, third), root)
     assert_equal(state.undo.cursor, Int32(2))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, first).world_y, a.world_y, atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), first).world_y, a.world_y, atol=1e-5)
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
     assert_equal(tree_parent(state.ecs, second), group)
     send(state, frame, EVENT_KEY, 89, 0, 0, MOD_CTRL)
@@ -172,7 +173,7 @@ def main() raises:
     spawn.arg0 = PRIM_SPHERE
     assert_true(editor_dispatch_command(state, frame, spawn, _test_alloc_pages, _test_free_pages).ok)
     var sphere = state.selected_entity_id
-    var cube_slot = scene_gpu_slot_owner(state.ecs, 4)
+    var cube_slot = scene_gpu_slot_owner(state.ecs.raw(), 4)
     click(state, frame, 254, MOD_CTRL)
     assert_equal(count(state), 2)
     assert_equal(state.selected_entity_id, cube)
@@ -180,11 +181,11 @@ def main() raises:
     group = state.selected_entity_id
     assert_equal(tree_parent(state.ecs, cube), group)
     assert_equal(tree_parent(state.ecs, sphere), group)
-    assert_equal(scene_gpu_slot_owner(state.ecs, 4), cube_slot)
+    assert_equal(scene_gpu_slot_owner(state.ecs.raw(), 4), cube_slot)
     # Move the container just before Play, without first propagating an editor frame.
-    ecs_set_local_pos(state.ecs, group, 10, 4, -3)
-    ecs_set_local_pos(state.ecs, cube, 0, 3, 0)
-    if ecs_get_telemetry(state.ecs, cube).has_velocity == 0:
+    ecs_set_local_pos(state.ecs.raw_mut(), group, 10, 4, -3)
+    ecs_set_local_pos(state.ecs.raw_mut(), cube, 0, 3, 0)
+    if ecs_get_telemetry(state.ecs.raw(), cube).has_velocity == 0:
         var velocity = EditorCommand.make(CMD_TOGGLE_VELOCITY)
         velocity.entity_id = cube
         assert_true(editor_dispatch_command(state, frame, velocity, _test_alloc_pages, _test_free_pages).ok)
@@ -198,15 +199,15 @@ def main() raises:
         var id = ids[unsafe_offset=i]
         assert_true(id != group)
         if id == cube or id == sphere:
-            var pose = ecs_get_telemetry(state.ecs, id)
+            var pose = ecs_get_telemetry(state.ecs.raw(), id)
             assert_almost_equal(px[unsafe_offset=i], pose.world_x, atol=1e-5)
             assert_almost_equal(py[unsafe_offset=i], pose.world_y, atol=1e-5)
             assert_almost_equal(pz[unsafe_offset=i], pose.world_z, atol=1e-5)
             found += 1
     assert_equal(found, 2)
     pie_step_physics(state, 1.0 / 60.0)
-    _ = ecs_propagate_waves(state.ecs, True)
-    var moved = ecs_get_telemetry(state.ecs, cube)
+    _ = ecs_propagate_waves(state.ecs.raw_mut(), True)
+    var moved = ecs_get_telemetry(state.ecs.raw(), cube)
     assert_true(moved.local_y < 3)
     for i in range(state.physics.high_water):
         if ids[unsafe_offset=i] == cube:

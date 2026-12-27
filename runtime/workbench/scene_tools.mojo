@@ -1,6 +1,7 @@
 """Map scene inspector tools to the same attachment and choice commands as the UI."""
 
-from ecs.world import EcsWorld, ecs_get_component_field_range
+from ecs import World
+from ecs.world import ecs_get_component_field_range
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.commands import CMD_ATTACH_SCENE_COMP, CMD_SET_SCENE_CHOICE, EditorCommand
 from workbench.inspector_values import choice_count
@@ -9,7 +10,7 @@ from workbench.state_fmt import bytes_eq
 
 
 def scene_attachment_command(
-    world: EcsWorld, target: UInt64, tool: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
+    world: World, target: UInt64, tool: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
 ) -> Bool:
     if bytes_eq(tool, length, "add_light"): cmd.arg0 = 1
     elif bytes_eq(tool, length, "add_material") and object_mesh(world, target) >= 0: cmd.arg0 = 2
@@ -25,18 +26,18 @@ def scene_attachment_command(
 
 
 def scene_choice_command(
-    world: EcsWorld, name: Pointer[UInt8, ImmAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
+    world: World, name: Pointer[UInt8, ImmAnyOrigin], length: Int, value: UInt32, mut cmd: EditorCommand,
 ) -> Bool:
-    var ids = rhi_lookup_scene_comp_ids(world)
+    var ids = rhi_lookup_scene_comp_ids(world.raw())
     var cid = ids.env_cid
     if bytes_eq(name, length, "proj_kind"): cid = ids.camera_cid
     if bytes_eq(name, length, "shape"): cid = ids.collider_cid
     var first = 0
     var count = 0
-    if cid < 0 or length <= 0 or not ecs_get_component_field_range(world, cid, first, count):
+    if cid < 0 or length <= 0 or not ecs_get_component_field_range(world.raw(), cid, first, count):
         return False
     for i in range(count):
-        var fd = world.field_descs()[unsafe_offset=first + i]
+        var fd = world.raw().field_descs()[unsafe_offset=first + i]
         # Check the full argument against the inspector's options before narrowing it to cmd.flags.
         if Int(fd.name_len) != length or Int(value) >= choice_count(cid, ids, fd):
             continue

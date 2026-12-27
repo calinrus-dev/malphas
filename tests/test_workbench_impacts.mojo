@@ -56,17 +56,17 @@ def main() raises:
         var frame = _make_empty_frame()
         assert_true(play_command(state, frame, CMD_NEW_SCENE))
         var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_VELOCITY
-        var root = scene_root(state.ecs)
+        var root = scene_root(state.ecs.raw())
         var box: UInt64 = 0
         var raised = scene == 2
         for i in range(2):
             if raised and i == 1:
-                _ = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask & ~COMP_VELOCITY,
+                _ = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask & ~COMP_VELOCITY,
                                         0, root, 20, 2.5, 0, material_id=4)
             elif scene == i:
-                _ = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 0.6, 0, 6)
+                _ = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 0.6, 0, 6)
             else:
-                box = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root,
+                box = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root,
                                           20, Float32(4) if raised else Float32(0.5), 0, material_id=2)
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
         var voice = Int(AUDIO_MAT_STONE if raised else AUDIO_MAT_METAL) * MODAL_VOICES_PER_MATERIAL

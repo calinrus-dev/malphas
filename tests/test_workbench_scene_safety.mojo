@@ -176,12 +176,12 @@ def check_checkpoint_scope(mut state: EditorWorldState, mut frame: FrameState) r
     assert_true(run(state, frame, CMD_CHECKPOINT_SAVE))
     var named = state.checkpoints.slots[1].id
     assert_true(run(state, frame, CMD_NEW_SCENE))
-    var alive = state.ecs.alive_entity_count
+    var alive = state.ecs.entity_count()
     for src in [CMD_SRC_HUMAN, CMD_SRC_AGENT]:
         var restore = EditorCommand.make(CMD_CHECKPOINT_RESTORE, src)
         restore.arg0 = named
         assert_false(editor_dispatch_command(state, frame, restore, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, alive)
+    assert_equal(state.ecs.entity_count(), alive)
 
 
 def check_recovery_writes(mut state: EditorWorldState, mut frame: FrameState, dir: String) raises:

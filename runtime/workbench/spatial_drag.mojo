@@ -28,8 +28,8 @@ from workbench.undo import undo_restore_current
 def _preview(mut state: EditorWorldState, x: Float32, y: Float32, z: Float32, yaw: Float32, turn: Quat):
     var eid = state.gizmo_drag_entity
     if state.gizmo_drag_mode == GIZMO_MODE_MOVE:
-        ecs_set_local_pos(state.ecs, eid, x, y, z)
-        state.ecs.waves_dirty = 1
+        ecs_set_local_pos(state.ecs.raw_mut(), eid, x, y, z)
+        state.ecs.raw_mut().waves_dirty = 1
     elif state.gizmo_drag_mode == GIZMO_MODE_SCALE:
         _ = inspector_write_field_f32(state.ecs, eid, RENDER, 0, x)
         _ = inspector_write_field_f32(state.ecs, eid, RENDER, 1, y)
@@ -46,7 +46,7 @@ def finish_drag(
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     var eid = state.gizmo_drag_entity
-    var tel = ecs_get_telemetry(state.ecs, eid)
+    var tel = ecs_get_telemetry(state.ecs.raw(), eid)
     var mode = state.gizmo_drag_mode
     var x = state.gizmo_drag_start_x
     var y = state.gizmo_drag_start_y
@@ -61,7 +61,7 @@ def finish_drag(
         elif cancel:
             _preview(state, x, y, z, yaw, turn)
         elif mode == GIZMO_MODE_ROTATE and not turns_alone(state.ecs, eid):
-            var now = ecs_frame(state.ecs, eid).turn
+            var now = ecs_frame(state.ecs.raw(), eid).turn
             var cmd = EditorCommand.make(CMD_SET_ROTATION, CMD_SRC_HUMAN)
             cmd.entity_id = eid
             cmd.f0 = now.x
@@ -137,7 +137,7 @@ def preview_drag(mut state: EditorWorldState, origin: ScreenProj, axes: EntityFr
             (e if axis == GIZMO_AXIS_XY else d) if use_y else Float32(0),
             (e if plane else d) if use_z else Float32(0),
         ))
-        var up = ecs_parent_frame(state.ecs, state.gizmo_drag_entity)
+        var up = ecs_parent_frame(state.ecs.raw(), state.gizmo_drag_entity)
         if not state.gizmo_local and step > 0:
             # The grid belongs to the world, whatever the parent does.
             if use_x: move.x = snap_value(from_.at.x + move.x, step) - from_.at.x
@@ -171,7 +171,7 @@ def preview_drag(mut state: EditorWorldState, origin: ScreenProj, axes: EntityFr
         var spindle = axes.x if axis == GIZMO_AXIS_X else (axes.y if axis == GIZMO_AXIS_Y else axes.z)
         var eye = Vec3f(0, 0, 1)
         if state.view_mode == VIEW_MODE_3D:
-            var cam = scene_state_get(state.ecs)
+            var cam = scene_state_get(state.ecs.raw())
             eye = Vec3f(sin(cam.cam_yaw) * cos(cam.cam_pitch), sin(cam.cam_pitch), cos(cam.cam_yaw) * cos(cam.cam_pitch))
         state.gizmo_drag_turn += (swept if spindle.dot(eye) < 0 else -swept) * fine
         if axis == GIZMO_AXIS_Y and turn.x == 0 and turn.z == 0:

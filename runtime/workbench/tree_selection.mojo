@@ -1,7 +1,7 @@
 """Generation-safe ordered Workbench selection, allocated only on multi-select."""
 from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY
-from ecs.world import EcsWorld, ecs_is_alive
 from ecs.world_memory import free_pages
 
 
@@ -61,33 +61,33 @@ struct TreeSelection(Copyable, Movable):
                     return i
         return -1
 
-    def sync(mut self, world: EcsWorld, primary: UInt64):
+    def sync(mut self, world: World, primary: UInt64):
         if self.count == 0:
             return
-        if self.primary != primary or not ecs_is_alive(world, primary):
+        if self.primary != primary or not world.is_alive(Entity.from_raw(primary)):
             self.clear()
             return
         var entries = self.ids()
         var n = 0
         for i in range(self.count):
             var eid = entries[unsafe_offset=i]
-            if ecs_is_alive(world, eid):
+            if world.is_alive(Entity.from_raw(eid)):
                 if eid == primary:
                     self.primary_slot = n
                 entries[unsafe_offset=n] = eid
                 n += 1
         self.count = n
-        if not ecs_is_alive(world, self.anchor):
+        if not world.is_alive(Entity.from_raw(self.anchor)):
             self.anchor = primary
 
 
-def selection_count(selection: TreeSelection, world: EcsWorld, primary: UInt64) -> Int:
-    if not ecs_is_alive(world, primary):
+def selection_count(selection: TreeSelection, world: World, primary: UInt64) -> Int:
+    if not world.is_alive(Entity.from_raw(primary)):
         return 0
     return selection.count if selection.primary == primary and selection.count > 0 else 1
 
 
-def selection_at(selection: TreeSelection, world: EcsWorld, primary: UInt64, index: Int) -> UInt64:
+def selection_at(selection: TreeSelection, world: World, primary: UInt64, index: Int) -> UInt64:
     """Primary first, then the remaining rows in their selection order."""
     if index < 0 or index >= selection_count(selection, world, primary):
         return INVALID_ENTITY
@@ -95,4 +95,4 @@ def selection_at(selection: TreeSelection, world: EcsWorld, primary: UInt64, ind
         return primary
     var slot = index - 1 if index <= selection.primary_slot else index
     var eid = selection.ids()[unsafe_offset=slot]
-    return eid if ecs_is_alive(world, eid) else INVALID_ENTITY
+    return eid if world.is_alive(Entity.from_raw(eid)) else INVALID_ENTITY

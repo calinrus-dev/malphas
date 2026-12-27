@@ -29,7 +29,7 @@ def parent_link(
     var parent = tree_parent(state.ecs, eid)
     var link_color = th.text_secondary
     if parent != INVALID_ENTITY:
-        var parent_tel = ecs_get_telemetry(state.ecs, parent)
+        var parent_tel = ecs_get_telemetry(state.ecs.raw(), parent)
         var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
         label.text("Parent  /  ")
         label.text(parent_name[1])

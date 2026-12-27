@@ -2,12 +2,13 @@
 
 from std.utils import StaticTuple
 from abi.host import GpuTelemetry, MESH_POOL_BUILTIN
+from ecs import Entity, World
 from ecs.archetype import entity_index, make_entity_id
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, DIRTY_CH_XFORM, DIRTY_CH_RENDER, DIRTY_CH_EDITOR,
     slab_col_f32, slab_col_u32, slab_header, slab_has_col, slab_mark_row_epoch, unpack_mesh_asset_id,
 )
-from ecs.world import EcsWorld, ecs_frame, ecs_get_telemetry, ecs_is_alive, ecs_parent_frame
+from ecs.world import ecs_frame, ecs_get_telemetry, ecs_parent_frame
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, PRIM_TORUS, PRIM_PLANE
 from scene.scene_refs import ecs_get_authored_mesh
 
@@ -91,43 +92,43 @@ struct MeshSources(Copyable, Movable):
         return String("Capsule") if kind == 4 else String("Cylinder")
 
 
-def object_mesh(world: EcsWorld, eid: UInt64) -> Int:
-    if not ecs_is_alive(world, eid):
+def object_mesh(world: World, eid: UInt64) -> Int:
+    if not world.is_alive(Entity.from_raw(eid)):
         return -1
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
         return -1
     return Int(unpack_mesh_asset_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]))
 
 
-def change_mesh(mut world: EcsWorld, eid: UInt64, slot: Int) -> Bool:
+def change_mesh(mut world: World, eid: UInt64, slot: Int) -> Bool:
     if slot < 0 or slot > 4095 or object_mesh(world, eid) < 0:
         return False
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
     var row = Int(rec.row_in_slab)
     meta[unsafe_offset=row] = (meta[unsafe_offset=row] & 0xF000FFFF) | (UInt32(slot) << 16)
-    slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    slab_mark_row_epoch(rec.slab_ptr, row, world.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
     return True
 
 
-def floor_target(src: MeshSources, world: EcsWorld, eid: UInt64, mut y: Float32) -> Bool:
+def floor_target(src: MeshSources, world: World, eid: UInt64, mut y: Float32) -> Bool:
     if not src.published:
         return False
     var mesh = object_mesh(world, eid)
     if mesh < 0:
         return False
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     if not slab_has_col(slab_header(rec.slab_ptr)[], COL_SCALE_Y):
         return False
-    var up = ecs_parent_frame(world, eid).y
-    var f = ecs_frame(world, eid)
+    var up = ecs_parent_frame(world.raw(), eid).y
+    var f = ecs_frame(world.raw(), eid)
     # Only its local Y changes, so that has to be vertical.
     if up.x != 0 or up.z != 0 or not (f.x.length() > 0 and f.y.length() > 0 and f.z.length() > 0):
         return False
     for i in range(6):
         if src.slots[i] == Int32(mesh):
-            var t = ecs_get_telemetry(world, eid)
+            var t = ecs_get_telemetry(world.raw(), eid)
             var bottom = src.bottoms[i] * f.y.y
             if f.y.x != 0 or f.y.z != 0:
                 bottom = (abs(f.x.y) + abs(f.y.y) + abs(f.z.y)) * Float32(-0.5)  # Tilted: the box around the mesh.
@@ -136,18 +137,18 @@ def floor_target(src: MeshSources, world: EcsWorld, eid: UInt64, mut y: Float32)
     return False
 
 
-def rebind_scene_meshes(mut world: EcsWorld, src: MeshSources) -> Int:
+def rebind_scene_meshes(mut world: World, src: MeshSources) -> Int:
     """Remap every live AuthoredMeshRef entity's raw mesh slot to the active catalog order."""
     guard src.published else:
         return 0
     var remapped = 0
-    var ents = world.entities()
-    for idx in range(1, Int(world.max_entities)):
+    var ents = world.raw().entities()
+    for idx in range(1, Int(world.raw().max_entities)):
         var rec = ents[unsafe_offset=idx]
         if not rec.is_alive():
             continue
-        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
-        var kind = ecs_get_authored_mesh(world, eid)
+        var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
+        var kind = ecs_get_authored_mesh(world.raw(), eid)
         if kind >= PRIM_CUBE and kind <= PRIM_PLANE and src.available(kind):
             var want = Int(src.slots[Int(kind) - 1])
             if object_mesh(world, eid) != want and change_mesh(world, eid, want):

@@ -7,9 +7,10 @@ from vfs.vfs import (
     mscene_open_overrides_span,
 )
 from abi.host import AiStatus, AllocPagesFn, FreePagesFn
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from input import InputActionMap
-from ecs.world import EcsWorld, EntityFrame
+from ecs.world import EntityFrame
 from ecs.world_memory import free_pages
 from math.vec import Vec3f
 from math.xform import Quat
@@ -90,7 +91,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xE68677749FD69A00
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x9595FE79FCC96545
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -218,7 +219,7 @@ struct SceneOverrideBuffer(Copyable, Movable):
 
 
 struct EditorWorldState(Movable):
-    """PAL-owned persistent Godot-class Workbench + EcsWorld preserved across hot-reloads."""
+    """PAL-owned persistent Godot-class Workbench + World preserved across hot-reloads."""
     var schema_hash: UInt64
     var reload_count: UInt32
     var mode: UInt32
@@ -287,7 +288,7 @@ struct EditorWorldState(Movable):
 
     var pie_snapshot_ptr: UInt64
     var pie_snapshot_cap: UInt64
-    var pie_authored: EcsWorld
+    var pie_authored: World
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
     var pie_tick: UInt64
@@ -371,7 +372,7 @@ struct EditorWorldState(Movable):
     var undo: UndoStack
     var checkpoints: CheckpointBank
     var ui_ctx: UiContext
-    var ecs: EcsWorld
+    var ecs: World
     var skin: SkinRuntime
     var inspector_entity: UInt64
     var inspector_input: InspectorInput
@@ -463,7 +464,7 @@ struct EditorWorldState(Movable):
         self.last_cam = CameraDataGPU.identity()
         self.pie_snapshot_ptr = 0
         self.pie_snapshot_cap = 0
-        self.pie_authored = EcsWorld.empty()
+        self.pie_authored = World.empty()
         self.hud_buffer = HudBuffer()
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
@@ -545,7 +546,7 @@ struct EditorWorldState(Movable):
         self.undo = UndoStack()
         self.checkpoints = CheckpointBank()
         self.ui_ctx = UiContext()
-        self.ecs = EcsWorld.empty()
+        self.ecs = World.empty()
         self.skin = SkinRuntime.empty()
         self.inspector_entity = INVALID_ENTITY
         self.inspector_input = InspectorInput()

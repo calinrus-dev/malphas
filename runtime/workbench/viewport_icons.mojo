@@ -49,7 +49,7 @@ def draw_viewport_icons(
                 state.tree_selection.clear()
                 state.pending_pick_click = 0
                 var inspect = EditorCommand.make(CMD_SET_INSPECTOR_SECTION, CMD_SRC_HUMAN)
-                var ids = rhi_lookup_scene_comp_ids(state.ecs)
+                var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
                 inspect.arg0 = 3 if scene_symbol(state.ecs, ids, picked, state.meshes) == PRIM_CAMERA else 2
                 _ = editor_dispatch_command(state, frame, inspect, alloc_fn, free_fn)
     state.ui_ctx.clip.pop()
@@ -59,14 +59,14 @@ def _draw_components(mut state: EditorWorldState, vp: UiRect, toggle: UiRect) ->
     var th = state.ui_ctx.theme
     var side = th.scaled(26)
     var gap = th.scaled(4)
-    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     # The count is bounded below. Array indexing would link a formatted assertion into the core.
     var slots = Array[UiRect, 32](fill=UiRect.empty())
     var used = slots.unsafe_ptr()
     var count = 0
     var picked = INVALID_ENTITY
-    for a in range(Int(state.ecs.archetype_count)):
-        var arch = state.ecs.archetypes()[unsafe_offset=a]
+    for a in range(state.ecs.archetype_count()):
+        var arch = state.ecs.raw().archetypes()[unsafe_offset=a]
         if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB | COMP_WORLD)) != COMP_WORLD:
             continue
         var mask = arch.mask256()

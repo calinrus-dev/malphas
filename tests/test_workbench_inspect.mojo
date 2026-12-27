@@ -93,7 +93,7 @@ def main() raises:
     state.ai.writes_locked = 0
 
     # A trailing prefab and a hole cannot create a phantom next page.
-    var prefab = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages,
+    var prefab = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages,
         COMP_TRANSFORM | COMP_PREFAB, 0, INVALID_ENTITY, 0, 0, 0)
     assert_equal(entity_index(prefab), UInt32(26))
     var delete = EditorCommand.make(CMD_DELETE)

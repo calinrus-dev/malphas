@@ -34,11 +34,11 @@ def arrangement(state: EditorWorldState, axis: Int) -> Arrangement:
     var ids = state.tree_selection.ids()
     for i in range(count):
         var eid = ids[unsafe_offset=i]
-        var t = ecs_get_telemetry(state.ecs, eid)
-        if t.alive == 0 or eid == scene_root(state.ecs) or tree_parent(state.ecs, eid) != parent:
+        var t = ecs_get_telemetry(state.ecs.raw(), eid)
+        if t.alive == 0 or eid == scene_root(state.ecs.raw()) or tree_parent(state.ecs, eid) != parent:
             return result
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-        if (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_TRANSFORM) == 0:
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+        if (state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_TRANSFORM) == 0:
             return result
         var value = t.local_x if axis == 0 else (t.local_y if axis == 1 else t.local_z)
         if not (value > -1e20 and value < 1e20):
@@ -70,7 +70,7 @@ def arrange_selection(
         var changed = False
         for i in range(plan.count):
             var eid = ids[unsafe_offset=i]
-            var t = ecs_get_telemetry(state.ecs, eid)
+            var t = ecs_get_telemetry(state.ecs.raw(), eid)
             var current = t.local_x if axis == 0 else (t.local_y if axis == 1 else t.local_z)
             var value = plan.target
             if attempt == 0:
@@ -81,12 +81,12 @@ def arrange_selection(
                 value = old[unsafe_offset=i]
             if value != current:
                 changed = True
-                ecs_set_local_pos(state.ecs, eid, value if axis == 0 else t.local_x,
+                ecs_set_local_pos(state.ecs.raw_mut(), eid, value if axis == 0 else t.local_x,
                                   value if axis == 1 else t.local_y, value if axis == 2 else t.local_z)
         if not changed:
             break
-        state.ecs.waves_dirty = 1
-        _ = ecs_propagate_waves(state.ecs, True)
+        state.ecs.raw_mut().waves_dirty = 1
+        _ = ecs_propagate_waves(state.ecs.raw_mut(), True)
         if attempt == 0:
             if undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn, 0, action):
                 applied = True

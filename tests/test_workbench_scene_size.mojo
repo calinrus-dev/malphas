@@ -7,15 +7,14 @@ from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_DATA, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import (
     ecs_get_telemetry, ecs_register_component, ecs_set_local_pos,
-    ecs_spawn_dynamic_archetype, ecs_world_destroy,
+    ecs_spawn_dynamic_archetype,
 )
-from scene.scene_runtime import scene_world_init
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from vfs.archive import vfs_copy_bytes
 from vfs.vfs import VFS_OK, VFS_ERR_OVERFLOW, MSCENE_MAX_SCHEMAS, MsceneCamera, mscene_required_size, mscene_save
 from workbench.play_session import scene_load_default, scene_save_default
 from workbench.state import EditorWorldState, UNDO_MAX_SNAP_BYTES
-from workbench.undo import undo_destroy
+from workbench.undo import create_scene_world, undo_destroy
 
 
 def write_scene(
@@ -50,21 +49,21 @@ def main() raises:
     var frame = _make_empty_frame()
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var state = EditorWorldState()
-    assert_equal(scene_world_init(state.ecs, _test_alloc_pages, 0, 4096, _test_free_pages), Int32(0))
+    assert_true(create_scene_world(state.ecs, _test_alloc_pages, _test_free_pages, 4096))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY | COMP_DATA
     # 3,799 rows of 1,104 bytes leave 112 bytes in the snapshot budget.
-    var cid = ecs_register_component(state.ecs, _test_alloc_pages, 0xAA01, 1056, 16)
+    var cid = ecs_register_component(state.ecs.raw_mut(), _test_alloc_pages, 0xAA01, 1056, 16)
     assert_equal(cid, 64)
     var last = INVALID_ENTITY
     for _ in range(3799):
-        last = ecs_spawn_dynamic_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 1)
+        last = ecs_spawn_dynamic_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
     assert_true(last != INVALID_ENTITY)
-    ecs_set_local_pos(state.ecs, last, 7, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), last, 7, 0, 0)
     assert_equal(scene_save_default(state, frame, _test_alloc_pages, _test_free_pages), VFS_OK)
     assert_true(file[unsafe_offset=1] > UNDO_MAX_SNAP_BYTES)
-    ecs_set_local_pos(state.ecs, last, 99, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), last, 99, 0, 0)
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), VFS_OK)
-    assert_equal(ecs_get_telemetry(state.ecs, last).local_x, Float32(7))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), last).local_x, Float32(7))
     # A shorter schema table must not let an oversized snapshot consume its spare space.
     var size = UNDO_MAX_SNAP_BYTES + 1
     var extra = _test_alloc_pages(size, 64).value()
@@ -73,9 +72,9 @@ def main() raises:
     assert_equal(mscene_save(MsceneCamera.default(), 0, 0, None, 0, blob, size, dest, capacity, file[unsafe_offset=1]), VFS_OK)
     _test_free_pages(extra, size)
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), VFS_ERR_OVERFLOW)
-    assert_equal(ecs_get_telemetry(state.ecs, last).local_x, Float32(7))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), last).local_x, Float32(7))
     undo_destroy(state.undo, _test_free_pages)
-    ecs_world_destroy(state.ecs, _test_free_pages)
+    state.ecs.destroy_in_place()
     _test_free_pages(memory, capacity)
     _ = io.audio_table_ptr
     assert_equal(tracker[], tracker[unsafe_offset=1])

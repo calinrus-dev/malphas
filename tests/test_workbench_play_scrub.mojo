@@ -265,20 +265,20 @@ def test_workbench_pie_scrub_session() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _alloc, _free), Int32(0))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER | COMP_VELOCITY
-    var box = ecs_spawn_archetype(state.ecs, _alloc, _free, mask, 0, scene_root(state.ecs), 0.0, 5.0, 0.0)
+    var box = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, scene_root(state.ecs.raw()), 0.0, 5.0, 0.0)
     assert_true(pie_enter(state, _alloc, _free))
     assert_true(Bool(state.pie_scrub))
     assert_equal(state.pie_scrub.value().frame_count(), 1)
     for _ in range(12):
         pie_step_physics(state, Float32(1.0 / 60.0))
-    var low_y = ecs_get_telemetry(state.ecs, box).world_y
+    var low_y = ecs_get_telemetry(state.ecs.raw(), box).world_y
     assert_true(low_y < Float32(4.9))
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     assert_true(state.pie_scrub.value().mode() == ScrubMode.paused_inspect)
     assert_true(pie_scrub_step(state, -6, _alloc, _free))
     assert_true(state.pie_scrub.value().mode() == ScrubMode.scrubbing)
-    var mid_y = ecs_get_telemetry(state.ecs, box).world_y
+    var mid_y = ecs_get_telemetry(state.ecs.raw(), box).world_y
     assert_true(mid_y > low_y)
     assert_true(pie_stop(state, _alloc, _free))
     assert_equal(state.mode, EDITOR_MODE_EDIT)

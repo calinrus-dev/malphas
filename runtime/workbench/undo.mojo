@@ -2,15 +2,10 @@ from std.benchmark import keep
 from std.utils import StaticTuple
 from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.world import (
-    EcsWorld,
-    ecs_is_alive,
-    ecs_mark_all_sim_dirty,
-    ecs_propagate_waves,
-    ecs_world_destroy, ecs_register_component_at_id,
-    ecs_world_snapshot_load,
-    ecs_world_snapshot_save,
+    ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_register_component_at_id, ecs_world_snapshot_load,
 )
 from ecs.world_memory import free_pages
 from scene.gpu_slots import scene_restore_draw_order
@@ -30,116 +25,127 @@ from workbench.state import (
 )
 
 
-def _find_restored_root(world: EcsWorld) -> UInt64:
+def _find_restored_root(world: World) -> UInt64:
     """Finds the canonical depth-0 root entity after snapshot restore."""
-    var d_cnts = world.depth_counts()
-    var d_ptrs = world.depth_level_ptrs()
+    ref raw = world.raw()
+    var d_cnts = raw.depth_counts()
+    var d_ptrs = raw.depth_level_ptrs()
     if d_cnts[unsafe_offset=0] > 0 and d_ptrs[unsafe_offset=0] != 0:
-        var b0 = world.depth_bucket_at(0)
+        var b0 = raw.depth_bucket_at(0)
         for i in range(Int(d_cnts[unsafe_offset=0])):
             var eid = b0[unsafe_offset=i].self_entity
-            if ecs_is_alive(world, eid):
+            if world.is_alive(Entity.from_raw(eid)):
                 return eid
-    var ents = world.entities()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
+    var ents = raw.entities()
+    var lim = min(Int(raw.next_entity_index), Int(raw.max_entities))
     for i in range(1, lim):
         var rec = ents[unsafe_offset=i]
         if rec.is_alive():
-            return make_entity_id(UInt32(i), world.generation_of(i))
+            return make_entity_id(UInt32(i), raw.generation_of(i))
     return INVALID_ENTITY
 
 
+def create_scene_world(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int) -> Bool:
+    """Replaces `world` with a new scene world that owns its pages."""
+    var fresh = World.empty()
+    if scene_world_init(fresh.raw_mut(), alloc_fn, 0, max_entities, free_fn) != 0:
+        return False
+    world = World(fresh^.into_raw(), alloc_fn, free_fn)
+    return True
+
+
 def restore_world_exact_snapshot(
-    mut world: EcsWorld,
+    mut world: World,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     buf_ptr: UInt64,
     byte_len: UInt64,
 ) -> Bool:
-    """Losslessly resets EcsWorld and restores exact (index, generation) handles from binary snapshot."""
+    """Losslessly resets the world and restores exact (index, generation) handles from binary snapshot."""
     if buf_ptr == 0 or byte_len < 64:
         return False
     # The ECS validates schema, handles and bounds before replacing a live world.
     var rc = ecs_world_snapshot_load(
-        world, alloc_fn, free_fn, buf_ptr, byte_len, replace_existing=world.alive_entity_count != 0
+        world.raw_mut(), alloc_fn, free_fn, buf_ptr, byte_len, replace_existing=world.entity_count() != 0
     )
     if rc < 0:
         return False
-    scene_set_root(world, _find_restored_root(world))
-    _ = ecs_propagate_waves(world, True)
-    ecs_mark_all_sim_dirty(world)
+    scene_set_root(world.raw_mut(), _find_restored_root(world))
+    _ = ecs_propagate_waves(world.raw_mut(), True)
+    ecs_mark_all_sim_dirty(world.raw_mut())
     return True
 
 
 def copy_scene_types(
-    src: EcsWorld, mut dst: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    src: World, mut dst: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
+    ref src_raw = src.raw()
+    ref dst_raw = dst.raw_mut()
     # Preserve dynamic field layouts without sharing the sparse pools or live entity storage.
-    for cid in range(8, Int(src.comp_count)):
-        var d = src.comp_descs()[unsafe_offset=cid]
+    for cid in range(8, Int(src_raw.comp_count)):
+        var d = src_raw.comp_descs()[unsafe_offset=cid]
         if d.name_hash == 0:
             continue
         if ecs_register_component_at_id(
-            dst, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
+            dst_raw, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
             d.storage_kind, d.dtor_fn, d.on_add_fn, d.on_remove_fn, d.on_set_fn, d.hook_ctx, free_fn,
         ) < 0:
             return False
-        d.sparse_pool_idx = dst.comp_descs()[unsafe_offset=cid].sparse_pool_idx
-        dst.comp_descs()[unsafe_offset=cid] = d
-        dst.comp_names()[unsafe_offset=cid] = src.comp_names()[unsafe_offset=cid]
-        dst.comp_planar_layouts()[unsafe_offset=cid] = src.comp_planar_layouts()[unsafe_offset=cid]
-    for i in range(Int(src.field_desc_count)):
-        dst.field_descs()[unsafe_offset=i] = src.field_descs()[unsafe_offset=i]
-    dst.field_desc_count = src.field_desc_count
+        d.sparse_pool_idx = dst_raw.comp_descs()[unsafe_offset=cid].sparse_pool_idx
+        dst_raw.comp_descs()[unsafe_offset=cid] = d
+        dst_raw.comp_names()[unsafe_offset=cid] = src_raw.comp_names()[unsafe_offset=cid]
+        dst_raw.comp_planar_layouts()[unsafe_offset=cid] = src_raw.comp_planar_layouts()[unsafe_offset=cid]
+    for i in range(Int(src_raw.field_desc_count)):
+        dst_raw.field_descs()[unsafe_offset=i] = src_raw.field_descs()[unsafe_offset=i]
+    dst_raw.field_desc_count = src_raw.field_desc_count
     return True
 
 
-def restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
-    return scene_restore_draw_order(src, dst)
+def restore_draw_order(src: World, mut dst: World) -> Bool:
+    return scene_restore_draw_order(src.raw(), dst.raw_mut())
 
 
 def stage_snapshot(
-    src: EcsWorld, mut incoming: EcsWorld, alloc_fn: AllocPagesFn,
+    src: World, mut incoming: World, alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
 ) -> Bool:
-    if scene_world_init(incoming, alloc_fn, 0, Int(src.max_entities), free_fn) != 0:
+    if not create_scene_world(incoming, alloc_fn, free_fn, Int(src.raw().max_entities)):
         return False
     if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(
         incoming, alloc_fn, free_fn, buf_ptr, byte_len
     ):
-        ecs_world_destroy(incoming, free_fn)
+        incoming.destroy_in_place()
         return False
     # A file or history entry owns its draw order. Only Play must also
     # match the live world's bindings before stepping the sandbox.
     if require_exact_slots and not restore_draw_order(src, incoming):
-        ecs_world_destroy(incoming, free_fn)
+        incoming.destroy_in_place()
         return False
-    var src_st = scene_state_get(src)
-    var dst_st = scene_state_get(incoming)
+    var src_st = scene_state_get(src.raw())
+    var dst_st = scene_state_get(incoming.raw())
     dst_st.cam_yaw = src_st.cam_yaw
     dst_st.cam_pitch = src_st.cam_pitch
     dst_st.cam_dist = src_st.cam_dist
     dst_st.cam_target_x = src_st.cam_target_x
     dst_st.cam_target_y = src_st.cam_target_y
     dst_st.cam_target_z = src_st.cam_target_z
-    scene_state_set(incoming, dst_st)
+    scene_state_set(incoming.raw_mut(), dst_st)
     return True
 
 
 def restore_history(
-    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     ptr: UInt64, n: UInt64,
 ) -> Bool:
-    var incoming = EcsWorld.empty()
+    var incoming = World.empty()
     if not stage_snapshot(world, incoming, alloc_fn, free_fn, ptr, n):
         return False
-    ecs_world_destroy(world, free_fn)
     world = incoming^
     return True
 
 
 def _capture_snapshot_into(
-    world: EcsWorld,
+    world: World,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     mut buf_ptr: UInt64,
@@ -152,13 +158,13 @@ def _capture_snapshot_into(
         var mem = alloc_fn(cap, 64)
         if not mem:
             return False
-        var new_ptr = UInt64(Int(mem.value()))
-        var written = ecs_world_snapshot_save(world, new_ptr, cap, True)
+        var bytes = mem.value().unsafe_bitcast[UInt8]()
+        var written = world.save_snapshot(Span(unsafe_ptr=bytes, length=Int(cap)), exact_handles=True)
         if written > 0:
             free_pages(free_fn, buf_ptr, buf_cap)
-            buf_ptr = new_ptr
+            buf_ptr = UInt64(Int(mem.value()))
             buf_cap = cap
-            out_len = written
+            out_len = UInt64(written)
             return True
         free_fn(mem.value(), cap)
         cap *= 2
@@ -208,7 +214,7 @@ def undo_seal_coalesce(mut stack: UndoStack):
 
 def undo_capture_baseline(
     mut stack: UndoStack,
-    world: EcsWorld,
+    world: World,
     selected_eid: UInt64,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -237,7 +243,7 @@ def _discard_redo(mut stack: UndoStack, free_fn: FreePagesFn):
 
 def undo_push(
     mut stack: UndoStack,
-    world: EcsWorld,
+    world: World,
     selected_eid: UInt64,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -309,7 +315,7 @@ def current_revision(stack: UndoStack) -> UInt64:
     return stack.entries[Int(stack.cursor)].revision
 
 
-def undo_restore_current(mut stack: UndoStack, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+def undo_restore_current(mut stack: UndoStack, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     """Takes back a preview: the world returns to the last edit, if the history holds it."""
     if stack.failed or stack.cursor < 0:
         return False
@@ -319,7 +325,7 @@ def undo_restore_current(mut stack: UndoStack, mut world: EcsWorld, alloc_fn: Al
 
 def undo_apply_undo(
     mut stack: UndoStack,
-    mut world: EcsWorld,
+    mut world: World,
     mut selected_eid: UInt64,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -335,16 +341,16 @@ def undo_apply_undo(
     stack.failed = False
     stack.cursor = Int32(target)
     # Keep the object whose edit was undone. A delete selects the root, and undoing a spawn removes its object.
-    if ecs_is_alive(world, edited) and edited != scene_root(world):
+    if world.is_alive(Entity.from_raw(edited)) and edited != scene_root(world.raw()):
         selected_eid = edited
     else:
-        selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
+        selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world.raw())
     return True
 
 
 def undo_apply_redo(
     mut stack: UndoStack,
-    mut world: EcsWorld,
+    mut world: World,
     mut selected_eid: UInt64,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
@@ -357,7 +363,7 @@ def undo_apply_redo(
         return False
     stack.failed = False
     stack.cursor = Int32(target)
-    selected_eid = entry.selected_eid if ecs_is_alive(world, entry.selected_eid) else scene_root(world)
+    selected_eid = entry.selected_eid if world.is_alive(Entity.from_raw(entry.selected_eid)) else scene_root(world.raw())
     return True
 
 
@@ -382,7 +388,7 @@ def checkpoint_bank_destroy(mut bank: CheckpointBank, free_fn: FreePagesFn):
 def checkpoint_save_slot(
     mut bank: CheckpointBank,
     slot_idx: Int,
-    world: EcsWorld,
+    world: World,
     selected_eid: UInt64,
     view_mode: UInt32,
     time_s: Float32,
@@ -406,10 +412,10 @@ def checkpoint_save_slot(
         lbl[i] = label_ptr[unsafe_offset=i]
     var cid = bank.next_id
     bank.next_id += 1
-    var st = scene_state_get(world)
+    var st = scene_state_get(world.raw())
     bank.slots[slot_idx] = CheckpointEntry(
         b_ptr, b_cap, b_len, selected_eid,
-        cid, world.alive_entity_count, view_mode, 1, UInt8(ln), 0,
+        cid, UInt32(world.entity_count()), view_mode, 1, UInt8(ln), 0,
         st.cam_yaw, st.cam_pitch, st.cam_dist,
         st.cam_target_x, st.cam_target_y, st.cam_target_z,
         time_s, lbl, bank.active_document,
@@ -419,7 +425,7 @@ def checkpoint_save_slot(
 
 def checkpoint_save_pre_agent(
     mut bank: CheckpointBank,
-    world: EcsWorld,
+    world: World,
     selected_eid: UInt64,
     view_mode: UInt32,
     time_s: Float32,
@@ -435,7 +441,7 @@ def checkpoint_save_pre_agent(
 
 def checkpoint_save_named(
     mut bank: CheckpointBank,
-    world: EcsWorld,
+    world: World,
     selected_eid: UInt64,
     view_mode: UInt32,
     time_s: Float32,
@@ -463,7 +469,7 @@ def checkpoint_save_named(
 def checkpoint_restore_slot(
     bank: CheckpointBank,
     slot_idx: Int,
-    mut world: EcsWorld,
+    mut world: World,
     mut selected_eid: UInt64,
     mut view_mode: UInt32,
     alloc_fn: AllocPagesFn,
@@ -477,8 +483,8 @@ def checkpoint_restore_slot(
         return False
     if not restore_history(world, alloc_fn, free_fn, cp.buf_ptr, cp.byte_len):
         return False
-    selected_eid = cp.selected_eid if ecs_is_alive(world, cp.selected_eid) else scene_root(world)
-    scene_set_camera(world, cp.cam_yaw, cp.cam_pitch, cp.cam_dist, cp.cam_tx, cp.cam_ty, cp.cam_tz)
+    selected_eid = cp.selected_eid if world.is_alive(Entity.from_raw(cp.selected_eid)) else scene_root(world.raw())
+    scene_set_camera(world.raw_mut(), cp.cam_yaw, cp.cam_pitch, cp.cam_dist, cp.cam_tx, cp.cam_ty, cp.cam_tz)
     view_mode = cp.view_mode
     return True
 
@@ -486,7 +492,7 @@ def checkpoint_restore_slot(
 def checkpoint_restore_by_id(
     bank: CheckpointBank,
     cp_id: UInt32,
-    mut world: EcsWorld,
+    mut world: World,
     mut selected_eid: UInt64,
     mut view_mode: UInt32,
     alloc_fn: AllocPagesFn,

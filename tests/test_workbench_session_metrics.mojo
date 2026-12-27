@@ -97,13 +97,13 @@ def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = scene_root(s.ecs)
+    var root = scene_root(s.ecs.raw())
     for i in range(124):
         _ = scene_spawn_from_prefab(
-            s.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root,
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root,
             Float32(i % 16 - 8) * 2, 1, Float32(i // 16 + 2) * 2,
         )
-    assert_equal(s.ecs.alive_entity_count, UInt32(128))
+    assert_equal(s.ecs.entity_count(), 128)
     var eid = s.selected_entity_id
     var f = _make_empty_frame()
     var mem = _test_alloc_pages(16384 * 64, 64).value()
@@ -155,12 +155,12 @@ def main() raises:
     scroll.report("scroll")
 
     var drag = Series()
-    var start_x = ecs_get_telemetry(s.ecs, eid).local_x
+    var start_x = ecs_get_telemetry(s.ecs.raw(), eid).local_x
     var cursor = s.undo.cursor
     _step(s, f, setup, track, EVENT_POINTER_BTN, MOUSE_LEFT, 1020, 135)
     for i in range(SAMPLES):
         _step(s, f, drag, track, EVENT_POINTER_MOV, 0, Float32(1022 + i * 2), 135)
-    assert_true(ecs_get_telemetry(s.ecs, eid).local_x > start_x)
+    assert_true(ecs_get_telemetry(s.ecs.raw(), eid).local_x > start_x)
     assert_equal(s.undo.cursor, cursor)
     drag.report("drag")
     _step(s, f, setup, track, EVENT_POINTER_BTN, RELEASE, 1100, 135)
@@ -177,7 +177,7 @@ def main() raises:
     var enter = Series()
     var play = Series()
     var stop = Series()
-    var edited_x = ecs_get_telemetry(s.ecs, eid).local_x
+    var edited_x = ecs_get_telemetry(s.ecs.raw(), eid).local_x
     for i in range(SAMPLES + 1):
         _step(s, f, setup, track, EVENT_POINTER_BTN, MOUSE_LEFT, 604, 20)
         if i == 0:
@@ -194,7 +194,7 @@ def main() raises:
         else:
             _step(s, f, stop, track, EVENT_POINTER_BTN, RELEASE, 686, 20)
         assert_equal(s.mode, EDITOR_MODE_EDIT)
-        assert_equal(ecs_get_telemetry(s.ecs, eid).local_x, edited_x)
+        assert_equal(ecs_get_telemetry(s.ecs.raw(), eid).local_x, edited_x)
     assert_equal(play.idle, 0)
     enter.report("enter_play")
     play.report("play")

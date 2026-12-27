@@ -51,17 +51,17 @@ def main() raises:
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
     var frame = _make_empty_frame()
-    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     var cid = UInt32(ids.light_cid)
     comptime BUFFER_BYTES = CAMERA_LIGHT_ARRAY_OFFSET + MAX_GPU_LIGHTS * size_of[GpuLight64]()
     var mem = _test_alloc_pages(UInt64(BUFFER_BYTES), 64).value()
     var buf = UInt64(Int(mem))
     var lights = Pointer[GpuLight64, ImmAnyOrigin](unsafe_from_address=Int(mem) + CAMERA_LIGHT_ARRAY_OFFSET)
-    state.selected_entity_id = scene_root(state.ecs)
+    state.selected_entity_id = scene_root(state.ecs.raw())
     assert_true(_agent(state, frame, '{"tool":"add_environment"}'))
     assert_true(_send(state, frame, CMD_SET_FIELD_F32, UInt32(ids.env_cid), 1, 90))
     assert_true(_send(state, frame, CMD_SET_FIELD_F32, UInt32(ids.env_cid), 2, -10))
-    var n = rhi_sync_lights_and_env(state.ecs, ids, buf)
+    var n = rhi_sync_lights_and_env(state.ecs.raw(), ids, buf)
     var camera = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(mem))
     assert_equal(camera[unsafe_offset=19], Float32(90))
     assert_equal(camera[unsafe_offset=23], Float32(-10))
@@ -77,7 +77,7 @@ def main() raises:
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"range","value":0.1}'))
     assert_true(_send(state, frame, CMD_SET_FIELD_F32, cid, 6, 1))
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"dir_y","value":0}'))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     var light = lights[unsafe_offset=Int(n)]
     assert_equal(Pointer(to=light.kind_bits).unsafe_bitcast[UInt32]()[], UInt32(2))
     assert_equal(light.col_r, Float32(0.125))
@@ -86,7 +86,7 @@ def main() raises:
     assert_equal(light.dir_x, Float32(1))
     assert_equal(light.dir_y, Float32(0))
     assert_true(_send(state, frame, CMD_DUPLICATE))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 2)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 2)
     for i in range(Int(n), Int(n) + 2):
         assert_equal(lights[unsafe_offset=i].intensity, Float32(35.5))
         assert_equal(lights[unsafe_offset=i].range_m, Float32(0.1))
@@ -112,26 +112,26 @@ def main() raises:
     state.ai.writes_locked = 0
     assert_equal(state.undo.cursor, cursor)
     assert_true(_send(state, frame, CMD_SET_LIGHT_FLAG, LIGHT_FLAG_ENABLED, 0))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n)
     assert_true(_send(state, frame, CMD_UNDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     assert_true(_send(state, frame, CMD_REDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n)
     assert_true(_send(state, frame, CMD_RESET_PROPERTIES, cid))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     light = lights[unsafe_offset=Int(n)]
     assert_equal(light.dir_x, Float32(0))
     assert_equal(light.dir_y, Float32(-1))
     assert_equal(Pointer(to=light.kind_bits).unsafe_bitcast[UInt32]()[], LIGHT_KIND_POINT)
     assert_true(_send(state, frame, CMD_UNDO))
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"enabled","value":1}'))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     assert_equal(lights[unsafe_offset=Int(n)].dir_x, Float32(1))
     assert_equal(state.selected_entity_id, eid)
     # Spot angles are authored in degrees. The renderer must still receive ordered cosines.
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"inner_deg","value":0}'))
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"outer_deg","value":90}'))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     assert_equal(lights[unsafe_offset=Int(n)].inner_cos, Float32(1))
     assert_equal(lights[unsafe_offset=Int(n)].outer_cos, Float32(0))
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"inner_deg","value":30}'))
@@ -144,10 +144,10 @@ def main() raises:
     assert_true(not _send(state, frame, CMD_SET_FIELD_F32, cid, 10, -0.5))
     assert_equal(state.undo.cursor, cursor)
     assert_true(_send(state, frame, CMD_UNDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     assert_equal(lights[unsafe_offset=Int(n)].outer_cos, Float32(0))
     assert_true(_send(state, frame, CMD_REDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     light = lights[unsafe_offset=Int(n)]
     assert_almost_equal(light.inner_cos, Float32(0.8660254), atol=1e-6)
     assert_almost_equal(light.outer_cos, Float32(0.5), atol=1e-6)
@@ -168,7 +168,7 @@ def main() raises:
             if step == 2 and attempt == 0:
                 state.ui_ctx.input.keys_pressed_count = 1
                 state.ui_ctx.input.keys_pressed[0] = UI_KEY_ESC
-            var cosine = ecs_get_planar_leaf_ptr(state.ecs, eid, ids.light_cid, 9)
+            var cosine = ecs_get_planar_leaf_ptr(state.ecs.raw(), eid, ids.light_cid, 9)
             var prior = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(cosine))[]
             var traversal = NumericTraversal()
             draw_numeric_field(state, frame, traversal, eid, Int(cid), 9, 2, UiRect(0, 0, 250, 24),
@@ -176,31 +176,31 @@ def main() raises:
                 _test_alloc_pages, _test_free_pages, cone=True)
             _ = ui_end_frame(state.ui_ctx)
         assert_equal(state.undo.cursor, cursor + Int32(attempt))
-        assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+        assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
         if attempt == 0:
             assert_equal(lights[unsafe_offset=Int(n)].inner_cos, Float32(0.87654321))
         else:
             assert_true(lights[unsafe_offset=Int(n)].inner_cos < 0.8)
     assert_true(_send(state, frame, CMD_UNDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     assert_equal(lights[unsafe_offset=Int(n)].inner_cos, Float32(0.87654321))
 
     # A scene from another producer can set unrelated bits. Preserve those across edits.
-    var addr = ecs_get_planar_leaf_ptr(state.ecs, eid, ids.light_cid, 11)
+    var addr = ecs_get_planar_leaf_ptr(state.ecs.raw(), eid, ids.light_cid, 11)
     assert_true(addr != 0)
     var extra = UInt32(1 << 24)
     Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] |= extra
     assert_true(_agent(state, frame, '{"tool":"set_light","field":"shadows","value":0}'))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     light = lights[unsafe_offset=Int(n)]
     assert_equal(Pointer(to=light.flags_bits).unsafe_bitcast[UInt32]()[], LIGHT_FLAG_ENABLED | extra)
     assert_true(_send(state, frame, CMD_SET_LIGHT_FLAG, LIGHT_FLAG_CAST_SHADOWS, 1))
     assert_true(_send(state, frame, CMD_UNDO))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     light = lights[unsafe_offset=Int(n)]
     assert_equal(Pointer(to=light.flags_bits).unsafe_bitcast[UInt32]()[], LIGHT_FLAG_ENABLED | extra)
     assert_true(_send(state, frame, CMD_RESET_PROPERTIES, cid))
-    assert_equal(rhi_sync_lights_and_env(state.ecs, ids, buf), n + 1)
+    assert_equal(rhi_sync_lights_and_env(state.ecs.raw(), ids, buf), n + 1)
     light = lights[unsafe_offset=Int(n)]
     assert_equal(Pointer(to=light.flags_bits).unsafe_bitcast[UInt32]()[], LIGHT_FLAG_ENABLED | LIGHT_FLAG_CAST_SHADOWS | extra)
     assert_equal(light.inner_cos, Float32(0.9))

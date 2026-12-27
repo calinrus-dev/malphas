@@ -39,8 +39,8 @@ def check_play_motion() raises:
     var frame = _make_empty_frame()
     assert_true(play_command(state, frame, CMD_NEW_SCENE))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
-    var root = scene_root(state.ecs)
-    var box = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 0.6, 0, 6)
+    var root = scene_root(state.ecs.raw())
+    var box = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 0.6, 0, 6)
     var ui = _test_alloc_pages(16384 * 64, 64).value()
     var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(ui))
     var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
@@ -53,7 +53,7 @@ def check_play_motion() raises:
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
         assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=1], box)
         # A later spawn shares the slab and gets its body on the next step.
-        var free = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 3, 0, 3)
+        var free = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0, 3, 0, 3)
         var elapsed = Float32(0)
         var last_x = Float32(0)
         for tick in range(7):
@@ -67,16 +67,16 @@ def check_play_motion() raises:
             _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
             frame.frame_index += 1
             var x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=1]
-            var pose = ecs_get_telemetry(state.ecs, box)
+            var pose = ecs_get_telemetry(state.ecs.raw(), box)
             if tick == 0:
                 assert_almost_equal(x, Float32(0.09991667 if hz == 60 else 0.04997917), atol=1e-4)
             assert_equal(state.mode, EDITOR_MODE_PLAY if tick < 3 else EDITOR_MODE_PAUSED)
             assert_almost_equal(pose.world_x, x, atol=1e-4)
             assert_almost_equal(pose.world_y, state.physics.f32_col(state.physics.off_py)[unsafe_offset=1], atol=1e-4)
-            assert_almost_equal(scene_sim_time(state.ecs), elapsed, atol=1e-6)
+            assert_almost_equal(scene_sim_time(state.ecs.raw()), elapsed, atol=1e-6)
             assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=2], free)
             var free_x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=2]
-            assert_almost_equal(ecs_get_telemetry(state.ecs, free).world_x, free_x, atol=1e-4)
+            assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), free).world_x, free_x, atol=1e-4)
             assert_almost_equal(free_x, 3 * elapsed, atol=1e-3)
             if advance:
                 assert_true(x > last_x)
@@ -129,21 +129,21 @@ def check_issue_211_and_218() raises:
     assert_true(not play_command(state, frame, CMD_PLAY_STEP))
     assert_true(play_command(state, frame, CMD_NEW_SCENE))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
-    var root = scene_root(state.ecs)
-    _ = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 0.5, 0.0, 6.0)
+    var root = scene_root(state.ecs.raw())
+    _ = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 0.5, 0.0, 6.0)
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     assert_equal(_run_tool(state, frame, String('{"tool":"play_step"}')), Int32(1))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_almost_equal(scene_sim_time(state.ecs), Float32(1.0 / 60.0), atol=1e-6)
+    assert_almost_equal(scene_sim_time(state.ecs.raw()), Float32(1.0 / 60.0), atol=1e-6)
     assert_true(play_command(state, frame, CMD_PLAY_STOP))
 
     # #211.2: group, ungroup, reparent, align, distribute via command bus & AI bridge
-    var a = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 1.0, 0.0)
-    var b = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 2.0, 4.0, 0.0)
-    var c = ecs_spawn_archetype(state.ecs, _test_alloc_pages, _test_free_pages, mask, 0, root, 9.0, 7.0, 0.0)
+    var a = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 0.0, 1.0, 0.0)
+    var b = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 2.0, 4.0, 0.0)
+    var c = ecs_spawn_archetype(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, root, 9.0, 7.0, 0.0)
     state.selected_entity_id = a
     state.tree_selection.clear()
     assert_true(state.tree_selection.reserve(3, _test_alloc_pages, _test_free_pages))
@@ -154,9 +154,9 @@ def check_issue_211_and_218() raises:
     state.tree_selection.primary_slot = 0
     state.tree_selection.anchor = a
     assert_equal(_run_tool(state, frame, String('{"tool":"distribute","axis":"x"}')), Int32(1))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, b).local_x, Float32(4.5), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), b).local_x, Float32(4.5), atol=1e-4)
     assert_equal(_run_tool(state, frame, String('{"tool":"align","axis":"y"}')), Int32(1))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, c).local_y, Float32(1.0), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), c).local_y, Float32(1.0), atol=1e-4)
     assert_equal(_run_tool(state, frame, String('{"tool":"align","axis":"w"}')), Int32(0))
     assert_equal(_run_tool(state, frame, String('{"tool":"group"}')), Int32(1))
     var grp = state.selected_entity_id
@@ -240,51 +240,51 @@ def main() raises:
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 8), Int32(0))
     var frame = _make_empty_frame()
     var selected = state.selected_entity_id
-    var x = ecs_get_telemetry(state.ecs, selected).local_x
-    var camera = scene_state_get(state.ecs).cam_dist
-    var authored = state.ecs.entities_ptr
+    var x = ecs_get_telemetry(state.ecs.raw(), selected).local_x
+    var camera = scene_state_get(state.ecs.raw()).cam_dist
+    var authored = state.ecs.raw().entities_ptr
     track[unsafe_offset=5] = 1
     assert_true(not play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_EDIT)
-    assert_equal(state.ecs.entities_ptr, authored)
+    assert_equal(state.ecs.raw().entities_ptr, authored)
     track[unsafe_offset=5] = 0
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
-    assert_true(state.ecs.entities_ptr != authored)
-    var live_gpu_cnt = scene_gpu_slot_count(state.ecs)
-    assert_equal(live_gpu_cnt, scene_gpu_slot_count(state.pie_authored))
+    assert_true(state.ecs.raw().entities_ptr != authored)
+    var live_gpu_cnt = scene_gpu_slot_count(state.ecs.raw())
+    assert_equal(live_gpu_cnt, scene_gpu_slot_count(state.pie_authored.raw()))
     for i in range(Int(live_gpu_cnt)):
-        var eid = scene_gpu_slot_owner(state.ecs, i)
-        assert_equal(eid, scene_gpu_slot_owner(state.pie_authored, i))
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var eid = scene_gpu_slot_owner(state.ecs.raw(), i)
+        assert_equal(eid, scene_gpu_slot_owner(state.pie_authored.raw(), i))
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         assert_equal(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)], UInt32(i))
     for op in [CMD_SAVE_SCENE, CMD_LOAD_SCENE]:
         var result = editor_dispatch_command(state, frame, EditorCommand.make(op), _test_alloc_pages, _test_free_pages)
         assert_equal(result.err_code, CMD_ERR_PIE_ACTIVE)
-    ecs_set_local_pos(state.ecs, selected, 117, 0, 0)
-    var st_play = scene_state_get(state.ecs)
+    ecs_set_local_pos(state.ecs.raw_mut(), selected, 117, 0, 0)
+    var st_play = scene_state_get(state.ecs.raw())
     st_play.cam_dist = 2
-    scene_state_set(state.ecs, st_play)
-    state.selected_entity_id = scene_root(state.ecs)
+    scene_state_set(state.ecs.raw_mut(), st_play)
+    state.selected_entity_id = scene_root(state.ecs.raw())
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    state.pie_authored.entities_ptr = 0
+    state.pie_authored.raw_mut().entities_ptr = 0
     assert_true(not play_command(state, frame, CMD_PLAY_STOP))
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    state.pie_authored.entities_ptr = authored
+    state.pie_authored.raw_mut().entities_ptr = authored
     # Stop must recover even when every subsequent allocation fails.
     track[unsafe_offset=5] = 1
     var count = track[]
     assert_true(play_command(state, frame, CMD_PLAY_STOP))
     assert_equal(track[], count)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
-    assert_equal(state.ecs.entities_ptr, authored)
+    assert_equal(state.ecs.raw().entities_ptr, authored)
     assert_equal(state.selected_entity_id, selected)
-    assert_equal(ecs_get_telemetry(state.ecs, selected).local_x, x)
-    assert_equal(scene_state_get(state.ecs).cam_dist, camera)
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), selected).local_x, x)
+    assert_equal(scene_state_get(state.ecs.raw()).cam_dist, camera)
     assert_equal(state.physics.storage_ptr, 0)
     assert_true(not play_command(state, frame, CMD_PLAY_TOGGLE))
-    assert_equal(state.ecs.entities_ptr, authored)
+    assert_equal(state.ecs.raw().entities_ptr, authored)
     assert_true(not play_command(state, frame, CMD_PLAY_STOP))
     track[unsafe_offset=5] = 0
     assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))

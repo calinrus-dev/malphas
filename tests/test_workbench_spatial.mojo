@@ -62,8 +62,8 @@ def main() raises:
     assert_equal(state.pending_pick_click, UInt32(0))
     assert_equal(state.selected_entity_id, eid)
     assert_equal(snap_value(-1.25, 0.5), Float32(-1.5))
-    var tel = ecs_get_telemetry(state.ecs, eid)
-    var length = scene_state_get(state.ecs).cam_dist * Float32(0.18)
+    var tel = ecs_get_telemetry(state.ecs.raw(), eid)
+    var length = scene_state_get(state.ecs.raw()).cam_dist * Float32(0.18)
     var vx = Float32(frame.vp_x)
     var vy = Float32(frame.vp_y)
     var vw = Float32(frame.vp_w)
@@ -74,20 +74,20 @@ def main() raises:
         assert_equal(state.gizmo_drag_axis, GIZMO_AXIS_Y)
         for i in range(1, 5):
             send(state, frame, EVENT_POINTER_MOV, 0, tip.sx, tip.sy - Float32(i * 16))
-        assert_true(ecs_get_telemetry(state.ecs, eid).local_y > tel.local_y)
+        assert_true(ecs_get_telemetry(state.ecs.raw(), eid).local_y > tel.local_y)
         assert_equal(state.undo.cursor, Int32(0))
         if cancel == 0:
             send(state, frame, EVENT_KEY, KEY_ESC)
         send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, tip.sx, tip.sy - 64)
         if cancel == 0:
-            assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, tel.local_y)
+            assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_y, tel.local_y)
             assert_equal(state.undo.cursor, Int32(0))
     assert_equal(state.undo.cursor, Int32(1))
-    var moved = ecs_get_telemetry(state.ecs, eid)
+    var moved = ecs_get_telemetry(state.ecs.raw(), eid)
     assert_true(abs(moved.world_y - snap_value(moved.world_y, 0.5)) < 0.00001)
     assert_equal(moved.local_x, tel.local_x)
     send(state, frame, EVENT_KEY, 90, 0, 0, MOD_CTRL)
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_y, tel.local_y)
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_y, tel.local_y)
     # Local X of a 90 degree yaw points down world Z.
     click(state, frame, x + 70, y)
     assert_true(state.gizmo_local)
@@ -98,12 +98,12 @@ def main() raises:
     send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, tip.sx, tip.sy)
     assert_equal(state.gizmo_drag_axis, GIZMO_AXIS_X)
     send(state, frame, EVENT_POINTER_MOV, 0, tip.sx * 2 - center.sx, tip.sy * 2 - center.sy)
-    moved = ecs_get_telemetry(state.ecs, eid)
+    moved = ecs_get_telemetry(state.ecs.raw(), eid)
     assert_true(abs(moved.local_x - tel.local_x) < 0.00001)
     assert_true(abs(moved.local_z - tel.local_z + 1.0) < 0.00001)
     send(state, frame, EVENT_KEY, KEY_ESC)
     send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, tip.sx, tip.sy)
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_z, tel.local_z)
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_z, tel.local_z)
 
     state.gizmo_mode = GIZMO_MODE_SCALE
     click(state, frame, x + 180, y)
@@ -141,11 +141,11 @@ def main() raises:
     assert_true(read_render_transform(state, eid, sx, sy, sz, yaw))
     assert_equal(yaw, old_yaw)
     # Shift turns by a quarter past half a circle, and the ring follows the pointer from above and below
-    var above = scene_state_get(state.ecs)
+    var above = scene_state_get(state.ecs.raw())
     for pitch in [Float32(0.5), Float32(-0.5)]:
         var cam = above
         cam.cam_pitch = pitch
-        scene_state_set(state.ecs, cam)
+        scene_state_set(state.ecs.raw_mut(), cam)
         send(state, frame, EVENT_POINTER_MOV, 0)
         var c = project_world_to_screen(state.last_cam, tel.world_x, tel.world_y, tel.world_z, vx, vy, vw, vh)
         tip = project_world_to_screen(state.last_cam, tel.world_x + length * Float32(0.92), tel.world_y, tel.world_z, vx, vy, vw, vh)
@@ -160,7 +160,7 @@ def main() raises:
         assert_true(abs(yaw - snap_value(old_yaw + turned, gizmo_step(state))) < 1e-4)
         send(state, frame, EVENT_KEY, KEY_ESC)
         send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, c.sx, c.sy)
-    scene_state_set(state.ecs, above)
+    scene_state_set(state.ecs.raw_mut(), above)
     assert_equal(state.undo.cursor, Int32(0))
 
     frame.fb_width = 800
@@ -174,30 +174,30 @@ def main() raises:
     assert_true(state.grid_visible)
     assert_true(grid_line_alpha(-2.5, 0.5, 1) > grid_line_alpha(-2, 0.5, 1))
     assert_true(grid_line_alpha(5, 1, 0) > grid_line_alpha(5, 1, 10))
-    var orig_cam = scene_state_get(state.ecs)
+    var orig_cam = scene_state_get(state.ecs.raw())
     var original_yaw = orig_cam.cam_yaw
     var original_pitch = orig_cam.cam_pitch
     var original_dist = orig_cam.cam_dist
     var original_x = orig_cam.cam_target_x
     click(state, frame, vx + 45, vy + vh - 73)
-    assert_true(scene_state_get(state.ecs).cam_pitch > 1.56)
+    assert_true(scene_state_get(state.ecs.raw()).cam_pitch > 1.56)
     click(state, frame, vx + 73, vy + vh - 45)
-    assert_true(scene_state_get(state.ecs).cam_yaw > 1.56)
+    assert_true(scene_state_get(state.ecs.raw()).cam_yaw > 1.56)
     click(state, frame, vx + 17, vy + vh - 45)
-    assert_equal(scene_state_get(state.ecs).cam_yaw, Float32(0))
-    assert_equal(scene_state_get(state.ecs).cam_pitch, Float32(0))
-    state.selected_entity_id = scene_root(state.ecs)
+    assert_equal(scene_state_get(state.ecs.raw()).cam_yaw, Float32(0))
+    assert_equal(scene_state_get(state.ecs.raw()).cam_pitch, Float32(0))
+    state.selected_entity_id = scene_root(state.ecs.raw())
     click(state, frame, vx + 172, vy + vh - 20)
-    assert_true(scene_state_get(state.ecs).cam_dist > 6.7)
+    assert_true(scene_state_get(state.ecs.raw()).cam_dist > 6.7)
     click(state, frame, vx + 115, vy + vh - 48)
     assert_true(not state.has_previous_orbit)
-    var restored_cam = scene_state_get(state.ecs)
+    var restored_cam = scene_state_get(state.ecs.raw())
     assert_equal(restored_cam.cam_yaw, original_yaw)
     assert_equal(restored_cam.cam_pitch, original_pitch)
     assert_equal(restored_cam.cam_dist, original_dist)
     assert_equal(restored_cam.cam_target_x, original_x)
     click(state, frame, vx + 115, vy + vh - 20)
-    var reset_cam = scene_state_get(state.ecs)
+    var reset_cam = scene_state_get(state.ecs.raw())
     assert_equal(reset_cam.cam_dist, Float32(6.7))
     assert_equal(reset_cam.cam_pitch, Float32(0.17))
     assert_equal(reset_cam.cam_yaw, Float32(-0.22))
@@ -232,7 +232,7 @@ def main() raises:
     var serial = state.undo.serial
     send(state, frame, EVENT_POINTER_MOV, 0)
     for target in [light, camera]:
-        var pose = ecs_get_telemetry(state.ecs, target)
+        var pose = ecs_get_telemetry(state.ecs.raw(), target)
         var projected = project_world_to_screen(state.last_cam, pose.world_x, pose.world_y, pose.world_z,
             Float32(frame.vp_x), Float32(frame.vp_y), Float32(frame.vp_w), Float32(frame.vp_h))
         assert_true(projected.visible)
@@ -247,9 +247,9 @@ def main() raises:
     click(state, frame, vx + vw - 200, vy + 20)
     assert_true(state.grid_visible)
     # Far from the origin, a dropped asset lands under the pointer. In 2D, Focus moves the 2D view.
-    var far = scene_state_get(state.ecs)
+    var far = scene_state_get(state.ecs.raw())
     far.cam_target_x = 60
-    scene_state_set(state.ecs, far)
+    scene_state_set(state.ecs.raw_mut(), far)
     var area = UiRect(0, 0, 800, 600)
     var view = build_orbit_camera_gpu(area.w / area.h, far.cam_yaw, far.cam_pitch, far.cam_dist, 60, far.cam_target_y, far.cam_target_z)
     for offset in [(Float32(0), Float32(0)), (Float32(1.5), Float32(1)), (Float32(-1), Float32(-2))]:
@@ -262,8 +262,8 @@ def main() raises:
     state.view_mode = VIEW_MODE_2D
     state.selected_entity_id = light
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_FOCUS_SELECTED), _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ortho_pan_x, ecs_get_telemetry(state.ecs, light).world_x)
-    assert_equal(scene_state_get(state.ecs).cam_target_x, Float32(60))
+    assert_equal(state.ortho_pan_x, ecs_get_telemetry(state.ecs.raw(), light).world_x)
+    assert_equal(scene_state_get(state.ecs.raw()).cam_target_x, Float32(60))
     assert_equal(state.cam_anim_active, UInt32(0))
     editor_world_destroy(state, _test_free_pages)
     _test_free_pages(mem, 16384 * 64)

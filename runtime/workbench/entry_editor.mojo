@@ -60,6 +60,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -3
 
     var state_ptr = mem.value().unsafe_bitcast[EditorWorldState]()
+    state_ptr.unsafe_write(EditorWorldState())  # `editor_world_init` destroys the state that it replaces.
     var rc = editor_world_init(state_ptr[], h[].alloc_pages_fn, h[].free_pages_fn, 8)
     if rc != 0:
         h[].free_pages_fn(mem.value(), WORLD_PAGE_BYTES)
@@ -119,10 +120,10 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
         var state_ptr = _editor_state(prev_world_ptr)
         if state_ptr[].schema_hash != WORKBENCH_SCHEMA_HASH:
             return -3
-        scene_rebind_world_hooks(state_ptr[].ecs)
+        scene_rebind_world_hooks(state_ptr[].ecs.raw_mut())
         # Play keeps the authored world aside until Stop.
-        if state_ptr[].pie_authored.entities_ptr != 0:
-            scene_rebind_world_hooks(state_ptr[].pie_authored)
+        if state_ptr[].pie_authored.raw().entities_ptr != 0:
+            scene_rebind_world_hooks(state_ptr[].pie_authored.raw_mut())
         state_ptr[].reload_count += 1
         state_ptr[].layout_dirty = 1
         state_ptr[].atlas_uploaded = 0

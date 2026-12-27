@@ -32,7 +32,7 @@ from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT, lin
 
 
 def _choice(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises -> UInt32:
-    var addr = ecs_get_planar_leaf_ptr(state.ecs, eid, cid, index)
+    var addr = ecs_get_planar_leaf_ptr(state.ecs.raw(), eid, cid, index)
     assert_true(addr != 0)
     return Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
 
@@ -130,10 +130,10 @@ def _check_add_comp_and_camera_edits(
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1120, button_y, quick_click=True)
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1120, button_y + 34, quick_click=True)
     assert_equal(state.add_comp_open, UInt32(0))
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, selected_at_start, ids.light_cid, 0) != 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), selected_at_start, ids.light_cid, 0) != 0)
     assert_equal(state.undo.cursor, initial_cursor + 1)
     assert_true(_command(state, frame, CMD_UNDO))
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, selected_at_start, ids.light_cid, 0) == 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), selected_at_start, ids.light_cid, 0) == 0)
 
     var cid = ids.camera_cid
     assert_true(_command(state, frame, CMD_SPAWN_PRIMITIVE, Int(PRIM_CAMERA)))
@@ -265,7 +265,7 @@ def _check_clip_planes_and_filter(
         assert_equal(_value(state, camera, cid, 1), bound)
 
     # A prior editor could save an invalid FOV. Loading must preserve it until correction.
-    var old_fov = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 1)
+    var old_fov = ecs_get_planar_leaf_ptr(state.ecs.raw(), camera, cid, 1)
     assert_true(old_fov != 0)
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_fov))[] = 999
     assert_true(_command(state, frame, CMD_SAVE_SCENE))
@@ -303,7 +303,7 @@ def _check_clip_planes_and_filter(
     assert_equal(_value(state, camera, cid, 3), Float32(1000))
 
     # An old inverted pair can be repaired from either side. Escape keeps its original bits.
-    var old_near = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 2)
+    var old_near = ecs_get_planar_leaf_ptr(state.ecs.raw(), camera, cid, 2)
     assert_true(old_near != 0)
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_near))[] = 1001
     assert_true(_command(state, frame, CMD_SAVE_SCENE))
@@ -330,7 +330,7 @@ def _check_clip_planes_and_filter(
     assert_equal(_value(state, camera, cid, 3), Float32(1024))
 
     # Reset writes near before far. The previous far can be below the default near.
-    var old_far = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 3)
+    var old_far = ecs_get_planar_leaf_ptr(state.ecs.raw(), camera, cid, 3)
     assert_true(old_far != 0)
     Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(old_far))[] = 0.05
     assert_true(_command(state, frame, CMD_RESET_PROPERTIES, cid))
@@ -339,7 +339,7 @@ def _check_clip_planes_and_filter(
     assert_true(_command(state, frame, CMD_SET_FIELD_F32, cid, 1, 0, 75))
 
     # A newer file can contain a projection unknown to this editor.
-    var addr = ecs_get_planar_leaf_ptr(state.ecs, camera, cid, 0)
+    var addr = ecs_get_planar_leaf_ptr(state.ecs.raw(), camera, cid, 0)
     assert_true(addr != 0)
     Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(addr))[] = 77
     state.selected_entity_id = camera
@@ -379,11 +379,11 @@ def _check_clip_planes_and_filter(
     assert_equal(_value(state, light, ids.env_cid, 2), Float32(-90))
 
     # A second Environment is refused and the status names the owner. Deleting the owner frees it.
-    state.selected_entity_id = scene_root(state.ecs)
+    state.selected_entity_id = scene_root(state.ecs.raw())
     var serial = state.undo.serial
     assert_true(not _command(state, frame, CMD_ATTACH_SCENE_COMP, 4))
     assert_equal(state.undo.serial, serial)
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, ids.env_cid, 0) == 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), state.selected_entity_id, ids.env_cid, 0) == 0)
     var status = String("")
     for i in range(Int(state.status_len)):
         status += chr(Int(state.status_buf[i]))
@@ -391,7 +391,7 @@ def _check_clip_planes_and_filter(
     state.selected_entity_id = light
     assert_true(_command(state, frame, CMD_DUPLICATE))  # the copy gets no second Environment
     assert_true(state.selected_entity_id != light)
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, ids.env_cid, 0) == 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), state.selected_entity_id, ids.env_cid, 0) == 0)
     assert_true(_command(state, frame, CMD_DELETE))
     state.selected_entity_id = light
     assert_true(_command(state, frame, CMD_DELETE))
@@ -588,7 +588,7 @@ def _check_tool_color_and_camera(
 
     # The orbit, target and orthographic zoom share a single 64-byte command.
     assert_true(_tool(state, frame, String('{"tool":"set_camera","yaw":0.5,"pitch":-1,"dist":10,"target_x":1,"target_y":2,"target_z":-6.25,"ortho_zoom":3.5}')))
-    var c0 = scene_state_get(state.ecs)
+    var c0 = scene_state_get(state.ecs.raw())
     assert_equal(c0.cam_yaw, Float32(0.5))
     assert_equal(c0.cam_pitch, Float32(-1))
     assert_equal(c0.cam_dist, Float32(10))
@@ -599,13 +599,13 @@ def _check_tool_color_and_camera(
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_z":-7}')))
     assert_equal(state.ortho_zoom, Float32(3.5))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_y":4,"ortho_zoom":90}')))
-    var c1 = scene_state_get(state.ecs)
+    var c1 = scene_state_get(state.ecs.raw())
     assert_equal(c1.cam_target_y, Float32(4))
     assert_equal(c1.cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(30))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","ortho_zoom":1.75}')))
     assert_true(not _tool(state, frame, String('{"tool":"set_camera","target_z":5,"ortho_zoom":10000e35}')))
-    assert_equal(scene_state_get(state.ecs).cam_target_z, Float32(-7))
+    assert_equal(scene_state_get(state.ecs.raw()).cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(1.75))
 
 
@@ -662,7 +662,7 @@ def _check_invalid_targets_and_prefab(
     # Open a prefab material for editing without touching the asset or other instances.
     assert_true(_tool(state, frame, String('{"tool":"set_selection","entity_id":2}')))
     var prefab = state.selected_entity_id
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) == 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), prefab, colors, 0) == 0)
     assert_true(_tool(state, frame, String('{"tool":"add_material"}')))
     assert_true(_tool(state, frame, String('{"tool":"set_inspector_section","section":1}')))
     assert_true(_tool(state, frame, String('{"tool":"set_color","target":"albedo","hex":"#341234"}')))
@@ -671,9 +671,9 @@ def _check_invalid_targets_and_prefab(
     assert_equal(scene_color(state.ecs, prefab, ids, COLOR_ALBEDO), UInt32(0x341234FF))
     assert_true(_command(state, frame, CMD_UNDO))
     assert_true(_command(state, frame, CMD_UNDO))
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) == 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), prefab, colors, 0) == 0)
     assert_true(_command(state, frame, CMD_REDO))
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, prefab, colors, 0) != 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), prefab, colors, 0) != 0)
 
 
 def _check_agent_attachments_parent_and_ellipsis(
@@ -696,7 +696,7 @@ def _check_agent_attachments_parent_and_ellipsis(
         assert_true(not _tool(state, frame, body))
         assert_equal(state.undo.serial, attached)
     assert_equal(_choice(state, group, ids.light_cid, 0), UInt32(1))
-    assert_true(ecs_get_planar_leaf_ptr(state.ecs, group, ids.animator_cid, 0) != 0)
+    assert_true(ecs_get_planar_leaf_ptr(state.ecs.raw(), group, ids.animator_cid, 0) != 0)
     assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"proj_kind","value":1}')))
     assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"sky_mode","value":2}')))
     assert_true(_tool(state, frame, String('{"tool":"set_scene_choice","field":"shape","value":3}')))
@@ -741,13 +741,13 @@ def _check_agent_attachments_parent_and_ellipsis(
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 840, parent_y)
     assert_equal(state.selected_entity_id, group)
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1105, parent_y, quick_click=True)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
     assert_equal(state.inspector_section, UInt32(0))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
     assert_true(_tool(state, frame, String('{"tool":"set_selection","entity_id":') + group_id + String('}')))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
     assert_equal(state.undo.serial, before_invalid)
 
     # Glyph cells must end in three dots before the ID and visibility column.
@@ -779,10 +779,10 @@ struct ReflectedFields(Copyable, Movable):
 
 
 def _check_reflected_widgets(mut state: EditorWorldState) raises:
-    var cid = ecs_register_typed[ReflectedFields](state.ecs, _test_alloc_pages, _test_free_pages)
+    var cid = ecs_register_typed[ReflectedFields](state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages)
     var start = 0
     var count = 0
-    assert_true(ecs_get_component_field_range(state.ecs, cid, start, count))
+    assert_true(ecs_get_component_field_range(state.ecs.raw(), cid, start, count))
     # Only the first axis starts a vector.
     var expected = [
         FieldWidget.vector, FieldWidget.number, FieldWidget.number, FieldWidget.number,
@@ -802,7 +802,7 @@ def main() raises:
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     frame.ui_primitives_ptr = UInt64(Int(mem))
-    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     var camera = _check_add_comp_and_camera_edits(state, frame, ids, Int(mem))
     _check_clip_planes_and_filter(state, frame, ids, camera)
     var cube_start = _check_color_picker_and_materials(state, frame, ids, Int(mem))

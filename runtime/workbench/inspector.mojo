@@ -7,6 +7,7 @@ from abi.host import (
     VK_CAP_UMA_COHERENT,
     VkCaps,
 )
+from ecs import Entity
 from ecs.archetype import entity_index
 from ecs.registry import (
     MAX_COMPONENTS,
@@ -14,15 +15,12 @@ from ecs.registry import (
     CompMask256,
     FieldDesc,
 )
-from ecs.planar_meta import schema_hash_of
-from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     LocalRotation,
     ecs_basis_component,
     ecs_get_comp_name,
     ecs_get_sparse_component,
     ecs_get_telemetry,
-    ecs_is_alive,
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from anim_runtime.skin_runtime import skin_runtime_get_slot
@@ -156,7 +154,7 @@ def _draw_comp_header(
         ui_label(state.ui_ctx, title_r, title, state.ui_ctx.theme.text_primary, state.ui_ctx.theme.font_md)
     else:
         var name = LabelText[32]()
-        name.length = ecs_get_comp_name(state.ecs, comp_id, name.buffer(), 31)
+        name.length = ecs_get_comp_name(state.ecs.raw(), comp_id, name.buffer(), 31)
         ui_label_span(state.ui_ctx, title_r, name.span())
     return toggled
 
@@ -173,7 +171,7 @@ def draw_inspector_panel(
     var eid = state.selected_entity_id
     if (
         state.inspector_input.modified and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT)
-        and ecs_is_alive(state.ecs, state.inspector_entity)
+        and state.ecs.is_alive(Entity.from_raw(state.inspector_entity))
     ):
         # The tree draws first and may have changed the selection on this click. The typed value still
         # belongs to the previous object, whose field accepts it on a click outside.
@@ -209,12 +207,12 @@ def draw_inspector_panel(
         state.right_collapsed = 1
         state.layout_dirty = 1
 
-    var tel = ecs_get_telemetry(state.ecs, eid)
-    var cids = rhi_lookup_scene_comp_ids(state.ecs)
+    var tel = ecs_get_telemetry(state.ecs.raw(), eid)
+    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     var mask256 = CompMask256.zero()
     if tel.alive != 0:
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-        var arch = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+        var arch = state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)]
         mask256 = arch.mask256()
 
         # Keep the tree identity visible while the component list scrolls.
@@ -262,10 +260,10 @@ def draw_inspector_panel(
 
     if tel.alive != 0:
         # Dynamic FieldDesc-driven Component Cards (core cid 0..7 + SceneLight/PbrMaterial/SceneCamera/SceneEnvironment)
-        var descs = state.ecs.comp_descs()
-        var lim = min(Int(state.ecs.comp_count), MAX_COMPONENTS)
-        var basis_cid = ecs_basis_component(state.ecs)
-        var rotation_cid = ecs_find_component_by_hash(state.ecs, schema_hash_of[LocalRotation]())
+        var descs = state.ecs.raw().comp_descs()
+        var lim = min(Int(state.ecs.raw().comp_count), MAX_COMPONENTS)
+        var basis_cid = ecs_basis_component(state.ecs.raw())
+        var rotation_cid = state.ecs.component_id[LocalRotation]().raw()
         for cid in range(lim):
             if section >= 0 and cid != section and not (section == cids.material_cid and cid == cids.coverage_cid):
                 continue
@@ -277,7 +275,7 @@ def draw_inspector_panel(
                 continue
             var present = mask256.has(cid)
             if not present and cd.storage_kind == STORAGE_SPARSE_SET:
-                present = ecs_get_sparse_component(state.ecs, eid, cid) != 0
+                present = ecs_get_sparse_component(state.ecs.raw(), eid, cid) != 0
             if not present:
                 continue
             var title = inspector_section_title(cid, cids)
@@ -285,7 +283,7 @@ def draw_inspector_panel(
             var changed = False
             var match_field = False
             for i in range(Int(cd.field_desc_count)):
-                var fd = state.ecs.field_descs()[unsafe_offset=Int(cd.field_desc_start) + i]
+                var fd = state.ecs.raw().field_descs()[unsafe_offset=Int(cd.field_desc_start) + i]
                 var different = field_changed(state, eid, cid, cids, fd)
                 changed |= different
                 if not match_title and (not state.inspector_input.changed_only or different):
@@ -322,7 +320,7 @@ def draw_inspector_panel(
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
-        if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
+        if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs.raw()):
             # Groups and lights have no scale section. They turn what they hold, or aim.
             property_group(state, String("Rotation"), ICON_GIZMO_ROTATE)
             draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)
@@ -489,9 +487,9 @@ def draw_inspector_panel(
     ui_label_span(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(28.0), tel_r.w - pad * 2.0, tl_h), line1.span(), state.ui_ctx.theme.text_secondary)
 
     var line2 = LabelText[64]()
-    line2.text("ARCH "); line2.u64(UInt64(state.ecs.archetype_count))
-    line2.text(" | PROMO "); line2.u64(UInt64(state.ecs.total_promotions))
-    line2.text(" | FLUSH "); line2.u64(UInt64(state.ecs.last_flushed_tiles))
+    line2.text("ARCH "); line2.u64(UInt64(state.ecs.archetype_count()))
+    line2.text(" | PROMO "); line2.u64(UInt64(state.ecs.raw().total_promotions))
+    line2.text(" | FLUSH "); line2.u64(UInt64(state.ecs.raw().last_flushed_tiles))
     ui_label_span(state.ui_ctx, UiRect(tel_r.x + pad, tel_r.y + state.ui_ctx.theme.scaled(50.0), tel_r.w - pad * 2.0, tl_h), line2.span(), state.ui_ctx.theme.text_secondary)
 
     var line3 = LabelText[64]()

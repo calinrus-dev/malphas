@@ -2,8 +2,8 @@
 
 from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
-from ecs.world import EcsWorld, ecs_is_alive
 from ecs.world_memory import free_pages
 
 comptime EDITOR_ID_INVALID: UInt64 = 0
@@ -66,8 +66,8 @@ struct EditorIdTable(Copyable, Movable):
     def _slots(self) -> Pointer[EditorIdSlot, MutUntrackedOrigin]:
         return Pointer[EditorIdSlot, MutUntrackedOrigin](unsafe_from_address=Int(self.ptr))
 
-    def ensure(mut self, world: EcsWorld, eid: UInt64) -> UInt64:
-        guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and ecs_is_alive(world, eid) else:
+    def ensure(mut self, world: World, eid: UInt64) -> UInt64:
+        guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and world.is_alive(Entity.from_raw(eid)) else:
             return EDITOR_ID_INVALID
         var idx = Int(entity_index(eid))
         guard idx > 0 and idx < self.cap else:
@@ -83,8 +83,8 @@ struct EditorIdTable(Copyable, Movable):
             self.high_water = idx + 1
         return assigned
 
-    def get(self, world: EcsWorld, eid: UInt64) -> UInt64:
-        guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and ecs_is_alive(world, eid) else:
+    def get(self, world: World, eid: UInt64) -> UInt64:
+        guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and world.is_alive(Entity.from_raw(eid)) else:
             return EDITOR_ID_INVALID
         var idx = Int(entity_index(eid))
         guard idx > 0 and idx < self.cap else:
@@ -104,32 +104,33 @@ struct EditorIdTable(Copyable, Movable):
         if slots[unsafe_offset=idx].entity_id == eid:
             slots[unsafe_offset=idx] = EditorIdSlot.empty()
 
-    def resolve_entity(self, world: EcsWorld, editor_id: UInt64) -> UInt64:
-        guard self.ptr != 0 and self.cap > 0 and editor_id != EDITOR_ID_INVALID and world.entities_ptr != 0 else:
+    def resolve_entity(self, world: World, editor_id: UInt64) -> UInt64:
+        guard self.ptr != 0 and self.cap > 0 and editor_id != EDITOR_ID_INVALID and world.raw().entities_ptr != 0 else:
             return INVALID_ENTITY
         var slots = self._slots()
-        var lim = min(Int(world.next_entity_index), min(self.high_water, self.cap))
+        var lim = min(Int(world.raw().next_entity_index), min(self.high_water, self.cap))
         for idx in range(1, lim):
             var cur = slots[unsafe_offset=idx]
             if cur.editor_id == editor_id:
-                if ecs_is_alive(world, cur.entity_id):
+                if world.is_alive(Entity.from_raw(cur.entity_id)):
                     return cur.entity_id
                 return INVALID_ENTITY
         return INVALID_ENTITY
 
-    def reconcile(mut self, world: EcsWorld):
-        guard self.ptr != 0 and self.cap > 0 and world.entities_ptr != 0 else:
+    def reconcile(mut self, world: World):
+        ref raw = world.raw()
+        guard self.ptr != 0 and self.cap > 0 and raw.entities_ptr != 0 else:
             return
         var slots = self._slots()
-        var ents = world.entities()
-        var lim = min(Int(world.next_entity_index), min(Int(world.max_entities), self.cap))
+        var ents = raw.entities()
+        var lim = min(Int(raw.next_entity_index), min(Int(raw.max_entities), self.cap))
         for idx in range(1, lim):
             var rec = ents[unsafe_offset=idx]
             if not rec.is_alive():
                 if slots[unsafe_offset=idx].editor_id != EDITOR_ID_INVALID:
                     slots[unsafe_offset=idx] = EditorIdSlot.empty()
             else:
-                var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
+                var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
                 var cur = slots[unsafe_offset=idx]
                 if cur.entity_id != eid or cur.editor_id == EDITOR_ID_INVALID:
                     var assigned = self.next_id

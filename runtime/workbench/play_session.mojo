@@ -1,20 +1,16 @@
 from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_reset_playback
-from ecs import World
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
 from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
-from ecs.world import (
-    EcsWorld, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_propagate_waves,
-    ecs_spawn_archetype, ecs_world_destroy, ecs_world_snapshot_save,
-)
+from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_archetype, ecs_world_snapshot_save
 from ecs.world_memory import free_pages
 from scene.scene_components import rhi_lookup_scene_comp_ids
-from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
     scene_root, scene_set_camera, scene_set_root, scene_set_sim_running, scene_state_get,
 )
@@ -69,15 +65,15 @@ from workbench.state import (
 )
 from workbench.hierarchy_move import tree_parent
 from workbench.play_scrub import PlayScrubTimeline, ScrubStatus
-from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
+from workbench.undo import copy_scene_types, create_scene_world, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import LabelText, text_ptr, text_span
 
 
-def _in_use(world: EcsWorld, cid: Int) -> Bool:
-    if world.comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
+def _in_use(world: World, cid: Int) -> Bool:
+    if world.raw().comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
         return True  # The archetypes do not know these.
-    for i in range(Int(world.archetype_count)):
-        var arch = world.archetypes()[unsafe_offset=i]
+    for i in range(world.archetype_count()):
+        var arch = world.raw().archetypes()[unsafe_offset=i]
         if arch.entity_count != 0 and arch.mask256().has(cid):
             return True
     return False
@@ -102,15 +98,10 @@ comptime PIE_SCRUB_MAX_BYTES: Int = 512 * 1024
 comptime PIE_SCRUB_MAX_FRAMES: Int = 128
 
 
-def _pie_scrub_record(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
-    if not state.pie_scrub or state.ecs.entities_ptr == 0:
+def _pie_scrub_record(mut state: EditorWorldState):
+    if not state.pie_scrub or state.ecs.raw().entities_ptr == 0:
         return
-    var raw = EcsWorld.empty()
-    swap(raw, state.ecs)
-    var w = World(raw^, alloc_fn, free_fn)
-    _ = state.pie_scrub.value().record_world(w, state.pie_tick, state.pie_sim_time_s)
-    w._alive = False
-    swap(state.ecs, w._raw)
+    _ = state.pie_scrub.value().record_world(state.ecs, state.pie_tick, state.pie_sim_time_s)
 
 
 def pie_scrub_seek(
@@ -120,14 +111,9 @@ def pie_scrub_seek(
     free_fn: FreePagesFn,
 ) -> Bool:
     """Seeks the paused Play sandbox to recorded frame `index` and rebuilds physics."""
-    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub or state.ecs.entities_ptr == 0:
+    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub or state.ecs.raw().entities_ptr == 0:
         return False
-    var raw = EcsWorld.empty()
-    swap(raw, state.ecs)
-    var w = World(raw^, alloc_fn, free_fn)
-    var st = state.pie_scrub.value().seek_index(index, w)
-    w._alive = False
-    swap(state.ecs, w._raw)
+    var st = state.pie_scrub.value().seek_index(index, state.ecs)
     if st != ScrubStatus.ok:
         return False
     var f = state.pie_scrub.value().frame(state.pie_scrub.value().cursor())
@@ -135,10 +121,10 @@ def pie_scrub_seek(
         state.pie_tick = f.value().tick
         state.pie_sim_time_s = f.value().sim_time_s
     if state.pie_physics_enabled != 0:
-        _ = sim_build_physics(state.physics, state.ecs, alloc_fn, free_fn)
+        _ = sim_build_physics(state.physics, state.ecs.raw_mut(), alloc_fn, free_fn)
     else:
         physics_world_destroy(state.physics, free_fn)
-    ecs_mark_all_sim_dirty(state.ecs)
+    ecs_mark_all_sim_dirty(state.ecs.raw_mut())
     state.layout_dirty = 1
     return True
 
@@ -162,16 +148,14 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
     state.hud_buffer.release(free_fn)
-    if state.pie_authored.entities_ptr != 0:
-        ecs_world_destroy(state.pie_authored, free_fn)
-        state.pie_authored = EcsWorld.empty()
+    state.pie_authored.destroy_in_place()
 
 
-def _pie_populate_physics(mut state: EditorWorldState, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+def _pie_populate_physics(mut state: EditorWorldState, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
         return True
-    return sim_build_physics(state.physics, world, alloc_fn, free_fn)
+    return sim_build_physics(state.physics, world.raw_mut(), alloc_fn, free_fn)
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs: Optional[DispatchJobsFn] = None):
@@ -179,26 +163,19 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
     _ = sim_step_physics_with_audio(
-        state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
+        state.ecs.raw_mut(), state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
         dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
     )
     state.pie_tick += 1
     state.pie_sim_time_s += Float64(dt_sec)
-    if state.pie_scrub and state.ecs.alloc_fn_addr != 0 and state.ecs.free_fn_addr != 0:
-        var aa = state.ecs.alloc_fn_addr
-        var fa = state.ecs.free_fn_addr
-        _pie_scrub_record(
-            state,
-            Pointer(to=aa).unsafe_bitcast[AllocPagesFn]()[],
-            Pointer(to=fa).unsafe_bitcast[FreePagesFn]()[],
-        )
+    _pie_scrub_record(state)
 
 
 def pie_mark_synced_positions(mut state: EditorWorldState):
     """Mark current rows after the project tick, which may have moved an entity."""
     if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
         return
-    sim_mark_synced_positions(state.ecs, state.physics)
+    sim_mark_synced_positions(state.ecs.raw_mut(), state.physics)
 
 
 def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
@@ -271,7 +248,7 @@ def pie_enter(
                 return False
             state.pie_snapshot_ptr = UInt64(Int(mem.value()))
             state.pie_snapshot_cap = cap
-        written = ecs_world_snapshot_save(state.ecs, state.pie_snapshot_ptr, state.pie_snapshot_cap, True)
+        written = ecs_world_snapshot_save(state.ecs.raw(), state.pie_snapshot_ptr, state.pie_snapshot_cap, True)
         if written > 0:
             break
         cap *= 2
@@ -281,18 +258,17 @@ def pie_enter(
 
     # Stage a disposable world. Keep ownership of the original until Stop, even
     # if the simulation deletes entities or the host runs out of memory.
-    var sandbox = EcsWorld.empty()
+    var sandbox = World.empty()
     if not stage_snapshot(state.ecs, sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written, True):
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
     # The restored world already has its hierarchy propagated. Leave the authored one untouched.
     if not _pie_populate_physics(state, sandbox, alloc_fn, free_fn):
         physics_world_destroy(state.physics, free_fn)
-        ecs_world_destroy(sandbox, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
     state.hud_buffer.reserve(alloc_fn)
-    scene_set_root(sandbox, scene_root(state.ecs))
+    scene_set_root(sandbox.raw_mut(), scene_root(state.ecs.raw()))
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs^
     state.ecs = sandbox^
@@ -302,8 +278,8 @@ def pie_enter(
     state.pie_tick = 0
     state.pie_sim_time_s = 0.0
     state.pie_scrub = PlayScrubTimeline.create(alloc_fn, free_fn, PIE_SCRUB_MAX_BYTES, PIE_SCRUB_MAX_FRAMES)
-    _pie_scrub_record(state, alloc_fn, free_fn)
-    scene_set_sim_running(state.ecs, 1)
+    _pie_scrub_record(state)
+    scene_set_sim_running(state.ecs.raw_mut(), 1)
     state.layout_dirty = 1
     editor_set_status(state, "Playing")
     return True
@@ -314,14 +290,14 @@ def pie_toggle_pause(mut state: EditorWorldState):
         state.mode = EDITOR_MODE_PAUSED
         if state.pie_scrub:
             state.pie_scrub.value().pause()
-        scene_set_sim_running(state.ecs, 0)
+        scene_set_sim_running(state.ecs.raw_mut(), 0)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Paused")
     elif state.mode == EDITOR_MODE_PAUSED:
         state.mode = EDITOR_MODE_PLAY
         if state.pie_scrub:
             state.pie_scrub.value().resume_from_cursor()
-        scene_set_sim_running(state.ecs, 1)
+        scene_set_sim_running(state.ecs.raw_mut(), 1)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Resumed")
 
@@ -334,30 +310,30 @@ def pie_stop(
     """Stops Play-in-Editor and restores exact authored world handles and camera."""
     if state.mode == EDITOR_MODE_EDIT:
         return False
-    if state.pie_authored.entities_ptr == 0:
+    if state.pie_authored.raw().entities_ptr == 0:
         state.mode = EDITOR_MODE_PAUSED
-        scene_set_sim_running(state.ecs, 0)
+        scene_set_sim_running(state.ecs.raw_mut(), 0)
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
     state.pie_scrub = None
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
-    ecs_world_destroy(state.ecs, free_fn)
-    state.ecs = state.pie_authored^
-    state.pie_authored = EcsWorld.empty()
+    state.ecs = state.pie_authored^  # Destroys the sandbox.
+    state.pie_authored = World.empty()
     state.pie_step_once = False
     state.mode = EDITOR_MODE_EDIT
-    scene_set_sim_running(state.ecs, 0)
+    scene_set_sim_running(state.ecs.raw_mut(), 0)
     state.cam_anim_active = 0
-    ecs_mark_all_sim_dirty(state.ecs)
-    state.selected_entity_id = state.pie_saved_selected if ecs_is_alive(state.ecs, state.pie_saved_selected) else scene_root(state.ecs)
+    ecs_mark_all_sim_dirty(state.ecs.raw_mut())
+    var saved = state.pie_saved_selected
+    state.selected_entity_id = saved if state.ecs.is_alive(Entity.from_raw(saved)) else scene_root(state.ecs.raw())
     state.layout_dirty = 1
     editor_set_status(state, "Editing original scene")
     return True
 
 
 def build_mscene_camera(state: EditorWorldState) -> MsceneCamera:
-    var st = scene_state_get(state.ecs)
+    var st = scene_state_get(state.ecs.raw())
     var sc = sincos_tile(TileF32(st.cam_pitch, st.cam_yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var sp = sc[0][0]
     var cp = sc[1][0]
@@ -378,11 +354,11 @@ def restore_scene_camera(mut state: EditorWorldState, cam: MsceneCamera):
     state.cam_anim_active = 0
     state.pending_pick_click = 0
     state.has_previous_orbit = False
-    scene_set_camera(state.ecs, cam.yaw, cam.pitch, cam.dist, cam.target_x, cam.target_y, cam.target_z)
+    scene_set_camera(state.ecs.raw_mut(), cam.yaw, cam.pitch, cam.dist, cam.target_x, cam.target_y, cam.target_z)
 
 
 def camera_changed(state: EditorWorldState, cam: MsceneCamera) -> Bool:
-    var st = scene_state_get(state.ecs)
+    var st = scene_state_get(state.ecs.raw())
     return (
         st.cam_yaw != cam.yaw or st.cam_pitch != cam.pitch or st.cam_dist != cam.dist
         or st.cam_target_x != cam.target_x or st.cam_target_y != cam.target_y
@@ -437,32 +413,27 @@ def scene_create_empty(
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     # Prepare the logical root and its history entry before replacing any live data.
-    var incoming = EcsWorld.empty()
-    if scene_world_init(incoming, alloc_fn, 0, Int(state.ecs.max_entities), free_fn) != 0:
+    var incoming = World.empty()
+    if not create_scene_world(incoming, alloc_fn, free_fn, Int(state.ecs.raw().max_entities)):
         return False
     if not copy_scene_types(state.ecs, incoming, alloc_fn, free_fn):
-        ecs_world_destroy(incoming, free_fn)
         return False
     var root = ecs_spawn_archetype(
-        incoming, alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0,
+        incoming.raw_mut(), alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0,
     )
-    if root == INVALID_ENTITY or incoming.wave_slot_of(Int(entity_index(root))) == 0:
-        ecs_world_destroy(incoming, free_fn)
+    if root == INVALID_ENTITY or incoming.raw().wave_slot_of(Int(entity_index(root))) == 0:
         return False
-    scene_set_root(incoming, root)
+    scene_set_root(incoming.raw_mut(), root)
     # A previous allocation failure can leave a saved world without a history entry.
     if state.undo.cursor < 0 or state.undo.failed:
         if not undo_push(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
-            ecs_world_destroy(incoming, free_fn)
             return False
         state.document.saved = current_revision(state.undo)
     if not undo_push(state.undo, incoming, root, alloc_fn, free_fn, 0, action):
-        ecs_world_destroy(incoming, free_fn)
         return False
     var i = Int(state.undo.cursor)
     state.undo.entries[i].other_document = state.document
     state.undo.entries[i].other_camera = build_mscene_camera(state)
-    ecs_world_destroy(state.ecs, free_fn)
     state.ecs = incoming^
     state.document = SceneDocument.empty()
     state.document.project = state.undo.entries[i].other_document.project
@@ -498,10 +469,10 @@ def scene_save_mscene_path(
         return VFS_ERR_NULL
 
     # A Save command may run before the next frame propagates a parent's transform.
-    _ = ecs_propagate_waves(state.ecs, True)
+    _ = ecs_propagate_waves(state.ecs.raw_mut(), True)
     # Idle ticks advance the live change clock. Keep the saved ECS revision's epoch
     # stable across repeated saves without rewinding that clock.
-    var live_epoch = state.ecs.change_epoch
+    var live_epoch = state.ecs.epoch()
     var epoch = live_epoch
     if state.document.saved_epoch != 0 and current_revision(state.undo) == state.document.saved:
         epoch = state.document.saved_epoch
@@ -515,9 +486,9 @@ def scene_save_mscene_path(
         if not snap:
             editor_set_status(state, "Save failed: OOM", LOG_ERR)
             return VFS_ERR_ALLOC
-        state.ecs.change_epoch = epoch
-        snap_len = ecs_world_snapshot_save(state.ecs, UInt64(Int(snap.value())), snap_cap, True)
-        state.ecs.change_epoch = live_epoch
+        state.ecs.raw_mut().change_epoch = epoch
+        snap_len = ecs_world_snapshot_save(state.ecs.raw(), UInt64(Int(snap.value())), snap_cap, True)
+        state.ecs.raw_mut().change_epoch = live_epoch
         if snap_len > 0:
             break
         free_fn(snap.value(), snap_cap)
@@ -534,11 +505,11 @@ def scene_save_mscene_path(
         editor_set_status(state, "Save failed: schema OOM", LOG_ERR)
         return VFS_ERR_ALLOC
     var s_arr = schema_mem.value().unsafe_bitcast[MsceneSchemaEntry]()
-    var descs = state.ecs.comp_descs()
-    var names = state.ecs.comp_names()
+    var descs = state.ecs.raw().comp_descs()
+    var names = state.ecs.raw().comp_names()
     var s_cnt: UInt32 = 0
-    var lim = min(Int(state.ecs.comp_count), min(MAX_COMPONENTS, Int(MSCENE_MAX_SCHEMAS)))
-    var first = rhi_lookup_scene_comp_ids(state.ecs).light_cid
+    var lim = min(Int(state.ecs.raw().comp_count), min(MAX_COMPONENTS, Int(MSCENE_MAX_SCHEMAS)))
+    var first = rhi_lookup_scene_comp_ids(state.ecs.raw()).light_cid
     for cid in range(lim):
         var cd = descs[unsafe_offset=cid]
         # Beyond the core and the first scene components, a scene only lists what it uses.
@@ -626,20 +597,17 @@ def scene_load_mscene_path(
     # and validated prefab override buffer are all ready.
     var staged_overrides = SceneOverrideBuffer()
     var ok = staged_overrides.set(alloc_fn, free_fn, ovr_table.section)
-    var incoming = EcsWorld.empty()
+    var incoming = World.empty()
     if ok:
-        ok = match_scene_components(state.ecs, view) and stage_snapshot(
+        ok = match_scene_components(state.ecs.raw(), view) and stage_snapshot(
             state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
         )
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
-        ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
-        if not ok:
-            ecs_world_destroy(incoming, free_fn)
+        ok = undo_push(state.undo, incoming, scene_root(incoming.raw()), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
     if ok:
         state.prefab_overrides.release(free_fn)
         state.prefab_overrides = staged_overrides^
-        ecs_world_destroy(state.ecs, free_fn)
         state.ecs = incoming^
         var i = Int(state.undo.cursor)
         state.undo.entries[i].other_document = state.document
@@ -652,11 +620,11 @@ def scene_load_mscene_path(
         state.document.guiding = frame.sirius_guiding_enabled
         state.document.lobes = 1 if (view.header.sirius_flags & MSCENE_SIRIUS_SHOW_LOBES) != 0 else 0
         state.tree_selection.clear()
-        state.selected_entity_id = scene_root(state.ecs)
+        state.selected_entity_id = scene_root(state.ecs.raw())
         if not recovery:
             state.document.identity = state.undo.serial
             state.document.disk = read_file_hash(frame.io_table_ptr, path_cstr, alloc_fn, free_fn)
-            _mark_saved(state, state.ecs.change_epoch)
+            _mark_saved(state, state.ecs.epoch())
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
     else:

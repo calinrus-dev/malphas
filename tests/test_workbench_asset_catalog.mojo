@@ -48,20 +48,20 @@ def main() raises:
     var query = String("TORUS")
     for ch in query.as_bytes():
         send(state, frame, EVENT_TEXT_CHAR, UInt32(ch))
-    var before = state.ecs.alive_entity_count
+    var before = state.ecs.entity_count()
     click(state, frame, 228, 607)
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
-    assert_equal(state.ecs.alive_entity_count, before)
+    assert_equal(state.ecs.entity_count(), before)
     click(state, frame, 550, 569)
     click(state, frame, 575, 569)
     assert_equal(state.asset_filter, ASSET_FAVORITES)
     click(state, frame, 92, 616)
-    assert_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).prefab_id, PREFAB_EMERALD)
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id).prefab_id, PREFAB_EMERALD)
     assert_equal(state.asset_shelf.recent[0], PREFAB_EMERALD)
     click(state, frame, 650, 569)
     assert_equal(state.asset_filter, ASSET_RECENT)
     click(state, frame, 92, 616)
-    assert_equal(state.ecs.alive_entity_count, before + 2)
+    assert_equal(state.ecs.entity_count(), before + 2)
     assert_equal(state.asset_shelf.recent[1], UInt32(0))
     state.asset_shelf.spawned(1)
     assert_equal(state.asset_shelf.recent[1], PREFAB_EMERALD)
@@ -69,7 +69,7 @@ def main() raises:
     assert_equal(state.asset_shelf.lengths[Int(PREFAB_EMERALD) - 1], UInt8(0))
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
     var eid = state.selected_entity_id
-    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
     var row = Int(rec.row_in_slab)
     var original = meta[unsafe_offset=row]
@@ -94,7 +94,7 @@ def main() raises:
     send(state, frame, EVENT_KEY, 66)
     assert_equal(state.materials.resolve(420, 0), UInt32(17))
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
-    var restored = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    var restored = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     assert_equal(slab_col_u32(restored.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(restored.row_in_slab)], original)
     state.materials.begin_pack()
     assert_true(state.materials.bind(17, "Oak"))

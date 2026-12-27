@@ -1,8 +1,8 @@
 """Scene symbols shared by hierarchy rows and creation menus."""
 
+from ecs import World
 from ecs.archetype import entity_index
 from ecs.slab import COMP_RENDER
-from ecs.world import EcsWorld
 from scene.scene_components import (
     LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT, SceneCompIds,
     PRIM_CAMERA, PRIM_CAPSULE, PRIM_CUBE, PRIM_CYLINDER, PRIM_DIR_LIGHT, PRIM_EMPTY_GROUP,
@@ -25,9 +25,9 @@ comptime TREE_LIGHT: UInt32 = 103
 comptime TREE_ROOT: UInt32 = 104
 
 
-def scene_symbol(world: EcsWorld, ids: SceneCompIds, eid: UInt64, meshes: MeshSources) -> UInt32:
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+def scene_symbol(world: World, ids: SceneCompIds, eid: UInt64, meshes: MeshSources) -> UInt32:
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    var arch = world.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)]
     var mask = arch.mask256()
     if ids.light_cid >= 0 and mask.has(ids.light_cid):
         var stored = component_leaf[DType.uint32](world, eid, ids.light_cid, 0)
@@ -43,7 +43,7 @@ def scene_symbol(world: EcsWorld, ids: SceneCompIds, eid: UInt64, meshes: MeshSo
     if ids.env_cid >= 0 and mask.has(ids.env_cid):
         return TREE_ENVIRONMENT
     if (arch.comp_mask & COMP_RENDER) == 0:
-        return TREE_ROOT if eid == scene_root(world) else PRIM_EMPTY_GROUP
+        return TREE_ROOT if eid == scene_root(world.raw()) else PRIM_EMPTY_GROUP
     # Slot numbers can denote arbitrary geometry. Trust only the active pack's bindings.
     if meshes.published:
         var mesh = object_mesh(world, eid)

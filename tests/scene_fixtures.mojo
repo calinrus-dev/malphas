@@ -133,4 +133,4 @@ def move_x(mut state: EditorWorldState, mut frame: FrameState, x: Float32, merge
 
 
 def x_of(state: EditorWorldState) -> Float32:
-    return ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x
+    return ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id).local_x

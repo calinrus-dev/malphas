@@ -1,13 +1,11 @@
 from std.benchmark import keep
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import (
     COMP_DISABLED,
 )
-from ecs.world import (
-    ecs_get_telemetry,
-    ecs_is_alive,
-)
+from ecs.world import ecs_get_telemetry
 from ui.ui import (
     ICON_CAMERA,
     ICON_CHILD,
@@ -91,10 +89,10 @@ from workbench.state_fmt import LabelText, text_ptr, ui_label_span, ui_text_fiel
 
 
 def scene_is_hidden(state: EditorWorldState, eid: UInt64) -> Bool:
-    if not ecs_is_alive(state.ecs, eid):
+    if not state.ecs.is_alive(Entity.from_raw(eid)):
         return False
-    var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-    return (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
+    var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    return (state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
 
 
 def _draw_filter_chip(
@@ -227,7 +225,7 @@ def draw_scene_tree_panel(
     heading.text("Scene")
     var title_len = heading.length
     heading.text("  ")
-    heading.u64(UInt64(state.ecs.alive_entity_count))
+    heading.u64(UInt64(state.ecs.entity_count()))
     if ui_measure_bytes_ctx(state.ui_ctx, heading.ptr(), heading.length, th.font_sm) > hdr_r.w:
         heading.length = title_len if ui_measure_bytes_ctx(state.ui_ctx, heading.ptr(), title_len, th.font_sm) <= hdr_r.w else 0
     ui_label_span(state.ui_ctx, hdr_r, heading.span(), th.text_secondary, th.font_sm)
@@ -286,10 +284,10 @@ def draw_scene_tree_panel(
     var list_vp = UiRect(body.x + pad * 0.5, list_y, max(body.w - pad, Float32(0.0)), max(body.y1() - list_y - pad * 0.5, Float32(24.0)))
 
     # Small trees use local rows. Larger trees reuse a PAL buffer.
-    var cids = rhi_lookup_scene_comp_ids(state.ecs)
+    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_ptr = rows_arr.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var capacity = Int(state.ecs.alive_entity_count)
+    var capacity = state.ecs.entity_count()
     if capacity > 64:
         if not ensure_tree_rows(state, capacity, alloc_fn, free_fn):
             ui_label(state.ui_ctx, list_vp, String("Scene list unavailable"), th.danger, th.font_sm, False, True)
@@ -315,7 +313,7 @@ def draw_scene_tree_panel(
     var stride = row_h + row_gap
     var reset_filters = False
     if filtered and list_vp.h > row_h * 2.0 + gap:
-        var excluded = selected_row < 0 and ecs_is_alive(state.ecs, state.selected_entity_id)
+        var excluded = selected_row < 0 and state.ecs.is_alive(Entity.from_raw(state.selected_entity_id))
         var action = UiRect(search_r.x, list_vp.y1() - row_h, search_r.w, row_h)
         list_vp.h -= row_h + gap
         if excluded and list_vp.h > row_h * 2.0 + gap:
@@ -373,7 +371,7 @@ def draw_scene_tree_panel(
             dragging = abs(dy) >= th.scaled(5.0)
     for i in range(first_vis, last_vis):
         var tr = rows_ptr[unsafe_offset=i]
-        var tel = ecs_get_telemetry(state.ecs, tr.entity_id)
+        var tel = ecs_get_telemetry(state.ecs.raw(), tr.entity_id)
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
         var kind = scene_symbol(state.ecs, cids, tr.entity_id, state.meshes)
@@ -457,7 +455,7 @@ def draw_scene_tree_panel(
                 var inspect = EditorCommand.make(CMD_SET_INSPECTOR_SECTION, CMD_SRC_HUMAN)
                 inspect.arg0 = 2 if light else 1
                 _ = editor_dispatch_command(state, frame, inspect, alloc_fn, free_fn)
-            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != scene_root(state.ecs) and not res.double_clicked:
+            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != scene_root(state.ecs.raw()) and not res.double_clicked:
                 state.ui_ctx.input.active_id = ui_id_u64(drag_id, tr.entity_id)
                 state.ui_ctx.input.drag_origin_y = state.ui_ctx.input.mouse_y
         if res.right_clicked:

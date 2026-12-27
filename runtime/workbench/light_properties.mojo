@@ -1,6 +1,7 @@
 """Translate stable light property names to the same commands as the inspector."""
 
-from ecs.world import EcsWorld, ecs_get_component_field_range
+from ecs import World
+from ecs.world import ecs_get_component_field_range
 from scene.scene_components import LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids
 from workbench.inspector_values import cone_cosine
 from workbench.commands import CMD_SET_SCENE_CHOICE, CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, EditorCommand
@@ -8,9 +9,9 @@ from workbench.state_fmt import bytes_eq
 
 
 def light_property_command(
-    world: EcsWorld, name: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
+    world: World, name: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
 ) -> Bool:
-    var cid = rhi_lookup_scene_comp_ids(world).light_cid
+    var cid = rhi_lookup_scene_comp_ids(world.raw()).light_cid
     if cid < 0 or length <= 0:
         return False
     var shadows = bytes_eq(name, length, "shadows")
@@ -38,10 +39,10 @@ def light_property_command(
         return True
     var first = 0
     var count = 0
-    if not ecs_get_component_field_range(world, cid, first, count):
+    if not ecs_get_component_field_range(world.raw(), cid, first, count):
         return False
     for i in range(1, min(9, count)):
-        var fd = world.field_descs()[unsafe_offset=first + i]
+        var fd = world.raw().field_descs()[unsafe_offset=first + i]
         if Int(fd.name_len) != length:
             continue
         var matches = True

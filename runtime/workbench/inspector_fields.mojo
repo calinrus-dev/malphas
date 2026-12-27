@@ -1,12 +1,13 @@
 """Draw one component from its FieldDesc entries. The dtype and UI flags choose each row's widget."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from ecs import World
 from ecs.registry import (
     DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_U32, FIELD_FLAG_UI_CHECKBOX, FIELD_FLAG_UI_READONLY,
     FIELD_FLAG_UI_VEC3_GROUP, FIELD_LEAF_SHIFT, FieldDesc,
 )
 from ecs.slab import COL_GPU_SLOT, COL_PACKED_META, unpack_material_id
-from ecs.world import EcsWorld, ecs_get_component_field_range
+from ecs.world import ecs_get_component_field_range
 from scene.scene_components import SceneCompIds, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
 from scene.scene_state import scene_root
 from ui.ui import (
@@ -41,9 +42,9 @@ def _is_vector_axis(fd: FieldDesc) -> Bool:
     return fd.dtype_code == DTYPE_F32 and (fd.flags & FIELD_FLAG_UI_VEC3_GROUP) != 0
 
 
-def field_widget(world: EcsWorld, start: Int, count: Int, index: Int) -> FieldWidget:
+def field_widget(world: World, start: Int, count: Int, index: Int) -> FieldWidget:
     """A vector covers `index` and the two fields after it."""
-    var fds = world.field_descs()
+    var fds = world.raw().field_descs()
     var fd = fds[unsafe_offset=start + index]
     if fd.dtype_code == DTYPE_F32:
         if (
@@ -177,7 +178,7 @@ def _draw_vector(
     # Keep the sign and fractional digits clear of the reset icon on narrow docks.
     var stacked = width < th.scaled(87)
     var limits = numeric_range(row.cid, row.ids, row.fd)
-    var fds = state.ecs.field_descs()
+    var fds = state.ecs.raw().field_descs()
     for axis in range(3):
         var part = UiRect(r.x + Float32(axis) * (width + th.pad_xs), r.y, width, r.h)
         if stacked:
@@ -288,10 +289,10 @@ def draw_component_fields(
 ):
     var start = 0
     var count = 0
-    if not ecs_get_component_field_range(state.ecs, comp_id, start, count):
+    if not ecs_get_component_field_range(state.ecs.raw(), comp_id, start, count):
         return
     var th = state.ui_ctx.theme
-    var fds = state.ecs.field_descs()
+    var fds = state.ecs.raw().field_descs()
     var light = comp_id == cids.light_cid
     var material = comp_id == cids.material_cid
     var i = 0
@@ -321,7 +322,7 @@ def draw_component_fields(
             state.inspector_input.changed_only and not field_changed(state, eid, comp_id, cids, fd)
         ):
             continue
-        if comp_id == 3 and field_named(fd, "yaw") and eid != scene_root(state.ecs):
+        if comp_id == 3 and field_named(fd, "yaw") and eid != scene_root(state.ecs.raw()):
             draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)
             continue
         if material and field_named(fd, "albedo_r"):

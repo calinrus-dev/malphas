@@ -69,9 +69,9 @@ def _write_animator(
     mut state: EditorWorldState, owner: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     """Repeats a slot change on the entity that drives the slot. The next sync would undo it otherwise."""
-    var cid = rhi_lookup_scene_comp_ids(state.ecs).animator_cid
+    var cid = rhi_lookup_scene_comp_ids(state.ecs.raw()).animator_cid
     var a = SceneAnimator.default(0)
-    _ = ecs_get_typed[SceneAnimator](state.ecs, owner, cid, a)
+    _ = ecs_get_typed[SceneAnimator](state.ecs.raw(), owner, cid, a)
     if cmd.arg1 == 0:
         a.playing = UInt32(1) if cmd.f0 > Float32(0.5) else UInt32(0)
     elif cmd.arg1 == 1:
@@ -93,7 +93,7 @@ def _write_animator(
         a.ik_target_x = cmd.f3; a.ik_target_y = cmd.f4; a.ik_target_z = cmd.f5
     else:
         return True  # Morph weights and triggers live only in the slot
-    if not ecs_set_typed[SceneAnimator](state.ecs, alloc_fn, free_fn, owner, cid, a):
+    if not ecs_set_typed[SceneAnimator](state.ecs.raw_mut(), alloc_fn, free_fn, owner, cid, a):
         return False
     return state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
 
@@ -144,7 +144,7 @@ def _cmd_set_anim(
     else:
         return CommandResult.fail(CMD_ERR_FAILED)
     state.layout_dirty = 1
-    var owner = skin_runtime_owner(state.ecs, slot)
+    var owner = skin_runtime_owner(state.ecs.raw(), slot)
     guard owner == INVALID_ENTITY or _write_animator(state, owner, cmd, alloc_fn, free_fn) else:
         return CommandResult.fail(CMD_ERR_HISTORY)
     return CommandResult.success(owner, cmd.arg0)
@@ -195,22 +195,22 @@ def dispatch_media_command(
         var zoom = cmd.camera_zoom()
         guard (cmd.flags & CMD_FLAG_HAS_YAW) == 0 or finite_value(zoom) else:
             return CommandResult.fail(CMD_ERR_NON_FINITE)
-        var st = scene_state_get(state.ecs)
+        var st = scene_state_get(state.ecs.raw())
         if (cmd.flags & CMD_FLAG_HAS_X) != 0: st.cam_yaw = cmd.f0
         if (cmd.flags & CMD_FLAG_HAS_Y) != 0: st.cam_pitch = min(max(cmd.f1, Float32(-1.45)), Float32(1.45))
         if (cmd.flags & CMD_FLAG_HAS_Z) != 0: st.cam_dist = min(max(cmd.f2, Float32(0.5)), CAM_DIST_MAX)
         if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
             st.cam_target_x = cmd.f3; st.cam_target_y = cmd.f4; st.cam_target_z = cmd.f5
-        scene_state_set(state.ecs, st)
+        scene_state_set(state.ecs.raw_mut(), st)
         if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
             state.ortho_zoom = min(max(zoom, Float32(0.4)), Float32(30.0))
         state.layout_dirty = 1
         return CommandResult.success()
     if cmd.kind == CMD_FOCUS_SELECTED:
-        var tel = ecs_get_telemetry(state.ecs, eid)
+        var tel = ecs_get_telemetry(state.ecs.raw(), eid)
         guard tel.alive != 0 else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var st = scene_state_get(state.ecs)
+        var st = scene_state_get(state.ecs.raw())
         var target_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
         if cmd.source == CMD_SRC_HUMAN and cmd.arg0 == 0 and state.view_mode != VIEW_MODE_3D:
             state.ortho_pan_x = tel.world_x
@@ -226,7 +226,7 @@ def dispatch_media_command(
             st.cam_target_y = tel.world_y
             st.cam_target_z = tel.world_z
             st.cam_dist = target_dist
-            scene_state_set(state.ecs, st)
+            scene_state_set(state.ecs.raw_mut(), st)
             state.cam_anim_active = 0
         state.layout_dirty = 1
         editor_set_status(state, "Camera focused on selection")
@@ -235,9 +235,9 @@ def dispatch_media_command(
         guard cmd.arg0 <= 3 else:
             return CommandResult.fail()
         if cmd.arg0 != 0:
-            var ids = rhi_lookup_scene_comp_ids(state.ecs)
+            var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
             var cid = ids.material_cid if cmd.arg0 == 1 else (ids.light_cid if cmd.arg0 == 2 else ids.camera_cid)
-            guard cid >= 0 and ecs_get_planar_leaf_ptr(state.ecs, state.selected_entity_id, cid, 0) != 0 else:
+            guard cid >= 0 and ecs_get_planar_leaf_ptr(state.ecs.raw(), state.selected_entity_id, cid, 0) != 0 else:
                 return CommandResult.fail()
             state.inspector_input.collapsed[cid >> 6] &= ~(UInt64(1) << UInt64(cid & 63))
         state.inspector_section = cmd.arg0

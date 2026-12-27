@@ -72,7 +72,7 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
         return False
     var dt = min(max(dt_seconds, Float32(1.0 / 240.0)), Float32(0.05))
     var alpha = Float32(1.0) - exp(-dt * Float32(14.0))
-    var st = scene_state_get(state.ecs)
+    var st = scene_state_get(state.ecs.raw())
     var dx = state.cam_anim_goal_tx - st.cam_target_x
     var dy = state.cam_anim_goal_ty - st.cam_target_y
     var dz = state.cam_anim_goal_tz - st.cam_target_z
@@ -83,7 +83,7 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
         st.cam_target_y = state.cam_anim_goal_ty
         st.cam_target_z = state.cam_anim_goal_tz
         st.cam_dist = state.cam_anim_goal_dist
-        scene_state_set(state.ecs, st)
+        scene_state_set(state.ecs.raw_mut(), st)
         state.cam_anim_active = 0
         state.layout_dirty = 1
         return False
@@ -91,7 +91,7 @@ def step_camera_focus_anim(mut state: EditorWorldState, dt_seconds: Float32) -> 
     st.cam_target_y += dy * alpha
     st.cam_target_z += dz * alpha
     st.cam_dist += dd * alpha
-    scene_state_set(state.ecs, st)
+    scene_state_set(state.ecs.raw_mut(), st)
     return True
 
 
