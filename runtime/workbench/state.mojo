@@ -36,6 +36,7 @@ from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
 from workbench.anim_cues import AnimCueBank
+from workbench.role_names import RoleNames
 from workbench.editor_ids import EditorIdTable
 from workbench.state_types import (
     AI_CHAT_CAP,
@@ -88,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xC806C6B8297DC6F7
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x770D2DB0778D6257
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -315,10 +316,6 @@ struct EditorWorldState(Movable):
     var asset_drag_wx: Float32
     var asset_drag_wy: Float32
     var asset_drag_wz: Float32
-    var ecs_dag_built: UInt32
-    var ecs_dag_waves: UInt32
-    var ecs_dag_sys_count: UInt32
-    var ecs_dag_wave_counts: StaticTuple[UInt8, 8]
     var pak_scanned: UInt32
     var pak_ok: UInt32
     var pak_entry_count: UInt32
@@ -394,6 +391,7 @@ struct EditorWorldState(Movable):
     var editor_ids: EditorIdTable
     var prefab_overrides: SceneOverrideBuffer
     var anim_cues: AnimCueBank
+    var role_names: RoleNames
     var acoustics_mounted: UInt8
     var workspace_loaded: UInt8
     var recovery: RecoverySession
@@ -493,10 +491,6 @@ struct EditorWorldState(Movable):
         self.asset_drag_wx = 0.0
         self.asset_drag_wy = 0.75
         self.asset_drag_wz = 0.0
-        self.ecs_dag_built = 0
-        self.ecs_dag_waves = 0
-        self.ecs_dag_sys_count = 0
-        self.ecs_dag_wave_counts = StaticTuple[UInt8, 8](fill=0)
         self.pak_scanned = 0
         self.pak_ok = 0
         self.pak_entry_count = 0
@@ -534,6 +528,7 @@ struct EditorWorldState(Movable):
         self.editor_ids = EditorIdTable()
         self.prefab_overrides = SceneOverrideBuffer()
         self.anim_cues = AnimCueBank()
+        self.role_names = RoleNames()
         self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()
         self.file_mode = 0

@@ -446,11 +446,8 @@ struct SceneCompIds(TrivialRegisterPassable):
     var animator_cid: Int
     var coverage_cid: Int
     var collider_cid: Int
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(-1, -1, -1, -1, -1, -1, -1)
+    var joint_cid: Int
+    var acoustic_cid: Int
 
 
 def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
@@ -464,6 +461,8 @@ def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
         ecs_find_component_by_hash(raw, PlanarSchema[SceneAnimator].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[Collider].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[Joint].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[AcousticMaterial].SCHEMA_HASH),
     )
 
 
@@ -483,9 +482,9 @@ def rhi_register_scene_components(
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
     var collider = ecs_register_typed[Collider](world.raw_mut(), alloc_fn, free_fn)
     _ = ecs_register_typed[LevelColliderRef](world.raw_mut(), alloc_fn, free_fn)
-    _ = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
-    _ = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
+    var joint = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
+    var acoustic = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic)
 
 
 def rhi_seed_sanctum_lighting(

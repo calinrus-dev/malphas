@@ -210,7 +210,7 @@ struct CompPlanarLayout(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct CompNameEntry(TrivialRegisterPassable):
+struct CompNameEntry(TrivialRegisterPassable, Equatable):
     """32-byte inline ASCII component name entry (up to 31 chars + length byte in high byte of w3)."""
     var w0: UInt64
     var w1: UInt64

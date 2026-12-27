@@ -66,25 +66,31 @@ def restore_world_exact_snapshot(mut world: World, buf_ptr: UInt64, byte_len: UI
 def copy_scene_types(
     src: World, mut dst: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
+    """Registers the components of `src` in `dst`, a new world or the one that `src` is a copy of."""
     ref src_raw = src.raw()
     ref dst_raw = dst.raw_mut()
-    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage.
+    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage. The fields go first: without
+    # memory for every component, those already there still find theirs.
+    for i in range(Int(src_raw.field_desc_count)):
+        dst_raw.field_descs()[unsafe_offset=i] = src_raw.field_descs()[unsafe_offset=i]
+    dst_raw.field_desc_count = src_raw.field_desc_count
     for cid in range(8, Int(src_raw.comp_count)):
         var d = src_raw.comp_descs()[unsafe_offset=cid]
         if d.name_hash == 0:
             continue
-        if ecs_register_component_at_id(
-            dst_raw, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes),
-            d.storage_kind, d.dtor_fn, d.on_add_fn, d.on_remove_fn, d.on_set_fn, d.hook_ctx, free_fn,
+        if dst_raw.comp_descs()[unsafe_offset=cid].name_hash != d.name_hash and ecs_register_component_at_id(
+            dst_raw, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes), d.storage_kind, free_fn=free_fn,
         ) < 0:
             return False
         d.sparse_pool_idx = dst_raw.comp_descs()[unsafe_offset=cid].sparse_pool_idx
+        # The code of a hook belongs to a build of the project's systems, which the host can close.
+        d.on_add_fn = 0
+        d.on_remove_fn = 0
+        d.on_set_fn = 0
+        d.dtor_fn = 0
         dst_raw.comp_descs()[unsafe_offset=cid] = d
         dst_raw.comp_names()[unsafe_offset=cid] = src_raw.comp_names()[unsafe_offset=cid]
         dst_raw.comp_planar_layouts()[unsafe_offset=cid] = src_raw.comp_planar_layouts()[unsafe_offset=cid]
-    for i in range(Int(src_raw.field_desc_count)):
-        dst_raw.field_descs()[unsafe_offset=i] = src_raw.field_descs()[unsafe_offset=i]
-    dst_raw.field_desc_count = src_raw.field_desc_count
     return True
 
 

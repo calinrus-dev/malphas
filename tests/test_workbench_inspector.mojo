@@ -43,14 +43,17 @@ def _value(state: EditorWorldState, eid: UInt64, cid: Int, index: Int) raises ->
     return number
 
 
-def _label_y(s: EditorWorldState, f: FrameState, text: StringSpan) raises -> Float32:
+def _label_at(
+    s: EditorWorldState, f: FrameState, text: StringSpan, left: Float32, below: Float32 = 0
+) -> Optional[Tuple[Float32, Float32]]:
+    """Center of the last glyph of the first label under `below` whose clip reaches past `left`."""
     # The test atlas emits one glyph per printable non-space character.
     var expected = text.as_bytes()
     var cells = Pointer[UIPrimitive, ImmAnyOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
     var matched = 0
     for i in range(Int(s.ui_ctx.prim_count)):
         var cell = cells[unsafe_offset=i]
-        if cell.kind != UI_KIND_GLYPH_MTSDF or cell.clip_x1 < Float32(f.fb_width) - s.right_w:
+        if cell.kind != UI_KIND_GLYPH_MTSDF or cell.clip_x1 < left or cell.y0 < below:
             matched = 0
             continue
         if cell.glyph_or_tex_id + 32 != UInt32(expected[matched]):
@@ -60,8 +63,15 @@ def _label_y(s: EditorWorldState, f: FrameState, text: StringSpan) raises -> Flo
         while matched < len(expected) and expected[matched] == 32:
             matched += 1
         if matched == len(expected):
-            return (cell.y0 + cell.y1) * 0.5
-    raise Error(String("Missing inspector label ") + String(text))
+            return ((cell.x0 + cell.x1) * 0.5, (cell.y0 + cell.y1) * 0.5)
+    return None
+
+
+def _label_y(s: EditorWorldState, f: FrameState, text: StringSpan) raises -> Float32:
+    var at = _label_at(s, f, text, Float32(f.fb_width) - s.right_w)
+    if not at:
+        raise Error(String("Missing inspector label ") + String(text))
+    return at.value()[1]
 
 
 def _command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16,

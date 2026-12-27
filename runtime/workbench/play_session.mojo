@@ -4,12 +4,13 @@ from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
-from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS
+from ecs.registry import STORAGE_SPARSE_SET, CompNameEntry, MAX_COMPONENTS
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
 from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_archetype, ecs_world_snapshot_save
 from ecs.world_memory import free_pages
+from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
@@ -46,6 +47,7 @@ from vfs.vfs import (
     VFS_OK,
     mscene_load_io,
     mscene_load_overrides_span,
+    mscene_read_schema,
     mscene_required_size,
     mscene_save_io,
 )
@@ -268,6 +270,8 @@ def pie_stop(
         return False
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
+    # + Components offers what the project registered during Play. Without memory for it, the scene is as it was.
+    _ = copy_scene_types(state.ecs, state.pie_authored, alloc_fn, free_fn)
     sim_world_destroy(state.ecs, free_fn)
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
@@ -496,6 +500,23 @@ def scene_save_mscene_path(
     return rc
 
 
+def _name_components(mut world: World, view: MsceneView):
+    """Names the components of a scene that no code has registered yet, such as those of its project."""
+    for i in range(view.header.schema_count):
+        var entry = MsceneSchemaEntry.empty()
+        _ = mscene_read_schema(view, i, entry)
+        var cid = ecs_find_component_by_hash(world.raw(), entry.schema_hash)
+        if cid < 0 or world.raw().comp_names()[unsafe_offset=cid].name_len() != 0:
+            continue
+        var words: Array[UInt64, 4] = [entry.name0, entry.name1, entry.name2, entry.name3 & 0x00FFFFFFFFFFFFFF]
+        var length = 0
+        while length < 31 and 32 < (words[length >> 3] >> UInt64((length & 7) * 8)) & 0xFF < 127:
+            length += 1
+        world.raw_mut().comp_names()[unsafe_offset=cid] = CompNameEntry(
+            words[0], words[1], words[2], words[3] | (UInt64(length) << 56),
+        )
+
+
 def scene_load_mscene_path(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -551,6 +572,7 @@ def scene_load_mscene_path(
             state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
         )
     if ok:
+        _name_components(incoming, view)
         _ = rebind_scene_meshes(incoming, state.meshes)
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
     if ok:

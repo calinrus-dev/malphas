@@ -1,15 +1,20 @@
-"""Bounded live scene pages shared by the prompt context and inspect_scene."""
+"""Bounded live scene pages shared by the prompt context and inspect_scene, and the components of one entity."""
 
 from abi.host import FrameState
 from ecs.archetype import entity_index, make_entity_id
+from ecs.registry import DTYPE_BOOL, DTYPE_F32, MAX_COMPONENTS
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
-from ecs.world import ecs_get_telemetry
+from ecs.world import ecs_get_comp_name, ecs_get_component_field_range, ecs_get_telemetry
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_role_bindings
 from scene.scene_state import scene_state_get
+from sim_runtime import sim_joint_travel
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.hierarchy_move import tree_parent
-from workbench.state import EditorWorldState, VIEW_MODE_2D, VIEW_MODE_3D
-from workbench.state_fmt import fmt_f32, fmt_str, fmt_u64
+from workbench.inspector_values import holds_component, inspector_read_field_f32, is_whole, project_component, whole_value
+from workbench.joints import JOINT_TARGET
+from workbench.state import EDITOR_MODE_EDIT, EditorWorldState, VIEW_MODE_2D, VIEW_MODE_3D
+from workbench.state_fmt import LabelText, fmt_f32, fmt_json_text, fmt_str, fmt_u64
 
 comptime SCENE_PAGE_SIZE: UInt32 = 24
 
@@ -31,6 +36,14 @@ def _number(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, val
         fmt_f32(buf, pos, cap, value, decimals)
     else:
         fmt_str(buf, pos, cap, "null")
+
+
+def role_name(state: EditorWorldState, role: UInt64, buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int):
+    """Append the name of a role. It stays empty if this session has not seen it, because a scene stores hashes."""
+    var known = state.role_names.find(role)
+    if known >= 0:
+        var name = state.role_names.text(known)
+        fmt_json_text(buf, pos, cap, name.unsafe_ptr().as_imm(), len(name))
 
 
 def ai_serialize_scene_json(
@@ -127,3 +140,82 @@ def ai_serialize_scene_json(
         return _error(out_buf, cap, '{"ok":false,"error":"page_too_small"}')
     out_buf[unsafe_offset=pos] = 0
     return pos
+
+
+def ai_serialize_entity_json(
+    state: EditorWorldState, eid: UInt64, only: Int, out_buf: Pointer[UInt8, MutUntrackedOrigin], capacity: Int,
+):
+    """Emit the roles of a live entity and its components, or `only` one. The names are those that `set_field` takes."""
+    comptime END = StaticString('],"truncated":true}')
+    var cap = min(capacity, 4094)
+    var pos = 0
+    fmt_str(out_buf, pos, cap, '{"ok":true,"tool":"inspect_entity","entity_id":')
+    fmt_u64(out_buf, pos, cap, UInt64(entity_index(eid)))
+    fmt_str(out_buf, pos, cap, ',"roles":[')
+    var bindings = ecs_role_bindings(state.ecs)
+    var first = True
+    for slot in range(MAX_SCENE_ROLE_SLOTS):
+        if bindings.get_role(slot) == 0 or bindings.get_target(slot) != eid:
+            continue
+        fmt_str(out_buf, pos, cap, '"' if first else ',"')
+        first = False
+        role_name(state, bindings.get_role(slot), out_buf, pos, cap)
+        fmt_str(out_buf, pos, cap, '"')
+    fmt_str(out_buf, pos, cap, '],"components":[')
+    ref raw = state.ecs.raw()
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var truncated = False
+    first = True
+    for cid in range(min(Int(raw.comp_count), MAX_COMPONENTS)):
+        var start = 0
+        var count = 0
+        if (only >= 0 and cid != only) or not holds_component(state.ecs, eid, cid):
+            continue
+        if not ecs_get_component_field_range(raw, cid, start, count) and not project_component(state.ecs, ids, cid):
+            continue
+        var before = pos
+        var name = LabelText[32]()
+        name.length = ecs_get_comp_name(raw, cid, name.buffer(), 31)
+        fmt_str(out_buf, pos, cap, '{"component":"' if first else ',{"component":"')
+        fmt_json_text(out_buf, pos, cap, name.ptr(), name.length)
+        fmt_str(out_buf, pos, cap, '","comp_id":')
+        fmt_u64(out_buf, pos, cap, UInt64(cid))
+        fmt_str(out_buf, pos, cap, ',"fields":{')
+        var comma = False
+        for i in range(count):
+            var fd = raw.field_descs()[unsafe_offset=start + i]
+            var target = cid == ids.joint_cid and i == JOINT_TARGET
+            if not target and fd.dtype_code != DTYPE_F32 and not is_whole(fd):
+                continue
+            fmt_str(out_buf, pos, cap, ',"' if comma else '"')
+            comma = True
+            for k in range(Int(fd.name_len)):
+                if pos < cap:
+                    out_buf[unsafe_offset=pos] = fd.name_byte(k)
+                    pos += 1
+            fmt_str(out_buf, pos, cap, '":')
+            if target or fd.dtype_code == DTYPE_F32:
+                var value: Float32 = 0
+                _ = inspector_read_field_f32(state.ecs, eid, cid, i, value)
+                _number(out_buf, pos, cap, value, 0 if target else 4)
+                continue
+            var whole = whole_value(state.ecs, eid, cid, fd)
+            if fd.dtype_code == DTYPE_BOOL:
+                fmt_str(out_buf, pos, cap, "true" if whole != 0 else "false")
+                continue
+            if whole < 0:
+                fmt_str(out_buf, pos, cap, "-")
+            fmt_u64(out_buf, pos, cap, UInt64(abs(whole)))
+        fmt_str(out_buf, pos, cap, "}")
+        if cid == ids.joint_cid and state.mode != EDITOR_MODE_EDIT:
+            fmt_str(out_buf, pos, cap, ',"travel":')
+            _number(out_buf, pos, cap, sim_joint_travel(state.ecs, eid), 4)
+        fmt_str(out_buf, pos, cap, "}")
+        # Roll back a component that leaves no room for the end. `component` reads it alone.
+        if pos + len(END.as_bytes()) >= cap:
+            pos = before
+            truncated = True
+            break
+        first = False
+    fmt_str(out_buf, pos, cap, END if truncated else StaticString("]}"))
+    out_buf[unsafe_offset=pos] = 0

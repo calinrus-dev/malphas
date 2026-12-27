@@ -30,8 +30,8 @@ from ui.ui import ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.play_query import LOG_NEWEST, LOG_PAGE_LINES, ai_serialize_log_json, ai_serialize_play_state_json
-from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_scene_json
-from workbench.scene_tools import scene_attachment_command, scene_choice_command
+from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_entity_json, ai_serialize_scene_json
+from workbench.scene_tools import component_command, component_named, field_command, scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
 from workbench.command_types import MAX_STEP_TICKS
 from workbench.commands import (
@@ -42,7 +42,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
     CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
-    CMD_ALIGN, CMD_BIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
+    CMD_ALIGN, CMD_BIND_ROLE, CMD_UNBIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
     CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
     CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
@@ -303,6 +303,12 @@ def ai_execute_tool_json(
             if pos < out_cap:
                 out_res[unsafe_offset=pos] = 0
             return 0
+    if tool == "inspect_entity" and target != INVALID_ENTITY:
+        var whole = _json_find_val_start(req_ptr, req_len, "component", True) == -1
+        var only = component_named(state.ecs, target, json_text[32](req_ptr, req_len, "component", unique=True))
+        if whole or only >= 0:
+            ai_serialize_entity_json(state, target, only, out_res, out_cap)
+            return 1
     var known = True
     if tool == "spawn_entity":
         cmd.kind = CMD_SPAWN
@@ -419,6 +425,15 @@ def ai_execute_tool_json(
         cmd.entity_id = target
         known = cmd.entity_id != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "value", cmd.f0)
         known &= light_property_command(state.ecs, field.ptr(), field.length, cmd)
+    elif tool == "add_component" or tool == "remove_component":
+        var component = json_text[32](req_ptr, req_len, "component", unique=True)
+        known = target != INVALID_ENTITY and component_command(state.ecs, target, component, tool == "remove_component", cmd)
+    elif tool == "set_field" and _json_find_val_start(req_ptr, req_len, "component", True) != -1:
+        cmd.entity_id = target
+        var component = json_text[32](req_ptr, req_len, "component", unique=True)
+        var field = json_text[32](req_ptr, req_len, "field", unique=True)
+        known = target != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "value", cmd.f0)
+        known &= field_command(state.ecs, component, field, cmd)
     elif tool == "set_field":
         cmd.kind = CMD_SET_FIELD_F32
         cmd.entity_id = target
@@ -530,10 +545,11 @@ def ai_execute_tool_json(
         var kw = parse_opt_bool_arg(req_ptr, req_len, "keep_world", False)
         known = par != INVALID_ENTITY and kw >= 0
         cmd.arg0 = UInt32(par & 0xFFFFFFFF); cmd.arg1 = UInt32(par >> 32); cmd.flags = UInt8(1 if kw == 1 else 0)
-    elif tool == "bind_role":
-        cmd.kind = CMD_BIND_ROLE; cmd.entity_id = target
+    elif tool == "bind_role" or tool == "unbind_role":
+        cmd.kind = CMD_BIND_ROLE if tool == "bind_role" else CMD_UNBIND_ROLE
+        cmd.entity_id = target
         var role = json_text[32](req_ptr, req_len, "role", unique=True)
-        known = role.length > 0 and target != INVALID_ENTITY
+        known = role.length > 0 and (target != INVALID_ENTITY or cmd.kind == CMD_UNBIND_ROLE)
         var rh = ecs_role_hash_bytes(role.ptr(), role.length) if role.length > 0 else UInt64(0)
         cmd.arg0 = UInt32(rh & 0xFFFFFFFF); cmd.arg1 = UInt32(rh >> 32)
     elif tool == "open_project" and state.file_mode == 0:
@@ -576,6 +592,8 @@ def ai_execute_tool_json(
     else:
         res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     if res.ok:
+        if cmd.kind == CMD_BIND_ROLE:
+            _ = state.role_names.add(json_text[32](req_ptr, req_len, "role", unique=True).span())
         state.ai.tool_exec_count += 1
         fmt_str(out_res, pos, out_cap, "{\"ok\":true,\"tool\":\""); fmt_bytes(out_res, pos, out_cap, tool.ptr(), tool.length)
         fmt_str(out_res, pos, out_cap, "\"")

@@ -1,15 +1,15 @@
 {
   "metrics": {
-    "demo_only_symbols": 106,
+    "demo_only_symbols": 110,
     "docs_truth_errors": 0,
     "o3_werror_suites": 46,
     "project_boundary_o3": 3,
     "raw_address_engine": 170,
     "raw_address_sdk": 38,
-    "total_mojo_suites": 79,
+    "total_mojo_suites": 80,
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
-    "unused_symbols": 398,
+    "unused_symbols": 396,
     "user_raw_world_calls": 0,
     "visual_ci_skips": 11
   },
@@ -37,9 +37,9 @@
     },
     "ecs": {
       "Q": 8.47,
-      "R": 8.58,
-      "gap": -0.11,
-      "prod_symbols": 436,
+      "R": 8.54,
+      "gap": -0.07,
+      "prod_symbols": 430,
       "symbols": 615
     },
     "input": {
@@ -65,10 +65,10 @@
     },
     "physics": {
       "Q": 8.0,
-      "R": 7.87,
-      "gap": 0.13,
-      "prod_symbols": 414,
-      "symbols": 484
+      "R": 7.89,
+      "gap": 0.11,
+      "prod_symbols": 418,
+      "symbols": 485
     },
     "player": {
       "Q": 9.03,
@@ -86,10 +86,10 @@
     },
     "renderer": {
       "Q": 9.7,
-      "R": 7.18,
-      "gap": 2.52,
-      "prod_symbols": 133,
-      "symbols": 163
+      "R": 7.21,
+      "gap": 2.49,
+      "prod_symbols": 135,
+      "symbols": 164
     },
     "vfs": {
       "Q": 9.06,
@@ -102,8 +102,8 @@
       "Q": 6.0,
       "R": 9.9,
       "gap": -3.9,
-      "prod_symbols": 406,
-      "symbols": 412
+      "prod_symbols": 432,
+      "symbols": 438
     }
   },
   "schema": 1

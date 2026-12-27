@@ -77,7 +77,7 @@ In a Linux project session, [Update](WORKBENCH_UPDATE.md) checks the engine rele
 
 The status bar shows the project folder and scene, with `*` for unsaved edits. **Data only** means Play skips user code. **Compiling systems** waits for the first build. **Systems ready** becomes **Systems active** during Play. After a reload error, **Last good build** keeps the previous module running, while **Systems failed** means no module is available, or that it refuses to run because it comes from other engine sources than Workbench.
 
-Open the template’s `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root — deleting and recreating an entity in a reused slot invalidates stale bindings until explicitly rebound (`{"tool":"bind_role","role":"move","entity_id":3}`). Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
+Open the template's `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root. Deleting and recreating an entity in a reused slot invalidates stale bindings until you bind them again [in the Inspector](#roles) or with `{"tool":"bind_role","role":"move","entity_id":3}`. Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 
 Workbench Play and the Player pass a project the same input map, `make_third_person_input_map` of `sim_runtime`, fed with the same key, mouse and gamepad events:
 
@@ -109,7 +109,7 @@ After each physics step, the Velocity component of an object holds the speed of 
 
 The host applies them in the order of the calls and wakes the body. A call returns `False` and does nothing if the entity has no Velocity, the value is not finite or 128 motions already wait for the step. The log reports the first one that did not fit. An object whose [collider](#colliders-and-bodies) is **None** has no body, so neither call moves it. In the `third-person` template, the avatar slides the objects that it walks into and kicks them away at a run.
 
-`sim_set_joint(world, entity, joint)` ties the body of an entity to that of another one, or to the ground. The `Joint` of `scene.scene_components` is `fixed`, `distance`, `hinge` or `slider`. Call it again with other values while the game runs, and the next physics step applies them and wakes both bodies. A hinge keeps its angle through a new stiffness, damping, limit or motor. With another axis, anchor or target it counts from where the bodies are then. `world.remove[Joint](Entity.from_raw(entity))` lets go of them. The log reports the first joint that could not be applied, because a value is out of range or memory ran out.
+`sim_set_joint(world, entity, joint)` ties the body of an entity to that of another one, or to the ground, as a [joint in the Inspector](#joints) does. The `Joint` of `scene.scene_components` is `fixed`, `distance`, `hinge` or `slider`. Call it again with other values while the game runs, and the next physics step applies them and wakes both bodies. A hinge keeps its angle through a new stiffness, damping, limit or motor. With another axis, anchor or target it counts from where the bodies are then. `world.remove[Joint](Entity.from_raw(entity))` lets go of them. The log reports the first joint that could not be applied, because a value is out of range or memory ran out.
 
 A system plays WAV files of the project and sets the volume of the buses with these functions of `sim_runtime`. `AudioBus` comes from `audio`:
 
@@ -179,6 +179,8 @@ End each request with a newline. The client connects only to a socket owned by i
 
 Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
 
+`{"tool":"inspect_entity","entity_id":7}` returns the roles of an entity and its components, with the name and value of each field. A reply takes 4 KB. If it ends with `"truncated":true`, read one part with `"component":"Joint"`. `set_field` takes the same names: `{"tool":"set_field","entity_id":7,"component":"Joint","field":"stiffness","value":0.5}`.
+
 ### Play from an agent
 
 | Request | Effect |
@@ -190,7 +192,7 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 
 `play_step` replies at once and the editor runs one tick per frame, so poll `play_state` until `pending_ticks` is 0. The project reads the keys from the same input map as keyboard input: letters, digits, `SPACE`, `ENTER`, `TAB`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `SHIFT`, `CTRL` and `ALT`. A key named in consecutive steps stays held between them, and the first tick without it sees the release.
 
-Without `role`, `play_state` lists every bound role. Scenes store role hashes, so only `move` and `spin` carry a name there. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
+Without `role`, `play_state` lists every bound role. Scenes store role hashes, so a role other than `move` and `spin` has a name there only after this session has bound it. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
 
 `state_hash` covers the position, velocity, scale, yaw, mesh and material of every entity. Compare it between two sessions that took the same steps from the same scene: a different value means that they diverged, even if no bound role shows it. It leaves out project components, relations and free rotations.
 
@@ -220,7 +222,7 @@ Click the color swatch for Albedo tint, Emission or Light color. Choose a color 
 
 Use **Create** or send `{"tool":"spawn_primitive","kind":"first","x":0,"y":1,"z":0}`. Positions are local to the root. The built-in pool provides **Cube**, **Sphere** and **Torus** in Create and the palette. Agents can use `cube`, `sphere` and `torus` or their existing aliases `first`, `second` and `third`. An asset pack without a shape catalog exposes only slot order. Use `inspect_scene` and read `mesh_kinds` for the current names. Light kinds are `point`, `spot` and `directional`. Both `camera` and `group` work independently of the catalog.
 
-Use **+ Components** to attach a point light, camera, environment, animation or collider to an existing entity. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment`, `add_animation` or `add_collider`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
+Use **+ Components** to attach a point light, camera, environment, animation, collider, [joint](#joints), [acoustic material](#sound-of-an-impact) or [role](#roles) to an existing entity, or a [component of the project](#components-of-a-project). The section of what it adds has a bin beside the title, which removes the component. Agents can send `{"tool":"add_light"}`, `add_camera`, `add_environment`, `add_animation` or `add_collider`, or name the component in `{"tool":"add_component","component":"Joint"}` and `remove_component`. These tools use the selection unless you supply `entity_id`. Repeating an attachment fails and preserves its values. A scene takes one Environment, so a second attachment fails and the status line names its owner. Attaching animation creates a `SceneAnimator` with default settings.
 
 For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. [Play and the Player](#camera-and-pointer-of-a-game) look through the camera, and the viewport in Edit does not.
 
@@ -236,7 +238,7 @@ For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` t
 - Everything below an object turns and moves with it, and each part keeps its own size: the scale of a parent does not reach its children. **RX**, **RY** and **RZ** are the pitch, yaw and roll in the parent. The roll applies first and the yaw last. Agents send `{"tool":"set_rotation","pitch":0,"yaw":90,"roll":0}` in degrees, and an angle that they leave out stays. The scene root does not turn. Spot and directional lights aim with their object.
 - Toggle **Snap** or hold Ctrl to snap temporarily. Click the interval to cycle move increments of 0.1, 0.5 or 1 unit, rotation increments of 5, 15 or 45 degrees and scale increments of 0.05, 0.1 or 0.25. Escape cancels the gesture.
 - B opens Assets. Filter by type, search a title and click or drag a card. Pin a card for the session. Recent keeps eight distinct prefab IDs. Use a wide drawer for favorites and recent filters. Ctrl+1, Ctrl+2 and Ctrl+3 toggle Scene, Inspector and Assets. Use the application menu to reset the layout.
-- P docks the profiler. On a wide display it can share the drawer with Assets. The 90-sample history shows reported GPU times and UI counts. A combined GPU pass includes other work. It cannot isolate UI rendering time.
+- P docks the profiler. On a wide display it can share the drawer with Assets. The 90-sample history shows reported GPU times and UI counts. A combined GPU pass includes other work. It cannot isolate UI rendering time. The body and contact counts are those of the last physics step.
 
 ## Light inspector
 
@@ -259,9 +261,42 @@ Every mesh collides in Play. **Velocity** (V) makes an object move, and without 
 
 A group with a collider is an invisible obstacle, 1 unit on each side before Width, Height and Depth. **None** lets everything pass, and with Velocity the object keeps moving at that speed. The parts of an object with Velocity do not collide, with a collider or without it.
 
-Play and the Player grow the physics world and joint bank dynamically rather than capping them at a fixed body or joint count. Project code can also attach convex hulls, static triangle meshes, and `Joint` components via `modules/sim_runtime/`, though `+ Components` and MCP do not expose hulls, triangle meshes, or joints yet.
+Play and the Player grow the physics world and joint bank dynamically rather than capping them at a fixed body or joint count. Project code can also attach convex hulls and static triangle meshes via `modules/sim_runtime/`, though `+ Components` and MCP do not expose them yet.
 
 Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
+
+### Joints
+
+A joint ties an object to another one or to the ground. One of the two needs **Velocity** to move. Choose **+ Components -> Joint**, then its kind:
+
+| Kind | Holds | Leaves free |
+| --- | --- | --- |
+| Fixed | Position and rotation | Nothing |
+| Distance | The two anchors **Rest length** units apart. At 0 it is a ball joint | Rotation |
+| Hinge | The two anchors together | Rotation about its axis |
+| Slider | Rotation | Movement along its axis |
+
+**Other object (ID)** is the number that Scene shows beside an object. With 0 the joint holds on to the parent if that has a body, and otherwise to the ground. Adding a joint or entering an ID anchors the object where it stands. If you move one of the two later, or change the rest length, press **Anchor here**. Otherwise Play starts by pulling it back. A Distance joint keeps its rest length and moves the other anchor along the line between the two, or above the object if they were together.
+
+The other anchor and the axis are in the frame of the other object, and the own anchor in that of this one, all without their scale. Limits and motor count from the pose at the start of Play, in radians for a hinge and in units for a slider. A low limit above the high one means no limits, and a motor force of 0 means no motor. A stiffness of 1 is rigid. During Play the section shows the angle or the travel of the joint.
+
+Agents send `{"tool":"add_component","component":"Joint"}` and then `set_field` with the `target_entity` ID, a `kind` (0 fixed, 1 distance, 2 hinge, 3 slider) and the other fields. During Play, `inspect_entity` returns the angle or displacement as `travel`.
+
+### Sound of an impact
+
+A collision sounds like stone, or like metal for some of the built-in materials. **+ Components -> Acoustic material** chooses Metal, Stone, Wood or Glass instead (`material` 0 to 3 of `AcousticMaterial`). **Gain** goes from 0 to 2 and **Pitch scale** from 0.35 to 3.
+
+### Roles
+
+The systems of a project find an object by its role. In the templates, `move` is the one that the player controls. Select an object with a mesh, choose **+ Components -> Role** and click a name, or type a new one and press Enter. The roles that the object has are lit, and a click takes one away. A role names one object, so binding it to another one moves it there.
+
+A scene holds eight roles and stores only their hashes. One that this session has not named shows as **Unnamed**. Agents send `{"tool":"bind_role","entity_id":3,"role":"move"}` or `{"tool":"unbind_role","role":"move"}`.
+
+### Components of a project
+
+After the first Play, **+ Components** also lists the components that the project registered, under the names of their structs. A new one starts with every field at zero. The Inspector and `set_field` edit its `Float32`, `Bool`, `Int`, `Int32` and `UInt32` fields, whole numbers up to 2^24. The scene stores the component, and a system reads it with `world.get[Health](entity)`. In a new session its section has no fields until the first Play.
+
+A struct whose fields change is another component. The scene keeps the old one until you remove it, and **+ Components** offers the new one. For an agent the name means the one that the object has, and the new one in `add_component`. Tags and components with sparse or cold storage are not listed.
 
 ## Files and playback
 

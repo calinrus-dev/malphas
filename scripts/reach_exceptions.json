@@ -1,13 +1,4 @@
 {
-  "w7:inspector-reach": {
-    "until": "0.4.0",
-    "reason": "Neither + Components nor MCP offers joints, so only tests attach one or read its travel.",
-    "symbols": [
-      "modules/sim_runtime/joint_resource.mojo:sim_joint_travel",
-      "modules/sim_runtime/joint_resource.mojo:sim_set_joint",
-      "packages/physics/joint_bank.mojo:physics_joint_travel"
-    ]
-  },
   "w8:anim-graph": {
     "until": "0.4.0",
     "reason": "SceneAnimator has no blend space, and only tests add a transition for its fsm_trigger.",
@@ -292,7 +283,11 @@
       "packages/ecs/plugins.mojo:App",
       "packages/ecs/plugins.mojo:Plugin",
       "packages/ecs/query_iter.mojo:MutRowIter",
+      "packages/ecs/registry.mojo:EcsSchedule",
       "packages/ecs/registry.mojo:ScheduleWaveDispatchCtx",
+      "packages/ecs/registry.mojo:schedule_add_system_256",
+      "packages/ecs/registry.mojo:schedule_build",
+      "packages/ecs/registry.mojo:systems_conflict",
       "packages/ecs/states.mojo:AppError",
       "packages/ecs/states.mojo:FixedTime",
       "packages/ecs/states.mojo:FrameTime",
@@ -474,6 +469,7 @@
       "packages/ecs/query_iter.mojo:ReadRowIter",
       "packages/ecs/query_iter.mojo:ReadSlabIter",
       "packages/ecs/query_iter.mojo:ReadTileIter",
+      "packages/ecs/registry.mojo:CompMask256.bit",
       "packages/ecs/registry.mojo:CompMask256.from_128",
       "packages/ecs/registry.mojo:CompMask256.is_zero",
       "packages/ecs/slab.mojo:ColumnDirtyMasks.clear_editor",
@@ -519,6 +515,7 @@
       "packages/ecs/world_runtime.mojo:ecs_cmd_push_event_worker",
       "packages/ecs/world_runtime.mojo:ecs_cmd_push_relation_worker",
       "packages/ecs/world_runtime.mojo:ecs_cmd_push_sparse_worker",
+      "packages/ecs/world_runtime.mojo:ecs_make_schedule",
       "packages/ecs/world_spawn.mojo:ecs_spawn_planar_arch_0",
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_1",
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_2",
@@ -601,7 +598,6 @@
     "until": "0.4.0",
     "reason": "Public methods and helpers under scene on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
     "symbols": [
-      "modules/scene/scene_components.mojo:Joint.hinge",
       "modules/scene/scene_components.mojo:Joint.slider",
       "modules/scene/scene_components.mojo:SceneEnvironment.outdoor_daylight"
     ]

@@ -2,6 +2,7 @@
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.registry import FieldDesc
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.property_names import scene_choice
 from ui.ui import (
     ICON_CARET_DOWN, ICON_CARET_RIGHT, UI_BTN_LEFT, UI_KEY_ESC, UiRect, ui_id_u64,
@@ -46,6 +47,7 @@ def draw_property_menu(
 ):
     var th = state.ui_ctx.theme
     var material = cid == 3
+    var joint = cid == rhi_lookup_scene_comp_ids(state.ecs).joint_cid
     var label_w = min(row.w * Float32(0.39), th.scaled(105.0))
     var label = UiRect(row.x, row.y, label_w, row.h)
     ui_label_span(state.ui_ctx, label, name, th.text_secondary, th.font_sm)
@@ -53,7 +55,7 @@ def draw_property_menu(
         ui_tooltip(state.ui_ctx, label, String("Changing the base keeps your surface edits."))
     var button = UiRect(row.x + label_w, row.y, row.w - label_w, row.h)
     var opened = state.mat_picker.open and state.mat_picker.owner_id == fid
-    var text = _fallback_material(slot, state.meshes.builtin_pool) if material else scene_choice(fd, slot)
+    var text = _fallback_material(slot, state.meshes.builtin_pool) if material else scene_choice(fd, slot, joint)
     var resolved = material and state.materials.published
     if resolved and state.materials.count == 0:
         if opened:
@@ -92,7 +94,7 @@ def draw_property_menu(
         var option = ui_next_rect(state.ui_ctx, 0.0, th.scaled(23.0))
         inside |= option.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y)
         var active = slot == value
-        var item = _fallback_material(value, state.meshes.builtin_pool) if material else scene_choice(fd, value)
+        var item = _fallback_material(value, state.meshes.builtin_pool) if material else scene_choice(fd, value, joint)
         if resolved:
             item = String("")
         var picked = ui_toggle_pill(state.ui_ctx, ui_id_u64(fid, UInt64(value) + 1 if resolved else UInt64(i + 1)), option, item, active)

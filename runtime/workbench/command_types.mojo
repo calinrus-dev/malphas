@@ -35,7 +35,7 @@ comptime CMD_SET_SIRIUS_GI: UInt16 = 24
 comptime CMD_AUDIO_IMPACT: UInt16 = 25
 comptime CMD_AUDIO_BAKE_FDTD: UInt16 = 26
 comptime CMD_SPAWN_PRIMITIVE: UInt16 = 27
-comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28
+comptime CMD_ATTACH_SCENE_COMP: UInt16 = 28  # arg0: a kind of `attachment_id`, or the id of a project component
 comptime CMD_SET_ANIM: UInt16 = 29
 comptime CMD_SET_SCENE_CHOICE: UInt16 = 40
 comptime CMD_RESET_PROPERTIES: UInt16 = 41
@@ -57,6 +57,8 @@ comptime CMD_BIND_ROLE: UInt16 = 56
 comptime CMD_SET_ROTATION: UInt16 = 57
 comptime CMD_ANIM_CUE: UInt16 = 58
 comptime CMD_IMPORT_GLB: UInt16 = 59  # arg0: 0 = the next dropped file, 1 = the last one again
+comptime CMD_REMOVE_COMPONENT: UInt16 = 60  # arg0: component id
+comptime CMD_UNBIND_ROLE: UInt16 = 61  # arg0, arg1: the role, as in CMD_BIND_ROLE
 
 comptime MAX_STEP_TICKS: UInt32 = 600  # Per agent request: 10 s of game time.
 
@@ -149,7 +151,7 @@ def cmd_is_scene_mutation(kind: UInt16) -> Bool:
         or kind == CMD_SET_SCENE_CHOICE or kind == CMD_RESET_PROPERTIES or kind == CMD_REPARENT
         or kind == CMD_GROUP or kind == CMD_UNGROUP or kind == CMD_SET_LIGHT_FLAG
         or kind == CMD_ALIGN or kind == CMD_DISTRIBUTE or kind == CMD_REPLACE_MESH or kind == CMD_BIND_ROLE
-        or kind == CMD_IMPORT_GLB
+        or kind == CMD_IMPORT_GLB or kind == CMD_REMOVE_COMPONENT or kind == CMD_UNBIND_ROLE
         or kind == CMD_DELETE or kind == CMD_SET_TRANSFORM or kind == CMD_SET_ROTATION or kind == CMD_SET_FIELD_F32
         or kind == CMD_TOGGLE_VELOCITY or kind == CMD_TOGGLE_DATA or kind == CMD_CYCLE_MATERIAL
         or kind == CMD_SET_VISIBILITY or kind == CMD_LOAD_SCENE or kind == CMD_SAVE_SCENE

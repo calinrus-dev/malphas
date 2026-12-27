@@ -1411,12 +1411,6 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     frame.frame_index = 6; frame.input_count = 0; frame.input_events_ptr = 0
     var n_prof = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_true(n_prof > n_scl + 25)
-    # Verify live EcsSchedule parallel DAG wave compilation & visualization (W0:2, W1:1, W2:1, W3:4)
-    assert_equal(state.ecs_dag_built, UInt32(1))
-    assert_equal(state.ecs_dag_sys_count, UInt32(8))
-    assert_equal(state.ecs_dag_waves, UInt32(4))
-    assert_equal(state.ecs_dag_wave_counts[0], UInt8(2))
-    assert_equal(state.ecs_dag_wave_counts[3], UInt8(4))
 
     # Open Asset Browser ('B') -> opens bottom drawer on BOTTOM_TAB_ASSETS & renders asset cards
     var ev_b = InputEvent(EVENT_KEY, 66, 0.0, 0.0)

@@ -42,7 +42,7 @@ from scene.scene_components import (
     rhi_register_scene_components,
 )
 from scene.scene_prefabs import scene_spawn_from_prefab
-from scene.scene_refs import ecs_bind_role, ecs_set_authored_mesh
+from scene.scene_refs import ecs_bind_role, ecs_set_authored_mesh, ecs_unbind_role
 from scene.scene_state import scene_root
 from workbench.arrange import arrange_selection
 from workbench.command_types import (
@@ -64,6 +64,7 @@ from workbench.command_types import (
     CMD_FLAG_HAS_Z,
     CMD_FLAG_NON_UNIFORM_SCALE,
     CMD_GROUP,
+    CMD_REMOVE_COMPONENT,
     CMD_REPARENT,
     CMD_REPLACE_MESH,
     CMD_RESET_PROPERTIES,
@@ -81,6 +82,7 @@ from workbench.command_types import (
     CMD_SRC_HUMAN,
     CMD_TOGGLE_DATA,
     CMD_TOGGLE_VELOCITY,
+    CMD_UNBIND_ROLE,
     CMD_UNGROUP,
     CommandResult,
     EditorCommand,
@@ -95,6 +97,7 @@ from workbench.inspector_values import (
     has_numeric_defaults,
     inspector_write_field_f32,
     numeric_default,
+    remove_component,
     write_choice,
     write_light_flag,
     field_value,
@@ -261,7 +264,9 @@ def _cmd_scene_choice_or_reset(
     var ids = rhi_lookup_scene_comp_ids(state.ecs)
     var first = 0
     var count = 0
-    guard has_numeric_defaults(cid, ids) and ecs_get_component_field_range(state.ecs.raw(), cid, first, count) else:
+    guard cmd.kind == CMD_SET_SCENE_CHOICE or has_numeric_defaults(cid, ids) else:
+        return CommandResult.fail()
+    guard ecs_get_component_field_range(state.ecs.raw(), cid, first, count) else:
         return CommandResult.fail()
     var changed = False
     for i in range(count):
@@ -558,16 +563,29 @@ def dispatch_scene_command(
         state.layout_dirty = 1
         editor_set_status(state, "Attached scene component")
         return CommandResult.success(eid, cmd.arg0)
-    if cmd.kind == CMD_BIND_ROLE:
-        var role = (UInt64(cmd.arg1) << 32) | UInt64(cmd.arg0)
-        guard state.ecs.is_alive(Entity.from_raw(eid)) and role != 0 else:
-            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        guard ecs_bind_role(state.ecs, alloc_fn, free_fn, role, eid) else:
+    if cmd.kind == CMD_REMOVE_COMPONENT:
+        guard remove_component(state.ecs, eid, Int(cmd.arg0), alloc_fn, free_fn) else:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:
                 return CommandResult.fail(CMD_ERR_HISTORY)
         state.layout_dirty = 1
-        editor_set_status(state, "Bound entity role")
+        editor_set_status(state, "Removed component")
+        return CommandResult.success(eid, cmd.arg0)
+    if cmd.kind == CMD_BIND_ROLE or cmd.kind == CMD_UNBIND_ROLE:
+        var role = (UInt64(cmd.arg1) << 32) | UInt64(cmd.arg0)
+        var bind = cmd.kind == CMD_BIND_ROLE
+        guard role != 0 and (not bind or state.ecs.is_alive(Entity.from_raw(eid))) else:
+            return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        if bind and not ecs_bind_role(state.ecs, alloc_fn, free_fn, role, eid):
+            editor_set_status(state, "Role not bound. A scene holds eight of them", LOG_WARN)
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if not bind and not ecs_unbind_role(state.ecs, alloc_fn, free_fn, role):
+            return CommandResult.fail(CMD_ERR_FAILED)
+        if state.mode == EDITOR_MODE_EDIT:
+            guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:
+                return CommandResult.fail(CMD_ERR_HISTORY)
+        state.layout_dirty = 1
+        editor_set_status(state, "Bound entity role" if bind else "Freed entity role")
         return CommandResult.success(eid)
     return None
