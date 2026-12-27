@@ -1,6 +1,8 @@
 """Dense GPU instance slot table attached to COMP_RENDER via ECS lifecycle hooks."""
 
+from std.reflection import reflect
 from std.sys import size_of
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, WorldHookFn, entity_index
 from ecs.registry import LifecycleFn
 from ecs.slab import (
@@ -18,7 +20,6 @@ from ecs.slab import (
 )
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import (
-    EcsWorld,
     ecs_get_resource,
     ecs_is_alive,
     ecs_register_resource,
@@ -62,22 +63,23 @@ def _round_4k(n: UInt64) -> UInt64:
 
 
 @always_inline
-def world_from_hook(world_addr: UInt64) -> ref [MutUntrackedOrigin] EcsWorld:
-    """The world an ECS hook was called for."""
-    return world_at[MutUntrackedOrigin](world_addr)[]
+def world_from_hook(world_addr: UInt64) -> ref [MutUntrackedOrigin] World:
+    """The world an ECS hook was called for. The hook gets the address of `World._raw`, which is also that of its `World`."""
+    comptime assert reflect[World].field_offset[name="_raw"]() == 0, "World must start with its raw storage"
+    return world_at[MutUntrackedOrigin](world_addr).unsafe_bitcast[World]()[]
 
 
 @always_inline
-def scene_resource[T: AnyType](ref world: EcsWorld, type_hash: UInt64) -> Optional[Pointer[T, origin_of(world)]]:
+def scene_resource[T: AnyType](ref world: World, type_hash: UInt64) -> Optional[Pointer[T, origin_of(world)]]:
     """The resource registered under `type_hash`, borrowed from the arena of `world`."""
-    var addr = ecs_get_resource(world, ecs_find_resource_by_hash(world, type_hash))
+    var addr = ecs_get_resource(world.raw(), ecs_find_resource_by_hash(world.raw(), type_hash))
     if addr == 0:
         return None
     return Pointer[T, origin_of(world)](unsafe_from_address=Int(addr))
 
 
 @always_inline
-def _gpu_slots(ref world: EcsWorld) -> Optional[Pointer[GpuSlotTable, origin_of(world)]]:
+def _gpu_slots(ref world: World) -> Optional[Pointer[GpuSlotTable, origin_of(world)]]:
     return scene_resource[GpuSlotTable](world, GPU_SLOTS_RESOURCE_HASH)
 
 
@@ -115,15 +117,15 @@ def _gpu_slot_on_add(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64, co
     if not found:
         return
     ref table = found.value()[]
-    if not ecs_is_alive(world, entity_id):
+    if not ecs_is_alive(world.raw(), entity_id):
         return
-    var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity_id))]
     if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_GPU_SLOT):
         return
     var row = Int(rec.row_in_slab)
     var slot: UInt32 = INVALID_GPU_SLOT
     # Without the first test, the call makes a spawn about 8% slower.
-    if table.owners_ptr != 0 or _ensure_owners_backing(table, world.alloc_fn_addr, world.max_entities):
+    if table.owners_ptr != 0 or _ensure_owners_backing(table, world.raw().alloc_fn_addr, world.raw().max_entities):
         if table.active_count < table.capacity and table.active_count < INVALID_GPU_SLOT:
             slot = table.active_count
             table.owners()[Int(slot)] = entity_id
@@ -143,9 +145,9 @@ def _gpu_slot_on_remove(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64,
     ref table = found.value()[]
     if table.active_count == 0 or table.owners_ptr == 0:
         return
-    if not ecs_is_alive(world, entity_id):
+    if not ecs_is_alive(world.raw(), entity_id):
         return
-    var rec = world.entities()[unsafe_offset=Int(entity_index(entity_id))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity_id))]
     if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_GPU_SLOT):
         return
     var row = Int(rec.row_in_slab)
@@ -158,13 +160,13 @@ def _gpu_slot_on_remove(world_addr: UInt64, hook_ctx: UInt64, entity_id: UInt64,
     if Int(freed_slot) != last_slot:
         var swapped_eid = owners[last_slot]
         owners[Int(freed_slot)] = swapped_eid
-        if ecs_is_alive(world, swapped_eid):
-            var srec = world.entities()[unsafe_offset=Int(entity_index(swapped_eid))]
+        if ecs_is_alive(world.raw(), swapped_eid):
+            var srec = world.raw().entities()[unsafe_offset=Int(entity_index(swapped_eid))]
             if srec.slab_ptr != 0 and slab_has_col(slab_header(srec.slab_ptr)[], COL_GPU_SLOT):
                 var s_row = Int(srec.row_in_slab)
                 slab_col_u32(srec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=s_row] = freed_slot
                 slab_mark_row_epoch(
-                    srec.slab_ptr, s_row, world.change_epoch,
+                    srec.slab_ptr, s_row, world.epoch(),
                     DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR,
                 )
     owners[last_slot] = INVALID_ENTITY
@@ -199,7 +201,7 @@ def scene_gpu_slots_on_destroy(world_addr: UInt64, free_fn_addr: UInt64) abi("C"
     table = GpuSlotTable.empty()
 
 
-def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
+def scene_gpu_slots_rebuild(mut world: World) -> Bool:
     """Rebuilds the dense owner table from live COMP_RENDER COL_GPU_SLOT values after snapshot load."""
     var found = _gpu_slots(world)
     if not found:
@@ -207,14 +209,14 @@ def scene_gpu_slots_rebuild(mut world: EcsWorld) -> Bool:
     ref table = found.value()[]
     _clear_owners(table)
 
-    var archs = world.archetypes()
+    var archs = world.raw().archetypes()
     var max_slot_plus_one: UInt32 = 0
     var count: UInt32 = 0
-    for a in range(Int(world.archetype_count)):
+    for a in range(world.archetype_count()):
         ref arch = archs[unsafe_offset=a]
         if (arch.comp_mask & COMP_RENDER) == 0 or arch.entity_count == 0:
             continue
-        if not _ensure_owners_backing(table, world.alloc_fn_addr, world.max_entities):
+        if not _ensure_owners_backing(table, world.raw().alloc_fn_addr, world.raw().max_entities):
             return False
         var owners = table.owners()
         var cur = arch.head_slab_ptr
@@ -240,27 +242,27 @@ def scene_gpu_slots_on_snapshot(world_addr: UInt64, aux_addr: UInt64) abi("C"):
     _ = scene_gpu_slots_rebuild(world_from_hook(world_addr))
 
 
-def scene_attach_gpu_slots(mut world: EcsWorld) -> Bool:
+def scene_attach_gpu_slots(mut world: World) -> Bool:
     """Registers GpuSlotTable if absent and points the COMP_RENDER and world hooks at this core image (idempotent)."""
-    if world.archetypes_ptr == 0:
+    if world.raw().archetypes_ptr == 0:
         return False
     if not _gpu_slots(world):
-        var rid = ecs_register_resource(world, GPU_SLOTS_RESOURCE_HASH, size_of[GpuSlotTable](), 8)
+        var rid = ecs_register_resource(world.raw_mut(), GPU_SLOTS_RESOURCE_HASH, size_of[GpuSlotTable](), 8)
         if rid < 0:
             return False
         _gpu_slots(world).value()[] = GpuSlotTable.empty()
-        world.resources()[unsafe_offset=rid].changed_epoch = world.change_epoch
+        world.raw().resources()[unsafe_offset=rid].changed_epoch = world.epoch()
 
     var add_fn: LifecycleFn = _gpu_slot_on_add
     var rem_fn: LifecycleFn = _gpu_slot_on_remove
     var add_addr = Pointer(to=add_fn).unsafe_bitcast[UInt64]()[]
     var rem_addr = Pointer(to=rem_fn).unsafe_bitcast[UInt64]()[]
-    var descs = world.comp_descs()
+    var descs = world.raw().comp_descs()
     var cd = descs[unsafe_offset=COMP_RENDER_ID]
     cd.on_add_fn = add_addr
     cd.on_remove_fn = rem_addr
     descs[unsafe_offset=COMP_RENDER_ID] = cd
-    world.comp_hook_mask_lo |= COMP_RENDER
+    world.raw_mut().comp_hook_mask_lo |= COMP_RENDER
 
     var reset_fn: WorldHookFn = scene_gpu_slots_on_reset
     var destroy_fn: WorldHookFn = scene_gpu_slots_on_destroy
@@ -268,27 +270,27 @@ def scene_attach_gpu_slots(mut world: EcsWorld) -> Bool:
     var reset_addr = Pointer(to=reset_fn).unsafe_bitcast[UInt64]()[]
     var destroy_addr = Pointer(to=destroy_fn).unsafe_bitcast[UInt64]()[]
     var snap_addr = Pointer(to=snap_fn).unsafe_bitcast[UInt64]()[]
-    return ecs_register_world_hook(world, GPU_SLOTS_RESOURCE_HASH, reset_addr, destroy_addr, snap_addr) >= 0
+    return ecs_register_world_hook(world.raw_mut(), GPU_SLOTS_RESOURCE_HASH, reset_addr, destroy_addr, snap_addr) >= 0
 
 
-def scene_gpu_slot_count(world: EcsWorld) -> UInt32:
+def scene_gpu_slot_count(world: World) -> UInt32:
     var table = _gpu_slots(world)
     return table.value()[].active_count if table else UInt32(0)
 
 
-def scene_gpu_slots_allocated(world: EcsWorld) -> Bool:
+def scene_gpu_slots_allocated(world: World) -> Bool:
     var table = _gpu_slots(world)
     return Bool(table) and table.value()[].owners_ptr != 0
 
 
-def scene_gpu_slot_owner(world: EcsWorld, slot: Int) -> UInt64:
+def scene_gpu_slot_owner(world: World, slot: Int) -> UInt64:
     var table = _gpu_slots(world)
     if not table or slot < 0 or slot >= Int(table.value()[].active_count):
         return INVALID_ENTITY
     return table.value()[].owners()[slot]
 
 
-def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
+def scene_restore_draw_order(src: World, mut dst: World) -> Bool:
     """Restores exact per-slot mesh bindings from src world onto staged dst world."""
     var src_table = _gpu_slots(src)
     var dst_table = _gpu_slots(dst)
@@ -306,10 +308,10 @@ def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
         var eid = src_owners[i]
         if eid == dst_owners[i] and eid != INVALID_ENTITY:
             continue
-        if not ecs_is_alive(dst, eid):
+        if not ecs_is_alive(dst.raw(), eid):
             exact = False
             continue
-        var rec = dst.entities()[unsafe_offset=Int(entity_index(eid))]
+        var rec = dst.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_GPU_SLOT):
             exact = False
             continue
@@ -322,7 +324,7 @@ def scene_restore_draw_order(src: EcsWorld, mut dst: EcsWorld) -> Bool:
         if j == i:
             continue
         var other = dst_owners[i]
-        var displaced = dst.entities()[unsafe_offset=Int(entity_index(other))]
+        var displaced = dst.raw().entities()[unsafe_offset=Int(entity_index(other))]
         slab_col_u32(displaced.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(displaced.row_in_slab)] = UInt32(j)
         slots[unsafe_offset=row] = UInt32(i)
         dst_owners[j] = other

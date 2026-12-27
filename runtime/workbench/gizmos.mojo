@@ -100,12 +100,12 @@ def gizmo_focus_selected(mut state: EditorWorldState):
     var tel = ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id)
     if tel.alive == 0:
         return
-    var st = scene_state_get(state.ecs.raw())
+    var st = scene_state_get(state.ecs)
     st.cam_target_x = tel.world_x
     st.cam_target_y = tel.world_y
     st.cam_target_z = tel.world_z
     st.cam_dist = min(max(st.cam_dist, Float32(2.6)), Float32(5.5))
-    scene_state_set(state.ecs.raw_mut(), st)
+    scene_state_set(state.ecs, st)
     state.layout_dirty = 1
     editor_set_status(state, "Camera focused on selection")
 
@@ -187,14 +187,14 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
                 state.ortho_pan_x -= dx * units_per_px
                 state.ortho_pan_y += dy * units_per_px
             elif state.vp_drag_mode == ViewportDrag.orbit:
-                var st = scene_state_get(state.ecs.raw())
+                var st = scene_state_get(state.ecs)
                 st.cam_yaw -= dx * Float32(0.0075)
                 st.cam_pitch = min(
                     max(st.cam_pitch + dy * Float32(0.006), Float32(-1.35)), Float32(1.569)
                 )
-                scene_state_set(state.ecs.raw_mut(), st)
+                scene_state_set(state.ecs, st)
             else:
-                var st = scene_state_get(state.ecs.raw())
+                var st = scene_state_get(state.ecs)
                 var fx: Float32 = 0.0; var fy: Float32 = 0.0; var fz: Float32 = 0.0
                 var sx: Float32 = 0.0; var sz: Float32 = 0.0
                 var ux: Float32 = 0.0; var uy: Float32 = 0.0; var uz: Float32 = 0.0
@@ -203,7 +203,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
                 st.cam_target_x += (-dx * sx + dy * ux) * scale
                 st.cam_target_y += (dy * uy) * scale
                 st.cam_target_z += (-dx * sz + dy * uz) * scale
-                scene_state_set(state.ecs.raw_mut(), st)
+                scene_state_set(state.ecs, st)
             state.layout_dirty = 1
 
     # Scroll dolly / 2D zoom inside viewport
@@ -212,9 +212,9 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         if state.view_mode != VIEW_MODE_3D:
             state.ortho_zoom = min(max(state.ortho_zoom * factor, Float32(0.4)), Float32(30.0))
         else:
-            var st = scene_state_get(state.ecs.raw())
+            var st = scene_state_get(state.ecs)
             st.cam_dist = min(max(st.cam_dist * factor, Float32(1.5)), CAM_DIST_MAX)
-            scene_state_set(state.ecs.raw_mut(), st)
+            scene_state_set(state.ecs, st)
         state.ui_ctx.input.hover_consumed = True
         state.layout_dirty = 1
 
@@ -224,7 +224,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
         and state.keys_held_mask != 0
         and not state.ui_ctx.input.keyboard_consumed
     ):
-        var st = scene_state_get(state.ecs.raw())
+        var st = scene_state_get(state.ecs)
         var fx: Float32 = 0.0; var fy: Float32 = 0.0; var fz: Float32 = 0.0
         var sx: Float32 = 0.0; var sz: Float32 = 0.0
         var ux: Float32 = 0.0; var uy: Float32 = 0.0; var uz: Float32 = 0.0
@@ -240,7 +240,7 @@ def viewport_update_camera(mut state: EditorWorldState, vp: UiRect, dt_seconds: 
             st.cam_target_x += (fx * fwd + sx * strf) * spd
             st.cam_target_y += (fy * fwd + vert) * spd
             st.cam_target_z += (fz * fwd + sz * strf) * spd
-            scene_state_set(state.ecs.raw_mut(), st)
+            scene_state_set(state.ecs, st)
             state.layout_dirty = 1
 
 
@@ -474,7 +474,7 @@ def gizmo_interact_and_draw(
     var yaw: Float32 = 0
     var renderable = tel.alive != 0 and read_render_transform(state, eid, sx, sy, sz, yaw)
     # The whole scene hangs from its root, which can move but not turn.
-    var turnable = state.gizmo_mode == GIZMO_MODE_ROTATE and eid != scene_root(state.ecs.raw())
+    var turnable = state.gizmo_mode == GIZMO_MODE_ROTATE and eid != scene_root(state.ecs)
     if tel.alive != 0 and (state.gizmo_mode == GIZMO_MODE_MOVE or turnable or (renderable and state.gizmo_mode == GIZMO_MODE_SCALE)):
         var stands = ecs_frame(state.ecs.raw(), eid)
         var axes = EntityFrame.turned(Vec3f(tel.world_x, tel.world_y, tel.world_z), Quat.identity())
@@ -482,7 +482,7 @@ def gizmo_interact_and_draw(
             # A drag keeps the axes that it began with.
             var dragging = state.gizmo_drag_axis != GIZMO_AXIS_NONE and state.gizmo_mode == GIZMO_MODE_ROTATE
             axes = EntityFrame.turned(axes.at, state.gizmo_drag_from.turn if dragging else stands.turn)
-        var axis_len = max(scene_state_get(state.ecs.raw()).cam_dist * Float32(0.18), Float32(0.45))
+        var axis_len = max(scene_state_get(state.ecs).cam_dist * Float32(0.18), Float32(0.45))
 
         var p_o = _project(state.last_cam, vp, axes, 0, 0, 0)
         var p_x = _project(state.last_cam, vp, axes, axis_len, 0, 0)

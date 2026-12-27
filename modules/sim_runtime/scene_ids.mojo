@@ -1,13 +1,13 @@
 """Component ids of a scene file."""
 
+from ecs import World
 from ecs.registry import MAX_COMPONENTS, CompMask256
 from ecs.snapshot_ids import ecs_snapshot_renumber
-from ecs.world import EcsWorld
 from ecs.world_storage import ecs_find_component_by_hash
 from vfs.vfs import MsceneSchemaEntry, MsceneView, mscene_read_schema
 
 
-def match_scene_components(world: EcsWorld, view: MsceneView) -> Bool:
+def match_scene_components(world: World, view: MsceneView) -> Bool:
     """Gives each component of a loaded file the id it has in `world`, found by its schema hash.
 
     A component that `world` does not know keeps its id, or takes a free one if `world` uses that id. Call it
@@ -17,7 +17,7 @@ def match_scene_components(world: EcsWorld, view: MsceneView) -> Bool:
     var used = CompMask256.zero()
     for cid in range(MAX_COMPONENTS):
         ids[cid] = UInt8(cid)
-        if world.comp_descs()[unsafe_offset=cid].name_hash != 0:
+        if world.raw().comp_descs()[unsafe_offset=cid].name_hash != 0:
             used = used.with_bit(cid)
     for i in range(view.header.schema_count):
         var entry = MsceneSchemaEntry.empty()
@@ -25,7 +25,7 @@ def match_scene_components(world: EcsWorld, view: MsceneView) -> Bool:
         var saved = Int(entry.comp_id)
         if saved < 64 or saved >= MAX_COMPONENTS:
             continue
-        var cid = ecs_find_component_by_hash(world, entry.schema_hash)
+        var cid = ecs_find_component_by_hash(world.raw(), entry.schema_hash)
         if cid < 0:
             cid = saved
             while cid < MAX_COMPONENTS and used.has(cid):

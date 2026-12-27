@@ -94,7 +94,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     var core_bytes: UInt64 = raw.entities_bytes + raw.aux_bytes
     if raw.wave_slots_ptr != 0:
         core_bytes += (UInt64(raw.max_entities) * 4 + 4095) & ~UInt64(4095)
-    if scene_gpu_slots_allocated(state.ecs.raw()):
+    if scene_gpu_slots_allocated(state.ecs):
         core_bytes += (UInt64(raw.max_entities) * 8 + 4095) & ~UInt64(4095)
     if raw.wave_plan_ptr != 0:
         core_bytes += raw.wave_plan_bytes
@@ -548,7 +548,7 @@ def _draw_scene_stats(
     var totals = LabelText[96]()
     totals.text("ECS "); totals.u64(UInt64(state.ecs.entity_count())); totals.text(" ent | ")
     totals.u64(UInt64(state.ecs.archetype_count())); totals.text(" arch | ")
-    totals.u64(UInt64(scene_gpu_slot_count(state.ecs.raw()))); totals.text(" gpu | ep ")
+    totals.u64(UInt64(scene_gpu_slot_count(state.ecs))); totals.text(" gpu | ep ")
     totals.u64(UInt64(state.ecs.epoch()))
     ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), totals.span(), th.text_primary, f_xs)
     y += th.scaled(16.0)

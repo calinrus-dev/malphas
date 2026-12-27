@@ -171,7 +171,7 @@ def preview_drag(mut state: EditorWorldState, origin: ScreenProj, axes: EntityFr
         var spindle = axes.x if axis == GIZMO_AXIS_X else (axes.y if axis == GIZMO_AXIS_Y else axes.z)
         var eye = Vec3f(0, 0, 1)
         if state.view_mode == VIEW_MODE_3D:
-            var cam = scene_state_get(state.ecs.raw())
+            var cam = scene_state_get(state.ecs)
             eye = Vec3f(sin(cam.cam_yaw) * cos(cam.cam_pitch), sin(cam.cam_pitch), cos(cam.cam_yaw) * cos(cam.cam_pitch))
         state.gizmo_drag_turn += (swept if spindle.dot(eye) < 0 else -swept) * fine
         if axis == GIZMO_AXIS_Y and turn.x == 0 and turn.z == 0:

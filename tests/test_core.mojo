@@ -59,6 +59,7 @@ from ecs.slab import (
     pop_next_dirty_tile,
 )
 from ecs.archetype import (
+    DEFAULT_MAX_ENTITIES,
     INVALID_ENTITY,
     CMD_REMOVE_COMP,
     CMD_SET_POS,
@@ -521,15 +522,15 @@ def test_clarberg_roundtrip_and_furnace_unbiasedness() raises:
 
 
 def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
-    var ecs = EcsWorld.empty()
-    assert_equal(scene_world_init(ecs, _test_alloc_pages, 0), Int32(0))
+    var ecs = World.empty()
+    assert_equal(scene_world_init(ecs, _test_alloc_pages, 0, DEFAULT_MAX_ENTITIES, _test_free_pages), Int32(0))
 
     var root = scene_spawn_from_prefab(ecs, _test_alloc_pages, _test_free_pages, PREFAB_PEDESTAL, INVALID_ENTITY, 1.0, 2.0, 3.0)
     var child = scene_spawn_from_prefab(ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, root, 0.5, 1.0, -0.5)
     var grand = scene_spawn_from_prefab(ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, child, 0.25, 0.5, 0.25)
 
-    var t_child = ecs_get_telemetry(ecs, child)
-    var t_grand = ecs_get_telemetry(ecs, grand)
+    var t_child = ecs_get_telemetry(ecs.raw(), child)
+    var t_grand = ecs_get_telemetry(ecs.raw(), grand)
     assert_equal(t_child.archetype_idx, t_grand.archetype_idx)
     assert_equal(t_child.depth_level, UInt32(1))
     assert_equal(t_grand.depth_level, UInt32(2))
@@ -546,7 +547,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     frame.camera_gpu_ptr = UInt64(Int(cams.unsafe_ptr()))
 
     rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
-    var g_after = ecs_get_telemetry(ecs, grand)
+    var g_after = ecs_get_telemetry(ecs.raw(), grand)
     assert_almost_equal(g_after.world_x, Float32(1.75), atol=1e-5)
     assert_almost_equal(g_after.world_y, Float32(3.50), atol=1e-5)
     assert_almost_equal(g_after.world_z, Float32(2.75), atol=1e-5)
@@ -558,26 +559,26 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     # Clean second frame emits 0 packets (O(0) CTZ skip)
     frame.frame_index = 1
     rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
-    assert_equal(ecs.last_flushed_tiles, UInt32(0))
+    assert_equal(ecs.raw().last_flushed_tiles, UInt32(0))
     assert_equal(frame.dirty_packet_count, UInt32(0))
 
     # Moving root cascades through Depth 0 -> Depth 1 -> Depth 2
-    ecs_set_local_pos(ecs, root, 3.0, 2.0, 3.0)
+    ecs_set_local_pos(ecs.raw_mut(), root, 3.0, 2.0, 3.0)
     frame.frame_index = 2
     rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
-    assert_almost_equal(ecs_get_telemetry(ecs, grand).world_x, Float32(3.75), atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(ecs.raw(), grand).world_x, Float32(3.75), atol=1e-5)
     assert_equal(frame.dirty_packet_count, UInt32(3))
 
     # Edge-cached O(1) archetype transition + generational reuse + slab promotion
-    var orig_arch = ecs_get_telemetry(ecs, child).archetype_idx
-    assert_true(ecs_transition_component(ecs, _test_alloc_pages, _test_free_pages, child, COMP_VELOCITY, 1))
-    assert_equal(ecs_get_telemetry(ecs, child).has_velocity, UInt32(0))
-    assert_true(ecs_transition_component(ecs, _test_alloc_pages, _test_free_pages, child, COMP_VELOCITY, 0))
-    assert_equal(ecs_get_telemetry(ecs, child).archetype_idx, orig_arch)
+    var orig_arch = ecs_get_telemetry(ecs.raw(), child).archetype_idx
+    assert_true(ecs_transition_component(ecs.raw_mut(), _test_alloc_pages, _test_free_pages, child, COMP_VELOCITY, 1))
+    assert_equal(ecs_get_telemetry(ecs.raw(), child).has_velocity, UInt32(0))
+    assert_true(ecs_transition_component(ecs.raw_mut(), _test_alloc_pages, _test_free_pages, child, COMP_VELOCITY, 0))
+    assert_equal(ecs_get_telemetry(ecs.raw(), child).archetype_idx, orig_arch)
 
     var old_idx = entity_index(grand)
     var old_gen = entity_generation(grand)
-    assert_true(ecs_despawn(ecs, grand))
+    assert_true(ecs_despawn(ecs.raw_mut(), grand))
     var respawned = scene_spawn_from_prefab(ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0.0, 0.0, 0.0)
     assert_equal(entity_index(respawned), old_idx)
     assert_equal(entity_generation(respawned), old_gen + 1)
@@ -585,30 +586,30 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     var last_amber = respawned
     for i in range(260):
         last_amber = scene_spawn_from_prefab(ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, INVALID_ENTITY, Float32(i), 0.0, 0.0)
-    assert_true(ecs.total_promotions >= 2)
-    assert_equal(ecs_get_telemetry(ecs, last_amber).slab_bytes, UInt32(SLAB_LARGE_BYTES))
+    assert_true(ecs.raw().total_promotions >= 2)
+    assert_equal(ecs_get_telemetry(ecs.raw(), last_amber).slab_bytes, UInt32(SLAB_LARGE_BYTES))
     assert_true(cams[0].m11 < 0.0)
     keep(pkts)
     keep(cams)
 
     # 32-bit gpu_slot > 65,535 check via rhi_pack_dirty_xform_packets
-    var ecs_big = EcsWorld.empty()
+    var ecs_big = World.empty()
     assert_equal(scene_world_init(ecs_big, _test_alloc_pages, 0, 70000, _test_free_pages), Int32(0))
     var first_big: UInt64 = 0
-    assert_equal(_spawn_spread(ecs_big, 66000, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, Vec3f(0.0, 0.0, 0.0), first_big), 66000)
+    assert_equal(_spawn_spread(ecs_big.raw_mut(), 66000, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, Vec3f(0.0, 0.0, 0.0), first_big), 66000)
     var big_ring = List[DirtyXformPacket](capacity=66000)
     for _ in range(66000):
         big_ring.append(DirtyXformPacket(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     var emitted_big = rhi_pack_dirty_xform_packets(
-        ecs_big.archetypes(), Int(ecs_big.archetype_count),
+        ecs_big.raw().archetypes(), ecs_big.archetype_count(),
         Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(big_ring.unsafe_ptr())),
         66000, 70000,
     )
     assert_equal(emitted_big, UInt32(66000))
     assert_equal(big_ring[65999].gpu_slot, UInt32(65999))
     keep(big_ring)
-    ecs_world_destroy(ecs_big, _test_free_pages)
-    ecs_world_destroy(ecs, _test_free_pages)
+    ecs_big^.destroy()
+    ecs^.destroy()
 
 
 @fieldwise_init
@@ -686,7 +687,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     var authored_x = ecs_get_telemetry(state.ecs.raw(), orig_sel).local_x
     assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
-    assert_equal(scene_sim_running(state.ecs.raw()), UInt32(1))
+    assert_equal(scene_sim_running(state.ecs), UInt32(1))
     assert_true(state.physics.body_count >= 2)
     pie_step_physics(state, Float32(1.0 / 60.0))
     ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, 99.5, 4.0, -3.0)
@@ -694,7 +695,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_true(state.ecs.is_alive(Entity.from_raw(temp_play)))
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_equal(scene_sim_running(state.ecs.raw()), UInt32(0))
+    assert_equal(scene_sim_running(state.ecs), UInt32(0))
     assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
     assert_equal(state.physics.storage_ptr, 0)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
@@ -707,10 +708,10 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     var io_tbl = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io_tbl)))
     ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, 7.25, 2.5, -1.5)
-    var st_save = scene_state_get(state.ecs.raw())
+    var st_save = scene_state_get(state.ecs)
     st_save.cam_yaw = 1.25
     st_save.cam_target_x = 3.5
-    scene_state_set(state.ecs.raw_mut(), st_save)
+    scene_state_set(state.ecs, st_save)
     frame.sirius_guiding_enabled = 0
     var path_str = String("/tmp/malphas_test_workbench.mscene\0")
     var path_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
@@ -718,25 +719,25 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
 
     # Scramble scene & camera, then Load .mscene back
     ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, -10.0, 0.0, 0.0)
-    var st_scr = scene_state_get(state.ecs.raw())
+    var st_scr = scene_state_get(state.ecs)
     st_scr.cam_yaw = 0.0
     st_scr.cam_target_x = 0.0
-    scene_state_set(state.ecs.raw_mut(), st_scr)
+    scene_state_set(state.ecs, st_scr)
     frame.sirius_guiding_enabled = 1
     assert_equal(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
     assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), orig_sel).local_x, Float32(7.25), atol=1e-5)
-    var st_loaded = scene_state_get(state.ecs.raw())
+    var st_loaded = scene_state_get(state.ecs)
     assert_almost_equal(st_loaded.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(st_loaded.cam_target_x, Float32(3.5), atol=1e-5)
     assert_equal(frame.sirius_guiding_enabled, UInt32(0))
     keep(path_str)
 
     # 5. DFS Pre-Order Scene Tree across multi-branch hierarchy (root -> A -> {A1, A2}, root -> B -> {B1})
-    var br_a = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, scene_root(state.ecs.raw()), 1.0, 0.0, 0.0)
-    var br_b = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, scene_root(state.ecs.raw()), 2.0, 0.0, 0.0)
-    var a1 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 0.5, 0.0, 0.0)
-    var b1 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_b, 0.5, 0.0, 0.0)
-    var a2 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 1.0, 0.0, 0.0)
+    var br_a = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, scene_root(state.ecs), 1.0, 0.0, 0.0)
+    var br_b = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, scene_root(state.ecs), 2.0, 0.0, 0.0)
+    var a1 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 0.5, 0.0, 0.0)
+    var b1 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_b, 0.5, 0.0, 0.0)
+    var a2 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 1.0, 0.0, 0.0)
 
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_p = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
@@ -1274,11 +1275,11 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     assert_true(hres.ok)
     var anchor_eid = hres.entity_id
     var pre_agent_alive = state.ecs.entity_count()
-    var st_base = scene_state_get(state.ecs.raw())
+    var st_base = scene_state_get(state.ecs)
     st_base.cam_yaw = 0.42
     st_base.cam_pitch = 0.28
     st_base.cam_dist = 7.5
-    scene_state_set(state.ecs.raw_mut(), st_base)
+    scene_state_set(state.ecs, st_base)
     assert_equal(state.checkpoints.slots[0].occupied, UInt8(0))
 
     # 2. NaN / Inf sanitization via single command chokepoint
@@ -1342,9 +1343,9 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
         assert_true(editor_dispatch_command(state, frame, ac, _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.ecs.entity_count(), pre_agent_alive + 36)
     assert_equal(state.checkpoints.slots[0].occupied, UInt8(1))
-    var st_mut = scene_state_get(state.ecs.raw())
+    var st_mut = scene_state_get(state.ecs)
     st_mut.cam_yaw = 2.9  # Mutate camera too
-    scene_state_set(state.ecs.raw_mut(), st_mut)
+    scene_state_set(state.ecs, st_mut)
 
     # Revert Slot 0 ("auto:pre-agent") -> bit-exact ECS + camera restoration!
     var rev0 = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
@@ -1352,7 +1353,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     assert_true(editor_dispatch_command(state, frame, rev0, _test_alloc_pages, _test_free_pages).ok)
     assert_equal(state.ecs.entity_count(), pre_agent_alive)
     assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), anchor_eid).local_x, Float32(2.25), atol=1e-4)
-    var st_rev = scene_state_get(state.ecs.raw())
+    var st_rev = scene_state_get(state.ecs)
     assert_almost_equal(st_rev.cam_yaw, Float32(0.42), atol=1e-4)
     assert_almost_equal(st_rev.cam_dist, Float32(7.5), atol=1e-4)
 
@@ -1576,9 +1577,9 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     state.tree_filter_chip = TREE_FILTER_ALL; state.layout_dirty = 1
 
     # Human CMD_FOCUS_SELECTED triggers smooth ease-out transition and cleanly settles to idle=1
-    var st_foc = scene_state_get(state.ecs.raw())
+    var st_foc = scene_state_get(state.ecs)
     st_foc.cam_target_x = 10.0
-    scene_state_set(state.ecs.raw_mut(), st_foc)
+    scene_state_set(state.ecs, st_foc)
     var foc = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN)
     foc.entity_id = sph_res.entity_id
     assert_true(editor_dispatch_command(state, frame, foc, _test_alloc_pages, _test_free_pages).ok)
@@ -1602,17 +1603,17 @@ def test_workbench_gizmos_assets_and_profiler() raises:
 def test_demo_motion_requires_opt_in() raises:
     from ecs.slab import COL_YAW, slab_col_f32
 
-    var w = EcsWorld.empty()
+    var w = World.empty()
     assert_equal(scene_world_init(w, _test_alloc_pages, 1, 1024, _test_free_pages), Int32(0))
     var e = scene_populate_default_scene(w, _test_alloc_pages, _test_free_pages, 8)
     assert_true(e != INVALID_ENTITY)
-    var rec = w.entities()[unsafe_offset=Int(entity_index(e))]
+    var rec = w.raw().entities()[unsafe_offset=Int(entity_index(e))]
     var yaw = slab_col_f32(rec.slab_ptr, COL_YAW)
     for frame in range(60):
         _ = scene_step_simulation(w, 1.0 / 60.0, UInt64(frame), None, False, animate_demo=True)
-    assert_almost_equal(ecs_get_telemetry(w, e).world_y, Float32(1.59264), atol=0.001)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), e).world_y, Float32(1.59264), atol=0.001)
     assert_almost_equal(yaw[unsafe_offset=Int(rec.row_in_slab)], Float32(0.31), atol=0.001)
-    ecs_world_destroy(w, _test_free_pages)
+    w^.destroy()
 
 
 def main() raises:

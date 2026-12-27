@@ -8,8 +8,9 @@ from std.testing import assert_equal, assert_true
 
 from abi.host import HostIoTable
 from audio import MalphasAudioWorld
+from ecs import World
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
-from ecs.world import EcsWorld, ecs_get_telemetry, ecs_spawn_archetype, ecs_world_destroy
+from ecs.world import ecs_get_telemetry, ecs_spawn_archetype
 from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_runtime import scene_step_simulation
@@ -57,7 +58,7 @@ def main() raises:
     var module = OwnedDLHandle(argv()[1])
     var tick = module.get_symbol[UInt8]("malphas_system_tick").value()
 
-    var world = EcsWorld.empty()
+    var world = World.empty()
     var io = HostIoTable(_read, _write, 0, 0, 0)
     var scene = String(argv()[2]) + "\0"
     var camera = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -72,14 +73,14 @@ def main() raises:
     ), Int32(0))
     keep(io); keep(scene)
     var solid = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER
-    _ = ecs_spawn_archetype(world, _alloc, _free, solid, 0, scene_root(world), WALL_X + 0.2, 1.5, 0.0, sx=0.4, sy=3.0, sz=9.0)
+    _ = ecs_spawn_archetype(world.raw_mut(), _alloc, _free, solid, 0, scene_root(world), WALL_X + 0.2, 1.5, 0.0, sx=0.4, sy=3.0, sz=9.0)
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, world, _alloc, _free))
     var audio = MalphasAudioWorld()
     var scratch = _alloc(SCRATCH_BYTES, 64).value()
 
     var keys = make_gameplay_input_map()
-    var start = ecs_get_telemetry(world, AVATAR)
+    var start = ecs_get_telemetry(world.raw(), AVATAR)
     var farthest = start.local_x
     var highest = start.local_y
     for frame in range(150):
@@ -94,7 +95,7 @@ def main() raises:
         sim_bind_physics_resource(world, physics)
         assert_equal(sim_tick_project_systems(world, audio, keys, DT, UInt64(Int(tick))), Int32(0))
         _ = scene_step_simulation(world, DT, UInt64(frame + 1), None, False)  # The body follows the new pose.
-        var at = ecs_get_telemetry(world, AVATAR)
+        var at = ecs_get_telemetry(world.raw(), AVATAR)
         farthest = max(farthest, at.local_x)
         if frame < 120:
             assert_true(abs(at.local_y - start.local_y) < 0.1, "The character left the floor without a jump")
@@ -110,5 +111,5 @@ def main() raises:
     physics_world_destroy(physics, _free)
     _free(scratch, SCRATCH_BYTES)
     _free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snapshot)), capacity)
-    ecs_world_destroy(world, _free)
+    world^.destroy()
     print("Third-person project passed")

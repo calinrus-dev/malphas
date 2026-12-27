@@ -70,7 +70,7 @@ def _branch_fits(world: World, child: UInt64, parent: UInt64) -> Bool:
 
 
 def can_reparent(state: EditorWorldState, child: UInt64, parent: UInt64) -> Bool:
-    if state.mode != EDITOR_MODE_EDIT or child == scene_root(state.ecs.raw()) or child == parent:
+    if state.mode != EDITOR_MODE_EDIT or child == scene_root(state.ecs) or child == parent:
         return False
     if not state.ecs.is_alive(Entity.from_raw(child)) or not state.ecs.is_alive(Entity.from_raw(parent)):
         return False

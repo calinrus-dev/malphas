@@ -6,8 +6,9 @@ from std.math import cos, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import AnimClipAsset, PoseBuffer
+from ecs import World
 from ecs.world import (
-    EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init, ecs_get_planar_leaf_ptr,
+    EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
 )
 from math import Vec3f
 from scene.scene_components import (
@@ -736,11 +737,12 @@ def test_scene_animator_ecs_sync() raises:
     var rt = SkinRuntime.empty()
     assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
 
-    var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _test_alloc, 64, _test_free), 0)
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _test_alloc, 64, _test_free), 0)
+    var ecs = World.from_raw(raw^)
     var cids = rhi_register_scene_components(ecs, _test_alloc, _test_free)
     assert_true(cids.animator_cid >= 0)
-    var eid = ecs_spawn_archetype(ecs, _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0)
+    var eid = ecs_spawn_archetype(ecs.raw_mut(), _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0)
     var anim = SceneAnimator.default(0)
     anim.flags = ANIM_COMP_FLAG_FSM
     anim.fsm_trigger = 1
@@ -748,11 +750,11 @@ def test_scene_animator_ecs_sync() raises:
     anim.ik_bone = 2
     anim.ik_weight = 1.0
     anim.ik_target_x = 1.2; anim.ik_target_y = 0.8; anim.ik_target_z = 0.0
-    assert_true(ecs_set_typed[SceneAnimator](ecs, _test_alloc, _test_free, eid, cids.animator_cid, anim))
+    assert_true(ecs_set_typed[SceneAnimator](ecs.raw_mut(), _test_alloc, _test_free, eid, cids.animator_cid, anim))
 
     assert_equal(skin_runtime_sync_ecs(ecs, rt), 1)
     # One-shot FSM trigger must be consumed back to ANIM_COMP_TRIGGER_NONE
-    var p_trig = ecs_get_planar_leaf_ptr(ecs, eid, cids.animator_cid, 5)
+    var p_trig = ecs_get_planar_leaf_ptr(ecs.raw(), eid, cids.animator_cid, 5)
     assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
 
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
@@ -766,7 +768,7 @@ def test_scene_animator_ecs_sync() raises:
     assert_almost_equal(ez, Float32(0.0), atol=2e-2)
 
     skin_runtime_release(rt, frame, _test_free)
-    ecs_world_destroy(ecs, _test_free)
+    ecs^.destroy()
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
@@ -779,15 +781,16 @@ def test_only_the_owner_of_a_shared_slot_drives_it() raises:
     var frame = _make_frame(state, tbl_addr, io_addr)
     var rt = SkinRuntime.empty()
     assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
-    var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _test_alloc, 64, _test_free), 0)
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _test_alloc, 64, _test_free), 0)
+    var ecs = World.from_raw(raw^)
     var cid = rhi_register_scene_components(ecs, _test_alloc, _test_free).animator_cid
     var entities = List[UInt64]()
     for clip in range(2):
-        entities.append(ecs_spawn_archetype(ecs, _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0))
+        entities.append(ecs_spawn_archetype(ecs.raw_mut(), _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0))
         var anim = SceneAnimator.default(0)
         anim.clip_index = UInt32(clip)
-        assert_true(ecs_set_typed[SceneAnimator](ecs, _test_alloc, _test_free, entities[clip], cid, anim))
+        assert_true(ecs_set_typed[SceneAnimator](ecs.raw_mut(), _test_alloc, _test_free, entities[clip], cid, anim))
 
     # Without the last entity, the slot goes to the one that is left.
     for clip in [1, 0]:
@@ -797,11 +800,11 @@ def test_only_the_owner_of_a_shared_slot_drives_it() raises:
             assert_equal(skin_runtime_tick(rt, frame, Float32(0.125)), 1)
             assert_equal(skin_runtime_get_slot(rt, 0).active_clip, UInt32(clip))
             assert_equal(skin_runtime_get_slot(rt, 0).time_s, Float32(0.125) * Float32(step))
-        assert_true(ecs_despawn(ecs, entities[clip]))
+        assert_true(ecs_despawn(ecs.raw_mut(), entities[clip]))
     assert_equal(skin_runtime_sync_ecs(ecs, rt), 0)
 
     skin_runtime_release(rt, frame, _test_free)
-    ecs_world_destroy(ecs, _test_free)
+    ecs^.destroy()
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))

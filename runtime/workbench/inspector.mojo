@@ -208,7 +208,7 @@ def draw_inspector_panel(
         state.layout_dirty = 1
 
     var tel = ecs_get_telemetry(state.ecs.raw(), eid)
-    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
     var mask256 = CompMask256.zero()
     if tel.alive != 0:
         var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
@@ -320,7 +320,7 @@ def draw_inspector_panel(
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
-        if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs.raw()):
+        if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
             # Groups and lights have no scale section. They turn what they hold, or aim.
             property_group(state, String("Rotation"), ICON_GIZMO_ROTATE)
             draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)

@@ -2,6 +2,7 @@ from std.bit import count_trailing_zeros
 from std.math import cos, sin, sqrt
 from std.memory import bitcast
 from std.sys import size_of
+from ecs import World
 from ecs.archetype import Archetype, EntityRecord, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_GPU_SLOT, COL_PACKED_META, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
@@ -17,8 +18,7 @@ from math.xform import Quat
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
-    EcsWorld, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_is_alive, ecs_register_typed, ecs_set_typed,
-    ecs_spawn_archetype,
+    WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_is_alive, ecs_register_typed, ecs_set_typed, ecs_spawn_archetype,
 )
 from scene.acoustic_material import AcousticMaterial
 from scene.gpu_slots import scene_gpu_slot_count
@@ -453,75 +453,77 @@ struct SceneCompIds(TrivialRegisterPassable):
         return Self(-1, -1, -1, -1, -1, -1, -1)
 
 
-def rhi_lookup_scene_comp_ids(world: EcsWorld) -> SceneCompIds:
+def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
     """Finds the ids without registering anything."""
+    ref raw = world.raw()
     return SceneCompIds(
-        ecs_find_component_by_hash(world, PlanarSchema[SceneLight].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[PbrMaterial].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[SceneCamera].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[SceneAnimator].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
-        ecs_find_component_by_hash(world, PlanarSchema[Collider].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[SceneLight].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[PbrMaterial].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[SceneCamera].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[SceneEnvironment].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[SceneAnimator].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[MaterialCoverage].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[Collider].SCHEMA_HASH),
     )
 
 
 def rhi_register_scene_components(
-    mut world: EcsWorld,
+    mut world: World,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ) -> SceneCompIds:
     """Idempotently registers every scene component. All worlds use the same ids, so a snapshot of one loads into another."""
-    var l_cid = ecs_register_typed[SceneLight](world, alloc_fn, free_fn)
-    var m_cid = ecs_register_typed[PbrMaterial](world, alloc_fn, free_fn)
-    var c_cid = ecs_register_typed[SceneCamera](world, alloc_fn, free_fn)
-    var e_cid = ecs_register_typed[SceneEnvironment](world, alloc_fn, free_fn)
-    var a_cid = ecs_register_typed[SceneAnimator](world, alloc_fn, free_fn)
-    var coverage = ecs_register_typed[MaterialCoverage](world, alloc_fn, free_fn)
+    var l_cid = ecs_register_typed[SceneLight](world.raw_mut(), alloc_fn, free_fn)
+    var m_cid = ecs_register_typed[PbrMaterial](world.raw_mut(), alloc_fn, free_fn)
+    var c_cid = ecs_register_typed[SceneCamera](world.raw_mut(), alloc_fn, free_fn)
+    var e_cid = ecs_register_typed[SceneEnvironment](world.raw_mut(), alloc_fn, free_fn)
+    var a_cid = ecs_register_typed[SceneAnimator](world.raw_mut(), alloc_fn, free_fn)
+    var coverage = ecs_register_typed[MaterialCoverage](world.raw_mut(), alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
-    var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
-    _ = ecs_register_typed[LevelColliderRef](world, alloc_fn, free_fn)
-    _ = ecs_register_typed[Joint](world, alloc_fn, free_fn)
-    _ = ecs_register_typed[AcousticMaterial](world, alloc_fn, free_fn)
+    var collider = ecs_register_typed[Collider](world.raw_mut(), alloc_fn, free_fn)
+    _ = ecs_register_typed[LevelColliderRef](world.raw_mut(), alloc_fn, free_fn)
+    _ = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
+    _ = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 
 def rhi_seed_sanctum_lighting(
-    mut world: EcsWorld,
+    mut world: World,
     cids: SceneCompIds,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ):
     """Attaches SceneEnvironment + architectural accent SceneLight to existing Sanctum entities (0 extra entities)."""
     var root = scene_root(world)
-    if ecs_is_alive(world, root) and cids.env_cid >= 0:
+    ref raw = world.raw_mut()
+    if ecs_is_alive(raw, root) and cids.env_cid >= 0:
         _ = ecs_set_typed[SceneEnvironment](
-            world, alloc_fn, free_fn, root, cids.env_cid, SceneEnvironment.studio_default()
+            raw, alloc_fn, free_fn, root, cids.env_cid, SceneEnvironment.studio_default()
         )
     # Attach warm architectural skylight spot to Sanctum Light Canopy (entity #8 when full ring is populated)
-    var ents = world.entities()
-    if Int(world.next_entity_index) > 8 and cids.light_cid >= 0:
+    var ents = raw.entities()
+    if Int(raw.next_entity_index) > 8 and cids.light_cid >= 0:
         var rec8 = ents[unsafe_offset=8]
         if rec8.is_alive():
-            var canopy_eid = UInt64(8) | (UInt64(world.generation_of(8)) << 32)
+            var canopy_eid = UInt64(8) | (UInt64(raw.generation_of(8)) << 32)
             var canopy_spot = SceneLight.spot(1.0, 0.94, 0.84, 0.0, -1.0, 0.0, 8.5, 11.0, 32.0, 58.0)
-            _ = ecs_set_typed[SceneLight](world, alloc_fn, free_fn, canopy_eid, cids.light_cid, canopy_spot)
+            _ = ecs_set_typed[SceneLight](raw, alloc_fn, free_fn, canopy_eid, cids.light_cid, canopy_spot)
 
 
-def _init_spawn_world_pos(mut world: EcsWorld, eid: UInt64, px: Float32, py: Float32, pz: Float32):
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+def _init_spawn_world_pos(mut world: World, eid: UInt64, px: Float32, py: Float32, pz: Float32):
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var row = Int(rec.row_in_slab)
     if slab_has_col(slab_header(rec.slab_ptr)[], COL_WORLD_X):
         slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = px
         slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = py
         slab_col_f32(rec.slab_ptr, COL_WORLD_Z)[unsafe_offset=row] = pz
-    slab_mark_row_epoch(rec.slab_ptr, row, world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
-    world.waves_dirty = 1
+    slab_mark_row_epoch(rec.slab_ptr, row, world.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    world.raw_mut().waves_dirty = 1
 
 
 def ecs_spawn_primitive(
-    mut world: EcsWorld,
+    mut world: World,
     cids: SceneCompIds,
     prim_kind: UInt32,
     px: Float32,
@@ -532,7 +534,7 @@ def ecs_spawn_primitive(
     parent_id: UInt64 = INVALID_ENTITY,
 ) -> UInt64:
     """Data-oriented 1-click entity spawner (pure ECS component bundles, zero OOP nodes)."""
-    var parent = parent_id if (parent_id != INVALID_ENTITY and ecs_is_alive(world, parent_id)) else INVALID_ENTITY
+    var parent = parent_id if (parent_id != INVALID_ENTITY and ecs_is_alive(world.raw(), parent_id)) else INVALID_ENTITY
     # Without a hierarchy column, the ECS ignores the parent even when it is alive.
     var mask = COMP_TRANSFORM | COMP_WORLD
     if parent != INVALID_ENTITY:
@@ -557,25 +559,25 @@ def ecs_spawn_primitive(
         case PrimitiveKind.empty_group: pass
 
     if light or kind == PrimitiveKind.camera or kind == PrimitiveKind.empty_group:
-        var eid = ecs_spawn_archetype(world, alloc_fn, free_fn, mask, 0, parent, px, py, pz)
+        var eid = ecs_spawn_archetype(world.raw_mut(), alloc_fn, free_fn, mask, 0, parent, px, py, pz)
         if eid == INVALID_ENTITY:
             return INVALID_ENTITY
         _init_spawn_world_pos(world, eid, px, py, pz)
         if light and cids.light_cid >= 0:
-            _ = ecs_set_typed[SceneLight](world, alloc_fn, free_fn, eid, cids.light_cid, light.value())
+            _ = ecs_set_typed[SceneLight](world.raw_mut(), alloc_fn, free_fn, eid, cids.light_cid, light.value())
         if kind == PrimitiveKind.camera and cids.camera_cid >= 0:
-            _ = ecs_set_typed[SceneCamera](world, alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
+            _ = ecs_set_typed[SceneCamera](world.raw_mut(), alloc_fn, free_fn, eid, cids.camera_cid, SceneCamera.perspective())
         return eid
 
     var eid = ecs_spawn_archetype(
-        world, alloc_fn, free_fn, mask | COMP_RENDER, 0, parent,
+        world.raw_mut(), alloc_fn, free_fn, mask | COMP_RENDER, 0, parent,
         px, py, pz, 0.0, 0.0, 0.0, scale.x, scale.y, scale.z, 0.0, mat_id, 0.0, mesh_id,
     )
     if eid == INVALID_ENTITY:
         return INVALID_ENTITY
     _init_spawn_world_pos(world, eid, px, py, pz)
     if cids.material_cid >= 0:
-        _ = ecs_set_typed[PbrMaterial](world, alloc_fn, free_fn, eid, cids.material_cid, PbrMaterial.default_dielectric())
+        _ = ecs_set_typed[PbrMaterial](world.raw_mut(), alloc_fn, free_fn, eid, cids.material_cid, PbrMaterial.default_dielectric())
     return eid
 
 
@@ -588,7 +590,7 @@ struct SceneLightCounts(TrivialRegisterPassable):
 
 
 def rhi_sync_lights_and_env(
-    world: EcsWorld,
+    world: World,
     cids: SceneCompIds,
     camera_gpu_ptr: UInt64,
 ) -> UInt32:
@@ -615,8 +617,8 @@ struct SurfaceCols(TrivialRegisterPassable):
     var drawn: Bool
 
     @staticmethod
-    def of(world: EcsWorld, cids: SceneCompIds, rec: EntityRecord) -> Self:
-        var arch = world.archetypes().unsafe_offset(Int(rec.archetype_idx))
+    def of(world: World, cids: SceneCompIds, rec: EntityRecord) -> Self:
+        var arch = world.raw().archetypes().unsafe_offset(Int(rec.archetype_idx))
         var mask = arch[].comp_mask
         return Self(
             rec.slab_ptr,
@@ -627,11 +629,11 @@ struct SurfaceCols(TrivialRegisterPassable):
         )
 
 
-def _sync_surfaces(world: EcsWorld, cids: SceneCompIds, mut surfaces: InstanceSurfaces):
+def _sync_surfaces(world: World, cids: SceneCompIds, mut surfaces: InstanceSurfaces):
     """Write the slot and the material of every drawn entity that the host buffer has room for."""
     surfaces.draws[0].slot = scene_gpu_slot_count(world)
-    var ents = world.entities()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities), SURFACE_CAPACITY)
+    var ents = world.raw().entities()
+    var lim = min(Int(world.raw().next_entity_index), Int(world.raw().max_entities), SURFACE_CAPACITY)
     # Entities of different archetypes alternate in index order.
     var by_arch = Array[SurfaceCols, 8](fill=SurfaceCols(0, 0, 0, 0, False))
     for word in range((lim + 31) // 32):
@@ -668,12 +670,12 @@ def _sync_surfaces(world: EcsWorld, cids: SceneCompIds, mut surfaces: InstanceSu
 
 
 @always_inline
-def _pack_entity_light(world: EcsWorld, light_cid: Int, idx: UInt32, basis_cid: Int) -> GpuLight64:
-    var rec = world.entities()[unsafe_offset=Int(idx)]
-    var eid = make_entity_id(idx, world.generation_of(Int(idx)))
-    var light = ecs_get_planar_fast[SceneLight](world, eid, light_cid).value()
+def _pack_entity_light(world: World, light_cid: Int, idx: UInt32, basis_cid: Int) -> GpuLight64:
+    var rec = world.raw().entities()[unsafe_offset=Int(idx)]
+    var eid = make_entity_id(idx, world.raw().generation_of(Int(idx)))
+    var light = ecs_get_planar_fast[SceneLight](world.raw(), eid, light_cid).value()
     var aim = Vec3f(light.dir_x, light.dir_y, light.dir_z)
-    var basis = ecs_get_planar_fast[WorldBasis](world, eid, basis_cid)
+    var basis = ecs_get_planar_fast[WorldBasis](world.raw(), eid, basis_cid)
     if basis:
         # The direction is in the axes of the entity, so a lamp aims with what holds it.
         var b = basis.value()
@@ -698,7 +700,7 @@ def _pack_entity_light(world: EcsWorld, light_cid: Int, idx: UInt32, basis_cid: 
 
 
 def rhi_sync_lights_and_env_counts(
-    world: EcsWorld,
+    world: World,
     cids: SceneCompIds,
     camera_gpu_ptr: UInt64,
 ) -> SceneLightCounts:
@@ -708,8 +710,8 @@ def rhi_sync_lights_and_env_counts(
 
     var block = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr))
     var out_lights = Span(unsafe_ptr=block.unsafe_offset(CAMERA_LIGHT_ARRAY_OFFSET).unsafe_bitcast[GpuLight64](), length=MAX_GPU_LIGHTS)
-    var basis_cid = ecs_basis_component(world)
-    var lim = Int(world.next_entity_index)
+    var basis_cid = ecs_basis_component(world.raw())
+    var lim = Int(world.raw().next_entity_index)
     var requested = 0
     var packed = 0
     var env_idx = UInt32.max
@@ -719,8 +721,8 @@ def rhi_sync_lights_and_env_counts(
     for first in range(0, lim, WINDOW):
         var enabled = Array[UInt64, WINDOW // 64](fill=0)
         requested = 0
-        for a in range(Int(world.archetype_count)):
-            var arch = world.archetypes().unsafe_offset(a)
+        for a in range(world.archetype_count()):
+            var arch = world.raw().archetypes().unsafe_offset(a)
             var mask = arch[].mask256()
             if (mask.w0 & (COMP_DISABLED | COMP_PREFAB)) != 0 or not (mask.has(cids.env_cid) or mask.has(cids.light_cid)):
                 continue
@@ -775,7 +777,7 @@ comptime SURFACE_DRAW_OFFSET = SURFACE_MASK_BYTES + SURFACE_CAPACITY * size_of[P
 comptime SURFACE_BYTES = SURFACE_DRAW_OFFSET + SURFACE_CAPACITY * size_of[SurfaceDraw]()
 
 
-def rhi_sync_world_lights_and_env(world: EcsWorld, camera_gpu_ptr: UInt64, surfaces: UInt64 = 0) -> UInt32:
+def rhi_sync_world_lights_and_env(world: World, camera_gpu_ptr: UInt64, surfaces: UInt64 = 0) -> UInt32:
     """Convenience one-call sync looking up SceneCompIds read-only and packing lights/env to GPU BDA."""
     if camera_gpu_ptr == 0:
         return 0

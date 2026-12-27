@@ -147,7 +147,7 @@ def build_scene_tree_dfs(
     var ents = raw.entities()
     var archs = raw.archetypes()
     var lim = min(Int(raw.next_entity_index), Int(raw.max_entities))
-    var cids = rhi_lookup_scene_comp_ids(world.raw())
+    var cids = rhi_lookup_scene_comp_ids(world)
     var filtering = search_len > 0 or chip != TREE_FILTER_ALL
     var names = _NameFilter()
     var out_n = 0

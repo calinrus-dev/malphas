@@ -47,7 +47,7 @@ def object_angles(world: World, eid: UInt64) -> Vec3f:
 
 def turn_object(mut world: World, eid: UInt64, turn: Quat) -> Bool:
     """Gives an object a rotation in the world. What hangs from it turns with it."""
-    if not world.is_alive(Entity.from_raw(eid)) or eid == scene_root(world.raw()):
+    if not world.is_alive(Entity.from_raw(eid)) or eid == scene_root(world):
         return False
     world.raw_mut().waves_dirty = 1
     return ecs_place_entity(world.raw_mut(), world._alloc, world._free, eid, ecs_frame(world.raw(), eid).at, turn)

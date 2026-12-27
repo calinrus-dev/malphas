@@ -284,7 +284,7 @@ def draw_scene_tree_panel(
     var list_vp = UiRect(body.x + pad * 0.5, list_y, max(body.w - pad, Float32(0.0)), max(body.y1() - list_y - pad * 0.5, Float32(24.0)))
 
     # Small trees use local rows. Larger trees reuse a PAL buffer.
-    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var cids = rhi_lookup_scene_comp_ids(state.ecs)
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_ptr = rows_arr.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var capacity = state.ecs.entity_count()
@@ -455,7 +455,7 @@ def draw_scene_tree_panel(
                 var inspect = EditorCommand.make(CMD_SET_INSPECTOR_SECTION, CMD_SRC_HUMAN)
                 inspect.arg0 = 2 if light else 1
                 _ = editor_dispatch_command(state, frame, inspect, alloc_fn, free_fn)
-            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != scene_root(state.ecs.raw()) and not res.double_clicked:
+            elif single and state.mode == EDITOR_MODE_EDIT and tr.entity_id != scene_root(state.ecs) and not res.double_clicked:
                 state.ui_ctx.input.active_id = ui_id_u64(drag_id, tr.entity_id)
                 state.ui_ctx.input.drag_origin_y = state.ui_ctx.input.mouse_y
         if res.right_clicked:

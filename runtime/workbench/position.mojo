@@ -168,7 +168,7 @@ def draw_numeric_field(
         elif direction_axis:
             warning_text.text("Use -1 to 1 and a nonzero direction")
         else:
-            var clip = (index == 2 or index == 3) and cid == rhi_lookup_scene_comp_ids(state.ecs.raw()).camera_cid
+            var clip = (index == 2 or index == 3) and cid == rhi_lookup_scene_comp_ids(state.ecs).camera_cid
             if clip:
                 warning_text.text("Use ")
             else:

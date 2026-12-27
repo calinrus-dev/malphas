@@ -379,7 +379,7 @@ def _check_clip_planes_and_filter(
     assert_equal(_value(state, light, ids.env_cid, 2), Float32(-90))
 
     # A second Environment is refused and the status names the owner. Deleting the owner frees it.
-    state.selected_entity_id = scene_root(state.ecs.raw())
+    state.selected_entity_id = scene_root(state.ecs)
     var serial = state.undo.serial
     assert_true(not _command(state, frame, CMD_ATTACH_SCENE_COMP, 4))
     assert_equal(state.undo.serial, serial)
@@ -588,7 +588,7 @@ def _check_tool_color_and_camera(
 
     # The orbit, target and orthographic zoom share a single 64-byte command.
     assert_true(_tool(state, frame, String('{"tool":"set_camera","yaw":0.5,"pitch":-1,"dist":10,"target_x":1,"target_y":2,"target_z":-6.25,"ortho_zoom":3.5}')))
-    var c0 = scene_state_get(state.ecs.raw())
+    var c0 = scene_state_get(state.ecs)
     assert_equal(c0.cam_yaw, Float32(0.5))
     assert_equal(c0.cam_pitch, Float32(-1))
     assert_equal(c0.cam_dist, Float32(10))
@@ -599,13 +599,13 @@ def _check_tool_color_and_camera(
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_z":-7}')))
     assert_equal(state.ortho_zoom, Float32(3.5))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","target_y":4,"ortho_zoom":90}')))
-    var c1 = scene_state_get(state.ecs.raw())
+    var c1 = scene_state_get(state.ecs)
     assert_equal(c1.cam_target_y, Float32(4))
     assert_equal(c1.cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(30))
     assert_true(_tool(state, frame, String('{"tool":"set_camera","ortho_zoom":1.75}')))
     assert_true(not _tool(state, frame, String('{"tool":"set_camera","target_z":5,"ortho_zoom":10000e35}')))
-    assert_equal(scene_state_get(state.ecs.raw()).cam_target_z, Float32(-7))
+    assert_equal(scene_state_get(state.ecs).cam_target_z, Float32(-7))
     assert_equal(state.ortho_zoom, Float32(1.75))
 
 
@@ -741,13 +741,13 @@ def _check_agent_attachments_parent_and_ellipsis(
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, 840, parent_y)
     assert_equal(state.selected_entity_id, group)
     _send(state, frame, EVENT_POINTER_BTN, MOUSE_LEFT, 1105, parent_y, quick_click=True)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_equal(state.inspector_section, UInt32(0))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_true(_tool(state, frame, String('{"tool":"set_selection","entity_id":') + group_id + String('}')))
     _click(state, frame, 1105, parent_y)
-    assert_equal(state.selected_entity_id, scene_root(state.ecs.raw()))
+    assert_equal(state.selected_entity_id, scene_root(state.ecs))
     assert_equal(state.undo.serial, before_invalid)
 
     # Glyph cells must end in three dots before the ID and visibility column.
@@ -802,7 +802,7 @@ def main() raises:
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     frame.ui_primitives_ptr = UInt64(Int(mem))
-    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
     var camera = _check_add_comp_and_camera_edits(state, frame, ids, Int(mem))
     _check_clip_planes_and_filter(state, frame, ids, camera)
     var cube_start = _check_color_picker_and_materials(state, frame, ids, Int(mem))

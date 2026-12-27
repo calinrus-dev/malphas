@@ -40,7 +40,7 @@ def attach_scene_component(
     mut world: World, eid: UInt64, kind: UInt32, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     # Typed writes are upserts. Add must never act like Reset.
-    var ids = rhi_register_scene_components(world.raw_mut(), alloc_fn, free_fn)
+    var ids = rhi_register_scene_components(world, alloc_fn, free_fn)
     var cid = attachment_id(world, eid, ids, kind)
     ref raw = world.raw_mut()
     if cid < 0 or ecs_get_planar_leaf_ptr(raw, eid, cid, 0) != 0:
@@ -316,7 +316,7 @@ def inspector_write_field_f32(
     if not slot:
         return False
     if comp_id >= 8:
-        var scene = rhi_lookup_scene_comp_ids(world.raw())
+        var scene = rhi_lookup_scene_comp_ids(world)
         if not restoring_preview and (
             comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
             or comp_id == scene.camera_cid or comp_id == scene.env_cid or comp_id == scene.collider_cid

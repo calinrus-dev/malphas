@@ -5,9 +5,10 @@ from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from audio import AUDIO_MAT_METAL
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
-from ecs.world import EcsWorld, ecs_get_pos_checked, ecs_is_alive, ecs_spawn_archetype, ecs_world_destroy
+from ecs.world import ecs_get_pos_checked, ecs_is_alive, ecs_spawn_archetype
 from foley import FoleyKind
 from gameplay import SpringArmCamera
 from math import Vec3f
@@ -54,15 +55,15 @@ def _check_eye(world: PhysicsWorld, cam: SpringArmCamera) raises:
     assert_true(Vec3f(gpu.cam_local_x, gpu.cam_local_y, gpu.cam_local_z).distance(cam.eye) < 1e-4)
 
 
-def _entity(mut world: EcsWorld, x: Float32) -> UInt64:
+def _entity(mut world: World, x: Float32) -> UInt64:
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER
-    return ecs_spawn_archetype(world, _alloc, _free, mask, 0, 1, x, 0.0, 0.0, mesh_asset_id=0)
+    return ecs_spawn_archetype(world.raw_mut(), _alloc, _free, mask, 0, 1, x, 0.0, 0.0, mesh_asset_id=0)
 
 
 def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
-    var world = EcsWorld.empty()
+    var world = World.empty()
     assert_equal(scene_world_init(world, _alloc, 1, 1024, _free), Int32(0))
-    var root = ecs_spawn_archetype(world, _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0)
+    var root = ecs_spawn_archetype(world.raw_mut(), _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0)
     scene_set_root(world, root)
     var placed = List[UInt64]()
     for i in range(PAD + 1):
@@ -91,22 +92,22 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     assert_true(cues.cues[0].material < 0 and cues.cues[0].kind == FoleyKind.pickup_chime)
     assert_equal(cues.cues[0].x, 9.0)
     _ = player.arena.show(world, False, DT)
-    assert_true(ecs_is_alive(world, placed[0]))  # It shrinks before it goes.
+    assert_true(ecs_is_alive(world.raw(), placed[0]))  # It shrinks before it goes.
     for _ in range(30):
         _ = player.arena.show(world, False, DT)
-    assert_false(ecs_is_alive(world, placed[0]))
+    assert_false(ecs_is_alive(world.raw(), placed[0]))
     var reused = _entity(world, 20.0)
     assert_equal(entity_index(reused), entity_index(placed[0]))
     _ = player.arena.show(world, False, DT)
     var at = Vec3f(0.0, 1.0, 0.0)
-    assert_true(ecs_get_pos_checked(world, reused, at.x, at.y, at.z))
+    assert_true(ecs_get_pos_checked(world.raw(), reused, at.x, at.y, at.z))
     assert_equal(at.distance(Vec3f(20.0, 0.0, 0.0)), 0.0)
-    assert_true(ecs_is_alive(world, placed[1]))
+    assert_true(ecs_is_alive(world.raw(), placed[1]))
     assert_equal(player.arena.beacons.score, 1)
     assert_true(player.arena.pad_hull_id > 0)
     sim_level_colliders_destroy(world, _free)
     physics_world_destroy(room, _free)
-    ecs_world_destroy(world, _free)
+    world^.destroy()
 
 
 def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, steps: Int) -> List[FoleyKind]:
@@ -123,7 +124,7 @@ def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, 
 
 
 def test_jump_landing_wall_and_steps_sound() raises:
-    var world = EcsWorld.empty()
+    var world = World.empty()
     assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
     var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(4.0, 2.0, 0.0), Vec3f(0.1, 2.0, 9.0))])
     var player = SlicePlayer(world, Vec3f(0.0, 0.915, 0.0))
@@ -142,7 +143,7 @@ def test_jump_landing_wall_and_steps_sound() raises:
         thuds += Int(kind == FoleyKind.wall_thud)
     assert_equal(thuds, 1)  # Pushing on makes no more noise.
     physics_world_destroy(room, _free)
-    ecs_world_destroy(world, _free)
+    world^.destroy()
 
 
 def _sentry(position: Vec3f) raises -> SliceGuard:

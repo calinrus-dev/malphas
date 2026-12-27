@@ -217,7 +217,7 @@ def _spawn_asset_card(
     var ang = seq * Float32(1.18)
     var sc = sincos_tile(TileF32(ang, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     var ring = Float32(1.15) + Float32(Int(state.asset_spawn_seq) % 3) * Float32(0.45)
-    var st = scene_state_get(state.ecs.raw())
+    var st = scene_state_get(state.ecs)
     var px = st.cam_target_x + sc[1][0] * ring
     var py = Float32(0.75) if spec.prefab_id != PREFAB_LIGHT_CANOPY else Float32(2.65)
     var pz = st.cam_target_z + sc[0][0] * ring
@@ -506,7 +506,7 @@ def _project_cursor_to_ground(
         var wy = state.ortho_pan_y + ndc_y * state.ortho_zoom
         return (wx, wy, Float32(0.0))
 
-    var st = scene_state_get(state.ecs.raw())
+    var st = scene_state_get(state.ecs)
     var cy = cos(st.cam_yaw)
     var sy = sin(st.cam_yaw)
     var cp = cos(st.cam_pitch)

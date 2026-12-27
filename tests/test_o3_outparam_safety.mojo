@@ -47,8 +47,8 @@ def test_relations(mut state: EditorWorldState) raises:
     var root = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, INVALID_ENTITY, 1, 2, 3)
     var child = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, root, 4, 5, 6)
 
-    assert_equal(_sim_parent(state.ecs.raw(), child), root, "_sim_parent of a child")
-    assert_equal(_sim_parent(state.ecs.raw(), root), INVALID_ENTITY, "_sim_parent of a root")
+    assert_equal(_sim_parent(state.ecs, child), root, "_sim_parent of a child")
+    assert_equal(_sim_parent(state.ecs, root), INVALID_ENTITY, "_sim_parent of a root")
     assert_equal(parent_of(state.ecs.raw(), child), root, "parent_of a child")
     assert_equal(parent_of(state.ecs.raw(), root), 0, "parent_of a root")
     assert_true(has_children(state.ecs.raw(), root) and not has_children(state.ecs.raw(), child), "has_children")

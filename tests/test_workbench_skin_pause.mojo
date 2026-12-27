@@ -41,7 +41,7 @@ def check_commands(mut s: EditorWorldState, mut f: FrameState) raises:
     assert_true(agent_command(s, f, '{"tool":"set_animation","slot":0,"action":6,"value":1,"bone":1,"weight":0.5}'))
     var animator = SceneAnimator.default(0)
     assert_true(ecs_get_typed[SceneAnimator](
-        s.ecs.raw(), s.selected_entity_id, rhi_lookup_scene_comp_ids(s.ecs.raw()).animator_cid, animator
+        s.ecs.raw(), s.selected_entity_id, rhi_lookup_scene_comp_ids(s.ecs).animator_cid, animator
     ))
     assert_equal(animator.ik_bone, UInt32(1))
     assert_equal(animator.ik_weight, Float32(0.5))
@@ -151,7 +151,7 @@ def main() raises:
 
     var animator = SceneAnimator.default(0)
     animator.flags = ANIM_COMP_FLAG_FSM
-    var animator_cid = rhi_lookup_scene_comp_ids(s.ecs.raw()).animator_cid
+    var animator_cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, s.selected_entity_id, animator_cid, animator))
     assert_true(command(s, f, CMD_SET_TRANSFORM, x=3.0))
     check_cues(s, f, Vec3f(3.0, 0.0, 0.0))

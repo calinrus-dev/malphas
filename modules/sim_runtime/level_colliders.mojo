@@ -5,7 +5,7 @@ from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import World
 from ecs.planar_meta import schema_hash_of
-from ecs.world import EcsWorld, ecs_register_resource, ecs_register_typed, ecs_set_typed
+from ecs.world import ecs_register_resource, ecs_register_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
 from math.vec import Vec3f
 from physics import (
@@ -37,11 +37,11 @@ struct LevelColliderBank(Copyable, Movable):
         return Self(None, 0, 0, None, 0, 0)
 
 
-def _ensure_bank(mut ecs: EcsWorld) -> Optional[Pointer[LevelColliderBank, origin_of(ecs)]]:
+def _ensure_bank(mut ecs: World) -> Optional[Pointer[LevelColliderBank, origin_of(ecs)]]:
     var existing = scene_resource[LevelColliderBank](ecs, RESOURCE_LEVEL_COLLIDERS_HASH)
     if existing:
         return existing
-    var rid = ecs_register_resource(ecs, RESOURCE_LEVEL_COLLIDERS_HASH, size_of[LevelColliderBank](), 8)
+    var rid = ecs_register_resource(ecs.raw_mut(), RESOURCE_LEVEL_COLLIDERS_HASH, size_of[LevelColliderBank](), 8)
     if rid < 0:
         return None
     var ptr = scene_resource[LevelColliderBank](ecs, RESOURCE_LEVEL_COLLIDERS_HASH)
@@ -50,21 +50,21 @@ def _ensure_bank(mut ecs: EcsWorld) -> Optional[Pointer[LevelColliderBank, origi
     return ptr
 
 
-def _alloc_of(ecs: EcsWorld) -> AllocPagesFn:
-    var addr = ecs.alloc_fn_addr
+def _alloc_of(ecs: World) -> AllocPagesFn:
+    var addr = ecs.raw().alloc_fn_addr
     return Pointer(to=addr).unsafe_bitcast[AllocPagesFn]()[]
 
 
-def _free_of(ecs: EcsWorld) -> FreePagesFn:
-    var addr = ecs.free_fn_addr
+def _free_of(ecs: World) -> FreePagesFn:
+    var addr = ecs.raw().free_fn_addr
     return Pointer(to=addr).unsafe_bitcast[FreePagesFn]()[]
 
 
 def sim_register_level_hull(
-    mut ecs: EcsWorld, cloud: Pointer[Vec3f, ImmAnyOrigin], count: Int
+    mut ecs: World, cloud: Pointer[Vec3f, ImmAnyOrigin], count: Int
 ) -> UInt32:
     """Builds a PhysicsHull in stable memory and returns its 1-based shape id, or 0 on error."""
-    if ecs.alloc_fn_addr == 0 or count < 4:
+    if ecs.raw().alloc_fn_addr == 0 or count < 4:
         return 0
     var bank_opt = _ensure_bank(ecs)
     if not bank_opt:
@@ -87,21 +87,15 @@ def sim_register_level_hull(
     return bank.hull_count
 
 
-def sim_register_level_hull(
-    mut world: World, cloud: Pointer[Vec3f, ImmAnyOrigin], count: Int
-) -> UInt32:
-    return sim_register_level_hull(world.raw_mut(), cloud, count)
-
-
 def sim_register_level_mesh(
-    mut ecs: EcsWorld,
+    mut ecs: World,
     vertices: Pointer[Vec3f, ImmAnyOrigin],
     vertex_count: Int,
     indices: Pointer[UInt32, ImmAnyOrigin],
     triangle_count: Int,
 ) -> UInt32:
     """Builds a static PhysicsMesh in stable memory and returns its 1-based shape id, or 0 on error."""
-    if ecs.alloc_fn_addr == 0 or ecs.free_fn_addr == 0 or vertex_count < 3 or triangle_count < 1:
+    if ecs.raw().alloc_fn_addr == 0 or ecs.raw().free_fn_addr == 0 or vertex_count < 3 or triangle_count < 1:
         return 0
     var bank_opt = _ensure_bank(ecs)
     if not bank_opt:
@@ -124,18 +118,8 @@ def sim_register_level_mesh(
     return bank.mesh_count
 
 
-def sim_register_level_mesh(
-    mut world: World,
-    vertices: Pointer[Vec3f, ImmAnyOrigin],
-    vertex_count: Int,
-    indices: Pointer[UInt32, ImmAnyOrigin],
-    triangle_count: Int,
-) -> UInt32:
-    return sim_register_level_mesh(world.raw_mut(), vertices, vertex_count, indices, triangle_count)
-
-
 def sim_level_hull_ptr(
-    ecs: EcsWorld, shape_id: UInt32
+    ecs: World, shape_id: UInt32
 ) -> Optional[Pointer[PhysicsHull, ImmUntrackedOrigin]]:
     """Returns the stable address of registered hull `shape_id` (1-based), or None."""
     if shape_id == 0:
@@ -150,7 +134,7 @@ def sim_level_hull_ptr(
 
 
 def sim_level_mesh_ptr(
-    ecs: EcsWorld, shape_id: UInt32
+    ecs: World, shape_id: UInt32
 ) -> Optional[Pointer[PhysicsMesh, ImmUntrackedOrigin]]:
     """Returns the stable address of registered static mesh `shape_id` (1-based), or None."""
     if shape_id == 0:
@@ -165,7 +149,7 @@ def sim_level_mesh_ptr(
 
 
 def sim_set_level_collider(
-    mut ecs: EcsWorld,
+    mut ecs: World,
     entity: UInt64,
     shape: UInt32,
     shape_id: UInt32,
@@ -174,36 +158,25 @@ def sim_set_level_collider(
     mass: Float32 = 1.0,
 ) -> Bool:
     """Attaches a Collider and LevelColliderRef selecting registered hull/mesh `shape_id`."""
-    if ecs.alloc_fn_addr == 0 or ecs.free_fn_addr == 0 or shape_id == 0:
+    ref raw = ecs.raw_mut()
+    if raw.alloc_fn_addr == 0 or raw.free_fn_addr == 0 or shape_id == 0:
         return False
     var alloc_fn = _alloc_of(ecs)
     var free_fn = _free_of(ecs)
-    var col_cid = ecs_find_component_by_hash(ecs, schema_hash_of[Collider]())
+    var col_cid = ecs_find_component_by_hash(raw, schema_hash_of[Collider]())
     if col_cid < 0:
-        col_cid = ecs_register_typed[Collider](ecs, alloc_fn, free_fn)
-    var ref_cid = ecs_find_component_by_hash(ecs, schema_hash_of[LevelColliderRef]())
+        col_cid = ecs_register_typed[Collider](raw, alloc_fn, free_fn)
+    var ref_cid = ecs_find_component_by_hash(raw, schema_hash_of[LevelColliderRef]())
     if ref_cid < 0:
-        ref_cid = ecs_register_typed[LevelColliderRef](ecs, alloc_fn, free_fn)
+        ref_cid = ecs_register_typed[LevelColliderRef](raw, alloc_fn, free_fn)
     if col_cid < 0 or ref_cid < 0:
         return False
-    var ok_col = ecs_set_typed(ecs, alloc_fn, free_fn, entity, col_cid, Collider(shape, 1, 1, 1, friction, restitution, mass))
-    var ok_ref = ecs_set_typed(ecs, alloc_fn, free_fn, entity, ref_cid, LevelColliderRef(shape_id, 0))
+    var ok_col = ecs_set_typed(raw, alloc_fn, free_fn, entity, col_cid, Collider(shape, 1, 1, 1, friction, restitution, mass))
+    var ok_ref = ecs_set_typed(raw, alloc_fn, free_fn, entity, ref_cid, LevelColliderRef(shape_id, 0))
     return ok_col and ok_ref
 
 
-def sim_set_level_collider(
-    mut world: World,
-    entity: UInt64,
-    shape: UInt32,
-    shape_id: UInt32,
-    friction: Float32 = 0.7,
-    restitution: Float32 = 0.2,
-    mass: Float32 = 1.0,
-) -> Bool:
-    return sim_set_level_collider(world.raw_mut(), entity, shape, shape_id, friction, restitution, mass)
-
-
-def sim_level_colliders_destroy(mut ecs: EcsWorld, free_fn: FreePagesFn):
+def sim_level_colliders_destroy(mut ecs: World, free_fn: FreePagesFn):
     """Frees every registered PhysicsMesh and the stable hull/mesh storage blocks."""
     var bank_opt = scene_resource[LevelColliderBank](ecs, RESOURCE_LEVEL_COLLIDERS_HASH)
     if not bank_opt:

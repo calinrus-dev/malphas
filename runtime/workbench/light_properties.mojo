@@ -11,7 +11,7 @@ from workbench.state_fmt import bytes_eq
 def light_property_command(
     world: World, name: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand,
 ) -> Bool:
-    var cid = rhi_lookup_scene_comp_ids(world.raw()).light_cid
+    var cid = rhi_lookup_scene_comp_ids(world).light_cid
     if cid < 0 or length <= 0:
         return False
     var shadows = bytes_eq(name, length, "shadows")

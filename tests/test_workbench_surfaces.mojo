@@ -45,16 +45,16 @@ def check_draw_slots(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmAnyOr
     spawn.arg0 = PRIM_SPHERE
     run(s, frame, spawn)
     assert_equal(Int(entity_index(s.selected_entity_id)), 68)
-    rhi_sync_frame_inputs(s.ecs.raw(), frame)
+    rhi_sync_frame_inputs(s.ecs, frame)
     assert_equal(draws[].slot, UInt32(66))
     for idx in range(4, 69):
         assert_equal(draws[unsafe_offset=idx].slot, UInt32(idx - 3))
     run(s, frame, remove)
-    rhi_sync_frame_inputs(s.ecs.raw(), frame)
+    rhi_sync_frame_inputs(s.ecs, frame)
     assert_equal(draws[].slot, UInt32(65))
     assert_equal(draws[unsafe_offset=68].slot, UInt32(0))
     run(s, frame, EditorCommand.make(CMD_UNDO))
-    rhi_sync_frame_inputs(s.ecs.raw(), frame)
+    rhi_sync_frame_inputs(s.ecs, frame)
     assert_equal(draws[unsafe_offset=68].slot, UInt32(65))
     editor_world_destroy(s, _test_free_pages)
 
@@ -86,19 +86,19 @@ def main() raises:
     for src in [CMD_SRC_HUMAN, CMD_SRC_AGENT]:
         var edit = EditorCommand.make(CMD_SET_FIELD_F32, src)
         edit.entity_id = first
-        edit.arg0 = UInt32(rhi_lookup_scene_comp_ids(state.ecs.raw()).material_cid)
+        edit.arg0 = UInt32(rhi_lookup_scene_comp_ids(state.ecs).material_cid)
         edit.f0 = 0.125 if src == CMD_SRC_HUMAN else 0.625
         var prev: Float32 = 0.78 if src == CMD_SRC_HUMAN else 0.125
         for action in [CMD_SET_FIELD_F32, CMD_UNDO, CMD_REDO]:
             var cmd = edit if action == CMD_SET_FIELD_F32 else EditorCommand.make(action)
             assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
             mask[unsafe_offset=i // 32] = 0
-            rhi_sync_frame_inputs(state.ecs.raw(), frame)
+            rhi_sync_frame_inputs(state.ecs, frame)
             for idx in [i, j]:
                 assert_true((mask[unsafe_offset=idx // 32] & (UInt32(1) << UInt32(idx % 32))) != 0)
             assert_equal(dst[unsafe_offset=i].albedo_r, prev if action == CMD_UNDO else edit.f0)
             assert_equal(dst[unsafe_offset=j].albedo_r, Float32(0.78))
-    var cid = UInt32(rhi_lookup_scene_comp_ids(state.ecs.raw()).material_cid)
+    var cid = UInt32(rhi_lookup_scene_comp_ids(state.ecs).material_cid)
     var fields = Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(dst) + i * 48)
     var edit_field = EditorCommand.make(CMD_SET_FIELD_F32, CMD_SRC_AGENT)
     edit_field.entity_id = first
@@ -115,13 +115,13 @@ def main() raises:
         for action in [CMD_SET_FIELD_F32, CMD_UNDO, CMD_REDO]:
             var cmd = edit_field if action == CMD_SET_FIELD_F32 else EditorCommand.make(action)
             assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
-            rhi_sync_frame_inputs(state.ecs.raw(), frame)
+            rhi_sync_frame_inputs(state.ecs, frame)
             assert_equal(fields[unsafe_offset=field], old if action == CMD_UNDO else edit_field.f0)
     var reset = EditorCommand.make(CMD_RESET_PROPERTIES)
     reset.entity_id = first
     reset.arg0 = cid
     assert_true(editor_dispatch_command(state, frame, reset, _test_alloc_pages, _test_free_pages).ok)
-    rhi_sync_frame_inputs(state.ecs.raw(), frame)
+    rhi_sync_frame_inputs(state.ecs, frame)
     var defaults = PbrMaterial.default_dielectric()
     for field in range(12):
         assert_equal(fields[unsafe_offset=field], Pointer(to=defaults).unsafe_bitcast[Float32]()[unsafe_offset=field])
@@ -131,7 +131,7 @@ def main() raises:
     attach.arg0 = 6
     assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
     assert_true(not editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
-    var coverage = UInt32(rhi_lookup_scene_comp_ids(state.ecs.raw()).coverage_cid)
+    var coverage = UInt32(rhi_lookup_scene_comp_ids(state.ecs).coverage_cid)
     var choice = EditorCommand.make(CMD_SET_SCENE_CHOICE, CMD_SRC_AGENT)
     choice.entity_id = first
     choice.arg0 = coverage
@@ -152,7 +152,7 @@ def main() raises:
         for action in [CMD_SET_SCENE_CHOICE, CMD_UNDO, CMD_REDO]:
             var cmd = choice if action == CMD_SET_SCENE_CHOICE else EditorCommand.make(action)
             assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
-            rhi_sync_frame_inputs(state.ecs.raw(), frame)
+            rhi_sync_frame_inputs(state.ecs, frame)
             assert_equal(draws[unsafe_offset=i].flags, previous if action == CMD_UNDO else expected.packed())
             assert_equal(draws[unsafe_offset=j].flags, UInt32(0))
     reset.arg0 = coverage
@@ -164,7 +164,7 @@ def main() raises:
             assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
         else:
             assert_true(editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).ok)
-        rhi_sync_frame_inputs(state.ecs.raw(), frame)
+        rhi_sync_frame_inputs(state.ecs, frame)
         assert_equal(draws[unsafe_offset=i].flags, MaterialCoverage.opaque().packed() if action == CMD_RESET_PROPERTIES else UInt32(0x60204041))
         assert_equal(draws[unsafe_offset=j].flags, UInt32(0))
     def tool(mut s: EditorWorldState, mut f: FrameState, text: String) -> Bool:
@@ -181,7 +181,7 @@ def main() raises:
     assert_true(not tool(state, frame, String('{"tool":"set_coverage","field":"mode","value":"blur"}')))
     assert_true(tool(state, frame, String('{"tool":"set_coverage","field":"mode","value":"blend"}')))
     assert_true(tool(state, frame, String('{"tool":"set_coverage","field":"transmission","value":0.5}')))
-    rhi_sync_frame_inputs(state.ecs.raw(), frame)
+    rhi_sync_frame_inputs(state.ecs, frame)
     assert_equal(draws[unsafe_offset=i].flags, UInt32(0x60204041))
     assert_equal(draws[unsafe_offset=j].flags, UInt32(0x80FF8051))
     var serial = state.undo.serial
@@ -198,7 +198,7 @@ def main() raises:
     check_draw_slots(frame, draws)
     table.surface_bytes -= 1
     mask[unsafe_offset=i // 32] = 0
-    rhi_sync_frame_inputs(state.ecs.raw(), frame)
+    rhi_sync_frame_inputs(state.ecs, frame)
     assert_equal(mask[unsafe_offset=i // 32], UInt32(0))
     _ = table.surface_bytes
     _ = io.render_table_ptr

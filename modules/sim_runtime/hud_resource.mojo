@@ -3,7 +3,7 @@
 from std.sys import size_of
 from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.world import EcsWorld, ecs_register_resource
+from ecs.world import ecs_register_resource
 from ecs.world_memory import free_pages
 from hud import HudQuad
 from scene.gpu_slots import scene_resource
@@ -56,22 +56,15 @@ struct HudOverlay(Copyable, Movable):
         return Span(unsafe_ptr=self._quads(), length=min(max(self.count, 0), HUD_OVERLAY_QUADS))
 
 
-def sim_bind_hud_resource(mut ecs: EcsWorld, buffer: HudBuffer, width: UInt32, height: UInt32):
+def sim_bind_hud_resource(mut ecs: World, buffer: HudBuffer, width: UInt32, height: UInt32):
     """Publishes an empty HUD of that size. The host binds it before each project tick, as `sim_bind_physics_resource`."""
     if buffer.address == 0:
         return
     if not sim_hud(ecs):
-        _ = ecs_register_resource(ecs, RESOURCE_HUD_HASH, size_of[HudOverlay]())
+        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_HUD_HASH, size_of[HudOverlay]())
     sim_hud(ecs).value()[] = HudOverlay(Float32(width), Float32(height), 0, buffer.address)
 
 
-def sim_hud(ref world: EcsWorld) -> Optional[Pointer[HudOverlay, origin_of(world)]]:
+def sim_hud(ref world: World) -> Optional[Pointer[HudOverlay, origin_of(world)]]:
     """The HUD to draw into during a project tick. None before the first one, or without memory for its quads."""
     return scene_resource[HudOverlay](world, RESOURCE_HUD_HASH)
-
-
-def sim_hud(ref world: World) -> Optional[Pointer[HudOverlay, origin_of(world)]]:
-    var p = scene_resource[HudOverlay](world._raw, RESOURCE_HUD_HASH)
-    if not p:
-        return None
-    return p.value().unsafe_origin_cast[origin_of(world)]()

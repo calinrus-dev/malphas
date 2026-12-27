@@ -256,7 +256,7 @@ def _draw_picker(
     ):
         _close(state)
         return
-    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    var ids = rhi_lookup_scene_comp_ids(state.ecs)
     var previous = scene_color(state.ecs, eid, ids, target)
     var x = panel.x
     var y = panel.y

@@ -120,10 +120,10 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
         var state_ptr = _editor_state(prev_world_ptr)
         if state_ptr[].schema_hash != WORKBENCH_SCHEMA_HASH:
             return -3
-        scene_rebind_world_hooks(state_ptr[].ecs.raw_mut())
+        scene_rebind_world_hooks(state_ptr[].ecs)
         # Play keeps the authored world aside until Stop.
         if state_ptr[].pie_authored.raw().entities_ptr != 0:
-            scene_rebind_world_hooks(state_ptr[].pie_authored.raw_mut())
+            scene_rebind_world_hooks(state_ptr[].pie_authored)
         state_ptr[].reload_count += 1
         state_ptr[].layout_dirty = 1
         state_ptr[].atlas_uploaded = 0

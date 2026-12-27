@@ -62,8 +62,8 @@ def import_glb(
     if rc != 0:
         return CommandResult.fail()
 
-    var cids = rhi_register_scene_components(state.ecs.raw_mut(), alloc_fn, free_fn)
-    var group = ecs_spawn_archetype(state.ecs.raw_mut(), alloc_fn, free_fn, GROUP_MASK, 0, scene_root(state.ecs.raw()), 0, 0, 0)
+    var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+    var group = ecs_spawn_archetype(state.ecs.raw_mut(), alloc_fn, free_fn, GROUP_MASK, 0, scene_root(state.ecs), 0, 0, 0)
     var ok = group != INVALID_ENTITY
     for item in res.instances():
         ok = ok and _spawn_object(state, cids, group, item, res, alloc_fn, free_fn)

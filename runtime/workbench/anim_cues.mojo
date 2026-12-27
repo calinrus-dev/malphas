@@ -150,7 +150,7 @@ struct AnimCueBank(Copyable, Movable):
 
 def _cue_place(world: World, slot: Int, listener: Vec3f) -> Vec3f:
     """Where the entity that drives `slot` stands. The effects of a skin without one go to the listener."""
-    var owner = skin_runtime_owner(world.raw(), slot)
+    var owner = skin_runtime_owner(world, slot)
     if owner == INVALID_ENTITY:
         return listener
     var pose = ecs_get_telemetry(world.raw(), owner)

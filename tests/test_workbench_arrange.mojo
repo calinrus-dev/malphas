@@ -73,7 +73,7 @@ def check_delete_and_duplicate(mut s: EditorWorldState, mut f: FrameState) raise
     select(s, [a, child, b])
     assert_true(run(s, f, CMD_DELETE).ok)
     assert_equal(s.undo.cursor, step + 1)
-    assert_equal(s.selected_entity_id, scene_root(s.ecs.raw()))
+    assert_equal(s.selected_entity_id, scene_root(s.ecs))
     assert_equal(s.ecs.entity_count(), alive - 2)
     assert_true(run(s, f, CMD_UNDO).ok)
     assert_equal(s.ecs.entity_count(), alive + 1)

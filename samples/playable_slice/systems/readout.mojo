@@ -1,6 +1,6 @@
 """HUD of the slice: beacons collected, stamina and where the player respawns."""
 
-from ecs.world import EcsWorld
+from ecs import World
 from hud import (
     HUD_SHAPE_DIAMOND, HudAnchor, HudBarStyle, HudCanvas, HudDrawList, HudRect, HudText, draw_bar, draw_text_ascii,
     mix_rgba8, rgba8,
@@ -26,7 +26,7 @@ struct Readout(Copyable, Movable):
     var seconds: Float32
 
 
-def draw_readout(mut world: EcsWorld, readout: Readout):
+def draw_readout(mut world: World, readout: Readout):
     var hud = sim_hud(world)
     if not hud:
         return

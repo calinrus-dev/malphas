@@ -43,7 +43,7 @@ def scene_symbol(world: World, ids: SceneCompIds, eid: UInt64, meshes: MeshSourc
     if ids.env_cid >= 0 and mask.has(ids.env_cid):
         return TREE_ENVIRONMENT
     if (arch.comp_mask & COMP_RENDER) == 0:
-        return TREE_ROOT if eid == scene_root(world.raw()) else PRIM_EMPTY_GROUP
+        return TREE_ROOT if eid == scene_root(world) else PRIM_EMPTY_GROUP
     # Slot numbers can denote arbitrary geometry. Trust only the active pack's bindings.
     if meshes.published:
         var mesh = object_mesh(world, eid)

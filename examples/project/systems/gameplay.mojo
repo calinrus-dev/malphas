@@ -25,7 +25,7 @@ def _matches_legacy(world: World, entity: UInt64, legacy_slot: UInt32, mesh_kind
     var mask = slab_header(rec.slab_ptr)[].comp_mask
     if (mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or (mask & COMP_RENDER) == 0:
         return False
-    var authored = ecs_get_authored_mesh(raw, entity)
+    var authored = ecs_get_authored_mesh(world, entity)
     if authored != 0:
         return authored == mesh_kind
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
@@ -33,10 +33,9 @@ def _matches_legacy(world: World, entity: UInt64, legacy_slot: UInt32, mesh_kind
 
 
 def _resolve_target(world: World, role: UInt64, legacy_entity: UInt64, legacy_slot: UInt32, mesh_kind: UInt32) -> UInt64:
-    ref raw = world.raw()
-    if ecs_has_role_binding(raw, role):
+    if ecs_has_role_binding(world, role):
         # Explicit authored binding exists: never silently fall back to a recycled index if deleted.
-        return ecs_resolve_role(raw, role)
+        return ecs_resolve_role(world, role)
     return legacy_entity if _matches_legacy(world, legacy_entity, legacy_slot, mesh_kind) else INVALID_ENTITY
 
 

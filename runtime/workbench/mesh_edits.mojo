@@ -28,15 +28,15 @@ def replace_mesh(
     if state.mode != EDITOR_MODE_EDIT or not state.meshes.published or not state.meshes.available(kind):
         return False
     var before = object_mesh(state.ecs, eid)
-    var before_kind = ecs_get_authored_mesh(state.ecs.raw(), eid)
+    var before_kind = ecs_get_authored_mesh(state.ecs, eid)
     var after = Int(state.meshes.slots[Int(kind) - 1])
     if before == after or not change_mesh(state.ecs, eid, after):
         return False
-    _ = ecs_set_authored_mesh(state.ecs.raw_mut(), alloc_fn, free_fn, eid, kind)
+    _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, eid, kind)
     if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, CMD_REPLACE_MESH):
         _ = change_mesh(state.ecs, eid, before)
         if before_kind != 0:
-            _ = ecs_set_authored_mesh(state.ecs.raw_mut(), alloc_fn, free_fn, eid, before_kind)
+            _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, eid, before_kind)
         return False
     state.layout_dirty = 1
     return True
@@ -47,7 +47,7 @@ def _copy_registered_components(
 ):
     """Copies light, material, camera and every other component with an ID from 64 on. A spawn sets only the first 64.
     A scene has one Environment, so the copy gets none."""
-    var env_cid = rhi_lookup_scene_comp_ids(world.raw()).env_cid
+    var env_cid = rhi_lookup_scene_comp_ids(world).env_cid
     ref raw = world.raw_mut()
     for cid in range(64, Int(raw.comp_count)):
         var size = Int(raw.comp_descs()[unsafe_offset=cid].size_bytes)

@@ -185,17 +185,17 @@ def main() raises:
     var af = _make_empty_frame()
     af.io_table_ptr = UInt64(Int(Pointer(to=io_base)))
     assert_true(editor_dispatch_command(author, af, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
-    var root = scene_root(author.ecs.raw())
+    var root = scene_root(author.ecs)
     var static_mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var dyn_mask = static_mask | COMP_VELOCITY
     var cube = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)
     var sphere = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, 1.5, 0.6, 0.0, mesh_asset_id=1)
     var dropper = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, dyn_mask, 0, root, 0.0, 0.72, 0.0, 0.0, -2.5, 0.0, mesh_asset_id=0)
-    assert_true(ecs_set_authored_mesh(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
-    assert_true(ecs_set_authored_mesh(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
-    assert_true(ecs_bind_role(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
-    assert_true(ecs_bind_role(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, ROLE_MOVE, sphere))
-    var sc_cids = rhi_register_scene_components(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages)
+    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
+    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
+    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
+    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_MOVE, sphere))
+    var sc_cids = rhi_register_scene_components(author.ecs, _test_alloc_pages, _test_free_pages)
     var anim = SceneAnimator.default()
     anim.clip_index = 2
     assert_true(ecs_set_typed[SceneAnimator](author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, sphere, sc_cids.animator_cid, anim))
@@ -259,7 +259,7 @@ def main() raises:
             wb_contacts.append(wb.physics.stats.contact_count)
             wb_modal.append(_tail_frames(wb.audio, AUDIO_MAT_METAL) + _tail_frames(wb.audio, AUDIO_MAT_STONE))
             var a_out = SceneAnimator.default()
-            var a_cid = rhi_register_scene_components(wb.ecs.raw_mut(), _test_alloc_pages, _test_free_pages).animator_cid
+            var a_cid = rhi_register_scene_components(wb.ecs, _test_alloc_pages, _test_free_pages).animator_cid
             assert_true(ecs_get_typed[SceneAnimator](wb.ecs.raw(), sphere, a_cid, a_out))
             wb_clip.append(a_out.clip_index)
 
@@ -306,8 +306,8 @@ def main() raises:
     assert_equal(malphas_init(hptr), Int32(0))
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
     assert_equal(wp[].project_mode, UInt32(1))
-    assert_equal(ecs_resolve_role(wp[].ecs.raw(), ROLE_SPIN), cube)
-    assert_equal(ecs_resolve_role(wp[].ecs.raw(), ROLE_MOVE), sphere)
+    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_SPIN), cube)
+    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_MOVE), sphere)
 
     var sample_idx = 0
     for step in range(30):
@@ -335,7 +335,7 @@ def main() raises:
             var tails = _tail_frames(wp[].audio, AUDIO_MAT_METAL) + _tail_frames(wp[].audio, AUDIO_MAT_STONE)
             assert_equal(tails, wb_modal[sample_idx])
             var a_out = SceneAnimator.default()
-            var a_cid = rhi_register_scene_components(wp[].ecs.raw_mut(), _test_alloc_pages, _test_free_pages).animator_cid
+            var a_cid = rhi_register_scene_components(wp[].ecs, _test_alloc_pages, _test_free_pages).animator_cid
             assert_true(ecs_get_typed[SceneAnimator](wp[].ecs.raw(), sphere, a_cid, a_out))
             assert_equal(a_out.clip_index, wb_clip[sample_idx])
             sample_idx += 1

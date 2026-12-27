@@ -97,10 +97,10 @@ def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = scene_root(s.ecs.raw())
+    var root = scene_root(s.ecs)
     for i in range(124):
         _ = scene_spawn_from_prefab(
-            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root,
+            s.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root,
             Float32(i % 16 - 8) * 2, 1, Float32(i // 16 + 2) * 2,
         )
     assert_equal(s.ecs.entity_count(), 128)

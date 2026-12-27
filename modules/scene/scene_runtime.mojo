@@ -1,7 +1,8 @@
 """Scene simulation step orchestration and optional Sanctum demo motion."""
 
 from math.vec import TILE_WIDTH, TileF32
-from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, RESIDENCY_CPU_HOT
+from ecs import World
+from ecs.archetype import Archetype, RESIDENCY_CPU_HOT
 from ecs.query import (
     SYS_GPU_FLUSH_READ,
     SYS_GPU_FLUSH_WRITE,
@@ -26,14 +27,7 @@ from ecs.slab import (
     slab_header,
 )
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
-from ecs.world import (
-    MAX_SLAB_SCRATCH,
-    EcsWorld,
-    ecs_advance_epoch,
-    ecs_mark_all_sim_dirty,
-    ecs_propagate_waves,
-    ecs_world_init,
-)
+from ecs.world import MAX_SLAB_SCRATCH, ecs_mark_all_sim_dirty, ecs_propagate_waves
 from scene.gpu_slots import scene_attach_gpu_slots, scene_gpu_slot_count
 from scene.scene_state import scene_state_bind_hooks, scene_state_get, scene_state_init, scene_state_set
 
@@ -48,30 +42,31 @@ def arch_slab_ptrs(ref arch: Archetype) -> Span[UInt64, origin_of(arch)]:
 
 
 def scene_world_init(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    sim_running: UInt32 = 0,
-    max_entities: Int = DEFAULT_MAX_ENTITIES,
-    free_fn: Optional[FreePagesFn] = None,
+    mut world: World, alloc_fn: AllocPagesFn, sim_running: UInt32, max_entities: Int, free_fn: FreePagesFn
 ) -> Int32:
-    """Initializes a pure ECS world and attaches SceneState plus dense GPU slot lifecycle hooks."""
-    var rc = ecs_world_init(world, alloc_fn, max_entities, free_fn)
-    if rc != 0:
-        return rc
-    if not scene_state_init(world, sim_running):
-        return -5
-    if not scene_attach_gpu_slots(world):
-        return -6
+    """Replaces `world` with a new one that owns its pages, with SceneState and the dense GPU slot hooks attached.
+
+    A failure returns a negative code and leaves `world` as it was.
+    """
+    try:
+        var fresh = World.create(alloc_fn, free_fn, max_entities)
+        if not scene_state_init(fresh, sim_running):
+            return -5
+        if not scene_attach_gpu_slots(fresh):
+            return -6
+        world = fresh^
+    except:
+        return -1
     return 0
 
 
-def scene_rebind_world_hooks(mut world: EcsWorld):
+def scene_rebind_world_hooks(mut world: World):
     """Points the scene hooks of a persistent world at this core image. The host unmaps the old one after a reload."""
     scene_state_bind_hooks(world)
     _ = scene_attach_gpu_slots(world)
 
 
-def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
+def scene_animate_demo_slabs(world: World, sim_time: Float32, dt: Float32):
     """Applies the Sanctum showcase's bob and spin to non-physics dynamic slabs before integration."""
     comptime REQ_MASK = COMP_TRANSFORM | COMP_VELOCITY
     comptime EXCL_MASK = COMP_DISABLED | COMP_PREFAB
@@ -80,8 +75,8 @@ def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
     # Every slab repeats the same bob, so each of the at most 64 tiles needs one sine.
     var bob = Array[TileF32, 64](uninitialized=True)
     var bob_tiles = 0
-    var archs = world.archetypes()
-    for a in range(Int(world.archetype_count)):
+    var archs = world.raw().archetypes()
+    for a in range(world.archetype_count()):
         ref arch = archs[unsafe_offset=a]
         if arch.residency != RESIDENCY_CPU_HOT or (arch.comp_mask & REQ_MASK) != REQ_MASK or (arch.comp_mask & EXCL_MASK) != 0:
             continue
@@ -111,7 +106,7 @@ def scene_animate_demo_slabs(world: EcsWorld, sim_time: Float32, dt: Float32):
 
 
 def scene_step_simulation(
-    mut world: EcsWorld,
+    mut world: World,
     dt_seconds: Float32,
     frame_index: UInt64,
     dispatch_jobs: Optional[DispatchJobsFn],
@@ -122,9 +117,9 @@ def scene_step_simulation(
     comptime assert not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]()
     comptime assert can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]()
 
-    _ = ecs_advance_epoch(world)
+    _ = world.advance_epoch()
     if frame_index == 0:
-        ecs_mark_all_sim_dirty(world)
+        ecs_mark_all_sim_dirty(world.raw_mut())
 
     var st = scene_state_get(world)
     if st.sim_running != 0:
@@ -133,18 +128,19 @@ def scene_step_simulation(
         scene_state_set(world, st)
         if animate_demo:
             scene_animate_demo_slabs(world, st.sim_time, dt)
-        world.last_worker_count = system_integrate_velocity_parallel(
-            world.archetypes(),
-            Int(world.archetype_count),
-            world.job_ctx(),
-            world.slab_scratch(),
+        ref raw = world.raw_mut()
+        raw.last_worker_count = system_integrate_velocity_parallel(
+            raw.archetypes(),
+            Int(raw.archetype_count),
+            raw.job_ctx(),
+            raw.slab_scratch(),
             MAX_SLAB_SCRATCH,
             dt,
-            world.change_epoch,
+            raw.change_epoch,
             dispatch_jobs,
             has_dispatch,
-            world.entities_ptr,
+            raw.entities_ptr,
         )
 
-    _ = ecs_propagate_waves(world, False)
+    _ = ecs_propagate_waves(world.raw_mut(), False)
     return scene_gpu_slot_count(world)

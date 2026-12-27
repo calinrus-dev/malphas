@@ -82,7 +82,7 @@ def main() raises:
 
     # The ring about X, picked where no other one crosses it. Escape leaves no trace.
     s.gizmo_mode = GIZMO_MODE_ROTATE
-    var eye = scene_state_get(s.ecs.raw())
+    var eye = scene_state_get(s.ecs)
     for cancel in range(2):
         send(s, f, EVENT_POINTER_MOV, 0)
         var vx = Float32(f.vp_x); var vy = Float32(f.vp_y); var vw = Float32(f.vp_w); var vh = Float32(f.vp_h)
@@ -127,7 +127,7 @@ def main() raises:
     check_frame(s, table, Vec3f(0, 1, 0), Quat.from_angles(0.5235988, 1.5707963, 0.2617994))
     assert_true(not tool(s, f, String('{"tool":"set_rotation"}')))
     assert_true(not tool(s, f, String('{"tool":"set_field","comp_id":256,"field_idx":3,"value":15}')))
-    s.selected_entity_id = scene_root(s.ecs.raw())
+    s.selected_entity_id = scene_root(s.ecs)
     assert_true(not tool(s, f, String('{"tool":"set_rotation","yaw":10}')))
 
     # A lamp moves under the table in place. Then the table turns, and the lamp with it, with its own size.

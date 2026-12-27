@@ -255,11 +255,11 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     ecs_set_local_pos(state.ecs.raw_mut(), eid, Float32(7.5), Float32(2.25), Float32(-4.0))
     _ = _send(state, frame, EVENT_KEY, 0)  # sync world transforms
     var tel = ecs_get_telemetry(state.ecs.raw(), eid)
-    var st0 = scene_state_get(state.ecs.raw())
+    var st0 = scene_state_get(state.ecs)
     st0.cam_target_x = Float32(0.0)
     st0.cam_target_y = Float32(0.0)
     st0.cam_target_z = Float32(0.0)
-    scene_state_set(state.ecs.raw_mut(), st0)
+    scene_state_set(state.ecs, st0)
     state.cam_anim_active = 0
 
     _ = _send(state, frame, EVENT_KEY, UInt32(ord("F")))
@@ -269,7 +269,7 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     assert_almost_equal(state.cam_anim_goal_tz, tel.world_z, atol=1e-3)
     for _ in range(40):
         _ = _send(state, frame, EVENT_KEY, 0)
-    var st_after = scene_state_get(state.ecs.raw())
+    var st_after = scene_state_get(state.ecs)
     assert_almost_equal(st_after.cam_target_x, tel.world_x, atol=0.05)
     assert_almost_equal(st_after.cam_target_y, tel.world_y, atol=0.05)
     assert_almost_equal(st_after.cam_target_z, tel.world_z, atol=0.05)
@@ -277,7 +277,7 @@ def test_shortcuts_f5_and_focus(mut state: EditorWorldState, mut frame: FrameSta
     # 3. Zero conflict when a text input owns focus (text_edit.active == True)
     state.cam_anim_active = 0
     st_after.cam_target_x = Float32(-9.0)
-    scene_state_set(state.ecs.raw_mut(), st_after)
+    scene_state_set(state.ecs, st_after)
     state.ui_ctx.input.text_edit.active = True
     _ = _send(state, frame, EVENT_KEY, KEY_F5)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
@@ -291,13 +291,13 @@ def test_focus_loss_stops_the_fly_camera(mut state: EditorWorldState, mut frame:
     var y = Float32(frame.vp_y) + 0.5 * Float32(frame.vp_h)
     _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT, x, y)
     _ = _send(state, frame, EVENT_KEY, UInt32(ord("W")), x, y)
-    var start = scene_state_get(state.ecs.raw()).cam_target_z
+    var start = scene_state_get(state.ecs).cam_target_z
     _ = _send(state, frame, EVENT_POINTER_MOV, 0, x, y)
-    assert_true(scene_state_get(state.ecs.raw()).cam_target_z != start)
+    assert_true(scene_state_get(state.ecs).cam_target_z != start)
     _ = _send(state, frame, EVENT_FOCUS_LOST, 0, x, y)
-    var stopped = scene_state_get(state.ecs.raw()).cam_target_z
+    var stopped = scene_state_get(state.ecs).cam_target_z
     _ = _send(state, frame, EVENT_POINTER_MOV, 0, x, y)
-    assert_equal(scene_state_get(state.ecs.raw()).cam_target_z, stopped)
+    assert_equal(scene_state_get(state.ecs).cam_target_z, stopped)
     _ = _send(state, frame, EVENT_POINTER_BTN, MOUSE_RIGHT | MOUSE_RELEASE_BIT, x, y)
 
 

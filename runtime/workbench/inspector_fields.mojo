@@ -322,7 +322,7 @@ def draw_component_fields(
             state.inspector_input.changed_only and not field_changed(state, eid, comp_id, cids, fd)
         ):
             continue
-        if comp_id == 3 and field_named(fd, "yaw") and eid != scene_root(state.ecs.raw()):
+        if comp_id == 3 and field_named(fd, "yaw") and eid != scene_root(state.ecs):
             draw_rotation(state, traversal, frame, eid, alloc_fn, free_fn)
             continue
         if material and field_named(fd, "albedo_r"):

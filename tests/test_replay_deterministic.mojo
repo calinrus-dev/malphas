@@ -23,9 +23,8 @@ from ecs import (
     COMP_TRANSFORM,
     COMP_VELOCITY,
     COMP_WORLD,
-    EcsWorld,
+    World,
     ecs_spawn_archetype,
-    ecs_world_destroy,
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
@@ -117,7 +116,7 @@ def _build_scripted_inputs() -> List[ReplayTickEvent]:
     return events^
 
 
-def _init_scene(mut world: EcsWorld) raises -> List[UInt64]:
+def _init_scene(mut world: World) raises -> List[UInt64]:
     var rc = scene_world_init(world, _test_alloc, UInt32(1), 1024, _test_free)
     assert_equal(rc, Int32(0))
 
@@ -125,11 +124,11 @@ def _init_scene(mut world: EcsWorld) raises -> List[UInt64]:
     var mask_child = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
 
     var ids = List[UInt64](capacity=6)
-    var root = ecs_spawn_archetype(world, _test_alloc, _test_free, mask_dyn, 0, 0, 0.0, 1.0, 0.0, 0.2, 0.0, -0.1)
-    var body_a = ecs_spawn_archetype(world, _test_alloc, _test_free, mask_dyn, 0, 0, -2.0, 0.5, 1.5, 0.5, 0.1, 0.0)
-    var body_b = ecs_spawn_archetype(world, _test_alloc, _test_free, mask_dyn, 0, 0, 2.5, 0.75, -1.25, -0.4, 0.0, 0.3)
-    var child_a = ecs_spawn_archetype(world, _test_alloc, _test_free, mask_child, 0, body_a, 0.5, 0.25, -0.5)
-    var child_b = ecs_spawn_archetype(world, _test_alloc, _test_free, mask_child, 0, body_b, -0.5, 0.5, 0.5)
+    var root = ecs_spawn_archetype(world.raw_mut(), _test_alloc, _test_free, mask_dyn, 0, 0, 0.0, 1.0, 0.0, 0.2, 0.0, -0.1)
+    var body_a = ecs_spawn_archetype(world.raw_mut(), _test_alloc, _test_free, mask_dyn, 0, 0, -2.0, 0.5, 1.5, 0.5, 0.1, 0.0)
+    var body_b = ecs_spawn_archetype(world.raw_mut(), _test_alloc, _test_free, mask_dyn, 0, 0, 2.5, 0.75, -1.25, -0.4, 0.0, 0.3)
+    var child_a = ecs_spawn_archetype(world.raw_mut(), _test_alloc, _test_free, mask_child, 0, body_a, 0.5, 0.25, -0.5)
+    var child_b = ecs_spawn_archetype(world.raw_mut(), _test_alloc, _test_free, mask_child, 0, body_b, -0.5, 0.5, 0.5)
 
     _set_entity_yaw(world, body_a, 0.25)
     _set_entity_yaw(world, body_b, -0.5)
@@ -144,21 +143,21 @@ def _init_scene(mut world: EcsWorld) raises -> List[UInt64]:
     return ids^
 
 
-def _set_entity_yaw(mut world: EcsWorld, eid: UInt64, yaw: Float32):
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+def _set_entity_yaw(mut world: World, eid: UInt64, yaw: Float32):
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var r = Int(rec.row_in_slab)
     slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=r] = yaw
 
 
 def _apply_input_and_step(
-    mut world: EcsWorld,
+    mut world: World,
     ids: List[UInt64],
     ev: ReplayTickEvent,
     dt: Float32,
 ):
     var hero = ids[1]
     var partner = ids[2]
-    var rec_h = world.entities()[unsafe_offset=Int(entity_index(hero))]
+    var rec_h = world.raw().entities()[unsafe_offset=Int(entity_index(hero))]
     var rh = Int(rec_h.row_in_slab)
     var vx_h = slab_col_f32(rec_h.slab_ptr, COL_VEL_X)
     var vy_h = slab_col_f32(rec_h.slab_ptr, COL_VEL_Y)
@@ -177,7 +176,7 @@ def _apply_input_and_step(
     vy_h[unsafe_offset=rh] -= Float32(9.81) * dt
 
     if (ev.buttons & BTN_STRAFE) != 0:
-        var rec_p = world.entities()[unsafe_offset=Int(entity_index(partner))]
+        var rec_p = world.raw().entities()[unsafe_offset=Int(entity_index(partner))]
         var rp = Int(rec_p.row_in_slab)
         slab_col_f32(rec_p.slab_ptr, COL_VEL_X)[unsafe_offset=rp] -= ev.axis_x * Float32(2.0) * dt
 
@@ -198,7 +197,7 @@ def _run_session(
     mut out_initial_hash: UInt64,
     mut out_final_hash: UInt64,
 ) raises -> List[ReplayCheckpoint]:
-    var world = EcsWorld.empty()
+    var world = World.empty()
     var ids = _init_scene(world)
     out_initial_hash = ecs_world_state_hash_fnv64(world)
     var cps = List[ReplayCheckpoint](capacity=TOTAL_TICKS // CHECKPOINT_INTERVAL)
@@ -207,17 +206,17 @@ def _run_session(
         _apply_input_and_step(world, ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(world)
-            cps.append(ReplayCheckpoint(UInt32(t), world.alive_entity_count, h, scene_sim_time(world), 0))
+            cps.append(ReplayCheckpoint(UInt32(t), UInt32(world.entity_count()), h, scene_sim_time(world), 0))
         if capture_snapshot and t == SNAPSHOT_TICK:
             out_snap_bytes = ecs_world_snapshot_save(
-                world,
+                world.raw(),
                 UInt64(Int(out_snap_buf.unsafe_ptr())),
                 UInt64(len(out_snap_buf)),
                 exact_handles=True,
             )
 
     out_final_hash = ecs_world_state_hash_fnv64(world)
-    ecs_world_destroy(world, _test_free)
+    world^.destroy()
     return cps^
 
 
@@ -251,10 +250,10 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
     assert_true(st == ReplayStatus.ok)
 
     # Run 3 from mid-run exact-handle snapshot (tick 59 -> replay ticks 60..119).
-    var snap_world = EcsWorld.empty()
+    var snap_world = World.empty()
     var snap_ids = _init_scene(snap_world)
     var restored = ecs_world_snapshot_load(
-        snap_world,
+        snap_world.raw_mut(),
         _test_alloc,
         _test_free,
         UInt64(Int(snap_buf.unsafe_ptr())),
@@ -272,7 +271,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         _apply_input_and_step(snap_world, snap_ids, events[t], FIXED_DT)
         if (t + 1) % CHECKPOINT_INTERVAL == 0:
             var h = ecs_world_state_hash_fnv64(snap_world)
-            cps_tail.append(ReplayCheckpoint(UInt32(t), snap_world.alive_entity_count, h, scene_sim_time(snap_world), 0))
+            cps_tail.append(ReplayCheckpoint(UInt32(t), UInt32(snap_world.entity_count()), h, scene_sim_time(snap_world), 0))
 
     assert_equal(ecs_world_state_hash_fnv64(snap_world), final_a)
     var expected_tail = List[ReplayCheckpoint](capacity=len(cps_tail))
@@ -285,7 +284,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
         tail_mismatch,
     )
     assert_true(tail_st == ReplayStatus.ok)
-    ecs_world_destroy(snap_world, _test_free)
+    snap_world^.destroy()
     keep(snap_buf)
 
     # Binary encode/decode roundtrip and typed ReplayStatus error paths.

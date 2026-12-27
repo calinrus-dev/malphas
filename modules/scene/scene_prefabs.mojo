@@ -1,6 +1,7 @@
 """Sanctum demo prefab catalog and default showcase scene population."""
 
 from std.sys import size_of
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, REL_ISA, entity_index, make_schema_pair
 from ecs.slab import (
     COL_SCALE_X,
@@ -14,7 +15,7 @@ from ecs.slab import (
     slab_col_f32,
 )
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.world import EcsWorld, ecs_is_alive, ecs_spawn_archetype
+from ecs.world import ecs_is_alive, ecs_spawn_archetype
 from scene.scene_state import scene_set_root
 
 comptime PREFAB_MONOLITH: UInt32 = 1
@@ -73,7 +74,7 @@ def sanctum_prefab_spec(prefab_id: UInt32) -> SanctumPrefab:
 
 
 def scene_spawn_from_prefab(
-    mut world: EcsWorld,
+    mut world: World,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     prefab_id: UInt32,
@@ -88,7 +89,7 @@ def scene_spawn_from_prefab(
     var pair = make_schema_pair(REL_ISA, pf.prefab_id)
     var eff_yaw = pf.default_yaw if yaw_override > 900.0 else yaw_override
     return ecs_spawn_archetype(
-        world, alloc_fn, free_fn,
+        world.raw_mut(), alloc_fn, free_fn,
         pf.default_comp_mask, pair, parent_entity,
         lx, ly, lz, 0.0, 0.0, 0.0,
         pf.scale_x, pf.scale_y, pf.scale_z,
@@ -97,7 +98,7 @@ def scene_spawn_from_prefab(
 
 
 def scene_populate_default_scene(
-    mut world: EcsWorld,
+    mut world: World,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
     extra_ring_count: Int = 0,
@@ -133,8 +134,8 @@ def scene_populate_default_scene(
         var rz = Float32(-0.95 if (i - 8) < 4 else 0.95)
         var ry = Float32(0.55 + Float32(i % 2) * 0.35)
         var child = scene_spawn_from_prefab(world, alloc_fn, free_fn, pf_id, e1, rx, ry, rz, angle)
-        if ecs_is_alive(world, child):
-            var rec = world.entities()[unsafe_offset=Int(entity_index(child))]
+        if ecs_is_alive(world.raw(), child):
+            var rec = world.raw().entities()[unsafe_offset=Int(entity_index(child))]
             var r = Int(rec.row_in_slab)
             slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.48
             slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.48
