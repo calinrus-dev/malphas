@@ -47,6 +47,7 @@
 
 #include "pal_project.h"
 #include "pal_asset_reload.h"
+#include "pal_gamepad.h"
 
 typedef struct PosixAssetReloadCtx {
     void*                vk_renderer;
@@ -388,6 +389,8 @@ int main(int argc, char** argv) {
         }
         const int poll_extra_fd = (wake_mux_fd >= 0) ? wake_mux_fd : inotify_fd;
         MalphasInputEvent events[64];
+        StolasGamepadHost* pad_host = use_headless ? NULL : stolas_gamepad_create();
+        uint32_t pads_connected = 0u;
         const char* be_name = use_headless ? "headless_vk" : (use_wayland ? "wayland" : "xcb");
         uint32_t win_w = use_headless ? req_w : (use_wayland ? wl_win.width : xcb_win.width);
         uint32_t win_h = use_headless ? req_h : (use_wayland ? wl_win.height : xcb_win.height);
@@ -430,6 +433,8 @@ int main(int argc, char** argv) {
                 ev_count = use_wayland
                     ? pal_wl_drain_events(&wl_win, events, 64u, &need_resize, &closed)
                     : malphas_xcb_drain_events(&xcb_win, events, 64u, &need_resize, &closed);
+                ev_count += stolas_gamepad_poll(pad_host, events + ev_count, 64u - ev_count);
+                pads_connected = malphas_gamepad_connected(pads_connected, events, ev_count);
                 if (closed) frame.frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
                 win_w = use_wayland ? wl_win.width : xcb_win.width;
                 win_h = use_wayland ? wl_win.height : xcb_win.height;
@@ -603,7 +608,7 @@ int main(int argc, char** argv) {
                 }
 
                 const int32_t idle_tmo = malphas_reloader_idle_timeout_ms(
-                    &asset_reloader, -1, malphas_watcher_now_ms()
+                    &asset_reloader, pads_connected ? MALPHAS_GAMEPAD_IDLE_POLL_MS : -1, malphas_watcher_now_ms()
                 );
                 int32_t prc = wait_for_os_or_reload(
                     use_wayland, &wl_win, &xcb_win, poll_extra_fd, idle_tmo, &reload_ready
@@ -685,6 +690,7 @@ int main(int argc, char** argv) {
                frame.ui_primitive_count, core.generation,
                asset_reloader.stats.shader_reloads_ok + asset_reloader.stats.pak_reloads_ok);
 
+        stolas_gamepad_destroy(pad_host);
         if (wake_mux_fd >= 0) close(wake_mux_fd);
         malphas_reloader_destroy(&asset_reloader);
         if (inotify_fd >= 0) close(inotify_fd);

@@ -1,5 +1,5 @@
 /*
- * pal_win32_host.h: Win32 host callbacks for pages, jobs, schemas, log and file reads.
+ * pal_win32_host.h: Win32 host callbacks for pages, schemas, log and file reads.
  */
 #ifndef PAL_WIN32_HOST_H
 #define PAL_WIN32_HOST_H
@@ -25,17 +25,6 @@ static inline void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) 
 static inline void host_free_pages(void* ptr, uint64_t size_bytes) {
     (void)size_bytes;
     if (ptr) VirtualFree(ptr, 0, MEM_RELEASE);
-}
-
-static inline void host_dispatch_jobs(void* job_fn_ptr, void* job_ctx, uint32_t item_count, uint32_t grain_size) {
-    if (!job_fn_ptr || item_count == 0u) return;
-    MalphasJobFn fn = NULL;
-    memcpy(&fn, &job_fn_ptr, sizeof(fn));
-    const uint32_t step = grain_size == 0u ? item_count : grain_size;
-    for (uint32_t i = 0u; i < item_count; i += step) {
-        const uint32_t end = (i + step < item_count) ? (i + step) : item_count;
-        fn(job_ctx, i, end, 0u);
-    }
 }
 
 static inline int32_t host_register_schema(const void* schema_ptr, uint32_t count) {

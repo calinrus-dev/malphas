@@ -11,6 +11,7 @@ from abi.host import (
 from input import (
     INPUT_CTX_GAMEPLAY, INPUT_DEV_MOUSE_DX, INPUT_DEV_MOUSE_DY, INPUT_DEV_SCROLL_Y,
     INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT, INPUT_MOUSE_MIDDLE, INPUT_MOUSE_RIGHT,
+    INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_AXIS_RX, INPUT_PAD_AXIS_RY, INPUT_PAD_BTN_A,
     InputActionMap, RawInputEvent, verify_input_layouts,
 )
 from math.vec import TileF32, Vec3f
@@ -48,7 +49,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xCBF4248776220E8E
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xD841B96BE2C29C4A
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -61,9 +62,12 @@ comptime ACT_RESTART_PROJECT: Int = 5
 comptime AXIS_MOVE_X: Int = 0
 comptime AXIS_MOVE_Z: Int = 1
 comptime AXIS_MOVE_Y: Int = 2
-comptime AXIS_LOOK_X: Int = 3
+comptime AXIS_LOOK_X: Int = 3  # Right stick, turns the camera at a speed
 comptime AXIS_LOOK_Y: Int = 4
 comptime AXIS_ZOOM: Int = 5
+comptime AXIS_DRAG_X: Int = 6  # Pixels the mouse moved in the frame, used while a button drags
+comptime AXIS_DRAG_Y: Int = 7
+comptime PAD_LOOK_PX_PER_SEC: Float32 = 300.0  # Mouse speed that a stick at full travel stands for
 
 
 comptime PLAYER_STREAM_TAG_ASSET: UInt64 = 1 << 62
@@ -170,9 +174,14 @@ def _make_player_input_map() -> InputActionMap:
     _ = m.bind_key_axis(AXIS_MOVE_X, UInt32(ord("D")), UInt32(ord("A")))
     _ = m.bind_key_axis(AXIS_MOVE_Z, UInt32(ord("W")), UInt32(ord("S")))
     _ = m.bind_key_axis(AXIS_MOVE_Y, UInt32(ord("E")), UInt32(ord("Q")))
-    _ = m.bind_pointer_axis(AXIS_LOOK_X, INPUT_DEV_MOUSE_DX)
-    _ = m.bind_pointer_axis(AXIS_LOOK_Y, INPUT_DEV_MOUSE_DY)
+    _ = m.bind_pointer_axis(AXIS_DRAG_X, INPUT_DEV_MOUSE_DX)
+    _ = m.bind_pointer_axis(AXIS_DRAG_Y, INPUT_DEV_MOUSE_DY)
     _ = m.bind_pointer_axis(AXIS_ZOOM, INPUT_DEV_SCROLL_Y)
+    _ = m.bind_gamepad_action(ACT_TOGGLE_SIM, INPUT_PAD_BTN_A)
+    _ = m.bind_gamepad_axis(AXIS_MOVE_X, INPUT_PAD_AXIS_LX)
+    _ = m.bind_gamepad_axis(AXIS_MOVE_Z, INPUT_PAD_AXIS_LY, -1.0)
+    _ = m.bind_gamepad_axis(AXIS_LOOK_X, INPUT_PAD_AXIS_RX)
+    _ = m.bind_gamepad_axis(AXIS_LOOK_Y, INPUT_PAD_AXIS_RY)
     return m^
 
 
@@ -268,6 +277,13 @@ def _pan_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
     st.cam_target_x += (-dx * sx + dy * (-(sz * fy))) * scale
     st.cam_target_y += (dy * (sz * fx - sx * fz)) * scale
     st.cam_target_z += (-dx * sz + dy * (sx * fy)) * scale
+    scene_state_set(ecs, st)
+
+
+def _orbit_player_camera(mut ecs: EcsWorld, dx: Float32, dy: Float32):
+    var st = scene_state_get(ecs)
+    st.cam_yaw -= dx * Float32(0.008)
+    st.cam_pitch = min(max(st.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
     scene_state_set(ecs, st)
 
 
@@ -400,15 +416,12 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             zst.cam_dist = min(max(zst.cam_dist - zoom * Float32(0.55), Float32(2.0)), CAM_DIST_MAX)
             scene_state_set(wp[].ecs, zst)
 
-        var dx = wp[].input_map.axis(AXIS_LOOK_X)
-        var dy = wp[].input_map.axis(AXIS_LOOK_Y)
+        var dx = wp[].input_map.axis(AXIS_DRAG_X)
+        var dy = wp[].input_map.axis(AXIS_DRAG_Y)
         if wp[].input_map.action_down(ACT_PAN) and (abs(dx) > 0.0 or abs(dy) > 0.0):
             _pan_player_camera(wp[].ecs, dx, dy)
         elif wp[].input_map.action_down(ACT_ORBIT) and (abs(dx) > 0.0 or abs(dy) > 0.0):
-            var ost = scene_state_get(wp[].ecs)
-            ost.cam_yaw -= dx * Float32(0.008)
-            ost.cam_pitch = min(max(ost.cam_pitch + dy * Float32(0.006), Float32(-1.2)), Float32(1.35))
-            scene_state_set(wp[].ecs, ost)
+            _orbit_player_camera(wp[].ecs, dx, dy)
 
         var move = wp[].input_map.axis_2d(AXIS_MOVE_X, AXIS_MOVE_Z, True)
         var up_down = wp[].input_map.axis(AXIS_MOVE_Y)
@@ -422,6 +435,13 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             mst.cam_target_z += (-move[0] * sy - move[1] * cy) * speed
             mst.cam_target_y += up_down * speed
             scene_state_set(wp[].ecs, mst)
+
+        # A stick held still sends no events, so `moving` has to keep the host from going idle.
+        var look = wp[].input_map.axis_2d(AXIS_LOOK_X, AXIS_LOOK_Y, True)
+        if abs(look[0]) > 0.0 or abs(look[1]) > 0.0:
+            var px = PAD_LOOK_PX_PER_SEC * dt
+            _orbit_player_camera(wp[].ecs, look[0] * px, look[1] * px)
+            moving = True
 
     var fb_w = fp[].fb_width
     var fb_h = fp[].fb_height

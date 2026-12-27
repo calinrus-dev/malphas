@@ -236,6 +236,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_stream.c"),
                 str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
+                str(stolas_pal / "stolas_gamepad.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
                 str(phoenix_pal / "phx_audio_io.c"),
                 str(phoenix_pal / "phx_audio_backends.c"),
@@ -382,6 +383,7 @@ def compile_and_run_c_gates() -> bool:
             f'"{ROOT / "pal" / "pal_stream.c"}" '
             f'"{stolas_pal / "stolas_os.c"}" '
             f'"{stolas_pal / "stolas_jobs.c"}" '
+            f'"{stolas_pal / "stolas_gamepad.c"}" '
             f'"{stolas_pal / "stolas_kgen_shim.c"}" '
             f'"{phoenix_pal / "phx_audio_io.c"}" '
             f'"{phoenix_pal / "phx_audio_backends.c"}" '
@@ -507,6 +509,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_stream.c"),
                 str(stolas_pal / "stolas_os.c"),
                 str(stolas_pal / "stolas_jobs.c"),
+                str(stolas_pal / "stolas_gamepad.c"),
                 str(stolas_pal / "stolas_xcb.c"),
                 str(ROOT / "pal" / "pal_wayland.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
@@ -618,6 +621,7 @@ def compile_and_run_c_gates() -> bool:
                 str(ROOT / "pal" / "pal_ai.c"),
                 str(ROOT / "pal" / "pal_ai_tools.c"),
                 str(stolas_pal / "stolas_jobs.c"),
+                str(stolas_pal / "stolas_gamepad.c"),
                 str(stolas_pal / "stolas_kgen_shim.c"),
                 *extra_libs,
                 "-o", str(exe_stress),

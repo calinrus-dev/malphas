@@ -8,6 +8,9 @@ from input import (
     INPUT_DEV_MOUSE_DX,
     INPUT_DEV_SCROLL_Y,
     INPUT_EVENT_FOCUS_LOST,
+    INPUT_EVENT_GAMEPAD_AXIS,
+    INPUT_EVENT_GAMEPAD_BTN,
+    INPUT_EVENT_GAMEPAD_CONN,
     INPUT_EVENT_KEY,
     INPUT_EVENT_KEY_UP,
     INPUT_EVENT_POINTER_BTN,
@@ -18,6 +21,15 @@ from input import (
     INPUT_MOD_SHIFT,
     INPUT_MOUSE_LEFT,
     INPUT_MOUSE_RELEASE_BIT,
+    INPUT_PAD_AXIS_COUNT,
+    INPUT_PAD_AXIS_LX,
+    INPUT_PAD_AXIS_LY,
+    INPUT_PAD_AXIS_RT,
+    INPUT_PAD_AXIS_RX,
+    INPUT_PAD_BTN_A,
+    INPUT_PAD_BTN_COUNT,
+    INPUT_PAD_BTN_START,
+    INPUT_PAD_MAX_DEVICES,
     InputActionMap,
     InputDevice,
     RawInputEvent,
@@ -280,6 +292,116 @@ def test_a_touch_far_from_the_last_one_is_not_a_drag() raises:
     inp.push_event(INPUT_EVENT_POINTER_MOV, 0, 503, 298)
     assert_equal(inp.mouse_dx, Float32(3))
     assert_equal(inp.mouse_dy, Float32(-2))
+
+
+def test_a_button_of_any_gamepad_drives_its_action() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_gamepad_action(0, INPUT_PAD_BTN_A))
+    assert_true(inp.bind_gamepad_action(1, INPUT_PAD_BTN_A, INPUT_CTX_UI))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_CONN, 0, 1, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_CONN, 2, 1, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.gamepad_connected, UInt32(5))
+    assert_true(inp.action_just_pressed(0) and inp.action_down(0))
+    # Pad 2 takes over from pad 0, which is neither a press nor a release.
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1, 2)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 0, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_down(0))
+    assert_false(inp.action_just_pressed(0) or inp.action_just_released(0))
+    # The UI context consumes the button before gameplay sees it.
+    inp.set_context_enabled(INPUT_CTX_UI, True)
+    inp.begin_frame(0.016, 0)
+    inp.evaluate(0.016)
+    assert_true(inp.action_just_pressed(1) and inp.action_just_released(0))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 0, 2)
+    inp.evaluate(0.016)
+    assert_true(inp.action_just_released(1) and not inp.action_down(1))
+
+
+def test_gamepad_axes_scale_ignore_drift_and_follow_the_farthest_pad() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_gamepad_axis(0, INPUT_PAD_AXIS_LX))
+    assert_true(inp.bind_gamepad_axis(1, INPUT_PAD_AXIS_LY, -1.0, 0.25))
+    assert_true(inp.bind_gamepad_axis(2, INPUT_PAD_AXIS_RT, 2.0, 0.0))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LX, 0.5, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LY, -1.0, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_RT, 0.75, 0)
+    inp.evaluate(0.016)
+    var expected: List[Float32] = [0.5, 1.0, 1.5]
+    for i in range(len(expected)):
+        assert_equal(inp.axis(i), expected[i])
+    # A stick keeps its value without new events. The dead zone includes its edge.
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LY, 0.25, 0)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(0.5))
+    assert_equal(inp.axis(1), Float32(0))
+    # Two pads do not add up. The one pushed farther counts, also the other way.
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LX, -0.75, 3)
+    inp.evaluate(0.016)
+    assert_equal(inp.axis(0), Float32(-0.75))
+
+
+def test_disconnect_and_focus_loss_release_a_gamepad() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_gamepad_action(0, INPUT_PAD_BTN_START))
+    assert_true(inp.bind_gamepad_axis(0, INPUT_PAD_AXIS_RX))
+    var causes: List[RawInputEvent] = [
+        RawInputEvent(INPUT_EVENT_GAMEPAD_CONN, 1, 0.0, 0.0),
+        RawInputEvent(INPUT_EVENT_FOCUS_LOST, 0, 0.0, 0.0),
+    ]
+    for i in range(len(causes)):
+        inp.begin_frame(0.016, 0)
+        inp.push_event(INPUT_EVENT_GAMEPAD_CONN, 1, 1, 0)
+        inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_START, 1, 1)
+        inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_RX, 1, 1)
+        inp.evaluate(0.016)
+        assert_true(inp.action_just_pressed(0))
+        assert_equal(inp.axis(0), Float32(1))
+        inp.begin_frame(0.016, 0)
+        inp.push_event(causes[i].kind, causes[i].code, causes[i].x, causes[i].y)
+        # Stolas sends the releases after the disconnect. They do not bring the pad back.
+        inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_START, 0, 1)
+        inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_RX, 0, 1)
+        inp.evaluate(0.016)
+        assert_true(inp.action_just_released(0) and not inp.action_down(0))
+        assert_equal(inp.axis(0), Float32(0))
+        assert_equal(inp.gamepad_connected, UInt32(0) if i == 0 else UInt32(2))
+
+
+def test_a_map_made_after_the_connect_event_hears_the_gamepad() raises:
+    var inp = InputActionMap.empty()
+    assert_true(inp.bind_gamepad_action(0, INPUT_PAD_BTN_A))
+    inp.begin_frame(0.016, 0)
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1, 3)
+    inp.evaluate(0.016)
+    assert_true(inp.action_just_pressed(0))
+    assert_equal(inp.gamepad_connected, UInt32(8))
+
+
+def test_gamepad_codes_out_of_range_change_nothing() raises:
+    var inp = InputActionMap.empty()
+    assert_false(inp.bind_gamepad_action(0, UInt32(INPUT_PAD_BTN_COUNT)))
+    assert_false(inp.bind_gamepad_axis(0, UInt32(INPUT_PAD_AXIS_COUNT)))
+    var pads: List[Float32] = [-1.0, 4.0, Float32(0.0) / Float32(0.0)]
+    for i in range(len(pads)):
+        inp.push_event(INPUT_EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1, pads[i])
+        inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LX, 1, pads[i])
+    inp.push_event(INPUT_EVENT_GAMEPAD_CONN, UInt32(INPUT_PAD_MAX_DEVICES), 1, 0)
+    assert_equal(inp.gamepad_connected, UInt32(0))
+    inp.push_event(INPUT_EVENT_GAMEPAD_BTN, UInt32(INPUT_PAD_BTN_COUNT), 1, 3)
+    inp.push_event(INPUT_EVENT_GAMEPAD_AXIS, UInt32(INPUT_PAD_AXIS_COUNT), 1, 3)
+    for pad in range(INPUT_PAD_MAX_DEVICES):
+        assert_equal(inp.gamepad_buttons[pad], UInt32(0))
+    for i in range(INPUT_PAD_MAX_DEVICES * INPUT_PAD_AXIS_COUNT):
+        assert_equal(inp.gamepad_axes[i], Float32(0))
 
 
 def main() raises:

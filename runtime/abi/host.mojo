@@ -19,6 +19,9 @@ comptime EVENT_TEXT_CHAR: UInt32 = 5
 comptime EVENT_POINTER_SCROLL: UInt32 = 6
 comptime EVENT_KEY_UP: UInt32 = 7
 comptime EVENT_FOCUS_LOST: UInt32 = 8
+comptime EVENT_GAMEPAD_BTN: UInt32 = 9
+comptime EVENT_GAMEPAD_AXIS: UInt32 = 10
+comptime EVENT_GAMEPAD_CONN: UInt32 = 11
 
 comptime KEY_NONE: UInt32 = 0
 comptime KEY_ESC: UInt32 = 1

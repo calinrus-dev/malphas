@@ -16,6 +16,7 @@
 #include "../pal/malphas_abi.h"
 #include "../pal/pal_ai.h"
 #include "../pal/vk_skin.h"
+#include "../pal/pal_gamepad.h"
 #include "../pal/pal_jobs.h"
 #include "../pal/pal_keys.h"
 #include "../pal/vk_internal.h"
@@ -317,6 +318,42 @@ static int test_keys_and_io_table(void) {
     CHECK(memcmp(back, payload, sizeof(payload)) == 0, "io.read_file byte parity");
     unlink(tmp_path);
     CHECK(io.read_file(tmp_path, back, sizeof(back), &qsz) < 0, "io.read_file missing file");
+    return 0;
+}
+
+/* packages/input/input.mojo repeats these numbers, because a package cannot import the ABI. */
+MALPHAS_STATIC_ASSERT(MALPHAS_EVENT_GAMEPAD_BTN == 9u && MALPHAS_EVENT_GAMEPAD_AXIS == 10u && MALPHAS_EVENT_GAMEPAD_CONN == 11u,
+                      "gamepad event kinds");
+MALPHAS_STATIC_ASSERT(MALPHAS_PAD_BTN_A == 0u && MALPHAS_PAD_BTN_Y == 3u && MALPHAS_PAD_BTN_START == 7u &&
+                      MALPHAS_PAD_BTN_RS == 10u && MALPHAS_PAD_BTN_RIGHT == 14u && MALPHAS_PAD_BTN_COUNT == 15u, "gamepad buttons");
+MALPHAS_STATIC_ASSERT(MALPHAS_PAD_AXIS_LX == 0u && MALPHAS_PAD_AXIS_RY == 3u && MALPHAS_PAD_AXIS_RT == 5u &&
+                      MALPHAS_PAD_AXIS_COUNT == 6u && MALPHAS_PAD_MAX_DEVICES == 4u, "gamepad axes");
+
+static int test_gamepad_events(void) {
+    CHECK(stolas_pad_normalize_stick(1000, -32768, 32767, 0.15f) == 0.0f, "stick at rest");
+    CHECK(stolas_pad_normalize_stick(32767, -32768, 32767, 0.15f) == 1.0f, "stick at full travel");
+
+    /* One pad connects with A and the left stick held, then leaves. The other one stays. */
+    StolasPadState prev = { 0 }, next = { 1u, 1u << MALPHAS_PAD_BTN_A, { 0.0f } };
+    next.axes[MALPHAS_PAD_AXIS_LY] = -0.75f;
+    MalphasInputEvent evs[8];
+    uint32_t n = stolas_pad_diff_state(2u, &prev, &next, evs, 8u);
+    CHECK(n == 3u && evs[0].kind == MALPHAS_EVENT_GAMEPAD_CONN && evs[0].code == 2u, "connect comes first");
+    CHECK(evs[1].kind == MALPHAS_EVENT_GAMEPAD_BTN && evs[1].code == MALPHAS_PAD_BTN_A && evs[1].x == 1.0f && evs[1].y == 2.0f, "press");
+    CHECK(evs[2].kind == MALPHAS_EVENT_GAMEPAD_AXIS && evs[2].code == MALPHAS_PAD_AXIS_LY && evs[2].x == -0.75f && evs[2].y == 2.0f, "axis");
+    CHECK(malphas_gamepad_connected(1u, evs, n) == 5u, "two pads connected");
+
+    memset(&next, 0, sizeof(next));
+    n = stolas_pad_diff_state(2u, &prev, &next, evs, 8u);
+    CHECK(n == 3u && evs[0].x == 0.0f && evs[1].x == 0.0f && evs[2].x == 0.0f, "disconnect releases the pad");
+    CHECK(malphas_gamepad_connected(5u, evs, n) == 1u, "one pad left");
+
+    /* Headless hosts pass NULL. The poll of a real host opens the evdev nodes, and ASan checks that it frees all. */
+    CHECK(stolas_gamepad_poll(NULL, evs, 8u) == 0u, "poll without a host");
+    stolas_gamepad_destroy(NULL);
+    StolasGamepadHost* pads = stolas_gamepad_create();
+    CHECK(pads != NULL && stolas_gamepad_poll(pads, evs, 8u) <= 8u, "poll the pads of this machine");
+    stolas_gamepad_destroy(pads);
     return 0;
 }
 
@@ -1076,6 +1113,7 @@ int main(void) {
     if (test_ai_runtime_and_ipc() != 0) return 5;
     if (test_ai_capture_files() != 0) return 6;
     if (test_ai_quit_ends_a_stubborn_provider() != 0) return 7;
+    if (test_gamepad_events() != 0) return 8;
     uint64_t total_jobs = 0ULL;
     uint32_t parked_wakeups = 0u;
     uint32_t workers_seen = 0u;
@@ -1083,7 +1121,7 @@ int main(void) {
     if (test_job_pool_stress(&total_jobs, &parked_wakeups, &workers_seen, &env_cases) != 0) return 2;
     if (test_page_and_kgen_allocators() != 0) return 3;
 
-    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=40B | ai_ipc=OK | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+io+mmap+kgen=OK\n",
+    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=40B | ai_ipc=OK | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+gamepad+io+mmap+kgen=OK\n",
            workers_seen,
            (unsigned long long)total_jobs,
            parked_wakeups,
