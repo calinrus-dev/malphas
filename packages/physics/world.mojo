@@ -33,7 +33,7 @@ def _round_tile(v: Int) -> Int:
 
 
 @fieldwise_init
-struct PhysicsWorld(Copyable, Movable):
+struct PhysicsWorld(Movable):
     """Freestanding 64B-aligned Planar SoA rigid-body simulation world (0 heap allocs per step)."""
 
     var storage_ptr: Int

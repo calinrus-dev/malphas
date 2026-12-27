@@ -98,14 +98,12 @@ def physics_snapshot_save(world: PhysicsWorld, bank: PhysicsJointBank, buffer: B
     if total == 0 or bytes < total:
         return 0
     var header = _Header(world.storage_bytes, total, bank.joint_count, bank.last_h)
-    var fields = world.copy()
     var tape = _Tape(Int(buffer), True)
     tape.pass_over(Int(Pointer(to=header)), size_of[_Header]())
-    tape.pass_over(Int(Pointer(to=fields)), size_of[PhysicsWorld]())
+    tape.pass_over(Int(Pointer(to=world)), size_of[PhysicsWorld]())
     _pass_world(world, tape, world.capacity)
     _pass_joints(bank, tape)
     _ = header.total
-    _ = fields^
     return total
 
 

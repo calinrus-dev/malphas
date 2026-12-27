@@ -559,6 +559,20 @@ def physics_body_desc_valid(desc: BodyDesc) -> Bool:
     return min(desc.half_extents.x, min(desc.half_extents.y, desc.half_extents.z)) >= BODY_SIZE_MIN
 
 
+@fieldwise_init
+struct LoopArgs(TrivialRegisterPassable):
+    """What a loop body needs besides the world."""
+    var h: Float32
+    var first: Int  # Tile, or pair, of item 0, or the number of substeps
+    var at: Int     # Patch slot of item 0, a time of the impacts, or the address of the joints
+    var mask: Int   # Of the pair table
+
+    @staticmethod
+    @always_inline
+    def of(h: Float32 = 0.0, first: Int = 0, at: Int = 0) -> Self:
+        return Self(h, first, at, 0)
+
+
 def verify_physics_layouts():
     comptime assert size_of[ContactManifold]() == 48, "ContactManifold must be 48 bytes"
     comptime assert size_of[RaycastHit]() == 48, "RaycastHit must be 48 bytes"

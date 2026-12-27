@@ -7,7 +7,7 @@ the bodies are pushed once at the end. The steps are those of `contact_solver.mo
 
 from math.vec import TILE_WIDTH, TileF32, Vec3Tile
 from math.xform import QuatTile, TileU32
-from .contact_solver import (
+from .contact_common import (
     ARM_A, ARM_SEP, ARM_TILE_ROWS, MAX_PUSH_SPEED, POINT_ROWS, PT_A, PT_IMPACT_N, PT_IMPACT_T, PT_IMPACT_U, PT_JN, PT_JT,
     PT_JU, PT_MASS_N, PT_MASS_TT, PT_MASS_TU, PT_MASS_UU, PT_REBOUND, PT_SEP, PT_SLIP, PT_SUM, RESTITUTION_THRESHOLD,
     ROW_A, ROW_APART, ROW_B, ROW_COUNT, ROW_FRICTION, ROW_IA, ROW_IB, ROW_POINTS, ROW_RESTITUTION, ROW_ROUND_A,

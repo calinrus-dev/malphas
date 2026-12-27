@@ -210,7 +210,7 @@ struct TreeSpan(TrivialRegisterPassable):
         self.still = False
 
 
-struct PhysicsJointBank(Copyable, Movable):
+struct PhysicsJointBank(Movable):
     """PAL-backed freestanding pool of joints + collision/trigger events (0 heap allocs/step)."""
     var joints_ptr: Int
     var joints_bytes: UInt64

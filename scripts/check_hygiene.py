@@ -143,9 +143,7 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
 ECS_RAW_ADDRESS_BUDGET = RAW_ADDRESS_BUDGETS["packages/ecs"]
 WORKBENCH_RAW_ADDRESS_BUDGET = RAW_ADDRESS_BUDGETS["runtime/workbench"]
 # Known import cycles that predate the repo-wide graphlib check. Lower as cycles are broken; never raise.
-IMPORT_CYCLE_ALLOWED: dict[str, int] = {
-    "packages/physics": 4,
-}
+IMPORT_CYCLE_ALLOWED: dict[str, int] = {}
 RAW_ADDRESS_RE = re.compile(r"\bunsafe_from_" + r"address\b")
 SAFE_API_TEST_FILES: tuple[str, ...] = ("tests/test_ecs_api.mojo",)
 SAFE_API_TEST_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (

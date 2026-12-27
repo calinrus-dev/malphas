@@ -12,6 +12,7 @@ from .geometry import (
     ray_vs_oriented_box, ray_vs_oriented_capsule, ray_vs_rounded_obb, ray_vs_sphere, sphere_overlaps_oriented_shape,
 )
 from .hull_bodies import body_core, ray_vs_hull, sweep_core_hull
+from .mesh import _across_ray, _edge_side
 from .mesh_bodies import mesh_overlaps_ball, ray_vs_mesh, sweep_core_mesh
 from .types import (
     ALL_LAYERS, BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
@@ -371,23 +372,6 @@ def physics_trimesh_raycast(
 
 
 @always_inline
-def _across_ray(p: Vec3f, d: Vec3f, along: Int) -> Vec3f:
-    """`p` sheared so that the ray `d` runs along z, which then is the distance on the ray."""
-    if along == 0:
-        var t = p.x / d.x
-        return Vec3f(p.y - d.y * t, p.z - d.z * t, t)
-    if along == 1:
-        var t = p.y / d.y
-        return Vec3f(p.z - d.z * t, p.x - d.x * t, t)
-    var t = p.z / d.z
-    return Vec3f(p.x - d.x * t, p.y - d.y * t, t)
-
-
-@always_inline
-def _edge_side(p: Vec3f, q: Vec3f) -> Float64:
-    return Float64(p.x) * Float64(q.y) - Float64(p.y) * Float64(q.x)
-
-
 def _closest_point_on_tri(p: Vec3f, a: Vec3f, b: Vec3f, c: Vec3f) -> Vec3f:
     var ab = _vsub(b, a); var ac = _vsub(c, a); var ap = _vsub(p, a)
     var d1 = ab.dot(ap); var d2 = ac.dot(ap)

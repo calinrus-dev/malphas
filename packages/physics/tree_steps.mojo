@@ -8,7 +8,7 @@ from .joint_bank import JOINT_DISTANCE, JOINT_SLIDER, PhysicsJointBank, TreeSpan
 from .joint_tree import (
     AIM, CLOSE, NODE_MOTION, NODE_SENT, STOP, _row, fold_tree, is_line, move_tree, settle_drives, solve_tree,
 )
-from .joints import _bend, _gyro_acceleration, _line_normal, _place_anchors, _refresh, _shift
+from .joint_ops import _bend, _gyro_acceleration, _line_normal, _place_anchors, _refresh, _shift
 from .tree_order import tree_runs
 from .world import PhysicsWorld
 

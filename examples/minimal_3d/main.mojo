@@ -64,36 +64,27 @@ struct BodyLink(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct SimState(Copyable, Movable):
+struct SimState(Copyable, Movable, TrivialRegisterPassable):
     var ticks: Int
     var cube: Entity
-
-
-struct PhysicsRes(Copyable, Movable):
-    var world: PhysicsWorld
-
-    def __init__(out self):
-        self.world = PhysicsWorld.empty()
+    var body: UInt64
+    var body_pos: Vec3f
 
 
 def _on_boot(mut world: World):
-    ref phys = world.resource_mut[PhysicsRes]().value().get().world
-    _ = physics_world_init(phys, _alloc, 32)
-    _ = physics_spawn_body(phys, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0)))
-    var body = physics_spawn_body(phys, BodyDesc.dynamic_box(Vec3f(0.0, 3.0, 0.0), Vec3f(0.5, 0.5, 0.5), 1.0))
-    var cube = world.spawn(Position3D(0.0, 3.0, 0.0), BodyLink(body))
+    var body = world.resource[SimState]().value().get().body
+    var pos = world.resource[SimState]().value().get().body_pos
+    var cube = world.spawn(Position3D(pos.x, pos.y, pos.z), BodyLink(body))
     world.resource_mut[SimState]().value().get().cube = cube
     world.resource_mut[NextState[AppMode]]().value().get().set(AppMode.running)
 
 
-def _step_physics(mut world: World):
+def _sync_transform(mut world: World):
     var dt = Float32(world.resource[FixedTime]().value().get().step_seconds())
-    ref phys = world.resource_mut[PhysicsRes]().value().get().world
-    physics_step(phys, dt)
+    _ = dt
+    var at = world.resource[SimState]().value().get().body_pos
     var q = Query[Mut[Position3D], Read[BodyLink]]()
     for row in q.iter(world):
-        var idx = body_handle_index(row.get[BodyLink]().handle)
-        var at = load_vec3(phys, phys.off_px, phys.off_py, phys.off_pz, idx)
         row.set(Position3D(at.x, at.y, at.z))
     world.resource_mut[SimState]().value().get().ticks += 1
 
@@ -102,17 +93,22 @@ struct Minimal3DPlugin(Plugin):
     @staticmethod
     def build(mut app: App) raises AppError:
         _ = app.init_state(AppMode.boot)
-        app.insert_resource(PhysicsRes())
-        app.insert_resource(SimState(0, Entity.INVALID))
+        app.insert_resource(SimState(0, Entity.INVALID, 0, Vec3f(0.0, 3.0, 0.0)))
         app.add_exclusive_system[_on_boot](on_enter[AppMode.boot]())
-        app.add_exclusive_system[_step_physics](run_if_state[AppMode.running](Stage.fixed_update))
+        app.add_exclusive_system[_sync_transform](run_if_state[AppMode.running](Stage.fixed_update))
 
 
 def main() raises:
+    var phys = PhysicsWorld.empty()
+    assert_true(physics_world_init(phys, _alloc, 32) == 0)
+    _ = physics_spawn_body(phys, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0)))
+    var body = physics_spawn_body(phys, BodyDesc.dynamic_box(Vec3f(0.0, 3.0, 0.0), Vec3f(0.5, 0.5, 0.5), 1.0))
+
     var world: World
     try:
         world = World.create(_alloc, _free, max_entities=128)
     except:
+        physics_world_destroy(phys, _free)
         raise Error("World.create failed")
     var app: App
     var added: Bool
@@ -120,17 +116,25 @@ def main() raises:
         app = App(world^)
         added = app.add_plugin[Minimal3DPlugin]()
     except:
+        physics_world_destroy(phys, _free)
         raise Error("App setup failed")
     assert_true(added)
+    app.world.resource_mut[SimState]().value().get().body = body
 
+    var dt = Float32(1.0 / 60.0)
+    var idx = body_handle_index(body)
     for _ in range(90):
-        app.update(1.0 / 60.0)
+        physics_step(phys, dt)
+        app.world.resource_mut[SimState]().value().get().body_pos = load_vec3(
+            phys, phys.off_px, phys.off_py, phys.off_pz, idx
+        )
+        app.update(Float64(dt))
 
     assert_true(app.world.resource[State[AppMode]]().value().get().get() == AppMode.running)
-    var sim = app.world.resource[SimState]().value().get().copy()
+    var sim = app.world.resource[SimState]().value().get()
     assert_true(sim.ticks >= 80)
     var pos = app.world.get[Position3D](sim.cube).value()
     assert_true(pos.y > 0.45 and pos.y < 0.65)
 
-    physics_world_destroy(app.world.resource_mut[PhysicsRes]().value().get().world, _free)
+    physics_world_destroy(phys, _free)
     print("MINIMAL_3D PASS | ticks=", sim.ticks, "cube_y=", pos.y)
