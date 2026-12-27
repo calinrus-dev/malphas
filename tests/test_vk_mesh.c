@@ -1,4 +1,5 @@
-/* Mesh pool totals: crafted packs must not wrap the 32-bit vertex and index offsets. Distance volumes of meshes. */
+/* Mesh pool totals: crafted packs must not wrap the 32-bit vertex and index offsets. Distance volumes of meshes. Meshes,
+ * materials and textures of an imported .glb. */
 #include "../pal/vk_mesh.c"
 #include "pal_glb.h"
 
@@ -43,6 +44,27 @@ int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material
 }
 int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) { (void)data; (void)size; (void)out; return -1; }
 void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) { (void)r; }
+
+/* The first two mips of every texture stand in for the GPU images. Texture n gets slot 100 + n. */
+static struct { uint8_t texels[2][16]; uint32_t format, width, height, mips; } g_uploads[8];
+static uint32_t g_uploaded, g_live, g_uploads_left = 8u;
+
+int32_t malphas_vk_tex_upload(MalphasVkRenderer* r, const MalphasMtexView* views, uint32_t count, PoolTexture* out) {
+    (void)r;
+    if (count > g_uploads_left) return -1;
+    for (uint32_t i = 0u; i < count; ++i, ++g_uploaded, ++g_live) {
+        const MalphasMtexView* v = &views[i];
+        for (uint32_t m = 0u; m < 2u && m < v->header.mip_count; ++m)
+            memcpy(g_uploads[g_uploaded].texels[m], v->mip_data + v->mip_offsets[m], v->mip_sizes[m] < 16u ? (size_t)v->mip_sizes[m] : 16u);
+        g_uploads[g_uploaded].format = v->header.format;
+        g_uploads[g_uploaded].width  = v->header.width;
+        g_uploads[g_uploaded].height = v->header.height;
+        g_uploads[g_uploaded].mips   = v->header.mip_count;
+        out[i] = (PoolTexture){ .slot = 100u + g_uploaded };
+    }
+    return 0;
+}
+void malphas_vk_tex_release(MalphasVkRenderer* r, PoolTexture* texture) { (void)r; g_live -= texture->slot >= 100u; }
 int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakView* mpak) { (void)r; (void)mpak; return -1; }
 void malphas_vk_skin_unload(MalphasVkRenderer* r) { (void)r; }
 void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) { (void)r; }
@@ -186,7 +208,7 @@ static int check_glb_import(void) {
     CHECK(malphas_vk_renderer_import_glb(&r, "tests/test_vk_mesh.c", &got) == -1 && got.message[0] && r.mesh_count == 4u && !r.imports);
     CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 3u && got.first_mesh_id == 4u && r.mesh_count == 6u);
     CHECK(malphas_vk_renderer_import_glb(&r, path, &again) == 0 && again.instances_ptr == got.instances_ptr && r.mesh_count == 6u);
-    CHECK(((const GpuMaterial32*)r.buf_materials.mapped)[got.material_id - 1u].albedo[1] == 1.0f);
+    CHECK(got.first_material_id == r.material_count && ((const GpuMaterial32*)r.buf_materials.mapped)[got.first_material_id - 1u].albedo[1] == 1.0f);
     /* A World Cache ray ends its walk at the first mesh that needs its volume, so the tree lists that one last. */
     const GuideNode32* tree = (const GuideNode32*)r.buf_guide_nodes.mapped;
     CHECK(assets[2].volume_bda && !assets[0].volume_bda && !assets[1].volume_bda);
@@ -204,7 +226,121 @@ static int check_glb_import(void) {
         }
     }
     malphas_vk_mesh_pool_destroy(&r);
-    malphas_vk_imports_free(r.imports);
+    malphas_vk_imports_free(&r, r.imports);
+    g_backed = 0;
+    return remove(path);
+}
+
+/* Appends an RGB PNG with one stored block and returns its size. The decoder skips checksums, so they stay zero. */
+static uint32_t put_png(uint8_t* out, uint32_t width, uint32_t height, const uint8_t* rgb) {
+    const uint32_t raw = (width * 3u + 1u) * height;
+    const uint8_t head[48] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, (uint8_t)width, 0, 0, 0,
+                               (uint8_t)height, 8, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (uint8_t)(raw + 11u), 'I', 'D', 'A', 'T', 0x78, 0x01, 1,
+                               (uint8_t)raw, 0, (uint8_t)~raw, 0xFF };
+    uint8_t* at = out;
+    memcpy(at, head, 48u);
+    for (at += 48u; height > 0u; --height, rgb += width * 3u, at += width * 3u) {
+        *at++ = 0u;
+        memcpy(at, rgb, width * 3u);
+    }
+    memset(at, 0, 8u); /* checksums */
+    return (uint32_t)(at + 8u - out);
+}
+
+static int write_glb(const char* path, char* json, uint8_t* bin, uint32_t bin_size) {
+    uint32_t json_size = (uint32_t)strlen(json);
+    while (json_size % 4u) json[json_size++] = ' ';
+    while (bin_size % 4u) bin[bin_size++] = 0u;
+    const uint32_t head[5] = { 0x46546C67u, 2u, 28u + json_size + bin_size, json_size, 0x4E4F534Au }, chunk[2] = { bin_size, 0x004E4942u };
+    FILE* f = fopen(path, "wb");
+    return f && fwrite(head, 20u, 1u, f) && fwrite(json, json_size, 1u, f) && fwrite(chunk, 8u, 1u, f) && fwrite(bin, bin_size, 1u, f) && fclose(f) == 0;
+}
+
+/* A quad with four materials, and a mirror of it. The first two materials look alike to the pool: their maps are the same,
+ * one of them through a second copy of the image. The third has a KTX2 image and the last one no maps. */
+static int check_glb_textures(void) {
+    static const float quad[32] = { -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0 };
+    static const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+    static const uint8_t color[12] = { 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255 }, normal[3] = { 191, 64, 255 };
+    static const uint8_t rough[12] = { 0, 10, 20, 0, 30, 40, 0, 50, 60, 0, 70, 80 };
+    static const uint8_t ktx2[12] = { 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
+    static uint8_t bin[1024];
+    static char json[4096];
+    const char* path = "build/test_import.glb";
+    uint32_t at[6], size = 140u; /* images 0 to 4 are at[1] to at[5] */
+    memcpy(bin, quad, 128u);
+    memcpy(bin + 128, indices, 12u);
+    for (uint32_t i = 1u; i < 6u; ++i) {
+        at[i] = size;
+        if (i == 5u) { memcpy(bin + size, ktx2, 12u); size += 12u; }
+        else size += put_png(bin + size, i == 3u ? 1u : 2u, i == 3u ? 1u : 2u, i == 3u ? normal : i == 4u ? rough : color);
+    }
+#define VIEW "{\"buffer\":0,\"byteOffset\":%u,\"byteLength\":%u},"
+#define PRIMITIVE(m) "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":" m "}"
+#define MAPS "\"normalTexture\":{\"index\":2},\"emissiveTexture\":{\"index\":0},\"emissiveFactor\":[1,0.5,0]"
+    snprintf(json, sizeof(json) - 4u, "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":%u}],\"bufferViews\":[" VIEW VIEW VIEW VIEW VIEW VIEW VIEW VIEW
+        "{\"buffer\":0,\"byteOffset\":%u,\"byteLength\":12}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"},"
+        "{\"bufferView\":3,\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"}],\"images\":[{\"bufferView\":4,\"mimeType\":\"image/png\"},"
+        "{\"bufferView\":5,\"mimeType\":\"image/png\"},{\"bufferView\":6,\"mimeType\":\"image/png\"},{\"bufferView\":7,\"mimeType\":\"image/png\"},"
+        "{\"bufferView\":8,\"mimeType\":\"image/ktx2\"}],\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2},{\"source\":3},{\"source\":4}],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"roughnessFactor\":0.5,\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":3}}," MAPS "},"
+        "{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":1},\"metallicRoughnessTexture\":{\"index\":3}}," MAPS "},"
+        "{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":4}}},{}],\"meshes\":[{\"primitives\":["
+        PRIMITIVE("0") "," PRIMITIVE("1") "," PRIMITIVE("2") "," PRIMITIVE("3") "]},{\"primitives\":[" PRIMITIVE("0") "]}],"
+        "\"nodes\":[{\"mesh\":0},{\"mesh\":1,\"scale\":[-1,1,1]}]}", size, 0u, 48u, 48u, 48u, 96u, 32u, 128u, 12u, at[1], at[2] - at[1], at[2], at[3] - at[2],
+        at[3], at[4] - at[3], at[4], at[5] - at[4], at[5]);
+#undef VIEW
+#undef PRIMITIVE
+#undef MAPS
+    CHECK(write_glb(path, json, bin, size));
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    MalphasGlbImport got;
+    g_backed = 1;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && r.mesh_count == 4u && r.material_count == 10u);
+
+    /* A failure leaves the pool and no texture behind. */
+    r.material_count = MALPHAS_MAX_GPU_MATERIALS - 1u;
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == -1 && strstr(got.message, "material table is full") && g_uploaded == 0u);
+    r.material_count = 10u;
+    g_uploads_left = 1u;
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == -1 && strstr(got.message, "texture table") && g_live == 0u && r.mesh_count == 4u && !r.imports);
+    g_uploads_left = 8u;
+
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 5u && r.mesh_count == 9u && g_live == 2u);
+    CHECK(strcmp(got.message, "Imported 5 objects, 2 textures (1 skipped: KTX2). A saved scene does not keep their meshes") == 0);
+    const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr;
+    CHECK(it[0].material == it[1].material && it[0].material == it[4].material && it[2].material != it[0].material && it[3].material != it[0].material);
+    CHECK(it[0].roughness == 0.5f && it[1].roughness == 1.0f && it[0].emissive[1] == 0.5f && got.first_material_id == 11u);
+
+    /* Colors keep their sRGB texels and are averaged as light. The other map packs normal xy, roughness and metallic. */
+    CHECK(g_uploads[0].format == MALPHAS_MTEX_FMT_RGBA8_SRGB && g_uploads[0].width == 2u && g_uploads[0].mips == 2u);
+    CHECK(memcmp(g_uploads[0].texels[0], (const uint8_t[16]){ 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 }, 16u) == 0);
+    CHECK(memcmp(g_uploads[0].texels[1], (const uint8_t[4]){ 188, 188, 188, 255 }, 4u) == 0);
+    CHECK(g_uploads[1].format == MALPHAS_MTEX_FMT_RGBA8_UNORM && g_uploads[1].height == 2u);
+    CHECK(memcmp(g_uploads[1].texels[0], (const uint8_t[16]){ 191, 64, 10, 20, 191, 64, 30, 40, 191, 64, 50, 60, 191, 64, 70, 80 }, 16u) == 0);
+    CHECK(memcmp(g_uploads[1].texels[1], (const uint8_t[4]){ 191, 64, 40, 50 }, 4u) == 0);
+
+    /* The textures outlive the pool. */
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && g_uploaded == 2u && g_live == 2u);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && g_uploaded == 2u && r.material_count == 13u);
+    const GpuMaterialTexInfo16* maps = (const GpuMaterialTexInfo16*)((const GpuMaterial32*)r.buf_materials.mapped + MALPHAS_MAX_GPU_MATERIALS);
+    const uint32_t* emission = (const uint32_t*)(maps + MALPHAS_MAX_GPU_MATERIALS);
+    const uint32_t mapped = got.first_material_id - 1u + it[0].material, plain = got.first_material_id - 1u + it[3].material;
+    CHECK(maps[mapped].albedo_slot == 100u && maps[mapped].nrm_arm_slot == (101u | MALPHAS_TEX_SLOT_RAW) && emission[mapped] == (100u | MALPHAS_TEX_SLOT_RAW));
+    CHECK(maps[mapped].flags == (MALPHAS_MAT_FLAG_HAS_ALBEDO | MALPHAS_MAT_FLAG_HAS_NRM_ARM | MALPHAS_MAT_FLAG_RAW_ALBEDO) && maps[mapped].uv_scale == 1.0f);
+    CHECK(maps[plain].flags == 0u && maps[plain].albedo_slot == UINT32_MAX && emission[plain] == UINT32_MAX);
+
+    /* Tangents follow U. V points down here, so the bitangent of a normal map is up, and the mirror turns it around. */
+    for (uint32_t i = 0u; i < 5u; i += 4u) {
+        const GpuVertexAttr32* a = (const GpuVertexAttr32*)(uintptr_t)assets[got.first_mesh_id + it[i].mesh].vertex_attr_bda;
+        for (uint32_t v = 0u; v < 4u; ++v) CHECK(a[v].tangent[0] == (i ? -0.5f : 1.0f) && a[v].tangent[1] == 0.0f && a[v].normal[2] == 1.0f);
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    CHECK(g_live == 0u);
     g_backed = 0;
     return remove(path);
 }
@@ -213,6 +349,7 @@ int main(void) {
     CHECK(check_mesh_volumes() == 0);
     CHECK(check_solid_tree() == 0);
     CHECK(check_glb_import() == 0);
+    CHECK(check_glb_textures() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];
@@ -236,6 +373,6 @@ int main(void) {
         CHECK(g_requests == cases[c].requests);
         if (g_requests) CHECK(g_sizes[2] == 1023ULL * 4194304ULL * sizeof(uint32_t));
     }
-    puts("PASS VK MESH | 32-bit pool totals rejected before allocation, .glb imports match their nodes");
+    puts("PASS VK MESH | 32-bit pool totals rejected before allocation, .glb imports match their nodes and materials");
     return 0;
 }

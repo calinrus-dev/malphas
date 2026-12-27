@@ -348,7 +348,7 @@ SiriusSurfaceHit sirius_load_secondary_surface(
         out_s.roughness     = mat.roughness;
         out_s.metallic      = mat.metallic;
         out_s.em_factor_lum = max(dot(mat.emissive, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
-        out_s.emissive      = sample_emission(scene[0].bda_materials, midx, mat.emissive, huv, emissive_mip);
+        out_s.emissive      = sample_emission(scene[0].bda_materials, midx, mat.emissive, ov, huv, emissive_mip);
 
         GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(scene[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
         GpuMaterialTexInfo16 ti = tinfos[midx];

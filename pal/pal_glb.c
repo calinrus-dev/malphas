@@ -124,7 +124,7 @@ static int glb_read_document(GlbLoader* l) {
     if (!glb_array(j, 0u, "extensionsRequired", GLB_JSON_STRING, &required, &count)) return 0;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t name = required + 1u + i;
-        if (!glb_json_equals(j, name, "KHR_texture_basisu")
+        if (!glb_json_equals(j, name, "KHR_texture_basisu") && !glb_json_equals(j, name, "EXT_texture_webp")
             && !glb_json_equals(j, name, "KHR_materials_emissive_strength")) {
             return glb_fail(j, "unsupported required extension at JSON byte %u", j->tokens[name].start);
         }
@@ -216,11 +216,13 @@ static int glb_read_accessors(GlbLoader* l) {
 
 static int glb_read_textures(GlbLoader* l) {
     GlbJson* j = &l->json;
-    static const struct { const char* mime; const char* signature; uint32_t length; uint32_t format; } formats[3] = {
+    static const struct { const char* mime; const char* signature; uint32_t length; uint32_t format; } formats[4] = {
         {"image/png",  "\x89PNG\r\n\x1a\n",              8u, PAL_GLB_IMAGE_PNG},
         {"image/jpeg", "\xff\xd8\xff",                   3u, PAL_GLB_IMAGE_JPEG},
-        {"image/ktx2", "\xabKTX 20\xbb\r\n\x1a\n",      12u, PAL_GLB_IMAGE_KTX2}
+        {"image/ktx2", "\xabKTX 20\xbb\r\n\x1a\n",      12u, PAL_GLB_IMAGE_KTX2},
+        {"image/webp", "RIFF",                           4u, PAL_GLB_IMAGE_WEBP}
     };
+    static const char* const extensions[2] = {"KHR_texture_basisu", "EXT_texture_webp"};
     const GlbTable* images   = &l->tables[GLB_IMAGES];
     const GlbTable* textures = &l->tables[GLB_TEXTURES];
     l->images = (PalGlbTextureRef*)glb_alloc(j, images->count, sizeof(PalGlbTextureRef));
@@ -232,7 +234,7 @@ static int glb_read_textures(GlbLoader* l) {
             || !glb_property(j, images->tokens[i], "mimeType", GLB_JSON_STRING, &mime)) return 0;
         if (view < 0 || mime == 0u) continue;
         const GlbView* v = &l->views[view];
-        for (uint32_t k = 0u; k < 3u; ++k) {
+        for (uint32_t k = 0u; k < 4u; ++k) {
             if (!glb_json_equals(j, mime, formats[k].mime)) continue;
             if (v->size < formats[k].length
                 || memcmp(l->bin + v->offset, formats[k].signature, formats[k].length) != 0) {
@@ -244,12 +246,15 @@ static int glb_read_textures(GlbLoader* l) {
     l->texture_images = (int32_t*)glb_alloc(j, textures->count, sizeof(int32_t));
     if (!l->texture_images) return 0;
     for (uint32_t i = 0u; i < textures->count; ++i) {
-        uint32_t basisu = 0u;
-        int32_t  source = -1;
-        if (!glb_extension(j, textures->tokens[i], "KHR_texture_basisu", &basisu)
-            || !glb_index(j, textures->tokens[i], "source", images->count, &l->texture_images[i])
-            || (basisu != 0u && !glb_index(j, basisu, "source", images->count, &source))) return 0;
-        if (source >= 0) l->texture_images[i] = source;
+        int32_t* image = &l->texture_images[i];
+        if (!glb_index(j, textures->tokens[i], "source", images->count, image)) return 0;
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            uint32_t extension = 0u;
+            int32_t  source    = -1;
+            if (!glb_extension(j, textures->tokens[i], extensions[k], &extension)
+                || (extension != 0u && !glb_index(j, extension, "source", images->count, &source))) return 0;
+            if (*image < 0) *image = source;
+        }
     }
     return 1;
 }
@@ -271,7 +276,7 @@ static int glb_read_texture_ref(
     if (uv_set >= PAL_GLB_MAX_UV_SETS) return glb_fail(j, "'%s' uses unsupported TEXCOORD_%u", key, uv_set);
     const int32_t image = l->texture_images[texture];
     if (image < 0 || l->images[image].format == PAL_GLB_IMAGE_NONE) {
-        return glb_fail(j, "texture %d has no embedded PNG, JPEG or KTX2 image", texture);
+        return glb_fail(j, "texture %d has no embedded PNG, JPEG, KTX2 or WebP image", texture);
     }
     *out        = l->images[image];
     out->uv_set = uv_set;

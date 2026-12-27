@@ -336,12 +336,13 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
         roughness = clamp(mat.roughness, 0.04f, 0.98f);
         GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(spc.bda_sirius_globals[0].bda_materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
         GpuMaterialTexInfo16 ti = tinfos[midx];
-        if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
-            float4 na = g_bindless_textures[NonUniformResourceIndex(ti.nrm_arm_slot)]
+        if ((ti.flags & 2u) != 0u && (ti.nrm_arm_slot & ~TEX_SLOT_RAW) < 4096u) {
+            float4 na = g_bindless_textures[NonUniformResourceIndex(ti.nrm_arm_slot & ~TEX_SLOT_RAW)]
                 .SampleLevel(g_bindless_samplers[1], suv * ti.uv_scale, 0.5f);
             nxy = na.rg * 2.0f - 1.0f;
             mapped = true;
             roughness = clamp(na.b, 0.04f, 0.98f);
+            scale_surface(ti.nrm_arm_slot, na.ba, surface);
         }
     }
 

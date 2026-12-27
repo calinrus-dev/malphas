@@ -68,16 +68,17 @@ float4 fs_workbench(UIVSOut input) : SV_Target0 {
         alpha = texel.a;
     }
     float3 tangent_n = float3(0, 0, 1);
-    if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
-        float4 packed = g_bindless_textures[NonUniformResourceIndex(ti.nrm_arm_slot)]
+    if ((ti.flags & 2u) != 0u && (ti.nrm_arm_slot & ~TEX_SLOT_RAW) < 4096u) {
+        float4 packed = g_bindless_textures[NonUniformResourceIndex(ti.nrm_arm_slot & ~TEX_SLOT_RAW)]
             .Sample(g_bindless_samplers[1], tex_uv);
         float2 xy = packed.xy * 2.0f - 1.0f;
         tangent_n = normalize(float3(xy, sqrt(max(1.0f - dot(xy, xy), 0.01f))));
         mat.roughness = clamp(packed.b, 0.04f, 0.98f);
         mat.metallic = saturate(packed.a);
+        scale_surface(ti.nrm_arm_slot, packed.ba, surface);
     }
     if (mode == 2u) return float4(tangent_n * 0.5f + 0.5f, 1.0f);
-    mat.emissive = sample_emission(materials, index, mat.emissive, st * surface_uv_scale(surface), 0.0f);
+    mat.emissive = sample_emission(materials, index, mat.emissive, surface, st * surface_uv_scale(surface), 0.0f);
     apply_surface(surface, mat);
     if (mode == 3u) return float4(mat.roughness.xxx, 1.0f);
     if (mode == 1u) return float4(display_rgb(mat.albedo), 1.0f);

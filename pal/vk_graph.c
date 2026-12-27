@@ -538,6 +538,7 @@ const MalphasGpuTelemetry* malphas_vk_renderer_telemetry_ptr(void* renderer) {
     t->mesh_count          = r->mesh_count;
     t->material_count      = r->material_count;
     t->pbr_tex_count       = r->pbr_tex_count;
+    for (const MeshImport* it = r->imports; it; it = it->next) t->pbr_tex_count += it->texture_count;
     t->swarm_count         = r->swarm_count;
     t->swarm_table_ptr     = (uint64_t)(uintptr_t)malphas_vk_renderer_swarm_table_ptr(r);
     t->draw_p1_count       = r->rg_timings.draw_p1_count;

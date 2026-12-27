@@ -155,11 +155,11 @@ static Bytes make_hierarchy(void) {
         "\"scenes\":[{\"nodes\":[4]},{\"nodes\":[1]}],\"scene\":1}", b.data, b.size);
 }
 
-/* Unorm UVs, tangents, one image of each format and a KHR_texture_basisu source. Images start at byte 156. */
+/* Unorm UVs, tangents, one image of each format, and textures that name them through extensions. Images start at byte 156. */
 static Bytes make_material(void) {
-    static const uint8_t images[24] = {
+    static const uint8_t images[28] = {
         0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0xFF, 0xD8, 0xFF, 0xE0,
-        0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n'
+        0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n', 'R', 'I', 'F', 'F'
     };
     static const float normals[9]   = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
     static const float tangents[12] = {1.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, -1.0f};
@@ -170,26 +170,28 @@ static Bytes make_material(void) {
     bin_floats(&b, tangents, 12u);
     for (uint32_t i = 0u; i < 6u; ++i) bin_uint(&b, uvs[i], 2u);
     for (uint32_t i = 0u; i < 24u; ++i) bin_uint(&b, bytes[i], 1u);
-    for (uint32_t i = 0u; i < 24u; ++i) bin_uint(&b, images[i], 1u);
+    for (uint32_t i = 0u; i < 28u; ++i) bin_uint(&b, images[i], 1u);
     return make_glb(
-        "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"KHR_texture_basisu\"],\"buffers\":[{\"byteLength\":180}],"
+        "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"KHR_texture_basisu\",\"EXT_texture_webp\"],\"buffers\":[{\"byteLength\":184}],"
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":156},{\"buffer\":0,\"byteOffset\":156,\"byteLength\":8},"
         "{\"buffer\":0,\"byteOffset\":164,\"byteLength\":4},{\"buffer\":0,\"byteOffset\":168,\"byteLength\":12},"
-        "{\"buffer\":0,\"byteOffset\":132,\"byteLength\":12,\"byteStride\":4}],"
+        "{\"buffer\":0,\"byteOffset\":132,\"byteLength\":12,\"byteStride\":4},{\"buffer\":0,\"byteOffset\":180,\"byteLength\":4}],"
         "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
         "{\"bufferView\":0,\"byteOffset\":36,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
         "{\"bufferView\":0,\"byteOffset\":72,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
         "{\"bufferView\":0,\"byteOffset\":120,\"componentType\":5123,\"normalized\":true,\"count\":3,\"type\":\"VEC2\"},"
         "{\"bufferView\":4,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"VEC2\"}],"
         "\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"},{\"bufferView\":2,\"mimeType\":\"image/jpeg\"},"
-        "{\"bufferView\":3,\"mimeType\":\"image/ktx2\"},{\"uri\":\"unused.webp\"}],"
-        "\"textures\":[{\"source\":0},{\"source\":1},{\"source\":0,\"extensions\":{\"KHR_texture_basisu\":{\"source\":2}}}],"
+        "{\"bufferView\":3,\"mimeType\":\"image/ktx2\"},{\"uri\":\"unused.webp\"},{\"bufferView\":5,\"mimeType\":\"image/webp\"}],"
+        "\"textures\":[{\"source\":0},{\"source\":1},{\"extensions\":{\"KHR_texture_basisu\":{\"source\":2}}},"
+        "{\"source\":1,\"extensions\":{\"KHR_texture_basisu\":{\"source\":2}}},{\"extensions\":{\"EXT_texture_webp\":{\"source\":4}}}],"
         "\"materials\":[{\"name\":\"paint\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.25,0.5,0.75,1e0],"
         "\"metallicFactor\":0.125,\"roughnessFactor\":0.625,\"baseColorTexture\":{\"index\":2},"
         "\"metallicRoughnessTexture\":{\"index\":1}},\"normalTexture\":{\"index\":0,\"scale\":-2,\"texCoord\":1},"
         "\"occlusionTexture\":{\"index\":1,\"strength\":0.5},\"emissiveFactor\":[1,0.5,0],"
         "\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":8}},"
-        "\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,\"doubleSided\":true},{}],"
+        "\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,\"doubleSided\":true},{},"
+        "{\"normalTexture\":{\"index\":3},\"emissiveTexture\":{\"index\":4}}],"
         "\"meshes\":[{\"primitives\":[{\"mode\":4,\"material\":0,\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TANGENT\":2,"
         "\"TEXCOORD_0\":3,\"TEXCOORD_1\":4}}]}]}", b.data, b.size);
 }
@@ -260,7 +262,7 @@ static int test_material(void) {
     static const float uv0[6]   = {0.0f, 1.0f, 0.2f, 0.0f, 1.0f, 0.4f};
     static const float uv1[6]   = {0.0f, 1.0f, 0.2f, 0.0f, 1.0f, 0.4f};
     const Bytes    file = make_material();
-    const uint8_t* bin  = file.data + file.size - 180u;
+    const uint8_t* bin  = file.data + file.size - 184u;
     PalGlbScene    s;
     CHECK(parse(file, &s), "material rejected");
     const PalGlbMaterial* m = &s.materials[0];
@@ -275,6 +277,8 @@ static int test_material(void) {
     CHECK(m->emissive_texture.image_index == -1 && !m->emissive_texture.data, "absent texture");
     CHECK(s.materials[1].metallic == 1.0f && s.materials[1].base_color[3] == 1.0f
         && s.materials[1].alpha_cutoff == 0.5f && s.materials[1].normal_texture.image_index == -1, "defaults");
+    CHECK(s.materials[2].normal_texture.format == PAL_GLB_IMAGE_JPEG, "the JPEG wins over its KTX2 copy");
+    CHECK(s.materials[2].emissive_texture.format == PAL_GLB_IMAGE_WEBP && s.materials[2].emissive_texture.data == bin + 180, "WebP slice");
     const PalGlbPrimitive* p = &s.primitives[0];
     CHECK(nearly(p->uvs[0], uv0, 6u) && nearly(p->uvs[1], uv1, 6u), "unorm uvs");
     CHECK(p->tangents[3] == -1.0f && !p->normals_generated && p->normals[8] == 1.0f, "tangents");

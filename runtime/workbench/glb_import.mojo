@@ -1,4 +1,4 @@
-"""Imports a .glb as one group of objects and one history step. The host parses the file and uploads its meshes."""
+"""Imports a .glb as one group of objects and one history step. The host parses the file and uploads its meshes and textures."""
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, GlbImport, GlbInstance
 from ecs import Entity
@@ -34,7 +34,7 @@ def _spawn_object(
     var at = item.position
     var eid = ecs_spawn_archetype(
         state.ecs.raw_mut(), alloc_fn, free_fn, GROUP_MASK | COMP_RENDER, 0, group, at[0], at[1], at[2], 0, 0, 0,
-        item.size, item.size, item.size, 0, res.material_id, 0, res.first_mesh_id + item.mesh,
+        item.size, item.size, item.size, 0, res.first_material_id + item.material, 0, res.first_mesh_id + item.mesh,
     )
     if eid == INVALID_ENTITY or state.ecs.raw().wave_slot_of(Int(entity_index(eid))) == 0:
         return False

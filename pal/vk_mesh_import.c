@@ -1,18 +1,16 @@
-/* Adds the meshes of a .glb to the live pool, and lists the objects that show them. */
-#include "vk_internal.h"
-#include "pal_glb.h"
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+/* Adds the meshes and textures of a .glb to the live pool, and lists the objects that show them. */
+#include "vk_mesh_maps.h"
 
 /* Nodes that differ only in their translation share a mesh. */
 typedef struct ImportSource {
     const PalGlbPrimitive* prim;
     const float*           world;
+    const float*           uvs; /* of the set that the material reads, or NULL */
     float                  center[3];
     float                  size;
 } ImportSource;
+
+static float dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 static void cross(const float a[3], const float b[3], float out[3]) {
     for (unsigned k = 0u; k < 3u; ++k) out[k] = a[(k + 1u) % 3u] * b[(k + 2u) % 3u] - a[(k + 2u) % 3u] * b[(k + 1u) % 3u];
@@ -23,9 +21,43 @@ static void transform(const float* m, const float v[3], float out[3]) {
 }
 
 static int normalize(float v[3]) {
-    const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    const float len = sqrtf(dot(v, v));
     if (!(len > 1e-20f) || !isfinite(len)) return 0;
     for (unsigned k = 0u; k < 3u; ++k) v[k] /= len;
+    return 1;
+}
+
+/* Turns the tangents along U. A vertex between triangles without a direction in common keeps the one it has. */
+static int align_tangents(const TempMesh* mesh) {
+    float* sums = (float*)calloc((size_t)mesh->vcount * 6u, sizeof(float)); /* dP/dU and dP/dV */
+    if (!sums) return 0;
+    for (const uint32_t* i = mesh->idx; i < mesh->idx + mesh->icount; i += 3) {
+        const float *p0 = mesh->pos + i[0] * (size_t)3u, *p1 = mesh->pos + i[1] * (size_t)3u, *p2 = mesh->pos + i[2] * (size_t)3u;
+        const float *uv0 = mesh->attr[i[0]].uv, *uv1 = mesh->attr[i[1]].uv, *uv2 = mesh->attr[i[2]].uv;
+        const float u1 = uv1[0] - uv0[0], v1 = uv1[1] - uv0[1], u2 = uv2[0] - uv0[0], v2 = uv2[1] - uv0[1];
+        const float det = u1 * v2 - u2 * v1;
+        if (!(fabsf(det) > 1e-12f)) continue;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            const float e1 = p1[k] - p0[k], e2 = p2[k] - p0[k];
+            for (unsigned c = 0u; c < 3u; ++c) {
+                sums[i[c] * (size_t)6u + k]      += (e1 * v2 - e2 * v1) / det;
+                sums[i[c] * (size_t)6u + 3u + k] += (e2 * u1 - e1 * u2) / det;
+            }
+        }
+    }
+    for (size_t i = 0u; i < mesh->vcount; ++i) {
+        GpuVertexAttr32* a = &mesh->attr[i];
+        const float* along = sums + i * 6u;
+        const float  lift  = dot(along, a->normal);
+        float t[3], b[3];
+        for (unsigned k = 0u; k < 3u; ++k) t[k] = along[k] - a->normal[k] * lift;
+        if (!normalize(t)) continue;
+        cross(a->normal, t, b);
+        /* V points down and the green of a normal map up, so its bitangent is -dP/dV. Half the length mirrors it. */
+        const float length = dot(b, along + 3) > 0.0f ? 0.5f : 1.0f;
+        for (unsigned k = 0u; k < 3u; ++k) a->tangent[k] = t[k] * length;
+    }
+    free(sums);
     return 1;
 }
 
@@ -66,18 +98,22 @@ static int build_mesh(ImportSource* src, TempMesh* out) {
         const float n[3] = { side * p->normals[i * 3u], side * p->normals[i * 3u + 1u], side * p->normals[i * 3u + 2u] };
         transform(cof, n, a.normal);
         if (!normalize(a.normal)) memcpy(a.normal, n, sizeof(n));
-        if (p->uvs[0]) memcpy(a.uv, p->uvs[0] + i * 2u, sizeof(a.uv));
-        /* Normal maps are not imported, so any tangent that lies in the surface will do. */
-        cross(fabsf(a.normal[1]) > 0.92f ? (const float[3]){ 1.0f, 0.0f, 0.0f } : (const float[3]){ 0.0f, 1.0f, 0.0f }, a.normal, a.tangent);
-        (void)normalize(a.tangent);
+        if (src->uvs) memcpy(a.uv, src->uvs + i * 2u, sizeof(a.uv));
+        if (p->tangents) transform(m, p->tangents + i * 4u, a.tangent);
+        const int authored = normalize(a.tangent);
+        /* Without UVs no map shows, and any tangent that lies in the surface will do. */
+        if (!authored) cross(fabsf(a.normal[1]) > 0.92f ? (const float[3]){ 1.0f, 0.0f, 0.0f } : (const float[3]){ 0.0f, 1.0f, 0.0f }, a.normal, a.tangent);
+        if (!authored) (void)normalize(a.tangent);
+        for (unsigned k = 0u; authored && p->tangents[i * 4u + 3u] * side < 0.0f && k < 3u; ++k) a.tangent[k] *= 0.5f;
         attr[i] = a;
     }
     for (uint32_t i = 0u; i < p->index_count; ++i) /* a mirror turns the triangles inside out */
         idx[i] = p->indices[side < 0.0f && i % 3u ? i / 3u * 3u + 3u - i % 3u : i];
+    if (src->uvs && !p->tangents && !align_tangents(out)) { free(attr); return -1; }
     return 1;
 }
 
-static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, MeshImport* rec, ImportSource* src) {
+static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, MeshImport* rec, ImportSource* src, ImportMaps* maps) {
     static const PalGlbMaterial standard = { .base_color = { 1.0f, 1.0f, 1.0f, 1.0f }, .emissive_strength = 1.0f,
                                              .metallic = 1.0f, .roughness = 1.0f, .alpha_cutoff = 0.5f };
     MalphasGlbInstance* out = (MalphasGlbInstance*)(uintptr_t)rec->result.instances_ptr;
@@ -86,19 +122,19 @@ static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, Mes
         const PalGlbMesh* mesh = &s->meshes[node->mesh_index];
         for (uint32_t i = 0u; i < mesh->primitive_count; ++i) {
             const PalGlbPrimitive* prim = &s->primitives[mesh->first_primitive + i];
+            const PalGlbMaterial* m = prim->material_index < 0 ? &standard : &s->materials[prim->material_index];
             uint32_t slot = 0u;
             while (slot < rec->mesh_count && (src[slot].prim != prim || memcmp(src[slot].world, node->world, 48u) != 0)) ++slot;
             if (slot == rec->mesh_count) {
                 if (slot == free_meshes) return "The mesh pool is full";
-                src[slot] = (ImportSource){ .prim = prim, .world = node->world };
+                src[slot] = (ImportSource){ .prim = prim, .world = node->world, .uvs = prim->uvs[material_uv_set(m)] };
                 const int built = build_mesh(&src[slot], &rec->meshes[slot]);
                 if (built < 0) return "Out of memory";
                 if (built == 0) continue;
                 rec->mesh_count++;
             }
-            const PalGlbMaterial* m = prim->material_index < 0 ? &standard : &s->materials[prim->material_index];
-            *out = (MalphasGlbInstance){ .size = src[slot].size, .mesh = slot, .emissive_strength = m->emissive_strength,
-                                         .roughness = m->roughness, .metallic = m->metallic,
+            *out = (MalphasGlbInstance){ .size = src[slot].size, .mesh = slot, .material = find_material(maps, rec, m, prim),
+                                         .emissive_strength = m->emissive_strength, .roughness = m->roughness, .metallic = m->metallic,
                                          .alpha_mode = m->alpha_mode, .alpha_cutoff = m->alpha_cutoff };
             memcpy(out->base_color, m->base_color, sizeof(out->base_color));
             memcpy(out->emissive, m->emissive, sizeof(out->emissive));
@@ -111,24 +147,38 @@ static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, Mes
     return rec->result.instance_count ? NULL : "The file has no visible meshes";
 }
 
+static void describe(const ImportMaps* maps, MeshImport* rec) {
+    char* const  text = rec->result.message;
+    const size_t cap  = sizeof(rec->result.message);
+    int at = snprintf(text, cap, "Imported %u objects", rec->result.instance_count);
+    if (maps->count > 0u) at += snprintf(text + at, cap - (size_t)at, ", %u textures", rec->texture_count);
+    if (maps->skipped > 0u) at += snprintf(text + at, cap - (size_t)at, " (%u skipped: %s)", maps->skipped, maps->reason);
+    snprintf(text + at, cap - (size_t)at, ". A saved scene does not keep their meshes");
+}
+
 static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshImport** link, MeshImport* rec) {
-    if (!r->imports && r->material_count == MALPHAS_MAX_GPU_MATERIALS) return "The material table is full";
     uint64_t total = 0u;
     for (uint32_t n = 0u; n < s->node_count; ++n)
         if (s->nodes[n].in_scene && s->nodes[n].mesh_index >= 0) total += s->meshes[s->nodes[n].mesh_index].primitive_count;
     if (total > 4096u) return "The file has more than 4096 objects"; /* entity capacity of the Workbench world */
-    ImportSource* src = (ImportSource*)calloc((size_t)total + 1u, sizeof(*src));
-    rec->meshes = (TempMesh*)calloc((size_t)total + 1u, sizeof(*rec->meshes));
+    ImportSource* src  = (ImportSource*)calloc((size_t)total + 1u, sizeof(*src));
+    ImportMaps*   maps = (ImportMaps*)calloc(1u, sizeof(*maps));
+    ImportMap*    list = (ImportMap*)calloc((size_t)total * 4u + 1u, sizeof(*list)); /* a material has up to four */
+    rec->meshes    = (TempMesh*)calloc((size_t)total + 1u, sizeof(*rec->meshes));
+    rec->materials = (ImportMaterial*)calloc((size_t)total + 1u, sizeof(*rec->materials));
     rec->result.instances_ptr = (uint64_t)(uintptr_t)calloc((size_t)total + 1u, sizeof(MalphasGlbInstance));
-    const char* problem = src && rec->meshes && rec->result.instances_ptr
-        ? build_objects(s, MAX_MESH_ASSETS - r->mesh_count, rec, src) : "Out of memory";
+    const char* problem = "Out of memory";
+    if (src && maps && list && rec->meshes && rec->materials && rec->result.instances_ptr) {
+        maps->list = list;
+        problem = build_objects(s, MAX_MESH_ASSETS - r->mesh_count, rec, src, maps);
+        if (!problem && r->material_count + rec->material_count > MALPHAS_MAX_GPU_MATERIALS) problem = "The material table is full";
+        if (!problem) problem = upload_maps(r, maps, rec);
+        if (!problem) describe(maps, rec);
+    }
     free(src);
+    free(list);
+    free(maps);
     if (problem) return problem;
-    int maps = 0;
-    for (const PalGlbMaterial* m = s->materials; m < s->materials + s->material_count; ++m)
-        maps |= m->base_color_texture.data || m->metallic_roughness_texture.data || m->normal_texture.data || m->emissive_texture.data;
-    snprintf(rec->result.message, sizeof(rec->result.message), "Imported %u objects%s. A saved scene does not keep their meshes",
-             rec->result.instance_count, maps ? " without textures" : "");
     *link = rec;
     if ((r->pack_path[0] ? malphas_vk_renderer_load_pak(r, r->pack_path) : malphas_vk_mesh_pool_init(r, "@builtin")) == 0) return NULL;
     *link = NULL;
@@ -150,7 +200,7 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, Malphas
         if (!rec) problem = "Out of memory";
         else if (!pal_glb_parse(data, size, &scene, out->message, sizeof(out->message))) problem = out->message;
         else problem = add_import(r, &scene, link, rec);
-        if (problem) malphas_vk_imports_free(rec);
+        if (problem) malphas_vk_imports_free(r, rec);
         else rec->content_hash = hash;
         pal_glb_free(&scene);
     }
@@ -158,6 +208,5 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, Malphas
     if (problem && problem != out->message) snprintf(out->message, sizeof(out->message), "%s", problem);
     if (problem) return -1;
     *out = (*link)->result;
-    out->material_id = r->material_count;
     return 0;
 }

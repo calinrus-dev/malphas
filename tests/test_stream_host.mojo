@@ -1,4 +1,4 @@
-"""Verify ABI v2 async streaming host bridge wired through AssetServer and PakStreamCache."""
+"""Verify the async streaming host bridge wired through AssetServer and PakStreamCache."""
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
@@ -35,7 +35,7 @@ def _noop_write(
 
 def main() raises:
     verify_abi_sizes()
-    assert_equal(MALPHAS_ABI_VERSION, UInt32(2))
+    assert_equal(MALPHAS_ABI_VERSION, UInt32(3))
 
     var path_str = String("build/test_stream_fixture.bin")
     var path_c = path_str + "\0"
@@ -116,4 +116,4 @@ def main() raises:
 
     remove(path_str)
     external_call["pal_stream_detach", NoneType](stream_host)
-    print("PASS STREAM HOST | ABI=2 backend=", tbl.backend_kind, " AssetServer+PakStreamCache ok")
+    print("PASS STREAM HOST | ABI=", MALPHAS_ABI_VERSION, " backend=", tbl.backend_kind, " AssetServer+PakStreamCache ok", sep="")

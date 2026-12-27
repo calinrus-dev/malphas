@@ -56,7 +56,9 @@ Use a Vulkan desktop. Repeat with `instanced.mpak` from the same camera. Check s
 
 ## Drop a file on Workbench
 
-Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Textures, skins, animations and lights are not imported, and a saved scene does not keep the meshes. Bake the file to keep them.
+Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes and textures join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Skins, animations and lights are not imported, and a saved scene does not keep the meshes. Bake the file to keep them.
+
+Embedded PNG and JPEG images become the base color, normal, metallic-roughness and emission maps, and the factors of the file multiply them. Images above 4,096 pixels a side lose their largest mips. The import leaves out KTX2 and WebP images, CMYK and 12-bit JPEG, images above 8,192 pixels a side, and maps on another UV set than the first map of their material. The status line counts them, and standard error names each one. Occlusion maps, samplers and texture transforms have no effect, so every texture repeats.
 
 ## Diagnose the first mismatch
 

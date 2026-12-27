@@ -334,11 +334,6 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
         memcpy(dst_mats, mats, (size_t)copy_n * sizeof(GpuMaterial32));
         final_mats = copy_n > def_n ? copy_n : def_n;
     }
-    if (r->imports && final_mats < MALPHAS_MAX_GPU_MATERIALS) { /* entity materials multiply this one, so it is white */
-        dst_mats[final_mats++] = (GpuMaterial32){ { 1.0f, 1.0f, 1.0f }, 1.0f, { 0.0f, 0.0f, 0.0f }, 0.0f };
-        for (uint32_t i = 0u; i < mesh_count; ++i) if (meshes[i].mat_index == UINT32_MAX) meshes[i].mat_index = final_mats;
-    }
-    for (uint32_t i = final_mats; i < MALPHAS_MAX_GPU_MATERIALS; ++i) dst_mats[i] = dst_mats[i % final_mats];
 
     rc = -5;
     if (malphas_vk_tex_check_mpak(mpak, final_mats) != 0) goto fail;
@@ -352,6 +347,8 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
         malphas_vk_tex_destroy_all(r);
         goto fail;
     }
+    final_mats = append_import_materials(r, final_mats, dst_mats, dst_tex, emission);
+    for (uint32_t i = final_mats; i < MALPHAS_MAX_GPU_MATERIALS; ++i) dst_mats[i] = dst_mats[i % final_mats];
 
     memcpy(n_mats.mapped, dst_mats, mat_bytes);
     n_mats.mapped = dst_mats;
@@ -379,7 +376,7 @@ static int32_t upload_mesh_pool(MalphasVkRenderer* r, TempMesh* meshes, uint32_t
         if (r->mesh_alpha_mask) {
             const uint32_t mi = meshes[src].mat_index;
             const uint32_t midx = (mi > 0u && final_mats > 0u) ? ((mi - 1u) % final_mats) : 0u;
-            const uint32_t mf = dst_tex[midx].flags;
+            const uint32_t mf = mi == UINT32_MAX ? 0u : dst_tex[midx].flags; /* the entities of an import have its coverage */
             r->mesh_alpha_mask[i] = (uint8_t)((mf & MALPHAS_MAT_FLAG_ALPHA_MASK ? 1u : 0u) | (mf & MALPHAS_MAT_FORWARD ? 2u : 0u));
         }
     }

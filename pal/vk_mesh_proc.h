@@ -1,7 +1,7 @@
 #ifndef MALPHAS_VK_MESH_PROC_H
 #define MALPHAS_VK_MESH_PROC_H
 
-/* Internal TempMesh upload copies, procedural fallback geometry and imported mesh lists, included only by pal/vk_mesh.c. */
+/* Internal TempMesh upload copies, procedural fallback geometry and import lists, included only by pal/vk_mesh.c. */
 
 static void mesh_copy_stream(void* pool, uint32_t offset, const void* src, uint32_t count, size_t stride) {
     memcpy((uint8_t*)pool + offset * stride, src, count * stride);
@@ -27,11 +27,15 @@ static void free_temp_meshes(TempMesh* arr, uint32_t count) {
     }
 }
 
-void malphas_vk_imports_free(MeshImport* first) {
+/* No frame in flight may use the textures. */
+void malphas_vk_imports_free(MalphasVkRenderer* r, MeshImport* first) {
     for (MeshImport* next; first; first = next) {
         next = first->next;
         for (uint32_t i = 0u; i < first->mesh_count; ++i) free(first->meshes[i].attr);
+        for (uint32_t i = 0u; i < first->texture_count; ++i) malphas_vk_tex_release(r, &first->textures[i]);
         free(first->meshes);
+        free(first->materials);
+        free(first->textures);
         free((void*)(uintptr_t)first->result.instances_ptr);
         free(first);
     }
@@ -43,6 +47,21 @@ static uint32_t append_imports(const MalphasVkRenderer* r, TempMesh* meshes, uin
         memcpy(meshes + count, it->meshes, it->mesh_count * sizeof(*meshes));
         it->result.first_mesh_id = count;
         count += it->mesh_count;
+    }
+    return count;
+}
+
+/* The materials of the imports follow those of the pack. The factors are in the entities, so these are neutral. */
+static uint32_t append_import_materials(
+    const MalphasVkRenderer* r, uint32_t count, GpuMaterial32* mats, GpuMaterialTexInfo16* maps, uint32_t* emission
+) {
+    for (MeshImport* it = r->imports; it && count + it->material_count <= MALPHAS_MAX_GPU_MATERIALS; it = it->next) {
+        it->result.first_material_id = count + 1u;
+        for (uint32_t i = 0u; i < it->material_count; ++i, ++count) {
+            mats[count]     = (GpuMaterial32){ { 1.0f, 1.0f, 1.0f }, 1.0f, { 0.0f, 0.0f, 0.0f }, 0.0f };
+            maps[count]     = it->materials[i].maps;
+            emission[count] = it->materials[i].emission_slot;
+        }
     }
     return count;
 }

@@ -557,7 +557,11 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                 GpuMaterialTexInfo16* tinfos = (GpuMaterialTexInfo16*)(materials + uint64_t(MAX_GPU_MATERIALS_GPU) * 32ULL);
                 GpuMaterialTexInfo16 ti = loadAligned<16>(tinfos + midx);
                 uint slot = emission_slot(materials, midx);
-                if (slot < 4096u) mat.emissive *= sample_bindless_pbr(slot, surf_uv, duv_dx, duv_dy).rgb;
+                if ((slot & ~TEX_SLOT_RAW) < 4096u) {
+                    float3 map = sample_bindless_pbr(slot & ~TEX_SLOT_RAW, surf_uv, duv_dx, duv_dy).rgb;
+                    mat.emissive *= map;
+                    if ((slot & TEX_SLOT_RAW) != 0u) surface.data.emissive *= map;
+                }
                 float2 suv = surf_uv * ti.uv_scale;
                 float2 sdx = duv_dx  * ti.uv_scale;
                 float2 sdy = duv_dy  * ti.uv_scale;
@@ -565,14 +569,15 @@ float4 fs_resolve(ResolveVSOut input, float4 frag_coord : SV_Position) : SV_Targ
                     float3 tex_alb = sample_bindless_pbr(ti.albedo_slot, suv, sdx, sdy).rgb;
                     mat.albedo = resolve_albedo(mat.albedo, tex_alb, ti.flags);
                 }
-                if ((ti.flags & 2u) != 0u && ti.nrm_arm_slot < 4096u) {
-                    float4 na = sample_bindless_pbr(ti.nrm_arm_slot, suv, sdx, sdy);
+                if ((ti.flags & 2u) != 0u && (ti.nrm_arm_slot & ~TEX_SLOT_RAW) < 4096u) {
+                    float4 na = sample_bindless_pbr(ti.nrm_arm_slot & ~TEX_SLOT_RAW, suv, sdx, sdy);
                     float2 nxy = na.rg * 2.0f - 1.0f;
                     float  nz  = sqrt(max(1.0f - dot(nxy, nxy), 0.01f));
                     float3 B   = cross(N_geom, T) * bitan_sign;
                     N = normalize(T * nxy.x + B * nxy.y + N_geom * nz);
                     mat.roughness = clamp(na.b, 0.04f, 0.98f);
                     mat.metallic  = saturate(na.a);
+                    scale_surface(ti.nrm_arm_slot, na.ba, surface);
                 }
             }
         }
