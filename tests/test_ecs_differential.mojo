@@ -231,8 +231,8 @@ struct Sim(Movable):
     def spawn_one(mut self, r: UInt32) raises:
         var s = self.next_stamp()
         var k = Int(r % 14)
-        var e = Entity.INVALID
-        var has: UInt32 = 0
+        var e: Entity
+        var has: UInt32
         if k == 0: e = self.w.spawn(); has = 0
         elif k == 1: e = self.w.spawn(mA(s)); has = 1
         elif k == 2: e = self.w.spawn(mA(s), mB(s)); has = 3
@@ -266,8 +266,8 @@ struct Sim(Movable):
         var k = Int(r % 7)
         var ss = List[UInt32]()
         for _ in range(n): ss.append(self.next_stamp())
-        var got = 0
-        var has: UInt32 = 0
+        var got: Int
+        var has: UInt32
         var zero = False
         if k <= 3:
             var va = List[CA](); var vb = List[CB](); var vc = List[CC](); var vd = List[CD]()
@@ -374,7 +374,7 @@ struct Sim(Movable):
             if not e.is_valid() or not f.is_valid(): continue
             var comp = Int(rnd(s) % UInt32(NC))
             var st = self.next_stamp()
-            var ok = False
+            var ok: Bool
             if k == 0 and (rnd(s) & 3) == 0: ok = cm.despawn(e)
             elif k == 1 and (rnd(s) & 3) == 0: ok = cm.despawn_recursive(e)
             elif k == 2 or k == 0 or k == 1:
@@ -420,7 +420,7 @@ struct Sim(Movable):
         var k = o.a % 4
         if k == 0:
             var wr = self.w.event_writer[Ev]()
-            for i in range(Int(o.b % 40) * (30 if (o.c & 15) == 0 else 1)):
+            for _ in range(Int(o.b % 40) * (30 if (o.c & 15) == 0 else 1)):
                 var ok = wr.send(Ev(UInt64(self.ev_base + len(self.ev_prev) + len(self.ev_cur))))
                 if ok != (len(self.ev_cur) < 512): raise Error("event send return value at " + String(len(self.ev_cur)))
                 if ok: self.ev_cur.append(UInt64(self.ev_base + len(self.ev_prev) + len(self.ev_cur)))
@@ -444,7 +444,7 @@ struct Sim(Movable):
     def snapshot(mut self, o: Op) raises:
         var n = self.w.save_snapshot(Span(self.snap), exact_handles=True)
         if n <= 0: raise Error("snapshot save failed")
-        var got = -1
+        var got: Int
         try:
             got = self.w.load_snapshot(Span(self.snap)[0:n], replace_existing=True)
         except e:

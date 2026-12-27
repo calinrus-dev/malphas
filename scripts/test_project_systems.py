@@ -59,13 +59,13 @@ def play_blank(stage: Path, project: Path) -> None:
     if (stage / "ready").read_text().splitlines()[0] != "2 0":
         raise AssertionError("Build did not publish the edited module")
     gameplay.write_text(code)
-    subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", str(project),
+    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", str(project),
                     "tests/test_project_systems.mojo", str(staged_library(stage, 1)),
                     str(staged_library(stage, 2))], cwd=ROOT, check=True)
 
 
 def play_third_person(stage: Path, project: Path) -> None:
-    subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
+    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
                     "tests/test_project_third_person.mojo", str(staged_library(stage, 1)),
                     str(project / "main.mscene")], cwd=ROOT, check=True)
 
@@ -79,7 +79,7 @@ def play_world(stage: Path) -> None:
         (systems / "__init__.mojo").write_text(
             code.replace("BUILD: UInt32 = 1", f"BUILD: UInt32 = {generation}"), encoding="utf-8")
         compile_systems(stage, generation, "probe")
-    subprocess.run(["mojo", "run", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
+    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
                     "-I", str(stage), "tests/test_project_world.mojo", str(staged_library(stage, 1)),
                     str(staged_library(stage, 2))], cwd=ROOT, check=True)
 

@@ -110,8 +110,8 @@ PILLARS: dict[str, dict[str, tuple[str, ...]]] = {
 PROJECT_BOUNDARY_SUITES = (
     "test_project_systems.mojo",
     "test_project_play_player_parity.mojo",
-    "project_world_probe.mojo",
-    "test_third_person_project",
+    "test_project_world.mojo",
+    "test_project_third_person.mojo",
 )
 
 CATHEDRAL_GAP = 4.0

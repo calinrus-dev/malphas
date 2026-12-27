@@ -268,6 +268,53 @@ class BuildToolsTest(unittest.TestCase):
         self.assertEqual(len(clang_calls), 3)
         self.assertTrue(all("-x" in c and "ir" in c for c in clang_calls))
 
+    def test_workbench_mojoc_cache_invalidates_on_math_edit_and_prunes_stale(self):
+        import run_workbench_tests as rwt
+
+        math_dir = self.root / "packages" / "math"
+        ecs_dir = self.root / "packages" / "ecs"
+        math_dir.mkdir(parents=True)
+        ecs_dir.mkdir(parents=True)
+        math_f = math_dir / "vec.mojo"
+        ecs_f = ecs_dir / "world.mojo"
+        math_f.write_text("comptime A = 1\n", encoding="utf-8")
+        ecs_f.write_text("comptime B = 1\n", encoding="utf-8")
+        cache = self.root / "build" / "mojoc"
+        cache.mkdir(parents=True)
+        stale = cache / "render_graph.mojoc"
+        stale.write_bytes(b"stale")
+        compiled: list[str] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[:2] == ["mojo", "precompile"]:
+                out = Path(cmd[cmd.index("-o") + 1])
+                compiled.append(out.stem)
+                out.write_bytes(b"mojoc")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        pkgs = (("math", math_dir), ("vfs", math_dir), ("input", math_dir), ("ecs", ecs_dir))
+        with (
+            mock.patch.object(rwt, "ROOT", self.root),
+            mock.patch.object(rwt, "PRECOMPILE_PACKAGES", pkgs),
+            mock.patch.object(rwt, "_mojo_version_stamp", return_value="Mojo 1.3.0"),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rwt.ensure_precompiled_packages(cache, jobs=1)
+            self.assertFalse(stale.exists(), "stale render_graph.mojoc should be pruned")
+            self.assertIn("math", compiled)
+            self.assertIn("ecs", compiled)
+
+            compiled.clear()
+            rwt.ensure_precompiled_packages(cache, jobs=1)
+            self.assertEqual(compiled, [])
+
+            # Editing math MUST also invalidate ecs even though ecs itself did not change.
+            math_f.write_text("comptime A = 2222\n", encoding="utf-8")
+            rwt.ensure_precompiled_packages(cache, jobs=1)
+            self.assertIn("math", compiled)
+            self.assertIn("ecs", compiled)
+
 
 if __name__ == "__main__":
     unittest.main()
