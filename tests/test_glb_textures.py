@@ -44,20 +44,28 @@ def quad_center(column: int, row: int) -> tuple[float, float]:
     return (column - 2) * 2.2, 41.1 - row * 2.2
 
 
+def pack_glb(doc: dict, parts: list[bytes]) -> bytes:
+    """A .glb whose buffer views are `parts`, in order."""
+    blob, views = b"", []
+    for part in parts:
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(part)})
+        blob += part + bytes(-len(part) % 4)
+    text = json.dumps({"asset": {"version": "2.0"}, **doc, "bufferViews": views, "buffers": [{"byteLength": len(blob)}]}).encode()
+    text += b" " * (-len(text) % 4)
+    header = struct.pack("<5I", 0x46546C67, 2, 28 + len(text) + len(blob), len(text), 0x4E4F534A)
+    return header + text + struct.pack("<2I", len(blob), 0x4E4942) + blob
+
+
 def glb(columns: list[tuple[dict, dict]], images: list[bytes], z: float = 0) -> bytes:
     """Quads of 2 x 2 m that face +Z. A column has its first material on the upper quad and its second on the lower one."""
     parts = [
         struct.pack("<12f", -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0), struct.pack("<12f", *(0, 0, 1) * 4),
         struct.pack("<8f", 0, 1, 1, 1, 1, 0, 0, 0), struct.pack("<6H", 0, 1, 2, 0, 2, 3), *images,
     ]
-    blob, views = b"", []
-    for part in parts:
-        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(part)})
-        blob += part + bytes(-len(part) % 4)
     materials = [material for column in columns for material in column]
     primitive = {"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3}
     doc = {
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(materials)))}],
+        "scene": 0, "scenes": [{"nodes": list(range(len(materials)))}],
         "nodes": [{"mesh": i, "translation": [*quad_center(i // 2, i % 2), z]} for i in range(len(materials))],
         "meshes": [{"primitives": [{**primitive, "material": i}]} for i in range(len(materials))],
         "materials": materials, "textures": [{"source": i} for i in range(len(images))],
@@ -68,12 +76,8 @@ def glb(columns: list[tuple[dict, dict]], images: list[bytes], z: float = 0) -> 
             {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
             {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"},
         ],
-        "bufferViews": views, "buffers": [{"byteLength": len(blob)}],
     }
-    text = json.dumps(doc).encode()
-    text += b" " * (-len(text) % 4)
-    header = struct.pack("<5I", 0x46546C67, 2, 28 + len(text) + len(blob), len(text), 0x4E4F534A)
-    return header + text + struct.pack("<2I", len(blob), 0x4E4942) + blob
+    return pack_glb(doc, parts)
 
 
 @unittest.skipIf(MISSING, f"build first: {', '.join(MISSING)}")

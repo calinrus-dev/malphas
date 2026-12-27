@@ -2,7 +2,7 @@
 
 from std.benchmark import keep
 from std.math import atan2, ceil, isfinite
-from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
+from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, HostRenderTable, RESOURCE_HOST_SWARM_HASH
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
 )
@@ -25,6 +25,7 @@ from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
     ecs_register_resource, ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_snapshot_load,
+    ecs_world_snapshot_save,
 )
 from input import InputActionMap
 from math.vec import Vec3f
@@ -45,18 +46,21 @@ from scene.scene_components import (
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, COLLIDER_TRIMESH,
     PRIM_CAPSULE, PRIM_SPHERE, Collider, LevelColliderRef, rhi_register_scene_components,
 )
-from scene.scene_refs import AuthoredMeshRef
+from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.clip_resource import sim_bind_clip_resource
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
-from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
+from sim_runtime.level_colliders import (
+    LevelShape, body_level_address, sim_bind_mesh_host, sim_drop_level_shape, sim_level_colliders_destroy, sim_level_shape,
+    sim_take_mesh_collider,
+)
+from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_motions, sim_motions
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.scene_ids import match_scene_components
-from vfs.archive import vfs_copy_bytes
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -64,6 +68,7 @@ from vfs.vfs import (
 
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
+comptime SNAP_EXACT_GROWTH: UInt64 = 64 * 1024  # Handles and generations of 4096 entities that a file can leave out
 comptime MAX_FRAME_STEPS: Int = 5
 
 
@@ -79,6 +84,7 @@ struct _BodyIds(TrivialRegisterPassable):
     var collider: Int
     var mesh: Int
     var level_ref: Int
+    var asset: Int
 
     @staticmethod
     def of(world: World) -> Self:
@@ -89,25 +95,20 @@ struct _BodyIds(TrivialRegisterPassable):
             ecs_find_component_by_hash(raw, schema_hash_of[Collider]()),
             ecs_find_component_by_hash(raw, schema_hash_of[AuthoredMeshRef]()),
             ecs_find_component_by_hash(raw, schema_hash_of[LevelColliderRef]()),
+            ecs_find_component_by_hash(raw, schema_hash_of[MeshAssetRef]()),
         )
 
 
-def _sim_level_shape(world: World, eid: UInt64, moves: Bool, ids: _BodyIds) -> Tuple[UInt32, UInt32, UInt64]:
-    """Returns `(SHAPE_HULL|SHAPE_MESH, shape_id, asset_addr)` when the entity binds a registered hull or trimesh."""
-    var own = ecs_get_planar_fast[Collider](world.raw(), eid, ids.collider)
-    var ref_opt = ecs_get_planar_fast[LevelColliderRef](world.raw(), eid, ids.level_ref)
-    if not own or not ref_opt or ref_opt.value().shape_id == 0:
-        return (UInt32(0), UInt32(0), UInt64(0))
-    var sid = ref_opt.value().shape_id
-    if own.value().shape == COLLIDER_HULL:
-        var hp = sim_level_hull_ptr(world, sid)
-        if hp:
-            return (SHAPE_HULL, sid, UInt64(Int(hp.value())))
-    elif own.value().shape == COLLIDER_TRIMESH and not moves:
-        var mp = sim_level_mesh_ptr(world, sid)
-        if mp:
-            return (SHAPE_MESH, sid, UInt64(Int(mp.value())))
-    return (UInt32(0), UInt32(0), UInt64(0))
+def _sim_level_shape(
+    mut world: World, desc: BodyDesc, ids: _BodyIds
+) -> Optional[Pointer[LevelShape, MutUntrackedOrigin]]:
+    """The registered hull or triangle mesh that the entity of a body binds. A dynamic body cannot be a mesh."""
+    var own = ecs_get_planar_fast[Collider](world.raw(), desc.user_entity_id, ids.collider)
+    var bound = ecs_get_planar_fast[LevelColliderRef](world.raw(), desc.user_entity_id, ids.level_ref)
+    if not own or not bound or (own.value().shape != COLLIDER_HULL and own.value().shape != COLLIDER_TRIMESH):
+        return None
+    var hull = own.value().shape == COLLIDER_HULL or desc.motion_type == BODY_DYNAMIC
+    return sim_level_shape(world, bound.value().shape_id, SHAPE_HULL if hull else SHAPE_MESH, desc.half_extents * 2.0)
 
 
 def _sim_carried(world: World, eid: UInt64) -> Bool:
@@ -175,7 +176,8 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
     if own:
         look = own.value()
         half = Vec3f(half.x * look.size_x, half.y * look.size_y, half.z * look.size_z)
-    else:
+    var bare = not own and not ecs_has_component(raw, eid, ids.asset)  # Neither a collider nor a mesh to take one from
+    if bare:
         half = Vec3f(max(half.x, Float32(0.15)), max(half.y, Float32(0.15)), max(half.z, Float32(0.15)))
     var mesh = ecs_get_planar_fast[AuthoredMeshRef](raw, eid, ids.mesh)
     var shape = _sim_shape(look.shape, half, mesh.value().kind if mesh else UInt32(0))
@@ -194,7 +196,7 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
             )
         return d
     # A part of something that moves would push it from the inside.
-    if (pos.y <= -0.2 and not own) or _sim_carried(world, eid):
+    if (pos.y <= -0.2 and bare) or _sim_carried(world, eid):
         return None
     return d
 
@@ -209,21 +211,18 @@ def _same(a: Vec3f, b: Vec3f) -> Bool:
     return a.x == b.x and a.y == b.y and a.z == b.z
 
 
-def _same_build(physics: PhysicsWorld, b: Int, want: BodyDesc, level_shape: UInt32, level_addr: UInt64) -> Bool:
-    """Whether a body still has the shape and the material that its entity asks for."""
-    var shape_ok = (
-        (
-            physics.u32_col(physics.off_shape)[unsafe_offset=b] == level_shape
-            and physics.u64_col(physics.off_hull)[unsafe_offset=b] == level_addr
-        )
-        if level_addr != 0
-        else (
-            physics.u32_col(physics.off_shape)[unsafe_offset=b] == want.shape_kind
-            and _same(want.half_extents, load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b))
-        )
-    )
+def _same_build(physics: PhysicsWorld, b: Int, want: BodyDesc, level: UInt64) -> Bool:
+    """Whether a body still has the shape and the material that its entity asks for. `level` is as in
+    `body_level_address`."""
     return (
-        shape_ok
+        body_level_address(physics, b) == level
+        and (
+            level != 0
+            or (
+                physics.u32_col(physics.off_shape)[unsafe_offset=b] == want.shape_kind
+                and _same(want.half_extents, load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b))
+            )
+        )
         and physics.f32_col(physics.off_friction)[unsafe_offset=b] == want.friction
         and physics.f32_col(physics.off_restitution)[unsafe_offset=b] == want.restitution
         and (want.motion_type != BODY_DYNAMIC or physics.f32_col(physics.off_inv_mass)[unsafe_offset=b] == Float32(1.0) / want.mass)
@@ -251,31 +250,37 @@ def _sim_turn(world: World, idx: Int, ids: _BodyIds) -> Quat:
 
 
 def _spawn_desc(
-    mut physics: PhysicsWorld, world: World, desc: BodyDesc, turn: Quat, level_shape: UInt32, level_id: UInt32
+    mut physics: PhysicsWorld, desc: BodyDesc, turn: Quat, level: Optional[Pointer[LevelShape, MutUntrackedOrigin]]
 ) -> UInt64:
-    """Spawns a body from `desc`, using a registered hull or static triangle mesh when bound."""
-    if level_shape == SHAPE_HULL:
-        var hp = sim_level_hull_ptr(world, level_id)
-        if hp:
-            var h = physics_spawn_hull(
-                physics, hp.value()[], desc.pos, turn, desc.mass, desc.restitution, desc.friction, desc.motion_type, desc.user_entity_id
-            )
-            if h != INVALID_BODY and desc.motion_type == BODY_DYNAMIC:
-                var i = body_handle_index(h)
-                physics.f32_col(physics.off_vx)[unsafe_offset=i] = desc.vel.x
-                physics.f32_col(physics.off_vy)[unsafe_offset=i] = desc.vel.y
-                physics.f32_col(physics.off_vz)[unsafe_offset=i] = desc.vel.z
-            return h
-    elif level_shape == SHAPE_MESH:
-        var mp = sim_level_mesh_ptr(world, level_id)
-        if mp:
-            return physics_spawn_mesh(
-                physics, mp.value()[], desc.pos, turn, desc.restitution, desc.friction, BODY_STATIC, desc.user_entity_id
-            )
-    var body = physics_spawn_body(physics, desc)
-    if body != INVALID_BODY:
-        physics_set_orientation(physics, body, turn)
+    """Spawns a body from `desc`, with the shape of a registered hull or triangle mesh if it has one."""
+    if not level:
+        var body = physics_spawn_body(physics, desc)
+        if body != INVALID_BODY:
+            physics_set_orientation(physics, body, turn)
+        return body
+    ref shape = level.value()[]
+    if shape.kind == SHAPE_MESH:
+        return physics_spawn_mesh(
+            physics, shape.mesh, desc.pos, turn, desc.restitution, desc.friction, BODY_STATIC, desc.user_entity_id
+        )
+    var body = physics_spawn_hull(
+        physics, shape.hull, desc.pos, turn, desc.mass, desc.restitution, desc.friction, desc.motion_type, desc.user_entity_id
+    )
+    if body != INVALID_BODY and desc.motion_type == BODY_DYNAMIC:
+        var i = body_handle_index(body)
+        physics.f32_col(physics.off_vx)[unsafe_offset=i] = desc.vel.x
+        physics.f32_col(physics.off_vy)[unsafe_offset=i] = desc.vel.y
+        physics.f32_col(physics.off_vz)[unsafe_offset=i] = desc.vel.z
     return body
+
+
+def _sim_new_body(mut physics: PhysicsWorld, mut world: World, idx: Int, ids: _BodyIds, mut desc: BodyDesc) -> UInt64:
+    """Spawns the body of an entity slot. An entity that shows an object of a .glb takes the collider of its mesh first."""
+    if ecs_has_component(world.raw(), desc.user_entity_id, ids.asset) and sim_take_mesh_collider(world, desc):
+        var vel = desc.vel
+        desc = _sim_body_desc(world, idx, ids).value()
+        desc.vel = vel
+    return _spawn_desc(physics, desc, _sim_turn(world, idx, ids), _sim_level_shape(world, desc, ids))
 
 
 def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut ids: _BodyIds):
@@ -289,9 +294,7 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut i
         # Slot 0 holds no entity, so `max_entities` leaves room for the ground.
         _ = physics_world_grow(physics, alloc_fn, free_fn, min(2 * physics.capacity, Int(world.raw().max_entities)))
     var eid = desc.value().user_entity_id
-    var level = _sim_level_shape(world, eid, desc.value().motion_type == BODY_DYNAMIC, ids)
-    var turn = _sim_turn(world, idx, ids)
-    var body = _spawn_desc(physics, world, desc.value(), turn, level[0], level[1])
+    var body = _sim_new_body(physics, world, idx, ids, desc.value())
     if body == INVALID_BODY:
         return
     if desc.value().motion_type != BODY_DYNAMIC or world.raw().free_fn_addr == 0:
@@ -301,18 +304,23 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut i
         return
     if ecs_turn_children(world.raw_mut(), alloc_fn, free_fn, eid, COMP_VELOCITY):
         var up = ecs_parent_frame(world.raw(), eid).turn
-        var q = body_quat(physics, body_handle_index(body))
-        if level[0] == SHAPE_HULL:
-            q = q.mul(body_hull(physics, body_handle_index(body))[].turn.conjugate())
+        var b = body_handle_index(body)
+        var q = body_quat(physics, b)
+        if physics.u32_col(physics.off_shape)[unsafe_offset=b] == SHAPE_HULL:
+            q = q.mul(body_hull(physics, b)[].turn.conjugate())
         _ = ecs_set_rotation(world.raw_mut(), alloc_fn, free_fn, eid, up.conjugate().mul(q))
     if ids.basis < 0 or ids.turn < 0:  # The first body that turns registers these.
         ids = _BodyIds.of(world)
 
 
 def sim_build_physics(
-    mut physics: PhysicsWorld, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+    mut physics: PhysicsWorld, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    host: Optional[HostRenderTable] = None,
 ) -> Bool:
-    """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities."""
+    """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities. Imported meshes collide
+    as they look if `host` can give their triangles."""
+    if host:
+        sim_bind_mesh_host(world, host.value())
     sim_joints_destroy(world, free_fn)
     var pending = sim_motions(world)
     if pending:
@@ -350,26 +358,30 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: World, mut physics: PhysicsWorld
         var want = _sim_body_desc(ecs, idx, ids)
         var dynamic = (flags[unsafe_offset=b] & BODY_FLAG_DYNAMIC) != 0
         var same = Bool(want) and want.value().user_entity_id == eid and (want.value().motion_type == BODY_DYNAMIC) == dynamic
-        var level = _sim_level_shape(ecs, eid, dynamic, ids) if same else (UInt32(0), UInt32(0), UInt64(0))
-        if not same or not _same_build(physics, b, want.value(), level[0], level[2]):
+        var level = _sim_level_shape(ecs, want.value(), ids) if same else None
+        var address = level.value()[].address() if level else UInt64(0)
+        if not same or not _same_build(physics, b, want.value(), address):
+            var old = body_level_address(physics, b)
             var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, b)
             var spin = load_vec3(physics, physics.off_wx, physics.off_wy, physics.off_wz, b)
             _ = physics_despawn_body(physics, body)
             if same and dynamic:  # A resize keeps the motion of the body.
                 var desc = want.value()
                 desc.vel = vel
-                var resized = _spawn_desc(physics, ecs, desc, _sim_turn(ecs, idx, ids), level[0], level[1])
+                var resized = _sim_new_body(physics, ecs, idx, ids, desc)
                 if resized != INVALID_BODY:
                     physics_set_angular_velocity(physics, resized, spin)
                 if idx < slots:
                     has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+            if same and old != 0 and old != address:
+                sim_drop_level_shape(ecs, physics, old)
             continue
         if idx < slots:
             has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
         var turn = _sim_turn(ecs, idx, ids)
         var target_pos = want.value().pos
         var target_turn = turn
-        if level[0] == SHAPE_HULL:
+        if physics.u32_col(physics.off_shape)[unsafe_offset=b] == SHAPE_HULL:
             ref hull = body_hull(physics, b)[]
             var qn = turn.normalized()
             target_pos = want.value().pos + qn.rotate_vec3(hull.center)
@@ -684,18 +696,23 @@ def sim_load_mscene(
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_CORRUPT
 
-    # Retain exact authored snapshot copy for deterministic Stop/Restart.
-    var copy_cap = (view.payload_size + 4095) & ~UInt64(4095)
+    # Retain exact authored snapshot copy for deterministic Stop/Restart. It has the mesh slots of this session, which
+    # those of the file are not, so a restart reads no .glb again.
+    var host = HostRenderTable.at(io.value().render_table_ptr)
+    _ = sim_load_mesh_assets(incoming, host, path_cstr, alloc_fn, free_fn)
+    var copy_cap = (view.payload_size + SNAP_EXACT_GROWTH + 4095) & ~UInt64(4095)
     var copy_mem = alloc_fn(copy_cap, 64)
-    if not copy_mem:
+    var copy_len = ecs_world_snapshot_save(incoming.raw(), UInt64(Int(copy_mem.value())), copy_cap, True) if copy_mem else 0
+    if copy_len == 0:
+        if copy_mem:
+            free_fn(copy_mem.value(), copy_cap)
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
-    vfs_copy_bytes(UInt64(Int(copy_mem.value())), view.payload_ptr, view.payload_size)
 
     free_pages(free_fn, out_snap_ptr, out_snap_cap)
     out_snap_ptr = UInt64(Int(copy_mem.value()))
     out_snap_cap = copy_cap
-    out_snap_len = view.payload_size
+    out_snap_len = copy_len
     out_cam = view.header.camera
     out_sirius_flags = view.header.sirius_flags
 
@@ -727,6 +744,7 @@ def sim_restart_authored(
     cam: MsceneCamera,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
+    host: Optional[HostRenderTable] = None,
 ) -> Bool:
     """Replaces the running game with its authored scene, and silences the voices and DSP tails.
 
@@ -756,7 +774,7 @@ def sim_restart_authored(
     _ = ecs_propagate_waves(fresh.raw_mut(), True)
     ecs_mark_all_sim_dirty(fresh.raw_mut())
     var bodies = PhysicsWorld.empty()
-    guard sim_build_physics(bodies, fresh, alloc_fn, free_fn) else:
+    guard sim_build_physics(bodies, fresh, alloc_fn, free_fn, host) else:
         return False
 
     physics_world_destroy(physics, free_fn)

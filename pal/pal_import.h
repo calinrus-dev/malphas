@@ -1,9 +1,8 @@
 #ifndef MALPHAS_PAL_IMPORT_H
 #define MALPHAS_PAL_IMPORT_H
 
-/* Files dropped on the Workbench window, queued until the core imports them. Only the main thread of a host uses this. */
+/* Files dropped on the Workbench window, queued until the core takes them. Only the main thread of a host uses this. */
 #include "malphas_abi.h"
-#include "vk_bootstrap.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -15,13 +14,11 @@
 #endif
 
 #define PAL_IMPORT_QUEUE_CAP 8u
-#define PAL_IMPORT_PATH_CAP  512u /* with the terminator */
+#define PAL_IMPORT_PATH_CAP  512u /* with the terminator, as IMPORT_PATH_BYTES in runtime/workbench/state.mojo */
 
 static struct {
-    void*    renderer;
     uint32_t count;
     char     paths[PAL_IMPORT_QUEUE_CAP][PAL_IMPORT_PATH_CAP];
-    char     last[PAL_IMPORT_PATH_CAP];
 } g_imports;
 
 static inline void pal_import_push(const char* path, size_t length) {
@@ -33,14 +30,13 @@ static inline void pal_import_push(const char* path, size_t length) {
     g_imports.paths[g_imports.count++][length] = '\0';
 }
 
-static inline int32_t pal_import_glb(void* ctx, uint32_t op, void* out_import_128b) {
+/* The MalphasTakeDropFn of the Workbench hosts. */
+static inline int32_t pal_import_take(void* ctx, char* out_path, uint32_t path_cap) {
     (void)ctx;
-    if (op == 0u) return g_imports.renderer ? (int32_t)g_imports.count : 0;
-    if (op == 1u && g_imports.count != 0u) {
-        memcpy(g_imports.last, g_imports.paths[0], PAL_IMPORT_PATH_CAP);
-        memmove(g_imports.paths[0], g_imports.paths[1], --g_imports.count * sizeof(g_imports.paths[0]));
-    }
-    return malphas_vk_renderer_import_glb(g_imports.renderer, g_imports.last, (MalphasGlbImport*)out_import_128b);
+    if (g_imports.count == 0u || path_cap < PAL_IMPORT_PATH_CAP) return 0;
+    memcpy(out_path, g_imports.paths[0], PAL_IMPORT_PATH_CAP);
+    memmove(g_imports.paths[0], g_imports.paths[1], --g_imports.count * sizeof(g_imports.paths[0]));
+    return (int32_t)strlen(out_path);
 }
 
 /* Queues the local files of a text/uri-list (RFC 2483), one file://host/path per line. */

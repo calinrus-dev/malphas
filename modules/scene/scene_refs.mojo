@@ -1,6 +1,7 @@
-"""Stable authored mesh references and generation-safe system role bindings."""
+"""Stable references to authored meshes and mesh files, and generation-safe system role bindings."""
 
 from std.sys import size_of
+from std.utils import StaticTuple
 from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
@@ -15,6 +16,7 @@ from scene.scene_state import scene_root
 comptime ROLE_SPIN: UInt64 = 0x9E3779B97F4A7C15
 comptime ROLE_MOVE: UInt64 = 0xD1B54A32D192ED03
 comptime MAX_SCENE_ROLE_SLOTS: Int = 8
+comptime MESH_ASSET_PATH_BYTES: Int = 64
 
 
 @__annotation(UiReadOnlyTag(1))
@@ -29,6 +31,32 @@ struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
     @always_inline
     def of(kind: UInt32) -> Self:
         return Self(kind, 0)
+
+
+@__annotation(UiReadOnlyTag(1))
+@fieldwise_init
+struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable):
+    """The object of a .glb that an entity shows. Loading the scene finds its mesh and material again, which have other
+    slots in each session."""
+
+    var path: StaticTuple[UInt8, MESH_ASSET_PATH_BYTES]
+    """From the folder of the scene, padded with zeros. Empty for a file that no project holds."""
+    var object: UInt32
+    """Index among the objects of the file."""
+    var material: UInt32
+    """The material slot that the file gave. Another one in COL_PACKED_META is a later choice of the user."""
+
+    @staticmethod
+    def empty() -> Self:
+        return Self(StaticTuple[UInt8, MESH_ASSET_PATH_BYTES](fill=0), 0, 0)
+
+    def file(ref self) -> Span[UInt8, origin_of(self)]:
+        """The path without its padding."""
+        var bytes = Span(unsafe_ptr=Pointer(to=self.path).unsafe_bitcast[UInt8](), length=MESH_ASSET_PATH_BYTES)
+        var length = 0
+        while length < len(bytes) and bytes[length] != 0:
+            length += 1
+        return bytes[:length]
 
 
 @__annotation(UiReadOnlyTag(1))
@@ -178,6 +206,18 @@ def ecs_get_authored_mesh(world: World, eid: UInt64) -> UInt32:
     return ref_val.kind if _typed_component(world, eid, ref_val) else 0
 
 
+def ecs_ensure_mesh_asset_cid(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Int:
+    var cid = ecs_find_component_by_hash(world.raw(), PlanarSchema[MeshAssetRef].SCHEMA_HASH)
+    if cid >= 0:
+        return cid
+    return ecs_register_typed[MeshAssetRef](world.raw_mut(), alloc_fn, free_fn)
+
+
+def ecs_get_mesh_asset(world: World, eid: UInt64) -> Optional[MeshAssetRef]:
+    var asset = MeshAssetRef.empty()
+    return asset if _typed_component(world, eid, asset) else None
+
+
 def _scene_root(world: World) -> UInt64:
     var root = scene_root(world)
     ref raw = world.raw()
@@ -248,4 +288,5 @@ def ecs_resolve_role(world: World, role: UInt64) -> UInt64:
 
 def verify_scene_ref_layouts():
     comptime assert size_of[AuthoredMeshRef]() == 8
+    comptime assert size_of[MeshAssetRef]() == 72
     comptime assert size_of[SceneRoleBindings]() == 128

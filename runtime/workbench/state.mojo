@@ -89,8 +89,10 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x770D2DB0778D6257
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xE884B4D0609B6C08
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
+
+comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
 comptime EDITOR_MODE_PLAY: UInt32 = 1
@@ -397,7 +399,8 @@ struct EditorWorldState(Movable):
     var recovery: RecoverySession
     var layout_save_timer_s: Float32
     var layout_last_hash: UInt64
-    var glb_imported: Bool
+    var import_path: StaticTuple[UInt8, IMPORT_PATH_BYTES]
+    """The last file dropped on the window, as a C string."""
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -568,7 +571,7 @@ struct EditorWorldState(Movable):
         self.recovery = RecoverySession()
         self.layout_save_timer_s = 0.0
         self.layout_last_hash = 0
-        self.glb_imported = False
+        self.import_path = StaticTuple[UInt8, IMPORT_PATH_BYTES](fill=0)
 
 
 @always_inline

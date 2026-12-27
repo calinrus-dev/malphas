@@ -1,0 +1,134 @@
+"""Loads the .glb files whose objects a scene shows."""
+
+from abi.host import GlbImport, HostRenderTable
+from ecs import World
+from ecs.archetype import make_entity_id
+from ecs.planar_meta import schema_hash_of
+from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_col, slab_header, unpack_material_id
+from ecs.types import AllocPagesFn, FreePagesFn
+from ecs.world import ecs_get_typed, ecs_set_typed
+from ecs.world_storage import ecs_find_component_by_hash
+from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_get_authored_mesh
+
+comptime HOST_PATH_BYTES: Int = 304  # The folder of a project, at most 240 bytes, a slash, a path in it and a zero
+comptime MESH_ASSET_PATH_MAX: Int = HOST_PATH_BYTES - 240 - 2
+comptime RENDER_FLAGS: UInt32 = 0xF0000000  # Of COL_PACKED_META
+
+
+def mesh_asset_path_valid(path: Span[UInt8, _]) -> Bool:
+    """Whether a relative path leads to a .glb below the folder it starts from, on every host. It comes from a file."""
+    comptime assert MESH_ASSET_PATH_MAX < MESH_ASSET_PATH_BYTES
+    var n = len(path)
+    if n < 5 or n > MESH_ASSET_PATH_MAX or path[n - 4] != 46:
+        return False
+    if path[n - 3] | 32 != 103 or path[n - 2] | 32 != 108 or path[n - 1] | 32 != 98:  # g, l, b
+        return False
+    var start = 0
+    for i in range(n):
+        var c = path[i]
+        if c < 32 or c == 127:
+            return False
+        for reserved in StaticString('\\:*?"<>|').as_bytes():
+            if c == reserved:
+                return False
+        if c == 47:
+            # Windows ignores dots and spaces at the end of a name, so `.. ` leaves the folder as well.
+            if i == start or path[i - 1] == 46 or path[i - 1] == 32:
+                return False
+            start = i + 1
+    return n - start > 4
+
+
+def _beside(scene: Pointer[UInt8, ImmAnyOrigin], file: Span[UInt8, _]) -> Array[UInt8, HOST_PATH_BYTES]:
+    """C string path of a file in the folder of a scene, whose path is a C string too."""
+    var path = Array[UInt8, HOST_PATH_BYTES](fill=0)
+    var folder = 0
+    for i in range(HOST_PATH_BYTES - len(file) - 1):
+        path[i] = scene[unsafe_offset=i]
+        if path[i] == 0:
+            break
+        if path[i] == 47 or path[i] == 92:
+            folder = i + 1
+    for i in range(folder, HOST_PATH_BYTES):
+        path[i] = file[i - folder] if i - folder < len(file) else 0
+    return path^
+
+
+def _packed_slots(world: World, idx: Int) -> Optional[Pointer[UInt32, MutUntrackedOrigin]]:
+    var rec = world.raw().entities()[unsafe_offset=idx]
+    if rec.slab_ptr == 0 or not slab_has_col(slab_header(rec.slab_ptr)[], COL_PACKED_META):
+        return None
+    return slab_col_u32(rec.slab_ptr, COL_PACKED_META).unsafe_offset(Int(rec.row_in_slab))
+
+
+def _shown_asset(world: World, idx: Int, cid: Int) -> Optional[MeshAssetRef]:
+    """The object of a file that an entity slot shows. A mesh that the user chose instead has an AuthoredMeshRef."""
+    var asset = MeshAssetRef.empty()
+    var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
+    if not ecs_get_typed[MeshAssetRef](world.raw(), eid, cid, asset) or asset.path[0] == 0:
+        return None
+    return asset if ecs_get_authored_mesh(world, eid) == 0 and _packed_slots(world, idx) else None
+
+
+def _same_file(a: MeshAssetRef, b: MeshAssetRef) -> Bool:
+    for i in range(MESH_ASSET_PATH_BYTES):
+        if a.path[i] != b.path[i]:
+            return False
+    return True
+
+
+def _shown_before(world: World, idx: Int, asset: MeshAssetRef, cid: Int) -> Bool:
+    """Whether an earlier entity slot shows the same file. The objects of an import follow each other."""
+    for i in reversed(range(1, idx)):
+        var other = _shown_asset(world, i, cid)
+        if other and _same_file(other.value(), asset):
+            return True
+    return False
+
+
+def sim_load_mesh_assets(
+    mut world: World, host: Optional[HostRenderTable], scene: Pointer[UInt8, ImmAnyOrigin],
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Tuple[Int, Optional[MeshAssetRef]]:
+    """Gives the objects of a world just read from the file `scene` the meshes and materials of their .glb files.
+
+    Returns how many objects there are, and the first one whose file or place in it is missing. Such an object shows
+    a cube of its size, and finds its mesh again once the file is back.
+    """
+    var shown = 0
+    var lost = Optional[MeshAssetRef](None)
+    var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
+    guard host and cid >= 0 else:
+        return (shown, lost)
+    var limit = Int(world.raw().next_entity_index)
+    for first in range(1, limit):
+        var found = _shown_asset(world, first, cid)
+        if not found or _shown_before(world, first, found.value(), cid):
+            continue
+        var asset = found.value()
+        var file = GlbImport.empty()
+        if mesh_asset_path_valid(asset.file()):
+            var path = _beside(scene, asset.file())
+            file = host.value().load_glb(path.unsafe_ptr().as_imm())[1]
+            _ = path[0]
+        for idx in range(first, limit):
+            var other = _shown_asset(world, idx, cid)
+            if not other or not _same_file(other.value(), asset):
+                continue
+            var one = other.value()
+            var mesh = UInt32(0)
+            var material = UInt32(1)
+            if Int(one.object) < len(file.instances()):
+                var object = file.instances()[Int(one.object)]
+                mesh = file.first_mesh_id + object.mesh
+                material = file.first_material_id + object.material
+            elif not lost:
+                lost = one
+            var packed = _packed_slots(world, idx).value()
+            var chosen = unpack_material_id(packed[])
+            packed[] = (packed[] & RENDER_FLAGS) | pack_render_meta(material if chosen == one.material else chosen, mesh)
+            one.material = material
+            var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
+            _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, one)
+            shown += 1
+    return (shown, lost)

@@ -131,7 +131,7 @@ void*    malphas_vk_renderer_camera_buffer_ptr(void* renderer, uint64_t frame_in
 void     malphas_vk_renderer_set_env(void* renderer, const MalphasBenchConfig* bench);
 int32_t  malphas_vk_renderer_load_hdri(void* renderer, const char* shader_dir, const char* hdri_path);
 int32_t  malphas_vk_renderer_set_skin_palette(void* renderer, uint32_t skin_slot, const float* mat3x4_12f, uint32_t bone_count);
-void*    malphas_vk_renderer_render_table_ptr(void* renderer);
+void*    malphas_vk_renderer_render_table_ptr(void* renderer, MalphasImportGlbFn import_glb);
 void*    malphas_vk_renderer_swarm_table_ptr(void* renderer);
 double   malphas_vk_renderer_last_gpu_us(void* renderer);
 int32_t  malphas_vk_renderer_upload_ui_atlas(
@@ -169,8 +169,7 @@ int32_t  malphas_vk_renderer_request_capture(
 /* Returns 1 once per capture, after begin_frame has seen its fence. `pixels` lasts until the next request. */
 int32_t  malphas_vk_renderer_poll_capture(void* renderer, MalphasVkCapture* out);
 int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
-/* Adds the meshes of a .glb to the live pool. Returns 0, or -1 with the pool unchanged and a message in out->message. */
-int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, MalphasGlbImport* out);
+int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_128b); /* MalphasImportGlbFn */
 int32_t  malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir);
 int32_t  malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode);
 int32_t  malphas_vk_renderer_write_swarm_voxels(

@@ -124,6 +124,7 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64, "MalphasHostRenderTa
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_palette) == 24, "RenderTable.skin_set_palette");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_generation) == 32, "RenderTable.skin_generation");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_morph_weights) == 40, "RenderTable.skin_set_morph_weights");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, import_glb) == 56, "RenderTable.import_glb");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTable) == 64, "MalphasAudioTable size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAudioTelemetry) == 64, "MalphasAudioTelemetry size");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasFdtdBakeDesc) == 64, "MalphasFdtdBakeDesc size");

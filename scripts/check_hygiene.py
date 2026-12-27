@@ -132,7 +132,7 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "modules/audio": 13,
     "modules/gameplay": 0,
     "modules/hud_overlay": 2,
-    "modules/renderer": 4,
+    "modules/renderer": 2,
     "modules/scene": 5,
     "modules/sim_runtime": 3,
     "runtime/abi": 5,

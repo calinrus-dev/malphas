@@ -207,16 +207,16 @@ class TestPackProject(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
             pack_project.verify_packed_bundle(out_dir)
 
-    def test_release_keeps_the_sounds_that_the_player_opens_by_path(self) -> None:
-        sounds = self.project_dir / "assets" / "sounds"
-        sounds.mkdir()
-        for name in ("door.wav", "steps.mpak"):
-            (sounds / name).write_bytes(name.encode())
-        out_dir = self.tmp / "out-sounds"
+    def test_release_keeps_the_files_that_the_player_opens_by_path(self) -> None:
+        loose = self.project_dir / "assets" / "loose"
+        loose.mkdir()
+        for name in ("chair.glb", "door.wav", "steps.mpak"):
+            (loose / name).write_bytes(name.encode())
+        out_dir = self.tmp / "out-loose"
         manifest = pack_project.pack_project(
             self.project_dir, "release", out_dir, build_dir=self.build_dir, skip_systems_build=True)
-        shipped = out_dir / "share" / "malphas" / "project" / "assets" / "sounds"
-        for name in ("door.wav", "steps.mpak"):
+        shipped = out_dir / "share" / "malphas" / "project" / "assets" / "loose"
+        for name in ("chair.glb", "door.wav", "steps.mpak"):
             self.assertEqual((shipped / name).read_bytes(), name.encode())
         self.assertEqual(manifest["mpak_entries"], 4)  # As without them.
 

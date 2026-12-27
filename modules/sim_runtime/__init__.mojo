@@ -30,16 +30,13 @@ from .hud_resource import HUD_OVERLAY_QUADS, HudBuffer, HudOverlay, sim_bind_hud
 from .joint_resource import sim_joint_travel, sim_joints_destroy, sim_joints_refused, sim_set_joint, sim_sync_joints
 from .level_colliders import (
     LevelColliderBank,
-    MAX_LEVEL_HULLS,
-    MAX_LEVEL_MESHES,
     RESOURCE_LEVEL_COLLIDERS_HASH,
     sim_level_colliders_destroy,
-    sim_level_hull_ptr,
-    sim_level_mesh_ptr,
     sim_register_level_hull,
     sim_register_level_mesh,
     sim_set_level_collider,
 )
+from .mesh_assets import mesh_asset_path_valid, sim_load_mesh_assets
 from .motion_resource import (
     MOTION_CAPACITY,
     BodyMotion,

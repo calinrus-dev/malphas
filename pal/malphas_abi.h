@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 3u
+#define MALPHAS_ABI_VERSION 4u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u
@@ -234,21 +234,36 @@ typedef struct MalphasGlbInstance {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 72, "MalphasGlbInstance must be 72 bytes");
 
-/* The host owns the instances until the renderer is destroyed. */
+/* Triangles of a mesh of an imported .glb. Their corners run counterclockwise seen from outside. */
+typedef struct MALPHAS_ALIGN(8) MalphasGlbMesh {
+    uint64_t positions_ptr; /* const float[vertex_count * 3] */
+    uint64_t indices_ptr;   /* const uint32_t[index_count] */
+    uint32_t vertex_count;
+    uint32_t index_count;
+} MalphasGlbMesh;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbMesh) == 24, "MalphasGlbMesh must be 24 bytes");
+
+/* The host owns what the pointers lead to until the renderer is destroyed. */
 typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
     uint64_t instances_ptr; /* const MalphasGlbInstance[instance_count] */
+    uint64_t meshes_ptr;    /* const MalphasGlbMesh[mesh_count] */
     uint32_t instance_count;
+    uint32_t mesh_count;
     uint32_t first_mesh_id;
     uint32_t first_material_id;
-    uint32_t reserved0;
-    char     message[104];  /* what was imported, or why the import failed */
+    char     message[96];   /* what was imported, or why the import failed */
 } MalphasGlbImport;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbImport) == 128, "MalphasGlbImport must be 128 bytes");
 
-/* The host queues the dropped files. Op 0 returns how many wait. Op 1 imports the next one and op 2 the last one again:
- * 0 on success, -1 with a message on failure. */
-typedef int32_t (*MalphasImportGlbFn)(void* ctx, uint32_t op, void* out_import_128b);
+/* Adds the meshes and textures of a .glb to the live pool. A file with the same bytes as an earlier one is not added
+ * again. A NULL path asks for the import that `mesh_id` of the pool belongs to. Returns 0, or -1 with a message if there
+ * was a path. */
+typedef int32_t (*MalphasImportGlbFn)(void* ctx, const char* path, uint32_t mesh_id, void* out_import_128b);
+
+/* Takes the path of the oldest file dropped on the window. Returns its length, or 0 if none waits. */
+typedef int32_t (*MalphasTakeDropFn)(void* ctx, char* out_path, uint32_t path_cap);
 
 /* 64-byte Host AI Bridge vtable (pointed to by frame_state->ai_bridge_ptr; NULL in Player) */
 typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
@@ -259,7 +274,7 @@ typedef struct MALPHAS_ALIGN(8) MalphasAiBridgeTable {
     MalphasAiPollToolFn   poll_tool_req;
     MalphasAiToolResultFn submit_tool_result;
     MalphasAiPublishCtxFn publish_scene_ctx;
-    MalphasImportGlbFn    import_glb;
+    MalphasTakeDropFn     take_drop;
 } MalphasAiBridgeTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAiBridgeTable) == 64 || sizeof(void*) != 8,
@@ -423,7 +438,7 @@ typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
     uint64_t                skin_generation;        /* mirrors MalphasSkinDesc.generation without a call */
     MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the slot */
     uint64_t                surface_ptr;   /* Optional per-frame material overrides, valid after begin_frame. */
-    uint64_t                surface_bytes;
+    MalphasImportGlbFn      import_glb;    /* NULL on Android */
 } MalphasHostRenderTable;
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64 || sizeof(void*) != 8,

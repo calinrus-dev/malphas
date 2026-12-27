@@ -37,6 +37,7 @@ void malphas_vk_imports_free(MalphasVkRenderer* r, MeshImport* first) {
         free(first->materials);
         free(first->textures);
         free((void*)(uintptr_t)first->result.instances_ptr);
+        free((void*)(uintptr_t)first->result.meshes_ptr);
         free(first);
     }
 }

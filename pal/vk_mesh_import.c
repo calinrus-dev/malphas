@@ -152,8 +152,16 @@ static void describe(const ImportMaps* maps, MeshImport* rec) {
     const size_t cap  = sizeof(rec->result.message);
     int at = snprintf(text, cap, "Imported %u objects", rec->result.instance_count);
     if (maps->count > 0u) at += snprintf(text + at, cap - (size_t)at, ", %u textures", rec->texture_count);
-    if (maps->skipped > 0u) at += snprintf(text + at, cap - (size_t)at, " (%u skipped: %s)", maps->skipped, maps->reason);
-    snprintf(text + at, cap - (size_t)at, ". A saved scene does not keep their meshes");
+    if (maps->skipped > 0u) snprintf(text + at, cap - (size_t)at, " (%u skipped: %s)", maps->skipped, maps->reason);
+}
+
+/* The core builds colliders from these. */
+static void publish_meshes(MeshImport* rec) {
+    MalphasGlbMesh* out = (MalphasGlbMesh*)(uintptr_t)rec->result.meshes_ptr;
+    for (const TempMesh* m = rec->meshes; m < rec->meshes + rec->mesh_count; ++m) {
+        *out++ = (MalphasGlbMesh){ (uint64_t)(uintptr_t)m->pos, (uint64_t)(uintptr_t)m->idx, m->vcount, m->icount };
+    }
+    rec->result.mesh_count = rec->mesh_count;
 }
 
 static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshImport** link, MeshImport* rec) {
@@ -167,8 +175,9 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     rec->meshes    = (TempMesh*)calloc((size_t)total + 1u, sizeof(*rec->meshes));
     rec->materials = (ImportMaterial*)calloc((size_t)total + 1u, sizeof(*rec->materials));
     rec->result.instances_ptr = (uint64_t)(uintptr_t)calloc((size_t)total + 1u, sizeof(MalphasGlbInstance));
+    rec->result.meshes_ptr = (uint64_t)(uintptr_t)calloc((size_t)total + 1u, sizeof(MalphasGlbMesh));
     const char* problem = "Out of memory";
-    if (src && maps && list && rec->meshes && rec->materials && rec->result.instances_ptr) {
+    if (src && maps && list && rec->meshes && rec->materials && rec->result.instances_ptr && rec->result.meshes_ptr) {
         maps->list = list;
         problem = build_objects(s, MAX_MESH_ASSETS - r->mesh_count, rec, src, maps);
         if (!problem && r->material_count + rec->material_count > MALPHAS_MAX_GPU_MATERIALS) problem = "The material table is full";
@@ -179,15 +188,23 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     free(list);
     free(maps);
     if (problem) return problem;
+    publish_meshes(rec);
     *link = rec;
     if ((r->pack_path[0] ? malphas_vk_renderer_load_pak(r, r->pack_path) : malphas_vk_mesh_pool_init(r, "@builtin")) == 0) return NULL;
     *link = NULL;
     return "The mesh pool could not be rebuilt";
 }
 
-int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, MalphasGlbImport* out) {
+int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_128b) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    MalphasGlbImport* out = (MalphasGlbImport*)out_import_128b;
     memset(out, 0, sizeof(*out));
+    if (!path) {
+        const MeshImport* it = r->imports;
+        while (it && mesh_id - it->result.first_mesh_id >= it->mesh_count) it = it->next;
+        if (it) *out = it->result;
+        return it ? 0 : -1;
+    }
     size_t size = 0u;
     uint8_t* data = malphas_vk_read_file(path, &size);
     const uint64_t hash = data ? malphas_fnv1a_64(data, size) : 0u;
@@ -206,7 +223,10 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, Malphas
     }
     free(data);
     if (problem && problem != out->message) snprintf(out->message, sizeof(out->message), "%s", problem);
-    if (problem) return -1;
+    if (problem) {
+        fprintf(stderr, "error: cannot import '%s': %s\n", path, out->message);
+        return -1;
+    }
     *out = (*link)->result;
     return 0;
 }

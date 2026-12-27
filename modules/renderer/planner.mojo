@@ -3,12 +3,12 @@ from std.memory import pack_bits
 from std.sys import size_of
 from abi.host import (
     DispatchJobsFn,
-    FrameState, HostIoTable, HostRenderTable,
+    FrameState,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
 from scene.scene_camera import CameraView, scene_active_camera, scene_follow_camera
-from scene.scene_components import Projection, SURFACE_BYTES, rhi_sync_world_lights_and_env
+from scene.scene_components import Projection, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
 from ecs import World
 from ecs.slab import (
@@ -570,15 +570,8 @@ def system_flush_dirty_tiles_to_gpu_bda(
 
 def rhi_sync_frame_inputs(world: World, frame: FrameState):
     """Only the renderer interprets optional host services. Scene code receives bounded storage."""
-    var io_ptr = frame.io_table_ptr
-    var surfaces: UInt64 = 0
-    if io_ptr != 0:
-        var addr = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_ptr))[].render_table_ptr
-        if addr != 0:
-            var table = Pointer[HostRenderTable, ImmAnyOrigin](unsafe_from_address=Int(addr))
-            if table[].surface_bytes == UInt64(SURFACE_BYTES):
-                surfaces = table[].surface_ptr
-    _ = rhi_sync_world_lights_and_env(world, frame.camera_gpu_ptr, surfaces)
+    var host = frame.render_table()
+    _ = rhi_sync_world_lights_and_env(world, frame.camera_gpu_ptr, host.value().surface_ptr if host else UInt64(0))
 
 
 enum SceneView(TrivialRegisterPassable, Equatable):

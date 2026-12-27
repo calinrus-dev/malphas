@@ -2,11 +2,12 @@
 
 from abi.host import FrameState
 from ecs.archetype import entity_index, make_entity_id
+from ecs.planar_meta import schema_hash_of
 from ecs.registry import DTYPE_BOOL, DTYPE_F32, MAX_COMPONENTS
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.world import ecs_get_comp_name, ecs_get_component_field_range, ecs_get_telemetry
 from scene.scene_components import rhi_lookup_scene_comp_ids
-from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_role_bindings
+from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, MeshAssetRef, ecs_get_mesh_asset, ecs_role_bindings
 from scene.scene_state import scene_state_get
 from sim_runtime import sim_joint_travel
 from workbench.hierarchy import editor_entity_icon_and_name
@@ -207,6 +208,11 @@ def ai_serialize_entity_json(
                 fmt_str(out_buf, pos, cap, "-")
             fmt_u64(out_buf, pos, cap, UInt64(abs(whole)))
         fmt_str(out_buf, pos, cap, "}")
+        if raw.comp_descs()[unsafe_offset=cid].name_hash == schema_hash_of[MeshAssetRef]():
+            var asset = ecs_get_mesh_asset(state.ecs, eid).value()
+            fmt_str(out_buf, pos, cap, ',"file":"')
+            fmt_json_text(out_buf, pos, cap, asset.file().unsafe_ptr().as_imm(), len(asset.file()))
+            fmt_str(out_buf, pos, cap, '"')
         if cid == ids.joint_cid and state.mode != EDITOR_MODE_EDIT:
             fmt_str(out_buf, pos, cap, ',"travel":')
             _number(out_buf, pos, cap, sim_joint_travel(state.ecs, eid), 4)

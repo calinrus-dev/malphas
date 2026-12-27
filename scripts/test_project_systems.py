@@ -21,7 +21,7 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/clip_resource.mojo", "var gain: Float32", "var pan: Float32"),
     ("modules/sim_runtime/joint_resource.mojo", "var refused: Bool", "var reported: Bool"),
     ("modules/sim_runtime/joint_resource.mojo", "var owners: Pointer[UInt64", "var slots: Pointer[UInt32"),
-    ("modules/sim_runtime/level_colliders.mojo", "var hull_count: UInt32", "var mesh_count: UInt32"),
+    ("modules/sim_runtime/level_colliders.mojo", "var point_count: UInt32", "var triangle_count: UInt32"),
     ("modules/sim_runtime/motion_resource.mojo", "var count: Int", "var dropped: Int"),
     ("modules/sim_runtime/motion_resource.mojo", "var x: Float32", "var y: Float32"),
 )

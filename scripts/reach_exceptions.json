@@ -39,17 +39,6 @@
       "packages/physics/events.mojo:physics_stepper_interp_pos"
     ]
   },
-  "w8:glb-persist": {
-    "until": "0.4.0",
-    "reason": "No imported mesh becomes a collider, and no project gives an entity a hull or a mesh.",
-    "symbols": [
-      "modules/sim_runtime/level_colliders.mojo:sim_register_level_hull",
-      "modules/sim_runtime/level_colliders.mojo:sim_register_level_mesh",
-      "modules/sim_runtime/level_colliders.mojo:sim_set_level_collider",
-      "packages/physics/hull.mojo:physics_hull_build",
-      "packages/physics/mesh.mojo:physics_mesh_build"
-    ]
-  },
   "w8:music-stream": {
     "until": "0.4.0",
     "reason": "Async asset streaming and pak page cache APIs mounted by hosts without an active product consumer yet. Connect in w8:music-stream or retire.",

@@ -154,6 +154,13 @@ def mock_set_palette(
     return 0
 
 
+def mock_import_glb(
+    ctx: OpaquePointer[MutUntrackedOrigin], path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32,
+    result: OpaquePointer[MutUntrackedOrigin],
+) abi("C") -> Int32:
+    return -1
+
+
 def _make_mock_state() -> Int:
     var b = Int(_test_alloc(UInt64(STATE_BYTES), 64).value())
     var parents = Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=b + OFF_PARENTS)
@@ -206,7 +213,7 @@ def _make_frame(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
         1,
         mock_set_morph_weights,
         0,
-        0,
+        mock_import_glb,
     )
     io_addr = Int(_test_alloc(32, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
@@ -360,7 +367,7 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
         1,
         mock_set_morph_weights,
         0,
-        0,
+        mock_import_glb,
     )
     io_addr = Int(_test_alloc(32, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
