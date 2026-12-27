@@ -1,5 +1,19 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
+from .clip_resource import (
+    CLIP_CAPACITY,
+    ClipPlay,
+    ClipQueue,
+    sim_bind_clip_resource,
+    sim_clips,
+    sim_clips_overflowed,
+    sim_drain_clips,
+    sim_play_clip,
+    sim_play_music,
+    sim_set_bus_gain,
+    sim_set_bus_mute,
+    sim_stop_clip,
+)
 from .cue_resource import CUE_CAPACITY, CueQueue, SoundCue, sim_bind_cue_resource, sim_cues
 from .gameplay import (
     GAMEPLAY_ACTION_JUMP,

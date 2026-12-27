@@ -23,6 +23,9 @@ comptime TWO_PI: Float32 = 6.283185307179586
 # PHXM: 12-byte header, then per object 16 interleaved (freq f32, decay f32, 4 x u8 zone gain) records.
 comptime MODAL_HEADER_BYTES: Int = 12
 comptime MODAL_OBJECT_BYTES: Int = MODAL_MODES * 12
+# Every mode of a struck object starts in phase, so its first peak grows with the sum of the gains. The baked ones add up
+# to 12.9 at the edge of a bar, and four such strikes at once took 10 dB from the whole mix in the limiter.
+comptime FEM_GAIN_SUM: Float32 = 3.0
 
 # Material indices (matching phoenix_fem_modal_72.bin order: 6 geoms x 12 materials = 72 entries)
 comptime MAT_STEEL: Int = 0
@@ -277,13 +280,17 @@ def apply_fem_preset_to_modal_synth(
     preset: ModalObjectPreset,
     contact_zone: ContactZone = ZONE_EDGE,
 ) -> Int32:
-    """Replaces synthetic modal partials in `ModalSynthSimd` with solved 3D Hex8 FEM eigenmodes."""
+    """Replaces synthetic modal partials in `ModalSynthSimd` with solved 3D Hex8 FEM eigenmodes.
+
+    A zone whose gains add up to more than `FEM_GAIN_SUM` is scaled down to it.
+    """
     if synth.base_freq_addr == 0 or synth.base_tau_addr == 0 or synth.base_amp_addr == 0:
         return -1
     var fp = arena_span(synth, synth.base_freq_addr, synth.num_modes)
     var tp = arena_span(synth, synth.base_tau_addr, synth.num_modes)
     var ap = arena_span(synth, synth.base_amp_addr, synth.num_modes)
     var zg = preset.zone_vector(contact_zone)
+    var scale = FEM_GAIN_SUM / max(zg.reduce_add(), FEM_GAIN_SUM)
     var n = synth.num_modes
     var copy_n = MODAL_MODES if n >= MODAL_MODES else n
     for k in range(copy_n):
@@ -292,7 +299,7 @@ def apply_fem_preset_to_modal_synth(
         var gamma = preset.decays_s[k]
         var tau = Float32(1.0) / (gamma if gamma > Float32(0.05) else Float32(0.05))
         tp[k] = tau
-        ap[k] = zg[k]
+        ap[k] = zg[k] * scale
     for k in range(copy_n, n):
         fp[k] = Float32(0.0)
         tp[k] = Float32(0.002)

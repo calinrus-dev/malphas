@@ -17,6 +17,8 @@ SHARED_FIELDS = (
     ("packages/physics/joint_bank.mojo", "var stiffness: Float32", "var damping: Float32"),
     ("packages/physics/joint_bank.mojo", "var travel: Float32", "var rate: Float32"),
     ("packages/physics/joint_bank.mojo", "var joints_ptr: Int", "var events_ptr: Int"),
+    ("modules/sim_runtime/clip_resource.mojo", "var music: ClipPlay", "var plays: UInt32"),
+    ("modules/sim_runtime/clip_resource.mojo", "var gain: Float32", "var pan: Float32"),
     ("modules/sim_runtime/joint_resource.mojo", "var refused: Bool", "var reported: Bool"),
     ("modules/sim_runtime/joint_resource.mojo", "var owners: Pointer[UInt64", "var slots: Pointer[UInt32"),
     ("modules/sim_runtime/level_colliders.mojo", "var hull_count: UInt32", "var mesh_count: UInt32"),
@@ -59,7 +61,8 @@ def play_blank(stage: Path, project: Path) -> None:
     if (stage / "ready").read_text().splitlines()[0] != "2 0":
         raise AssertionError("Build did not publish the edited module")
     gameplay.write_text(code)
-    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", str(project),
+    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime",
+                    "-I", "deps/phoenix/src", "-I", str(project),
                     "tests/test_project_systems.mojo", str(staged_library(stage, 1)),
                     str(staged_library(stage, 2))], cwd=ROOT, check=True)
 
@@ -92,7 +95,8 @@ def check_layout_hash(stage: Path) -> None:
     program.write_text(PRINT_LAYOUT, encoding="utf-8")
 
     def layout() -> str:
-        return subprocess.run(["mojo", "run", "-O0", "-I", "packages", "-I", "modules", program.name],
+        return subprocess.run(["mojo", "run", "-O0", "-I", "packages", "-I", "modules",
+                              "-I", str(ROOT / "runtime"), "-I", str(ROOT / "deps/phoenix/src"), program.name],
                               cwd=stage, check=True, stdout=subprocess.PIPE, text=True).stdout
 
     ours = layout()

@@ -178,3 +178,15 @@ def project_first_scene_path(spec: ProjectManifest) -> Array[UInt8, 304]:
     _append_bytes(out_buf, pos, Span(unsafe_ptr=scenes, length=slen))
     _append_bytes(out_buf, pos, StaticString(".mscene").as_bytes())
     return out_buf^
+
+
+def project_file_path(root: Pointer[UInt8, ImmAnyOrigin], file: Span[UInt8, _]) -> Array[UInt8, 304]:
+    """Path of a file of the project as a C string. `root` is the folder of the project, also as a C string."""
+    var out_buf = Array[UInt8, 304](fill=0)
+    var pos = 0
+    while pos < 240 and root[unsafe_offset=pos] != 0:
+        out_buf[pos] = root[unsafe_offset=pos]
+        pos += 1
+    _append_bytes(out_buf, pos, StaticString("/").as_bytes())
+    _append_bytes(out_buf, pos, file)
+    return out_buf^

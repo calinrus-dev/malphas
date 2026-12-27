@@ -36,6 +36,7 @@ from phx_audio.arena import (
 )
 from phx_audio.fdtd import Fdtd2DSolver, fdtd_min_stable_dx
 from phx_audio.limiter import TruePeakLimiter
+from .clip_voices import AUDIO_CLIP_BYTES, ClipVoices
 from .foley_bridge import FoleyVoices
 from .impact_material import AUDIO_MAT_STONE, ImpactMaterial
 from .modal_voices import ModalVoices
@@ -103,6 +104,7 @@ struct MalphasAudioWorld(Movable):
     # In the arena, which outlives a core reload
     var foley: Optional[Pointer[FoleyVoices, MutUntrackedOrigin]]
     var modal: Optional[Pointer[ModalVoices, MutUntrackedOrigin]]
+    var clips: Optional[Pointer[ClipVoices, MutUntrackedOrigin]]
     var foley_signals_addr: Int
     var ir_buf_addr: Int
     var scratch_mono_addr: Int
@@ -132,6 +134,7 @@ struct MalphasAudioWorld(Movable):
         self.voices_addr = 0
         self.foley = None
         self.modal = None
+        self.clips = None
         self.foley_signals_addr = 0
         self.ir_buf_addr = 0
         self.scratch_mono_addr = 0
@@ -163,6 +166,7 @@ def verify_audio_layouts():
 
 def _required_arena_bytes(sample_rate: Int, block_frames: Int) -> UInt64:
     var total = SpatialAcousticProcessor.required_bytes(sample_rate, block_frames)
+    total += ClipVoices.required_bytes(block_frames)
     total += ModalVoices.required_bytes()
     total += TruePeakLimiter.required_bytes(sample_rate, 2, 3.0)
     total += align_up(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN)
@@ -181,7 +185,7 @@ def audio_world_init(
     sample_rate: Int = AUDIO_SAMPLE_RATE,
     block_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Allocates a single PAL AudioArena for 64 voices, 64 foley voices, FOA/HRTF, FDN, 16 modal voices & TruePeakLimiter.
+    """Allocates a single PAL AudioArena for 64 voices, 64 foley voices, FOA/HRTF, FDN, 16 modal voices, 32 clip voices & TruePeakLimiter.
 
     `block_frames` must be a multiple of `FOLEY_CONTROL_FRAMES`, which is 32.
     """
@@ -202,8 +206,11 @@ def audio_world_init(
     world.sample_rate = Int32(sample_rate)
     world.block_frames = Int32(block_frames)
 
+    var clips = ClipVoices()
     var modal = ModalVoices()
     var rc = world.spatial.init_in_arena(arena, sample_rate, block_frames)
+    if rc == PHX_AUD_OK:
+        rc = clips.init_in_arena(arena, sample_rate, block_frames)
     if rc == PHX_AUD_OK:
         rc = modal.init_in_arena(arena, sample_rate)
     if rc == PHX_AUD_OK:
@@ -212,6 +219,7 @@ def audio_world_init(
     world.voices_addr = arena.alloc_bytes(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN, True)
     var foley_addr = arena.alloc_bytes(size_of[FoleyVoices](), AUDIO_ALIGN, False)
     var modal_addr = arena.alloc_bytes(size_of[ModalVoices](), AUDIO_ALIGN, False)
+    var clips_addr = arena.alloc_bytes(size_of[ClipVoices](), AUDIO_ALIGN, False)
     world.foley_signals_addr = arena.alloc_f32(TILE_WIDTH * block_frames, False)
     world.ir_buf_addr = arena.alloc_f32(FDTD_IR_MAX_LEN, True)
     world.scratch_mono_addr = arena.alloc_f32(block_frames, True)
@@ -228,11 +236,17 @@ def audio_world_init(
     world.foley.value()[] = FoleyVoices(sample_rate)
     world.modal = Pointer[ModalVoices, MutUntrackedOrigin](unsafe_from_address=modal_addr)
     world.modal.value()[] = modal^
+    world.clips = arena_span[ClipVoices](world, clips_addr, 1).unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    world.clips.value()[] = clips^
     world.enabled = 1
     return 0
 
 
 def audio_world_destroy(mut world: MalphasAudioWorld, free_fn: FreePagesFn):
+    if world.clips:
+        ref pages = world.clips.value()[].pages
+        if pages:
+            free_fn(pages.value(), UInt64(AUDIO_CLIP_BYTES))
     if world.arena_base != 0 and world.arena_bytes > 0:
         free_fn(
             OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.arena_base)),
@@ -242,16 +256,18 @@ def audio_world_destroy(mut world: MalphasAudioWorld, free_fn: FreePagesFn):
 
 
 def audio_reset_playback(mut world: MalphasAudioWorld):
-    """Silences all voices, modal tails, and DSP delay lines in-place without reallocating."""
+    """Silences all voices, modal tails, and DSP delay lines in-place without reallocating, and forgets the clips and bus gains."""
     world.active_voice_count = 0
     world.last_peak_lin = Float32(0.0)
     if world.modal:
         world.modal.value()[].silence()
     guard world.enabled != 0 and world.arena_base != 0 and world.arena_bytes > 0 else:
         return
-    # The spatial processor is the arena's first block, so it is rebuilt in place.
+    # The spatial processor and the clip mixer are the arena's first blocks, so they are rebuilt in place.
     var arena = AudioArena(Int(world.arena_base), Int(world.arena_bytes))
     var rc = world.spatial.init_in_arena(arena, Int(world.sample_rate), Int(world.block_frames))
+    if rc == PHX_AUD_OK:
+        rc = world.clips.value()[].init_in_arena(arena, Int(world.sample_rate), Int(world.block_frames))
     world.limiter.reset()
     zero_bytes(world.voices_addr, AUDIO_MAX_VOICES * size_of[AudioVoice3D]())
     world.foley.value()[] = FoleyVoices(Int(world.sample_rate))
@@ -589,6 +605,26 @@ def _render_room_reflections_and_reverb(
             mr[i] = sanitize_f32_scalar(mr[i] + sr_p[i] * late_g)
 
 
+def _mix_clips(mut world: MalphasAudioWorld, n: Int) -> UInt32:
+    """Puts the synthesized mix under the effects and master buses, adds the clips and returns how many of them go on."""
+    var ml = arena_span(world, world.mix_l_addr, n)
+    var mr = arena_span(world, world.mix_r_addr, n)
+    ref clips = world.clips.value()[]
+    for i in range(n):
+        var gain = clips.synth_gain.advance()
+        ml[i] = ml[i] * gain
+        mr[i] = mr[i] * gain
+    if clips.count == 0:
+        return 0
+    _ = clips.mixer.mix_block_planar(world.spatial.scratch_l_addr, world.spatial.scratch_r_addr, n)
+    var cl = arena_span(world.spatial, world.spatial.scratch_l_addr, n)
+    var cr = arena_span(world.spatial, world.spatial.scratch_r_addr, n)
+    for i in range(n):
+        ml[i] = ml[i] + cl[i]
+        mr[i] = mr[i] + cr[i]
+    return UInt32(clips.mixer.active_voices())
+
+
 def audio_render_block(
     mut world: MalphasAudioWorld,
     listener_pos: Vec3f,
@@ -597,7 +633,7 @@ def audio_render_block(
     out_interleaved_addr: Int,
     num_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Renders up to 64 spatial voices + 64 foley voices + 16 modal voices -> FOA -> HRTF + FDN -> -1.0 dBTP True-Peak Limiter.
+    """Renders up to 64 spatial voices + 64 foley voices + 16 modal voices -> FOA -> HRTF + FDN, + 32 clip voices -> buses -> -1.0 dBTP True-Peak Limiter.
 
     Refuses a `num_frames` that is not a multiple of `FOLEY_CONTROL_FRAMES`.
     """
@@ -620,6 +656,7 @@ def audio_render_block(
         world.spatial.foa, world.er_feed_addr, world.scratch_mono_addr, n, listener_pos
     )
     _render_room_reflections_and_reverb(world, n, listener_yaw, listener_pitch)
+    active_cnt += _mix_clips(world, n)
 
     var ml = arena_span(world, world.mix_l_addr, n)
     var mr = arena_span(world, world.mix_r_addr, n)

@@ -259,7 +259,8 @@ def _corner(physics: PhysicsWorld, x: Int, y: Int, z: Int, body: Int) -> Vec3f:
     )
 
 
-def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float32):
+def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float32) -> Bool:
+    """Moves the drone, and returns whether it chases the player."""
     var entity = ecs_resolve_role(world, ecs_role_hash_bytes(ROLE.unsafe_ptr(), ROLE.byte_length()))
     if not scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH):
         var at = Vec3f(0.0, 0.0, 0.0)
@@ -270,12 +271,14 @@ def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float
             scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH).value()[] = sentry^
         except:
             print("GUARD error: malformed tree")
-            return
+            return False
     ref sentry = scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH).value()[]
     sentry.tick(physics, player, dt)
     var at = sentry.drone.position
     at.y = HOVER_Y
+    var chasing = sentry.drone.mode == DroneMode.chase
     if sentry.drone.alarmed:
         sentry.drone.alarmed = False
         emit_strike(sim_cues(world).value()[], "alert", AUDIO_MAT_GLASS, at, ALERT_STRIKE)
     ecs_set_local_pos(world.raw_mut(), entity, at.x, at.y, at.z)
+    return chasing

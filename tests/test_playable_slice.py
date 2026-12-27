@@ -20,10 +20,12 @@ import threading
 import time
 from typing import Callable, NamedTuple
 import unittest
+import wave
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "samples" / "playable_slice")]
 
+import build_sounds  # noqa: E402
 from package_project_player import build_project_player_bundle  # noqa: E402
 from visual_diff import PpmImage, compare_images, write_png  # noqa: E402
 
@@ -312,6 +314,10 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertEqual(self.player.process.wait(max(self.player.deadline - time.monotonic(), 1.0)), 0)
         for s in self.player.samples:
             self.assertTrue(all(map(math.isfinite, s[1:4] + s[6:13])))
+        self.assertIn("theme", self.player.cues)
+        # The host logs a clip that the bundle lacks or that it cannot decode.
+        log = [*self.player.log, *iter(self.player.unread.get, None)]
+        self.assertEqual([line for line in log if "sound clip" in line], [])
 
     def test_collect_beacon_hit_wall_and_jump(self) -> None:
         x11, player = self.x11, self.player
@@ -528,12 +534,20 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertGreater(max(sightings) - min(sightings), 40)
 
         self.assertLessEqual({("halts", "patrol"), ("starts", "chase"), ("starts", "evade"), ("halts", "evade")}, set(player.guard))
-        self.assertIn("alert", player.cues)
+        self.assertLessEqual({"alert", "siren", "calm"}, set(player.cues))
         print(f"chase {near} at {near_gap:.2f} m, evade {flee}, away {away} at {away_gap:.2f} m")
         self.assertGreater(near_gap, TOO_CLOSE)
         self.assertGreater(away_gap, FOLLOW_DISTANCE)
 
         print(f"stamina bar {stamina_bar(rest)} -> {stamina_bar(tired)} pixels")
+
+
+class SoundsTest(unittest.TestCase):
+    def test_wavs_match_build_sounds(self) -> None:
+        for name, samples in build_sounds.loops().items():
+            with self.subTest(name), wave.open(str(build_sounds.ASSETS / name)) as wav:
+                self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, build_sounds.RATE))
+                self.assertEqual(wav.readframes(wav.getnframes()), struct.pack(f"<{len(samples)}h", *samples))
 
 
 if __name__ == "__main__":
