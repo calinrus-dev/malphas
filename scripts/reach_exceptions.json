@@ -1,224 +1,200 @@
 {
   "modules/anim_runtime/curve_sync.mojo": {
-    "lines": 54,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 54,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "modules/audio/mixer_buses.mojo": {
-    "lines": 429,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 429,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "modules/renderer/graph.mojo": {
-    "lines": 144,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 144,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "modules/sim_runtime/replay.mojo": {
-    "lines": 343,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 343,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/animation/blend_tree.mojo": {
-    "lines": 411,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 411,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/animation/cloth.mojo": {
-    "lines": 242,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 242,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/animation/ragdoll.mojo": {
-    "lines": 122,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 122,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/animation/rig_pool.mojo": {
-    "lines": 463,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 463,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/behavior/utility.mojo": {
-    "lines": 164,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 164,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/ecs/plugins.mojo": {
+    "issue": 0,
     "lines": 150,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
-  },
-  "packages/ecs/reflect_ui.mojo": {
-    "lines": 517,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
-  },
-  "packages/ecs/signals.mojo": {
-    "lines": 373,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/ecs/states.mojo": {
-    "lines": 295,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 295,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/input/replay.mojo": {
-    "lines": 402,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 402,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/nav/obstacles.mojo": {
-    "lines": 174,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 174,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/net/bitstream.mojo": {
-    "lines": 192,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 192,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/net/rollback.mojo": {
-    "lines": 147,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 147,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/net/snapshot_delta.mojo": {
-    "lines": 233,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 233,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/net/transport.mojo": {
-    "lines": 337,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 337,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/physics/spatial.mojo": {
-    "lines": 799,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 799,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/fractal.mojo": {
-    "lines": 98,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 98,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/heightfield.mojo": {
-    "lines": 146,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 146,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/noise.mojo": {
-    "lines": 276,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 276,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/random.mojo": {
-    "lines": 42,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 42,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/scatter.mojo": {
-    "lines": 103,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 103,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/procgen/spline.mojo": {
-    "lines": 148,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 148,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/render_graph/graph.mojo": {
-    "lines": 647,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 647,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/sirius/restir.mojo": {
-    "lines": 336,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 336,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/sirius/sampling_bank.mojo": {
-    "lines": 91,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 91,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/sirius/sdf_clipmap.mojo": {
-    "lines": 191,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 191,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/sirius/sirius.mojo": {
-    "lines": 83,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 83,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/vfs/asset_server.mojo": {
-    "lines": 510,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 510,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "packages/vfs/pak_stream.mojo": {
-    "lines": 401,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 401,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "runtime/workbench/export_profiles.mojo": {
-    "lines": 475,
-    "until": "0.3.0",
     "issue": 0,
-    "plan": "wire|delete"
+    "lines": 475,
+    "plan": "wire|delete",
+    "until": "0.3.0"
   },
   "runtime/workbench/play_scrub.mojo": {
+    "issue": 0,
     "lines": 330,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
-  },
-  "runtime/workbench/splines.mojo": {
-    "lines": 584,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
-  },
-  "runtime/workbench/viewport_split.mojo": {
-    "lines": 428,
-    "until": "0.3.0",
-    "issue": 0,
-    "plan": "wire|delete"
+    "plan": "wire|delete",
+    "until": "0.3.0"
   }
 }

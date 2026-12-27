@@ -27,7 +27,6 @@ from test_workbench_ux import main as check_ux
 from test_workbench_session_metrics import main as check_session_metrics
 from test_profiler_memory import main as check_profiler_memory
 from test_workbench_play_scrub import main as check_play_scrub
-from test_workbench_splines_viewports import main as check_splines_viewports
 
 
 def main() raises:
@@ -58,5 +57,4 @@ def main() raises:
     check_session_metrics()
     check_profiler_memory()
     check_play_scrub()
-    check_splines_viewports()
     print("Workbench functional checks passed")
