@@ -38,6 +38,7 @@ from physics.hull_bodies import body_hull
 from physics.snapshot import physics_world_grow
 from physics.solver import MAX_STEP
 from physics.world import body_handle_index, body_quat, load_vec3
+from scene.acoustic_material import AcousticMaterial
 from scene.scene_components import (
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, COLLIDER_TRIMESH,
     PRIM_CAPSULE, PRIM_SPHERE, Collider, LevelColliderRef, rhi_register_scene_components,
@@ -386,8 +387,19 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: EcsWorld, mut physics: PhysicsWo
 
 
 def _sim_impact_material(
-    ecs: EcsWorld, a: UInt64, b: UInt64, materials_published: Bool, builtin_pool: Bool
-) -> Int32:
+    ecs: EcsWorld, a: UInt64, b: UInt64, acoustic_cid: Int, materials_published: Bool, builtin_pool: Bool
+) -> Tuple[Int32, Float32, Float32]:
+    if acoustic_cid >= 0:
+        for side in range(2):
+            var eid = b if side == 0 else a
+            if eid == 0 or not ecs_is_alive(ecs, eid):
+                continue
+            var am = ecs_get_planar_fast[AcousticMaterial](ecs, eid, acoustic_cid)
+            if am:
+                var m = am.value()
+                var g = min(max(m.gain, Float32(0.0)), Float32(2.0))
+                var p = min(max(m.pitch_scale, Float32(0.35)), Float32(3.0))
+                return (Int32(m.material), g, p)
     for side in range(2):
         var eid = b if side == 0 else a
         if eid == 0 or not ecs_is_alive(ecs, eid):
@@ -397,9 +409,9 @@ def _sim_impact_material(
             continue
         var slot = unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)])
         if not materials_published and (slot == 1 or slot == 2 or (slot == 9 and builtin_pool)):
-            return AUDIO_MAT_METAL
-        return AUDIO_MAT_STONE
-    return AUDIO_MAT_STONE
+            return (AUDIO_MAT_METAL, Float32(1.0), Float32(1.0))
+        return (AUDIO_MAT_STONE, Float32(1.0), Float32(1.0))
+    return (AUDIO_MAT_STONE, Float32(1.0), Float32(1.0))
 
 
 def _sim_strike_new_contacts(
@@ -410,6 +422,7 @@ def _sim_strike_new_contacts(
     var inv_mass = physics.f32_col(physics.off_inv_mass)
     var contacts = physics.contacts_ptr()
     var total = Int(physics.stats.contact_count)
+    var acoustic_cid = ecs_find_component_by_hash(ecs, schema_hash_of[AcousticMaterial]())
     var triggered = UInt32(0)
     var i = 0
     while i < total:
@@ -429,11 +442,11 @@ def _sim_strike_new_contacts(
             continue
         var mat = _sim_impact_material(
             ecs, entities[unsafe_offset=Int(first.body_a)], entities[unsafe_offset=Int(first.body_b)],
-            materials_published, builtin_pool,
+            acoustic_cid, materials_published, builtin_pool,
         )
         # The change of speed of the lighter body. The impulse alone would make every heavy body strike at full volume.
-        var velocity = impulse * max(inv_mass[unsafe_offset=Int(first.body_a)], inv_mass[unsafe_offset=Int(first.body_b)])
-        if audio_trigger_modal_impact(audio, mat, center * (Float32(1.0) / Float32(hits)), velocity) >= 0:
+        var velocity = impulse * max(inv_mass[unsafe_offset=Int(first.body_a)], inv_mass[unsafe_offset=Int(first.body_b)]) * mat[1]
+        if audio_trigger_modal_impact(audio, mat[0], center * (Float32(1.0) / Float32(hits)), velocity, mat[2]) >= 0:
             triggered += 1
     return triggered
 
