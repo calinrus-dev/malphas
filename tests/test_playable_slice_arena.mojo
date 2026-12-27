@@ -104,7 +104,6 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     assert_equal(at.distance(Vec3f(20.0, 0.0, 0.0)), 0.0)
     assert_true(ecs_is_alive(world.raw(), placed[1]))
     assert_equal(player.arena.beacons.score, 1)
-    assert_true(player.arena.pad_hull_id > 0)
     physics_world_destroy(room, _free)
     sim_world_destroy(world, _free)
 

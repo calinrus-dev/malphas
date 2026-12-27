@@ -7,10 +7,12 @@ from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from hud import HudQuad
 from input import InputActionMap
-from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsMesh
+from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
+from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
 from .cue_resource import CueQueue
 from .hud_resource import HudOverlay
+from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank
 from .motion_resource import BodyMotion, MotionQueue
 
@@ -37,6 +39,11 @@ def _shared_types() -> UInt64:
     hash = _fold[HudQuad](hash)
     hash = _fold[MotionQueue](hash)
     hash = _fold[BodyMotion](hash)
+    hash = _fold[JointBankHandle](hash)
+    hash = _fold[SceneJoints](hash)
+    hash = _fold[PhysicsJointBank](hash)
+    hash = _fold[PhysicsJoint](hash)
+    hash = _fold[JointState](hash)
     hash = _fold[LevelColliderBank](hash)
     hash = _fold[PhysicsHull](hash)
     hash = _fold[PhysicsMesh](hash)

@@ -168,6 +168,24 @@ def test_a_motor_wakes_its_door_only_when_it_changes() raises:
         assert_almost_equal(physics_get_angular_velocity(w, door).z, speed, atol=0.02)
 
 
+def test_a_hinge_takes_another_axis_from_where_it_is() raises:
+    """A bar that a motor has turned by 1 rad about Z goes on about X. The first turn neither comes back nor counts."""
+    var w, bank = rig(0)
+    var bar, k = arm(w, bank, False)
+    assert_true(physics_joint_set_motor(bank, k, 1, 50))
+    for _ in range(60):
+        physics_step(w, bank, DT)
+    assert_almost_equal(physics_joint_travel(bank, k), Float32(1), atol=0.02)
+    var before = physics_get_orientation(w, bar)
+    for _ in range(30):
+        assert_true(physics_joint_set_axis(bank, k, Vec3f(3, 0, 0)))  # Only the first call changes it
+        physics_step(w, bank, DT)
+    assert_almost_equal(physics_joint_travel(bank, k), Float32(0.5), atol=0.02)
+    var turn = physics_get_orientation(w, bar).mul(before.conjugate())
+    assert_almost_equal(2 * atan2(turn.x, turn.w), Float32(0.5), atol=0.02)
+    assert_false(physics_joint_set_axis(bank, k, Vec3f(2e6, 0, 0)))
+
+
 def blow(drive: Int, bounce: Float32, swapped: Bool) -> Float32:
     """The highest speed of a bar that rests until a ball of five times its mass hits its end from below."""
     var w, bank = rig(Float32(-1) if drive in (2, 4) else Float32(0))

@@ -209,21 +209,27 @@ def test_fixed_joint_keeps_relative_orientation_under_load() raises:
 
 def test_spring_sag_and_first_dip() raises:
     # stiffness 0.1 is 30 * 0.1 / 0.9 = 3.333 Hz: sag g / w^2 = 22.364 mm, half period 0.15 s
-    var w, bank = rig(-9.81)
-    var top = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 5, 0), Vec3f(0.1, 0.1, 0.1)))
-    var bob = physics_spawn_body(w, box(Vec3f(0, 4, 0), Vec3f(0.1, 0.1, 0.1), 1))
-    _ = physics_joint_add(bank, JOINT_DISTANCE, top, bob, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 1.0, 0.1, 0.0)
-    var lowest = Float32(4)
-    var when = 0
-    for k in range(1200):
-        physics_step(w, bank, DT)
-        var y = physics_get_position(w, bob).y
-        if y < lowest:
-            lowest = y
-            when = k + 1
-    assert_almost_equal(4 - physics_get_position(w, bob).y, Float32(0.022364), atol=2e-5)
-    assert_equal(when, 9)
-    assert_true(4 - lowest > Float32(0.04) and 4 - lowest < Float32(0.0448))
+    for late in [False, True]:  # From the start, or once the bob has hung from a rigid joint
+        var w, bank = rig(-9.81)
+        var top = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 5, 0), Vec3f(0.1, 0.1, 0.1)))
+        var bob = physics_spawn_body(w, box(Vec3f(0, 4, 0), Vec3f(0.1, 0.1, 0.1), 1))
+        var stiffness = Float32(1.0) if late else Float32(0.1)
+        var k = physics_joint_add(bank, JOINT_DISTANCE, top, bob, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 1.0, stiffness, 0.0)
+        if late:
+            for _ in range(60):
+                physics_step(w, bank, DT)
+            assert_true(physics_joint_set_spring(bank, k, 0.1, 0.0))
+        var lowest = Float32(4)
+        var when = 0
+        for i in range(1200):
+            physics_step(w, bank, DT)
+            var y = physics_get_position(w, bob).y
+            if y < lowest:
+                lowest = y
+                when = i + 1
+        assert_almost_equal(4 - physics_get_position(w, bob).y, Float32(0.022364), atol=2e-5)
+        assert_equal(when, 9)
+        assert_true(4 - lowest > Float32(0.04) and 4 - lowest < Float32(0.0448))
 
 
 def test_projection_assembles_and_lets_joints_sleep() raises:
@@ -286,20 +292,27 @@ def test_rope_opens_from_coincident_anchors() raises:
     assert_almost_equal(_gap(w, bank, 0), Float32(1), atol=1e-3)
 
 
-def test_disabled_joint_wakes_its_bodies() raises:
-    var w, bank = rig(-9.81)
-    w.sleep_delay_sec = 0.45
-    var top = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 5, 0), Vec3f(0.1, 0.1, 0.1)))
-    var bob = physics_spawn_body(w, box(Vec3f(0, 4, 0), Vec3f(0.1, 0.1, 0.1), 1))
-    var k = physics_joint_add(bank, JOINT_DISTANCE, top, bob, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 1.0, 1.0)
-    for _ in range(120):
-        physics_step(w, bank, DT)
-    assert_true(physics_is_sleeping(w, bob))
-    bank.joints()[unsafe_offset=Int(k)].flags = 0
-    for _ in range(60):
-        physics_step(w, bank, DT)
-    # 4 - g / 2
-    assert_almost_equal(physics_get_position(w, bob).y, Float32(-0.905), atol=0.1)
+def test_a_disabled_or_removed_joint_wakes_its_bodies() raises:
+    for removed in [False, True]:
+        var w, bank = rig(-9.81)
+        w.sleep_delay_sec = 0.45
+        var top = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 5, 0), Vec3f(0.1, 0.1, 0.1)))
+        var bob = physics_spawn_body(w, box(Vec3f(0, 4, 0), Vec3f(0.1, 0.1, 0.1), 1))
+        var k = physics_joint_add(bank, JOINT_DISTANCE, top, bob, Vec3f(0, 0, 0), Vec3f(0, 0, 0), 1.0, 1.0)
+        for _ in range(120):
+            assert_true(physics_joint_set_spring(bank, k, 1.0, 0.25))  # As it is
+            physics_step(w, bank, DT)
+        assert_true(physics_is_sleeping(w, bob))
+        if removed:
+            assert_true(physics_joint_remove(w, bank, k))
+            assert_false(physics_joint_remove(w, bank, k))
+            assert_equal(bank.joint_count, 0)
+        else:
+            bank.joints()[unsafe_offset=Int(k)].flags = 0
+        for _ in range(60):
+            physics_step(w, bank, DT)
+        # 4 - g / 2
+        assert_almost_equal(physics_get_position(w, bob).y, Float32(-0.905), atol=0.1)
 
 
 def test_a_joint_holds_while_one_end_hits_the_floor() raises:

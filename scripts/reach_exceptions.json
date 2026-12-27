@@ -60,10 +60,12 @@
   },
   "w8:glb-persist": {
     "until": "0.4.0",
-    "reason": "No imported mesh becomes a collider. The playable slice registers a hull and never attaches it.",
+    "reason": "No imported mesh becomes a collider, and no project gives an entity a hull or a mesh.",
     "symbols": [
+      "modules/sim_runtime/level_colliders.mojo:sim_register_level_hull",
       "modules/sim_runtime/level_colliders.mojo:sim_register_level_mesh",
       "modules/sim_runtime/level_colliders.mojo:sim_set_level_collider",
+      "packages/physics/hull.mojo:physics_hull_build",
       "packages/physics/mesh.mojo:physics_mesh_build"
     ]
   },

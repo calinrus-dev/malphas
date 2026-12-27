@@ -14,7 +14,7 @@ from math.vec import Vec3f
 from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
-from sim_runtime import CueQueue, sim_register_level_hull
+from sim_runtime import CueQueue
 
 from .effects import CHECKPOINT, PICKUP, emit_burst, emit_foley, emit_strike
 from .motion import BEACONS, MOTION_RESOURCE_HASH, BeaconPose, SliceMotion
@@ -35,7 +35,6 @@ struct SliceArena(Copyable, Movable):
     var beacons: CollectibleSet
     var checkpoints: CheckpointTracker
     var centers: Array[Vec3f, 4]
-    var pad_hull_id: UInt32
 
     def __init__(out self, world: World, spawn: Vec3f):
         self.triggers = TriggerSystem()
@@ -43,7 +42,6 @@ struct SliceArena(Copyable, Movable):
         self.beacons = CollectibleSet()
         self.checkpoints = CheckpointTracker(RespawnPose(spawn, 0.0))
         self.centers = Array[Vec3f, 4](fill=Vec3f(0.0, 0.0, 0.0))
-        self.pad_hull_id = 0
         for i in range(PAD + 1):
             var at = Vec3f(0.0, 0.0, 0.0)
             _ = ecs_get_pos_checked(world.raw(), _entity(world, i), at.x, at.y, at.z)
@@ -75,15 +73,9 @@ struct SliceArena(Copyable, Movable):
         """Moves the beacons with their tweens, removes the collected ones and sinks the pad once it is active.
 
         Returns how strongly the HUD flashes for the score and for a respawn."""
-        if self.pad_hull_id == 0:
-            var verts: Array[Vec3f, 8] = [
-                Vec3f(-0.45, -0.06, -0.45), Vec3f(0.45, -0.06, -0.45),
-                Vec3f(0.45, -0.06, 0.45), Vec3f(-0.45, -0.06, 0.45),
-                Vec3f(-0.35, 0.06, -0.35), Vec3f(0.35, 0.06, -0.35),
-                Vec3f(0.35, 0.06, 0.35), Vec3f(-0.35, 0.06, 0.35),
-            ]
-            self.pad_hull_id = sim_register_level_hull(world, verts.unsafe_ptr().as_imm(), 8)
-            _ = verts[0]
+        if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
+            _ = ecs_register_resource(world.raw_mut(), MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
+            scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()
             var pad_ent = _entity(world, PAD)
             if pad_ent != INVALID_ENTITY and world.raw().alloc_fn_addr != 0 and world.raw().free_fn_addr != 0:
                 var a_addr = world.raw().alloc_fn_addr
@@ -91,9 +83,6 @@ struct SliceArena(Copyable, Movable):
                 var alloc_fn = Pointer(to=a_addr).unsafe_bitcast[AllocPagesFn]()[]
                 var free_fn = Pointer(to=f_addr).unsafe_bitcast[FreePagesFn]()[]
                 _ = ecs_set_acoustic_material(world, alloc_fn, free_fn, pad_ent, AcousticMaterial.metal())
-        if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
-            _ = ecs_register_resource(world.raw_mut(), MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
-            scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()
         ref motion = scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[]
         var poses = Array[BeaconPose, BEACONS](fill=BeaconPose(0.0, 0.0))
         for i in range(BEACONS):

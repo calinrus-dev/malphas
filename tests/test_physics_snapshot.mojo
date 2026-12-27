@@ -130,6 +130,11 @@ def test_a_world_that_grows_repeats_the_same_bits() raises:
             assert_equal(w.capacity, 128)
             assert_true(physics_world_grow(w, alloc, free, 512))
             assert_equal(w.capacity, 512)
+            # So does the bank of the chain, which its motors bend against their limits
+            assert_false(physics_joint_bank_grow(bank, large_only, free, 40))
+            assert_equal(bank.joint_cap, 16)
+            assert_true(physics_joint_bank_grow(bank, alloc, free, 40))
+            assert_equal(bank.joint_cap, 40)
         var bits = play(w, bank)
         if grows:
             assert_equal(bits, expected)
@@ -189,6 +194,57 @@ def test_the_next_sync_sees_a_load() raises:
     _ = physics_sync_to_spans(w, Span(box), Span(x), Span(y), Span(z), Span(dirty))
     assert_equal(x[0], Float32(1))
     assert_true(physics_is_sleeping(w, box[0]))
+    _ = len(buffer)
+
+
+def check_index(w: PhysicsWorld, ids: List[UInt64]) raises:
+    """Compares `physics_body_of` with a look at every body."""
+    for id in ids:
+        var found = INVALID_BODY
+        for b in range(w.high_water):
+            if (w.u32_col(w.off_flags)[unsafe_offset=b] & BODY_FLAG_ALIVE) != 0 and w.u64_col(w.off_entity)[unsafe_offset=b] == id:
+                found = body_handle_make(UInt32(b), w.u32_col(w.off_gen)[unsafe_offset=b])
+        assert_equal(physics_body_of(w, id), found)
+
+
+def test_a_body_is_found_by_its_entity() raises:
+    """While bodies come and go, and in a world that was loaded, has grown or was emptied."""
+    var w, bank = rig(64, 16)
+    var ids = List[UInt64]()
+    for i in range(1, 41):
+        ids.append(UInt64(i) | (UInt64(i % 3) << 32))  # As the ECS numbers them
+        ids.append(UInt64(i) * 4096)                   # As addresses do
+    var seed = UInt64(7)
+    for turn in range(3000):
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        var id = ids[Int(seed >> 33) % len(ids)]
+        var body = physics_body_of(w, id)
+        if body != INVALID_BODY:
+            if turn % 3 == 0:  # A client of the SDK can write to this column
+                w.u64_col(w.off_entity)[unsafe_offset=body_handle_index(body)] = ids[turn % len(ids)]
+            assert_true(physics_despawn_body(w, body))
+        elif w.body_count < w.capacity:
+            body = physics_spawn_body(w, BodyDesc.static_sphere(Vec3f(Float32(turn), 0, 0), 0.4, user_entity_id=id))
+            assert_equal(physics_body_of(w, id), body)
+        if turn % 100 == 0:
+            check_index(w, ids)
+    assert_equal(physics_body_of(w, 0), INVALID_BODY)
+    _ = physics_spawn_body(w, BodyDesc.static_sphere(Vec3f(0, 5, 0), 0.4))  # Of no entity
+    assert_equal(physics_body_of(w, 0), INVALID_BODY)
+
+    var bytes = physics_snapshot_bytes(w, bank)
+    var buffer = List[UInt8](length=Int(bytes), fill=0)
+    var at = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buffer.unsafe_ptr()))
+    assert_equal(physics_snapshot_save(w, bank, at, bytes), bytes)
+    var w2, bank2 = rig(64, 16)
+    for i in range(30):
+        _ = physics_spawn_body(w2, BodyDesc.static_sphere(Vec3f(Float32(i), 0, 0), 0.4, user_entity_id=ids[79 - i]))
+    assert_true(physics_snapshot_load(w2, bank2, at, bytes))
+    check_index(w2, ids)
+    assert_true(physics_world_grow(w2, alloc, free, 200))
+    check_index(w2, ids)
+    physics_world_reset(w2)
+    check_index(w2, ids)
     _ = len(buffer)
 
 

@@ -77,13 +77,14 @@ from animation.curves import (
     eval_transform_curve,
     verify_curve_layouts,
 )
-from ecs import World
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
     COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER,
     COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32,
 )
+from ecs.types import AllocPagesFn
 from ecs.world import (
     WorldBasis,
     ecs_basis_component,
@@ -158,8 +159,9 @@ from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
 from math.vec import Vec3f
 from physics import (
-    SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsWorld, physics_get_velocity, physics_is_sleeping,
-    physics_raycast, physics_world_destroy,
+    BODY_FLAG_ALIVE, INVALID_BODY, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsJointBank,
+    PhysicsWorld, body_handle_index, body_handle_make, physics_get_angular_velocity, physics_get_velocity, physics_is_sleeping,
+    physics_joint_bank_init, physics_raycast, physics_world_destroy,
 )
 from physics.world import body_quat, load_vec3
 from sim_runtime import (
@@ -170,6 +172,7 @@ from sim_runtime import (
     sim_build_physics,
     sim_joint_travel,
     sim_joints_destroy,
+    sim_joints_refused,
     sim_level_colliders_destroy,
     sim_motions,
     sim_motions_overflowed,
@@ -180,6 +183,7 @@ from sim_runtime import (
     sim_set_level_collider,
     sim_set_velocity,
     sim_step_physics_with_audio,
+    sim_sync_joints,
     sim_world_destroy,
 )
 from vfs.scene_fmt import MsceneCamera
@@ -1602,6 +1606,7 @@ def test_scene_gives_a_body_to_every_spawn() raises:
     assert_equal(physics.body_count, 1024)  # With the ground
     for box in boxes:
         assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(0.5), atol=5e-3)
+        assert_equal(sim_body_of(physics, box), _scan_for_body(physics, box))
     keep(scratch)
     assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))  # As a restart does
     physics_world_destroy(physics, _tracked_free)
@@ -1889,6 +1894,260 @@ def test_scene_joint_component_hinge_and_distance() raises:
     keep(scratch)
     sim_joints_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
+    w^.destroy()
+
+
+comptime _FIXED_BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+
+
+def _start_with_hook(mut w: World) raises -> UInt64:
+    """Starts a world with a fixed box 6 m up."""
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    return ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0.0, 6.0, 0.0)
+
+
+def _hang(mut w: World, hook: UInt64, x: Float32, stiffness: Float32 = 1.0, damping: Float32 = 0.25) raises -> UInt64:
+    """Adds a box of 1 kg at rest, 2 m below the point of the hook that is `x` m beside its middle."""
+    var box = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX | COMP_VELOCITY, 0, INVALID_ENTITY, x, 4.0, 0.0
+    )
+    var to = Joint.distance(hook, Vec3f(x, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0, stiffness, damping)
+    assert_true(sim_set_joint(w, box, to))
+    return box
+
+
+def _motor_hinge(mut w: World, z: Float32, low: Float32, high: Float32) raises -> Tuple[UInt64, UInt64]:
+    """Adds a fixed box and one in the same place, which a motor turns about +Y at 3 rad/s."""
+    var post = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0.0, 4.0, z)
+    var arm = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX | COMP_VELOCITY, 0, INVALID_ENTITY, 0.0, 4.0, z
+    )
+    var center = Vec3f(0.0, 0.0, 0.0)
+    assert_true(sim_set_joint(w, arm, Joint.hinge(post, center, center, Vec3f(0.0, 1.0, 0.0), low, high, 3.0, 25.0)))
+    return post, arm
+
+
+def _top_speed(
+    mut w: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, scratch: UInt64, entity: UInt64, ticks: Int
+) -> Float32:
+    """Plays some ticks at 60 Hz and returns the highest speed of an entity after one."""
+    var most = Float32(0.0)
+    for _ in range(ticks):
+        _ = sim_step_physics_with_audio(w, physics, audio, scratch, 64, Float32(1.0 / 60.0))
+        _ = ecs_propagate_waves(w.raw_mut())
+        most = max(most, _velocity(w, entity).length())
+    return most
+
+
+def _turned(physics: PhysicsWorld, entity: UInt64) -> Float32:
+    """The sine of half the angle that a body has turned about +Y."""
+    return abs(body_quat(physics, body_handle_index(sim_body_of(physics, entity))).y)
+
+
+def test_scene_joint_edits_act_while_it_runs() raises:
+    """An edit wakes the bodies and changes how they move, and a joint without a change lets them sleep."""
+    var w = World.empty()
+    var hook = _start_with_hook(w)
+    var rigid = _hang(w, hook, 0.0)
+    var loose = _hang(w, hook, 4.0, 0.1, 0.0)
+    var post, spinner = _motor_hinge(w, 10.0, 1.0, -1.0)
+    var frame, door = _motor_hinge(w, 20.0, -0.6, 0.6)
+    _ = ecs_propagate_waves(w.raw_mut())
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+
+    _ = _top_speed(w, physics, audio, sp, loose, 90)
+    assert_true(physics_is_sleeping(physics, sim_body_of(physics, rigid)))
+    assert_true(_top_speed(w, physics, audio, sp, loose, 20) > 0.1)  # A spring of 3.33 Hz without damping
+    assert_true((physics_get_angular_velocity(physics, sim_body_of(physics, spinner)) - Vec3f(0.0, 3.0, 0.0)).length() < 0.05)
+    assert_almost_equal(_turned(physics, door), sin(Float32(0.3)), atol=0.01)
+
+    # The rigid joint becomes a spring, the spring gets its damping and the first hinge another axis. New damping
+    # does not move the second one, whose limits count from where it was at the start.
+    var center = Vec3f(0.0, 0.0, 0.0)
+    assert_true(sim_set_joint(w, rigid, Joint.distance(hook, center, center, 2.0, 0.1, 1.0)))
+    assert_true(sim_set_joint(w, loose, Joint.distance(hook, Vec3f(4.0, 0.0, 0.0), center, 2.0, 0.1, 1.0)))
+    assert_true(sim_set_joint(w, spinner, Joint.hinge(post, center, center, Vec3f(0.0, 0.0, 2.0), 1.0, -1.0, 3.0, 25.0)))
+    var damped = Joint.hinge(frame, center, center, Vec3f(0.0, 1.0, 0.0), -0.6, 0.6, 3.0, 25.0)
+    damped.damping = 1.0
+    assert_true(sim_set_joint(w, door, damped))
+    _ = _top_speed(w, physics, audio, sp, loose, 60)
+    assert_almost_equal(sim_joint_travel(w, spinner), Float32(3.0), atol=0.1)  # One second from the new axis on
+    assert_true((physics_get_angular_velocity(physics, sim_body_of(physics, spinner)) - Vec3f(0.0, 0.0, 3.0)).length() < 0.05)
+    assert_almost_equal(_turned(physics, door), sin(Float32(0.3)), atol=0.01)
+    for box in [rigid, loose]:  # Both hang g / (2 pi 3.33 Hz)^2 lower than the rigid joint
+        assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(4.0 - 0.02236), atol=2e-3)
+    assert_true(_top_speed(w, physics, audio, sp, loose, 20) < 0.01)
+    var bank = sim_sync_joints(w, physics).value()
+    assert_equal(bank[].joint_count, 4)
+    assert_equal(bank[].joints()[unsafe_offset=0].stiffness, Float32(0.1))
+    assert_equal(bank[].joints()[unsafe_offset=1].damping, Float32(1.0))
+    assert_equal(bank[].joints()[unsafe_offset=2].axis_z, Float32(1.0))
+    assert_equal(bank[].joints()[unsafe_offset=3].damping, Float32(1.0))
+
+    # A box that sleeps on its joint falls without it. Without any joint the step gets no bank.
+    _ = _top_speed(w, physics, audio, sp, rigid, 60)
+    assert_true(physics_is_sleeping(physics, sim_body_of(physics, rigid)))
+    assert_true(w.remove[Joint](Entity.from_raw(rigid)))
+    assert_true(_top_speed(w, physics, audio, sp, rigid, 30) > 3.0)
+    for entity in [loose, spinner, door]:
+        assert_true(w.remove[Joint](Entity.from_raw(entity)))
+    _ = _top_speed(w, physics, audio, sp, rigid, 1)
+    assert_false(Bool(sim_sync_joints(w, physics)))
+
+    # The host hears of a joint that does not act as it says: this hinge would turn freely, without its motor.
+    assert_false(sim_joints_refused(w))
+    assert_true(sim_set_joint(w, spinner, Joint.hinge(post, center, center, Vec3f(0.0, 0.0, 1.0), 1.0, -1.0, 3.0, -25.0)))
+    _ = _top_speed(w, physics, audio, sp, spinner, 1)
+    assert_true(sim_joints_refused(w))
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+
+
+def _small_only(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Has memory for the ECS, whose blocks take 64 KiB at most, but not for the joints of a bank."""
+    if size_bytes > 65536:
+        return None
+    return _tracked_alloc(size_bytes, align_bytes)
+
+
+def _large_only(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Has memory for the joints of a bank, but not for its events, which take 8 KiB."""
+    if size_bytes <= 65536:
+        return None
+    return _tracked_alloc(size_bytes, align_bytes)
+
+
+def test_scene_joints_outgrow_their_first_bank() raises:
+    """The bank starts with room for 64 joints. Without memory for more it keeps those it has, and the host hears of the rest."""
+    var tr = _tracker_begin()
+    var w = World.empty()
+    var hook = _start_with_hook(w)
+    var _, door = _motor_hinge(w, 10.0, -0.6, 0.6)
+    var boxes = List[UInt64]()
+    for i in range(63):
+        boxes.append(_hang(w, hook, Float32(2 * i)))
+    _ = ecs_propagate_waves(w.raw_mut())
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    _ = _top_speed(w, physics, audio, sp, door, 20)
+    assert_equal(sim_sync_joints(w, physics).value()[].joint_count, 64)
+
+    var granted = w.raw().alloc_fn_addr
+    var refuse: AllocPagesFn = _small_only
+    w.raw_mut().alloc_fn_addr = Pointer(to=refuse).unsafe_bitcast[UInt64]()[]
+    boxes.append(_hang(w, hook, 126.0))
+    assert_false(sim_joints_refused(w))
+    _ = _top_speed(w, physics, audio, sp, door, 2)
+    assert_true(sim_joints_refused(w))
+    assert_false(sim_joints_refused(w))
+    assert_equal(sim_sync_joints(w, physics).value()[].joint_count, 64)
+
+    w.raw_mut().alloc_fn_addr = granted
+    for i in range(64, 69):
+        boxes.append(_hang(w, hook, Float32(2 * i)))
+    _ = _top_speed(w, physics, audio, sp, door, 20)
+    assert_equal(sim_sync_joints(w, physics).value()[].joint_count, 70)
+    for box in boxes:
+        assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(4.0), atol=0.01)
+    assert_almost_equal(sim_joint_travel(w, door), Float32(0.6), atol=0.02)
+    assert_almost_equal(_turned(physics, door), sin(Float32(0.3)), atol=0.01)
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=0], tr[unsafe_offset=1])
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+
+    # A bank gives back the memory of its joints if there is none for its events.
+    var bank = PhysicsJointBank.empty()
+    var before = tr[]
+    assert_equal(physics_joint_bank_init(bank, _large_only, 64, 128, _tracked_free), Int32(-2))
+    assert_equal(tr[], before + 1)
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+    _tracker_end(tr)
+
+
+def test_scene_without_joints_asks_only_its_archetypes() raises:
+    var tr = _tracker_begin()
+    var w = World.empty()
+    var box = _box_on_ice(w, 1.0)
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    var before = tr[]
+    assert_false(Bool(sim_sync_joints(w, physics)))
+    assert_equal(tr[], before)
+
+    # An archetype that says it is empty hides a joint, which any look at the entities would find.
+    var center = Vec3f(0.0, 0.0, 0.0)
+    assert_true(sim_set_joint(w, box, Joint.distance(0, center, center, 1.0)))
+    var at = w.raw().entities()[unsafe_offset=Int(entity_index(box))].archetype_idx
+    ref archetype = w.raw().archetypes()[unsafe_offset=Int(at)]
+    var rows = archetype.entity_count
+    archetype.entity_count = 0
+    assert_false(Bool(sim_sync_joints(w, physics)))
+    archetype.entity_count = rows
+    assert_equal(sim_sync_joints(w, physics).value()[].joint_count, 1)
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(tr[unsafe_offset=2], UInt64(0))
+    _tracker_end(tr)
+
+
+def _scan_for_body(physics: PhysicsWorld, entity: UInt64) -> UInt64:
+    """What `sim_body_of` has to find, by a look at every body."""
+    for b in range(physics.high_water):
+        var alive = (physics.u32_col(physics.off_flags)[unsafe_offset=b] & BODY_FLAG_ALIVE) != 0
+        if alive and physics.u64_col(physics.off_entity)[unsafe_offset=b] == entity:
+            return body_handle_make(UInt32(b), physics.u32_col(physics.off_gen)[unsafe_offset=b])
+    return INVALID_BODY
+
+
+def test_an_entity_finds_its_body_and_no_other() raises:
+    comptime BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    comptime DT = Float32(1.0 / 60.0)
+    var w = _tracked_world(1024)
+    var boxes = List[UInt64]()
+    for i in range(40):
+        boxes.append(ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, Float32(2 * i), 1, 0))
+    var group = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, BOX & ~COMP_RENDER, 0, INVALID_ENTITY, 0, 1, 9)
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    for box in boxes:
+        assert_true(sim_body_of(physics, box) != INVALID_BODY)
+        assert_equal(sim_body_of(physics, box), _scan_for_body(physics, box))
+        assert_equal(sim_body_of(physics, box + (UInt64(1) << 32)), INVALID_BODY)  # A later entity in its slot
+    # No entity, one without a body and an index that nothing has used. The ground belongs to no entity.
+    for entity in [INVALID_ENTITY, group, UInt64(1000)]:
+        assert_equal(sim_body_of(physics, entity), INVALID_BODY)
+
+    # One box leaves its slot to another, and a second one gets a new body for its new size.
+    var gone = boxes[3]
+    var resized = sim_body_of(physics, boxes[5])
+    assert_true(ecs_despawn(w.raw_mut(), gone))
+    boxes[3] = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, BOX, 0, INVALID_ENTITY, 0, 1, 20)
+    assert_equal(entity_index(boxes[3]), entity_index(gone))
+    var rec = w.raw().entities()[unsafe_offset=Int(entity_index(boxes[5]))]
+    slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=Int(rec.row_in_slab)] = 2.0
+    _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    assert_equal(sim_body_of(physics, gone), INVALID_BODY)
+    assert_true(sim_body_of(physics, boxes[5]) != resized)
+    for box in boxes:
+        assert_true(sim_body_of(physics, box) != INVALID_BODY)
+        assert_equal(sim_body_of(physics, box), _scan_for_body(physics, box))
+    keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    assert_equal(sim_body_of(physics, boxes[0]), INVALID_BODY)
     w^.destroy()
 
 

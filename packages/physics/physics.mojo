@@ -98,11 +98,15 @@ from .joint_bank import (
     PhysicsJoint,
     PhysicsJointBank,
     physics_joint_bank_init,
+    physics_joint_bank_grow,
     physics_joint_bank_destroy,
     physics_joint_add,
+    physics_joint_remove,
+    physics_joint_set_axis,
     physics_joint_set_cone,
     physics_joint_set_limits,
     physics_joint_set_motor,
+    physics_joint_set_spring,
     physics_joint_travel,
     verify_joint_layouts,
 )
@@ -127,6 +131,7 @@ from .snapshot import physics_snapshot_bytes, physics_snapshot_load, physics_sna
 from .batch import ACT_PER_BODY, ActionKind, OBS_PER_BODY, VectorizedWorld, physics_batch_destroy, physics_batch_init
 from .queries import (
     TriMeshTriangle,
+    physics_body_of,
     physics_raycast,
     physics_overlap_sphere,
     physics_spherecast,

@@ -15,10 +15,10 @@ from .hull_bodies import body_core, ray_vs_hull, sweep_core_hull
 from .mesh import _across_ray, _edge_side
 from .mesh_bodies import mesh_overlaps_ball, ray_vs_mesh, sweep_core_mesh
 from .types import (
-    ALL_LAYERS, BODY_FLAG_ALIVE, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
+    ALL_LAYERS, BODY_FLAG_ALIVE, INVALID_BODY, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, SHAPE_SPHERE,
     RaycastHit, _f32_finite, _vec3_finite, body_handle_make,
 )
-from .world import PhysicsWorld, body_quat
+from .world import NO_BODY, PhysicsWorld, _entity_chain, body_quat
 
 
 comptime TINY: Float32 = 1.1754944e-38  # Smallest divisor that keeps a degenerate triangle finite
@@ -76,6 +76,19 @@ struct TriMeshTriangle(Copyable, Movable, TrivialRegisterPassable):
     var v0: Vec3f
     var v1: Vec3f
     var v2: Vec3f
+
+
+def physics_body_of(world: PhysicsWorld, user_entity_id: UInt64) -> UInt64:
+    """Handle of the live body that was spawned with `user_entity_id`, or INVALID_BODY, in the same time for any number of
+    bodies. An id of 0 names no body, and of several with one id it is any."""
+    if world.storage_ptr == 0 or user_entity_id == 0:
+        return INVALID_BODY
+    var entities = world.u64_col(world.off_entity)
+    var links = world.u32_col(world.off_entity_links)
+    var b = links[unsafe_offset=_entity_chain(world, user_entity_id)]
+    while b != NO_BODY and entities[unsafe_offset=Int(b)] != user_entity_id:
+        b = links[unsafe_offset=world.capacity + Int(b)]
+    return body_handle_make(b, world.u32_col(world.off_gen)[unsafe_offset=Int(b)]) if b != NO_BODY else INVALID_BODY
 
 
 def physics_raycast(
