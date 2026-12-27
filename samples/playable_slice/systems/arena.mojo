@@ -2,6 +2,7 @@
 
 from std.bit import count_trailing_zeros
 from std.sys import size_of
+from abi.host import AllocPagesFn, FreePagesFn
 from audio import AUDIO_MAT_METAL
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_SCALE_X, slab_col_f32
@@ -9,6 +10,7 @@ from ecs.world import EcsWorld, ecs_despawn, ecs_get_pos_checked, ecs_register_r
 from foley import FoleyKind
 from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
 from math.vec import Vec3f
+from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
 from sim_runtime import CueQueue, sim_register_level_hull
@@ -81,6 +83,13 @@ struct SliceArena(Copyable, Movable):
             ]
             self.pad_hull_id = sim_register_level_hull(world, verts.unsafe_ptr().as_imm(), 8)
             _ = verts[0]
+            var pad_ent = _entity(world, PAD)
+            if pad_ent != INVALID_ENTITY and world.alloc_fn_addr != 0 and world.free_fn_addr != 0:
+                var a_addr = world.alloc_fn_addr
+                var f_addr = world.free_fn_addr
+                var alloc_fn = Pointer(to=a_addr).unsafe_bitcast[AllocPagesFn]()[]
+                var free_fn = Pointer(to=f_addr).unsafe_bitcast[FreePagesFn]()[]
+                _ = ecs_set_acoustic_material(world, alloc_fn, free_fn, pad_ent, AcousticMaterial.metal())
         if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
             _ = ecs_register_resource(world, MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
             scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()

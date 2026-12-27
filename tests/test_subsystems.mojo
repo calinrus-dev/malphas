@@ -154,7 +154,9 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from renderer.planner import DirtyXformPacket, build_camera_from_component, rhi_pack_dirty_xform_packets
-from audio import MalphasAudioWorld
+from audio import AUDIO_MAT_GLASS, AUDIO_MAT_WOOD, MalphasAudioWorld, audio_world_destroy, audio_world_init
+from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
+from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
 from math.vec import Vec3f
 from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
 from physics.world import body_quat, load_vec3
@@ -1768,6 +1770,42 @@ def test_scene_joint_component_hinge_and_distance() raises:
 
     keep(scratch)
     sim_joints_destroy(w, _tracked_free)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY | COMP_VELOCITY
+    comptime DT = Float32(1.0 / 60.0)
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+
+    var wood_box = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, -4.0, 0.56, 0.0, material_id=4)
+    assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, wood_box, AcousticMaterial.wood(1.2, 1.1)))
+    var glass_box = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 4.0, 0.56, 0.0, material_id=4)
+    assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, glass_box, AcousticMaterial.glass(1.0, 0.95)))
+    _ = ecs_propagate_waves(w)
+
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    var audio = MalphasAudioWorld.empty()
+    assert_equal(audio_world_init(audio, _tracked_alloc, _tracked_free), Int32(0))
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+
+    var strikes = UInt32(0)
+    for _ in range(30):
+        strikes += sim_step_physics_with_audio(w, physics, audio, sp, 64, DT, materials_published=True)
+        if strikes >= 2:
+            break
+    assert_true(strikes >= 2)
+    ref voices = audio.modal.value()[]
+    assert_true(voices.frames_left[Int(AUDIO_MAT_WOOD) * MODAL_VOICES_PER_MATERIAL] > 0)
+    assert_true(voices.frames_left[Int(AUDIO_MAT_GLASS) * MODAL_VOICES_PER_MATERIAL] > 0)
+
+    keep(scratch)
+    audio_world_destroy(audio, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
 

@@ -20,6 +20,7 @@ from ecs.world import (
     EcsWorld, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_is_alive, ecs_register_typed, ecs_set_typed,
     ecs_spawn_archetype,
 )
+from scene.acoustic_material import AcousticMaterial
 from scene.gpu_slots import scene_gpu_slot_count
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
 from scene.scene_state import scene_root
@@ -232,13 +233,11 @@ comptime COLLIDER_NONE: UInt32 = 4
 comptime COLLIDER_HULL: UInt32 = 5
 comptime COLLIDER_TRIMESH: UInt32 = 6
 
-
 @fieldwise_init
 struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable):
     """Selects a registered convex hull or static triangle mesh in the world's `LevelColliderBank`."""
     var shape_id: UInt32  # 1-based slot in LevelColliderBank (0 = none)
     var flags: UInt32
-
 
 comptime JOINT_COMP_FIXED: UInt32 = 0
 comptime JOINT_COMP_DISTANCE: UInt32 = 1
@@ -484,6 +483,7 @@ def rhi_register_scene_components(
     var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
     _ = ecs_register_typed[LevelColliderRef](world, alloc_fn, free_fn)
     _ = ecs_register_typed[Joint](world, alloc_fn, free_fn)
+    _ = ecs_register_typed[AcousticMaterial](world, alloc_fn, free_fn)
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 
