@@ -1,0 +1,100 @@
+name: Daily Self-Audit
+
+on:
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: self-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  self-audit:
+    name: Continuous engine audit and scheduled workflow health
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run offline engine audit and write report
+        id: audit
+        run: |
+          set +e
+          python3 scripts/audit_engine.py --markdown > "$RUNNER_TEMP/audit.md"
+          python3 scripts/audit_engine.py --check > "$RUNNER_TEMP/audit_check.txt" 2>&1
+          RC=$?
+          cat "$RUNNER_TEMP/audit.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/audit_check.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+      - name: Inspect latest nightly-o3, macos, and visual-ci runs on main
+        id: workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/workflows.md"
+          import json, os, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          targets = ("nightly-o3.yml", "macos.yml", "visual-ci.yml")
+          failed = []
+          lines = ["## Scheduled and Platform Workflows (main)", "", "| Workflow | Status | Conclusion | Run |", "| --- | --- | --- | --- |"]
+          for wf in targets:
+              out = subprocess.check_output(
+                  ["gh", "run", "list", "-R", repo, "--workflow", wf, "--branch", "main", "--limit", "1",
+                   "--json", "status,conclusion,url,headSha,createdAt"],
+                  text=True,
+              )
+              runs = json.loads(out)
+              if not runs:
+                  lines.append(f"| `{wf}` | none | - | - |")
+                  continue
+              r = runs[0]
+              concl = r.get("conclusion") or "in_progress"
+              lines.append(f"| `{wf}` | {r.get('status')} | `{concl}` | [run]({r.get('url')}) |")
+              if concl not in ("success", "skipped", "in_progress"):
+                  failed.append(f"{wf}: {concl} ({r.get('url')})")
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"failed_count={len(failed)}\n")
+          PY
+          cat "$RUNNER_TEMP/workflows.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Maintain rolling self-audit issue on regressions
+        if: steps.audit.outputs.rc != '0' || steps.workflows.outputs.failed_count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="ci: daily self-audit detected regression or red workflow"
+          {
+            echo "Automated report from Daily Self-Audit (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+            echo ""
+            cat "$RUNNER_TEMP/audit.md"
+            echo ""
+            echo "## Audit Check Output"
+            echo '```text'
+            cat "$RUNNER_TEMP/audit_check.txt"
+            echo '```'
+            echo ""
+            cat "$RUNNER_TEMP/workflows.md"
+          } > "$RUNNER_TEMP/issue_body.md"
+          EXISTING=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue_body.md"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/issue_body.md"
+          fi
+      - name: Fail job if offline audit regressed
+        if: steps.audit.outputs.rc != '0'
+        run: |
+          cat "$RUNNER_TEMP/audit_check.txt" >&2
+          exit 1
