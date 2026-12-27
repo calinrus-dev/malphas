@@ -64,17 +64,6 @@ OUT_PARAM_ALLOWED = {
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
 }
 
-# Per-file `.raw()` / `.raw_mut()` call budgets in user-facing projects, samples, examples, and starter templates.
-# Only lower these budgets as w8:project-api migrates templates to typed World APIs; never raise them.
-USER_RAW_WORLD_BUDGETS = {
-    "examples/project/systems/gameplay.mojo": 3,
-    "examples/sanctum_demo/systems/sanctum_systems.mojo": 3,
-    "samples/playable_slice/systems/arena.mojo": 9,
-    "samples/playable_slice/systems/character.mojo": 3,
-    "samples/playable_slice/systems/drone.mojo": 3,
-    "scripts/new_project.py": 5,
-}
-
 RAW_WORLD_RE = re.compile(r"\.raw(?:_mut)?\s*\(")
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
@@ -387,39 +376,26 @@ def check_test_suites(root: Path) -> list[str]:
     ]
 
 
-def check_user_raw_world(
-    root: Path, budgets: dict[str, int] = USER_RAW_WORLD_BUDGETS
-) -> tuple[list[str], list[str]]:
-    """Enforces per-file ratchet budgets on `.raw()` and `.raw_mut()` in samples, examples, and starter templates."""
-    files: list[Path] = []
-    for folder in ("samples", "examples"):
-        base = root / folder
-        if base.is_dir():
-            files.extend(sorted(base.rglob("*.mojo")))
+def user_raw_world_counts(root: Path) -> dict[str, int]:
+    """`.raw()` and `.raw_mut()` calls of each file in samples, examples, and starter templates that has any."""
+    files = [file for folder in ("samples", "examples") for file in sorted((root / folder).rglob("*.mojo"))]
+    texts = {file: strip_mojo_comments_and_strings(file.read_text(encoding="utf-8")) for file in files}
     starter = root / "scripts/new_project.py"
     if starter.is_file():
-        files.append(starter)
-    counts: dict[str, int] = {}
-    for file in files:
-        rel = file.relative_to(root).as_posix()
-        text = file.read_text(encoding="utf-8")
-        if rel.endswith(".mojo"):
-            text = strip_mojo_comments_and_strings(text)
-        counts[rel] = len(RAW_WORLD_RE.findall(text))
-    errors: list[str] = []
-    stale: list[str] = []
-    for rel, count in sorted(counts.items()):
-        budget = budgets.get(rel, 0)
-        if count > budget:
-            errors.append(
-                f"RAW-001 {rel}: {count} .raw()/.raw_mut() call(s) exceed budget {budget}. "
-                "Use typed World APIs instead of raw world access in samples, examples, or templates."
-            )
-    for rel, budget in sorted(budgets.items()):
-        actual = counts.get(rel, 0)
-        if actual < budget:
-            stale.append(f"{rel} ({actual} < {budget})")
-    return errors, stale
+        texts[starter] = starter.read_text(encoding="utf-8")
+    return {
+        file.relative_to(root).as_posix(): len(calls)
+        for file, text in texts.items() if (calls := RAW_WORLD_RE.findall(text))
+    }
+
+
+def check_user_raw_world(root: Path) -> list[str]:
+    """Keeps `.raw()` and `.raw_mut()` out of the code that a game starts from."""
+    return [
+        f"RAW-001 {rel}: {count} .raw()/.raw_mut() call(s). "
+        "Use the methods of World and the project API of sim_runtime in samples, examples, and templates."
+        for rel, count in user_raw_world_counts(root).items()
+    ]
 
 
 def check_reachability(root: Path) -> list[str]:
@@ -522,14 +498,12 @@ def main() -> int:
 
     out_params, stale_params = check_out_params(root, OUT_PARAM_ALLOWED)
     cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
-    raw_world, stale_raw_world = check_user_raw_world(root, USER_RAW_WORLD_BUDGETS)
     errors = [
-        *out_params, *cpu_counts, *raw_world, *check_packages(root), *check_test_suites(root),
+        *out_params, *cpu_counts, *check_user_raw_world(root), *check_packages(root), *check_test_suites(root),
         *check_versions(root, VERSION_SITES), *check_derived_schema_hashes(root),
         *check_reachability(root),
         *(f"MOJO-001 {site}: needs no exception. Remove it from OUT_PARAM_ALLOWED." for site in stale_params),
         *(f"PAL-001 {site}: needs no exception. Remove it from CPU_COUNT_ALLOWED." for site in stale_counts),
-        *(f"RAW-001 {site}: lower USER_RAW_WORLD_BUDGETS to match current usage." for site in stale_raw_world),
     ]
     base = args.base or "origin/main"
     try:

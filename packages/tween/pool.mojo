@@ -106,7 +106,7 @@ struct _TweenTile(TrivialRegisterPassable):
     var ping_pong: TileBool
 
 
-struct TweenPool[capacity: Int](Movable, Sized):
+struct TweenPool[capacity: Int](Copyable, Movable, Sized):
     """Up to `capacity` running tweens, stored inline as tiles of 8 lanes."""
 
     var _tiles: Array[_TweenTile, Self.capacity // TILE_WIDTH]

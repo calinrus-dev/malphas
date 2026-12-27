@@ -1,22 +1,18 @@
 """The player: WASD, sprint and jump drive a capsule through the physics world, and the camera follows it on a spring arm."""
 
 from std.math import ceil, cos, sin, sqrt
-from std.sys import size_of
 from abi.host import RESOURCE_HOST_SWARM_HASH
-from ecs.archetype import INVALID_ENTITY
 from ecs import World
-from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from foley import FoleyKind
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
 from scene.gpu_slots import scene_resource
-from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
 from scene.scene_state import scene_capture_pointer, scene_set_camera
 from sim_runtime import (
-    GAMEPLAY_ACTION_JUMP, CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, sim_cues, sim_physics,
-    third_person_input_from_map,
+    GAMEPLAY_ACTION_JUMP, CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, find_role, get_position,
+    set_position, sim_cues, sim_physics, third_person_input_from_map,
 )
 
 from .arena import SliceArena
@@ -25,7 +21,6 @@ from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst, emit_fo
 from .readout import Readout, draw_readout
 from .sound import SliceSound
 
-comptime PLAYER_RESOURCE_HASH: UInt64 = 0x534C494345504C59  # "SLICEPLY"
 comptime STEP: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower frame slows the game down.
 comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
@@ -144,19 +139,14 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var physics = sim_physics(world)
     guard physics and sim_cues(world) else:
         return
-    var avatar = ecs_resolve_role(world, ROLE_MOVE)
-    guard avatar != INVALID_ENTITY else:
+    var avatar = find_role(world, "move")
+    guard avatar else:
         return
-    if not scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH):
-        var x: Float32 = 0
-        var y: Float32 = 0
-        var z: Float32 = 0
-        _ = ecs_get_pos_checked(world.raw(), avatar, x, y, z)
-        _ = ecs_register_resource(world.raw_mut(), PLAYER_RESOURCE_HASH, size_of[SlicePlayer]())
-        scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = SlicePlayer(world, Vec3f(x, y, z))
+    if not world.resource[SlicePlayer]():
+        _ = world.insert_resource(SlicePlayer(world, get_position(world, avatar.value()).value()))
         scene_capture_pointer(world, True)
 
-    var player = scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
+    var player = world.resource[SlicePlayer]().value().get().copy()
     var inp = third_person_input_from_map(keys)
     inp.jump_pressed = inp.jump_pressed and not player.jump_held  # X11 repeats a held key as a release and a press.
     player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
@@ -181,7 +171,7 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var eye = player.camera.eye - at
     # The avatar is an ellipsoid 0.7 m wide and 1.8 m high. The margin covers the near plane.
     var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
-    ecs_set_local_pos(world.raw_mut(), avatar, at.x, HIDDEN_Y if inside else at.y, at.z)
+    set_position(world, avatar.value(), Vec3f(at.x, HIDDEN_Y if inside else at.y, at.z))
     var flashes = player.arena.show(world, player.respawned, elapsed)
     var chased = tick_drone(world, physics.value()[], at, elapsed)
     player.sound.tick(world, keys, chased)
@@ -191,4 +181,4 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     ))
     var focus, distance = player.camera.orbit_view()
     scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    scene_resource[SlicePlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
+    _ = world.insert_resource(player)

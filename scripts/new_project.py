@@ -67,32 +67,26 @@ from .gameplay import ThirdPersonPlayer, tick
 THIRD_PERSON_GAMEPLAY = '''"""Third-person starter: a kinematic character controller and a spring-arm camera swept against the physics world."""
 
 from std.math import cos, sin
-from std.sys import size_of
-from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.slab import COL_YAW, DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_mark_row_epoch
-from ecs import Entity, World
-from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from ecs import World
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld, body_handle_index, physics_get_velocity, physics_sweep_capsule
-from scene.gpu_slots import scene_resource
-from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    ThirdPersonController, sim_apply_impulse, sim_body_of, sim_physics, sim_set_velocity, third_person_input_from_map,
+    ThirdPersonController, find_role, get_position, rotate_y, set_position, set_yaw, sim_apply_impulse, sim_body_of,
+    sim_physics, sim_set_velocity, third_person_input_from_map,
 )
 
 # Used while the scene binds no `spin` or `move` role. main.mscene ships without bindings.
-comptime STARTER_RELIC: UInt64 = 2
-comptime STARTER_AVATAR: UInt64 = 3
+comptime STARTER_RELIC: UInt32 = 2
+comptime STARTER_AVATAR: UInt32 = 3
 # Character capsule, sized for the starter sphere. `CharacterConfig.humanoid()` uses 0.35 and 0.55.
 comptime AVATAR_RADIUS: Float32 = 0.65
 comptime AVATAR_HALF_HEIGHT: Float32 = 0.0
 comptime RELIC_TURN_RATE: Float32 = 0.85  # rad/s
 comptime TOUCH: Float32 = 0.05  # Largest gap in meters to an object that the avatar pushes.
 comptime KICK_MASS: Float32 = 1.5  # kg. A lighter object leaves faster than the avatar runs.
-comptime PLAYER_RESOURCE_HASH: UInt64 = 0x5448495244504552  # "THIRDPER"
 
 
 struct ThirdPersonPlayer(Copyable, Movable):
@@ -106,25 +100,6 @@ struct ThirdPersonPlayer(Copyable, Movable):
         self.controller.cfg.char_cfg.radius = AVATAR_RADIUS
         self.controller.cfg.char_cfg.half_height = AVATAR_HALF_HEIGHT
         self.camera = SpringArmCamera(position)
-
-
-def _resolve(world: World, role: UInt64, starter: UInt64) -> UInt64:
-    if ecs_has_role_binding(world, role):
-        return ecs_resolve_role(world, role)
-    return starter if world.is_alive(Entity.from_raw(starter)) else INVALID_ENTITY
-
-
-def _yaw(world: World, entity: UInt64) -> Float32:
-    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity))]
-    return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
-
-
-def _set_yaw(mut world: World, entity: UInt64, yaw: Float32):
-    ref raw = world.raw_mut()
-    var rec = raw.entities()[unsafe_offset=Int(entity_index(entity))]
-    var row = Int(rec.row_in_slab)
-    slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = yaw
-    slab_mark_row_epoch(rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
 
 
 def _push(mut world: World, physics: PhysicsWorld, avatar: ThirdPersonController, own: UInt64, running: Bool):
@@ -153,23 +128,19 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     """Runs after the physics step of each frame, in Workbench Play and in the Player."""
     if dt <= 0.0:
         return
-    var relic = _resolve(world, ROLE_SPIN, STARTER_RELIC)
-    if relic != INVALID_ENTITY:
-        comptime turn = Float32(6.28318530718)
-        var yaw = _yaw(world, relic) + dt * RELIC_TURN_RATE
-        _set_yaw(world, relic, yaw - turn if yaw >= turn else yaw)
+    var relic = find_role(world, "spin", STARTER_RELIC)
+    if relic:
+        rotate_y(world, relic.value(), dt * RELIC_TURN_RATE)
 
-    var avatar = _resolve(world, ROLE_MOVE, STARTER_AVATAR)
+    var found = find_role(world, "move", STARTER_AVATAR)
     var physics = sim_physics(world)
-    guard avatar != INVALID_ENTITY and physics else:
+    guard found and physics else:
         return
-    if not scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH):
-        var start = Vec3f(0.0, 0.0, 0.0)
-        _ = ecs_get_pos_checked(world.raw(), avatar, start.x, start.y, start.z)
-        _ = ecs_register_resource(world.raw_mut(), PLAYER_RESOURCE_HASH, size_of[ThirdPersonPlayer]())
-        scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = ThirdPersonPlayer(start)
+    var avatar = found.value()
+    if not world.resource[ThirdPersonPlayer]():
+        _ = world.insert_resource(ThirdPersonPlayer(get_position(world, avatar).value()))
 
-    var player = scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[].copy()
+    var player = world.resource[ThirdPersonPlayer]().value().get().copy()
     var inp = third_person_input_from_map(keys)
     player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
     var s = sin(player.camera.yaw)
@@ -181,12 +152,11 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     var at = player.controller.body.position
     player.camera.update(physics.value()[], at, dt, own)
 
-    ecs_set_local_pos(world.raw_mut(), avatar, at.x, at.y, at.z)
+    set_position(world, avatar, at)
+    set_yaw(world, avatar, player.controller.facing_yaw)
     var focus, distance = player.camera.orbit_view()
-    var facing = player.controller.facing_yaw
     scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    scene_resource[ThirdPersonPlayer](world, PLAYER_RESOURCE_HASH).value()[] = player^
-    _set_yaw(world, avatar, facing)
+    _ = world.insert_resource(player)
 '''
 
 THIRD_PERSON_README = f"""# Malphas Third-Person Project

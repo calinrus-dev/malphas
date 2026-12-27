@@ -136,24 +136,6 @@ def _count_raw_addresses(root: Path, dirs: tuple[str, ...]) -> int:
     return total
 
 
-def _count_user_raw_world(root: Path) -> int:
-    files: list[Path] = []
-    for folder in ("samples", "examples"):
-        base = root / folder
-        if base.is_dir():
-            files.extend(sorted(base.rglob("*.mojo")))
-    starter = root / "scripts/new_project.py"
-    if starter.is_file():
-        files.append(starter)
-    total = 0
-    for file in files:
-        text = file.read_text(encoding="utf-8")
-        if file.suffix == ".mojo":
-            text = check_hygiene.strip_mojo_comments_and_strings(text)
-        total += len(check_invariants.RAW_WORLD_RE.findall(text))
-    return total
-
-
 def _scan_o3_werror_suites(root: Path) -> tuple[set[str], set[str], int]:
     """Returns `(all_mojo_suites, o3_werror_suites, project_boundary_o3_count)`."""
     tests_dir = root / "tests"
@@ -329,7 +311,7 @@ def collect_audit(root: Path) -> dict:
         "demo_only_symbols": len(demo_only),
         "unowned_exceptions": unowned_count,
         "unused_pal_headers": len(pal_unused),
-        "user_raw_world_calls": _count_user_raw_world(root),
+        "user_raw_world_calls": sum(check_invariants.user_raw_world_counts(root).values()),
         "raw_address_engine": _count_raw_addresses(root, ("packages", "modules", "runtime")),
         "raw_address_sdk": _count_raw_addresses(root, ("sdk",)),
         "o3_werror_suites": len(o3_suites),

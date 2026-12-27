@@ -2,7 +2,6 @@
 
 from tween import Ease, REPEAT_FOREVER, TweenDesc, TweenHandle, TweenPool
 
-comptime MOTION_RESOURCE_HASH: UInt64 = 0x534C4943454D4F56  # "SLICEMOV"
 comptime BEACONS: Int = 3
 comptime BOB: Float32 = 0.1
 comptime PULSE: Float32 = 1.25  # Largest size of a beacon, relative to the scene.
@@ -17,7 +16,7 @@ struct BeaconPose(TrivialRegisterPassable):
     var size: Float32
 
 
-struct SliceMotion(Movable):
+struct SliceMotion(Copyable, Movable):
     """It is a resource of the world, so a restart clears it."""
 
     var pool: TweenPool[16]

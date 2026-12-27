@@ -1,6 +1,6 @@
 {
   "metrics": {
-    "demo_only_symbols": 111,
+    "demo_only_symbols": 106,
     "docs_truth_errors": 0,
     "o3_werror_suites": 46,
     "project_boundary_o3": 3,
@@ -10,7 +10,7 @@
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
     "unused_symbols": 398,
-    "user_raw_world_calls": 26,
+    "user_raw_world_calls": 0,
     "visual_ci_skips": 11
   },
   "pillars": {
@@ -37,10 +37,10 @@
     },
     "ecs": {
       "Q": 8.47,
-      "R": 8.4,
-      "gap": 0.07,
-      "prod_symbols": 428,
-      "symbols": 612
+      "R": 8.58,
+      "gap": -0.11,
+      "prod_symbols": 436,
+      "symbols": 615
     },
     "input": {
       "Q": 10.0,
@@ -65,10 +65,10 @@
     },
     "physics": {
       "Q": 8.0,
-      "R": 7.8,
-      "gap": 0.2,
-      "prod_symbols": 407,
-      "symbols": 477
+      "R": 7.87,
+      "gap": 0.13,
+      "prod_symbols": 414,
+      "symbols": 484
     },
     "player": {
       "Q": 9.03,
@@ -86,10 +86,10 @@
     },
     "renderer": {
       "Q": 9.7,
-      "R": 7.22,
-      "gap": 2.48,
-      "prod_symbols": 134,
-      "symbols": 164
+      "R": 7.18,
+      "gap": 2.52,
+      "prod_symbols": 133,
+      "symbols": 163
     },
     "vfs": {
       "Q": 9.06,

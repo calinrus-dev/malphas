@@ -272,19 +272,14 @@ struct ResMut[T: AnyType, origin: MutOrigin](TrivialRegisterPassable):
     """Origin-tracked exclusive mutable borrow of a world singleton resource `T`."""
 
     var _ptr: Pointer[Self.T, Self.origin]
-    var _changed_epoch: UInt32
 
     @always_inline
-    def __init__(out self, ptr: Pointer[Self.T, Self.origin], changed_epoch: UInt32):
-        self._ptr = ptr; self._changed_epoch = changed_epoch
+    def __init__(out self, ptr: Pointer[Self.T, Self.origin]):
+        self._ptr = ptr
 
     @always_inline
     def get(self) -> ref [Self.origin] Self.T:
         return self._ptr[]
-
-    @always_inline
-    def is_changed(self, since_epoch: UInt32) -> Bool:
-        return self._changed_epoch > since_epoch
 
 
 @always_inline
