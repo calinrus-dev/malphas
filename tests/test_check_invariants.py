@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,14 @@ GEO_STATIC_ASSERT(sizeof(GeoHit) == 24);
 #endif
 #endif
 ''',
+}
+
+ENTRY, SHAPE = "runtime/player/entry_player.mojo", "packages/geo/shapes.mojo"
+TICK = '\n@export("malphas_tick")\ndef malphas_tick() abi("C"):\n'
+REACH = {
+    "pixi.toml": '[workspace]\nversion = "0.2.0"\n',
+    "packages/geo/__init__.mojo": "from .shapes import area\n",
+    SHAPE: "def area() -> Int: return 1\n",
 }
 
 ESCAPE = "Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=size)))"
@@ -247,33 +256,108 @@ class InvariantTest(unittest.TestCase):
         constants = {"WORKBENCH_SCHEMA_HASH", "PLAYER_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"}
         self.assertEqual({e.split(": ")[1].split()[0] for e in errors}, constants)
 
-    def test_reachability_rejects_orphans_stale_and_expired_exceptions(self):
-        write(self.root, {
-            "pixi.toml": '[workspace]\nversion = "0.2.1"\n',
-            "runtime/player/entry_player.mojo": "from ecs.core import tick\n",
-            "packages/ecs/core.mojo": "def tick(): pass\n",
-            "packages/ecs/orphan.mojo": "def idle(): pass\n",
-            "scripts/reach_exceptions.json": "{}\n",
-        })
-        errors = gate.check_reachability(self.root)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("packages/ecs/orphan.mojo", errors[0])
+    def check_reach(self, cases: list[tuple[str, dict[str, str], list[str]]]) -> None:
+        """Compares the start of each REACH-001 error for REACH and these edits with the expected ones."""
+        for name, edits, expected in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                write(Path(directory), REACH | edits)
+                errors = [error.removeprefix("REACH-001 ") for error in gate.check_reachability(Path(directory))]
+                self.assertEqual([e[:len(want)] for e, want in zip(errors, expected)], expected, errors)
+                self.assertEqual(len(errors), len(expected), errors)
 
-        write(self.root, {
-            "scripts/reach_exceptions.json": '{"packages/ecs/orphan.mojo": {"lines": 1, "until": "0.3.0", "issue": 0, "plan": "delete"}}\n',
-        })
-        self.assertEqual(gate.check_reachability(self.root), [])
+    def test_reachability_follows_references_from_the_player(self):
+        """An import, a re-export or a test that calls `area` does not use it. Code that the Player runs does."""
+        unused, rules = [f"{SHAPE}:1: area is not used"], "modules/gameplay/rules.mojo"
+        imported, score = "from geo import area\n", "from geo import area\n\ndef score() -> Int: return area()\n"
+        self.check_reach([
+            ("no reference", {}, unused),
+            ("import without a use", {ENTRY: imported + TICK + "    pass\n"}, unused),
+            ("unit test", {"tests/test_geo.mojo": f"{imported}\ndef main():\n    _ = area()\n"}, unused),
+            ("bench", {"bench/malphas/bench_geo.mojo": f"{imported}\ndef main():\n    _ = area()\n"}, unused),
+            ("comment, docstring and string", {ENTRY: imported + TICK + '    """Calls area()."""\n    log("area()")  # area()\n'}, unused),
+            ("method of the same name", {ENTRY: imported + TICK + "    _ = box.area()\n"}, unused),
+            ("same name in another package", {
+                "packages/map/__init__.mojo": "def area() -> Int: return 2\n", ENTRY: "from map import area\n" + TICK + "    _ = area()\n",
+            }, unused),
+            ("caller that nothing calls", {ENTRY: imported + TICK + "    pass\n\ndef _probe(): _ = area()\n"}, unused),
+            ("caller that no product uses", {rules: score}, [f"{rules}:3: score is not used", *unused]),
+            ("cycle", {rules: score + "def bonus(): _ = score()\n", SHAPE: "from gameplay.rules import bonus\ndef area(): bonus()\n"},
+                [f"{rules}:4: bonus is not used", f"{rules}:3: score is not used", f"{SHAPE}:2: area is not used"]),
+            ("export outside the entry files", {rules: imported + '@export("score")\ndef score() abi("C"): _ = area()\n'},
+                [f"{rules}:3: score is not used", *unused]),
+            ("call", {ENTRY: imported + TICK + "    _ = area()\n"}, []),
+            ("chain of calls", {rules: score, ENTRY: "from gameplay.rules import score\n" + TICK + "    _ = score()\n"}, []),
+            ("call through a private function", {ENTRY: imported + TICK + "    _probe()\n\ndef _probe(): _ = area()\n"}, []),
+            ("constant", {ENTRY: imported + "comptime SIZE = area()\n" + TICK + "    _ = SIZE\n"}, []),
+            ("callback", {ENTRY: imported + TICK + "    each(area)\n"}, []),
+            ("renamed import", {ENTRY: "from geo import area as size\n" + TICK + "    _ = size()\n"}, []),
+            ("import over lines", {ENTRY: "from geo import (\n    # shapes\n    area,\n)\n" + TICK + "    _ = area()\n"}, []),
+            ("import in a function", {ENTRY: TICK + "    from geo.shapes import area\n    _ = area()\n"}, []),
+            ("star import", {ENTRY: "from geo.shapes import *\n" + TICK + "    _ = area()\n"}, []),
+            ("relative import", {"runtime/player/hud.mojo": score, ENTRY: "from .hud import score\n" + TICK + "    _ = score()\n"}, []),
+            ("module name", {ENTRY: "from geo import shapes\n" + TICK + "    _ = shapes.area()\n"}, []),
+            ("plain import", {ENTRY: "import geo.shapes\n" + TICK + "    _ = geo.shapes.area()\n"}, []),
+            ("plain import with an alias", {ENTRY: "import geo.shapes as s\n" + TICK + "    _ = s.area()\n"}, []),
+            ("types", {
+                SHAPE: "trait Sized: pass\n\nstruct Tag: pass\n\nstruct Side(Sized): pass\n\n@note(Tag(1))\nstruct Box:\n    var side: Side\n",
+                "packages/geo/__init__.mojo": "from .shapes import Box\n", ENTRY: "from geo import Box\n" + TICK + "    var box: Box\n",
+            }, []),
+            ("private names, constants and overloads", {
+                SHAPE: "comptime LIMIT = 8\n\ndef _corner(): pass\n\ndef area() -> Int: return 1\n\ndef area(side: Int) -> Int: return side\n",
+                ENTRY: imported + TICK + "    _ = area()\n",
+            }, []),
+            ("file of constants that nobody imports", {ENTRY: imported + TICK + "    _ = area()\n", "packages/geo/limits.mojo": "comptime LIMIT = 8\n"},
+                ["packages/geo/limits.mojo:1: LIMIT is not used"]),
+        ])
 
-        write(self.root, {"pixi.toml": '[workspace]\nversion = "0.3.0"\n'})
-        self.assertIn("expired at 0.3.0", gate.check_reachability(self.root)[0])
+    def test_reachability_counts_a_sample_that_runs(self):
+        """A sample is a product as a project, from its `tick`, or as a program that a CI command names."""
+        unused, workflow = [f"{SHAPE}:1: area is not used"], ".github/workflows/ci.yml"
+        call = "from geo import area\n\n{}\n    _ = area()\n"
+        program = {"samples/area/main.mojo": call.format("def main():")}
+        manifest, rules = "samples/demo/malphas.project", "samples/demo/game/rules.mojo"
+        project = {manifest: "schema=1\nsystems=game\n", "samples/demo/game/__init__.mojo": "from .rules import tick\n"}
+        tasks = {"pixi.toml": REACH["pixi.toml"] + (
+            '[tasks]\ntest-area = "cc a.c && mojo run -O0 -I packages samples/area/main.mojo"\ntest-hygiene = "python3 a.py"\n'
+            'test-engine = { depends-on = ["test-area"] }\n'
+        )}
+        matrix = "    suite: [test-hygiene, test-engine]\n    run: pixi run --frozen ${{ matrix.suite }}\n"
+        self.check_reach([
+            ("program that nothing runs", program, unused),
+            ("program in a task that CI skips", program | tasks | {workflow: "run: pixi run test-hygiene\n"}, unused),
+            ("task in the name of a step", program | tasks | {workflow: "name: Same as `pixi run test-engine`\n"}, unused),
+            ("project file that `tick` never calls", project | {rules: call.format("def demo():") + "\ndef tick(): pass\n"}, unused),
+            ("systems without a manifest", {rules: call.format("def tick():")}, unused),
+            ("program in a task that CI runs", program | tasks | {workflow: matrix}, []),
+            ("matrix as a block list", program | tasks | {workflow: matrix.replace("[test-hygiene, test-engine]", "\n      - test-hygiene\n      - test-engine")}, []),
+            ("program that a workflow builds", program | {workflow: "run: mojo build -O3 samples/area/main.mojo -o area\n"}, []),
+            ("project", project | {rules: call.format("def tick():")}, []),
+            ("starter project", {"scripts/new_project.py": f"GAMEPLAY = '''{call.format('def tick():')}'''\n"}, []),
+            ("SDK export through a sibling", {
+                "sdk/capi/geo_capi.mojo": 'from geo_handle import size\n\n@export("geo_size")\ndef geo_size() abi("C"): _ = size()\n',
+                "sdk/capi/geo_handle.mojo": call.format("def size():"),
+            }, []),
+        ])
 
-        write(self.root, {
-            "pixi.toml": '[workspace]\nversion = "0.2.1"\n',
-            "scripts/reach_exceptions.json": '{"packages/ecs/gone.mojo": {"lines": 1, "until": "0.3.0", "issue": 0, "plan": "delete"}}\n',
-        })
-        joined = "\n".join(gate.check_reachability(self.root))
-        self.assertIn("stale exception", joined)
-        self.assertIn("packages/ecs/orphan.mojo", joined)
+    def test_reachability_exceptions_match_what_is_unused(self):
+        """An entry covers its symbols until a release. A symbol that is used or gone has to leave the list."""
+        def listed(*symbols: str, until: str = "0.3.0") -> dict[str, str]:
+            entry = {"until": until, "reason": "No view draws it.", "symbols": symbols}
+            return {"scripts/reach_exceptions.json": json.dumps({"w8:shapes": entry})}
+
+        area, rules, tools = f"{SHAPE}:area", "modules/gameplay/rules.mojo", "runtime/workbench/tools.mojo"
+        engine = {rules: "def score(): pass\n", tools: "struct Tool: pass\n"}
+        used = {ENTRY: "from geo import area\n" + TICK + "    _ = area()\n"}
+        self.check_reach([
+            ("not listed", engine, [f"{rules}:1: score is not used", f"{SHAPE}:1: area is not used", f"{tools}:1: Tool is not used"]),
+            ("listed", engine | listed(area, f"{rules}:score", f"{tools}:Tool"), []),
+            ("new symbol beside a listed one", listed(area) | {SHAPE: REACH[SHAPE] + "\ndef volume(): pass\n"}, [f"{SHAPE}:3: volume is not used"]),
+            ("now used", listed(area) | used, [f"w8:shapes: {area} is used or gone"]),
+            ("deleted", listed(area) | {SHAPE: ""}, [f"w8:shapes: {area} is used or gone"]),
+            ("renamed", listed(area) | {SHAPE: "def size() -> Int: return 1\n"}, [f"{SHAPE}:1: size is not used", f"w8:shapes: {area} is used or gone"]),
+            ("before its end", listed(area, until="0.2.1"), []),
+            ("expired", listed(area, until="0.2.0"), ["w8:shapes: expired at 0.2.0 with 1 symbols. No view draws it."]),
+        ])
 
     def test_api_breaks_require_a_migration_note(self):
         write(self.root, API | {"docs/migration.d/_TEMPLATE.md": "# Title\n", "docs/migration.d/older.md": "# Older\n"})

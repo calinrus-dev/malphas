@@ -10,24 +10,18 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections import defaultdict
 from pathlib import Path
 
 from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
-from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
+from check_hygiene import strip_c_comments_and_strings
+from symbol_reach import unused_symbols
 
 ROOT = Path(__file__).resolve().parent.parent
 MOJO_ROOTS = ("packages", "modules", "runtime", "sdk")
 ABI_HEADER = "pal/malphas_abi.h"
 MIGRATION_NOTES = "docs/migration.d"
+# Symbols without a consumer, by the task or area that owns them. An entry fails once `until` is the current version.
 REACH_EXCEPTIONS_FILE = "scripts/reach_exceptions.json"
-REACH_ROOTS = ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")
-REACH_PRODUCTS = (
-    "runtime/player/entry_player.mojo", "runtime/workbench/entry_editor.mojo",
-    "sdk/capi", "samples", "examples", "scripts/project_module.mojo",
-)
-REACH_FROM_RE = re.compile(r"^\s*from\s+([.\w]+)\s+import\s+(.*)$")
-REACH_PLAIN_RE = re.compile(r"^\s*import\s+(.+)$")
 
 # Structs that outlive or cross a library boundary, with the constant that rejects an old layout: the entries of
 # build_editor_schemas() and the state of the Player, which survive a hot reload, and PhysicsWorld, which the systems
@@ -381,97 +375,29 @@ def check_test_suites(root: Path) -> list[str]:
     ]
 
 
-def _reach_imports(path: Path, mod: str = ""):
-    buf, depth = "", 0
-    for line in strip_mojo_comments_and_strings(path.read_text(encoding="utf-8")).splitlines():
-        buf = f"{buf} {line.strip()}" if buf else line
-        depth += line.count("(") - line.count(")")
-        if depth > 0:
-            continue
-        stmt, buf, depth = buf, "", 0
-        if match := REACH_FROM_RE.match(stmt):
-            spec = match[1]
-            if spec.startswith("."):
-                dots = len(spec) - len(spec.lstrip("."))
-                pkg = mod.split(".") if path.name == "__init__.mojo" else mod.split(".")[:-1]
-                spec = ".".join([*pkg[:len(pkg) - dots + 1], *filter(None, [spec[dots:]])])
-            for name in filter(None, (n.strip() for n in match[2].strip(" ()").split(","))):
-                sym, _, alias = name.partition(" as ")
-                yield spec, sym.strip(), (alias or sym).strip()
-        elif match := REACH_PLAIN_RE.match(stmt):
-            yield from ((part.split()[0], "", "") for part in match[1].split(",") if part.split())
-
-
 def check_reachability(root: Path) -> list[str]:
-    """Requires every first-party Mojo module to be reachable from a product entry point or carry a dated exception."""
-    allow_file = root / REACH_EXCEPTIONS_FILE
-    if not allow_file.is_file() and not any((root / e).exists() for e in REACH_PRODUCTS):
-        return []
-    mods: dict[str, Path] = {}
-    for base in REACH_ROOTS:
-        top = root / base
-        if not top.is_dir():
-            continue
-        for path in top.rglob("*.mojo"):
-            parts = list(path.relative_to(top).with_suffix("").parts)
-            mods[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = path
-
-    exports = {
-        name: {alias: (spec, sym) for spec, sym, alias in _reach_imports(path, name)}
-        for name, path in mods.items() if path.name == "__init__.mojo"
-    }
-
-    def origin(spec: str, sym: str) -> str | None:
-        seen: set[tuple[str, str]] = set()
-        while sym in exports.get(spec, {}) and (spec, sym) not in seen:
-            seen.add((spec, sym))
-            spec, sym = exports[spec][sym]
-        if f"{spec}.{sym}" in mods:
-            return f"{spec}.{sym}"
-        return spec if spec in mods else None
-
-    graph: dict[str, set[str]] = defaultdict(set)
-    for name, path in mods.items():
-        if path.name != "__init__.mojo":
-            graph[name] = {o for spec, sym, _ in _reach_imports(path, name) if (o := origin(spec, sym))}
-
-    todo: list[str] = []
-    for entry in REACH_PRODUCTS:
-        target = root / entry
-        if not target.exists():
-            continue
-        files = [target] if entry.endswith(".mojo") else sorted(target.rglob("*.mojo"))
-        for path in files:
-            todo += [o for spec, sym, _ in _reach_imports(path) if (o := origin(spec, sym))]
-
-    live: set[str] = set()
-    while todo:
-        mod = todo.pop()
-        if mod not in live:
-            live.add(mod)
-            todo += graph[mod]
-
-    entries = {root / e for e in REACH_PRODUCTS}
-    dead = {
-        path.relative_to(root).as_posix(): len(path.read_text(encoding="utf-8").splitlines())
-        for name, path in mods.items()
-        if path.name != "__init__.mojo" and name not in live and path not in entries and not path.is_relative_to(root / "deps")
-    }
-    allowed = json.loads(allow_file.read_text(encoding="utf-8")) if allow_file.is_file() else {}
-    version = tuple(map(int, tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"].split(".")))
-    errors = [
-        f"REACH-001 {path}: {lines} lines that only tests or benches import. Wire a consumer or delete it."
-        for path, lines in sorted(dead.items()) if path not in allowed
-    ]
-    errors += [
-        f"REACH-001 {path}: stale exception, the module is used or gone. Remove it."
-        for path in sorted(set(allowed) - set(dead))
-    ]
-    errors += [
-        f"REACH-001 {path}: exception for {meta['until']} expired at {'.'.join(map(str, version))}."
-        for path, meta in sorted(allowed.items())
-        if path in dead and tuple(map(int, meta["until"].split("."))) <= version
-    ]
+    """Requires a product to use each public function and type, or an exception with an owner, a reason and an end."""
+    unused = unused_symbols(root)
+    file = root / REACH_EXCEPTIONS_FILE
+    exceptions = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+    version = tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"]
+    listed = {symbol for entry in exceptions.values() for symbol in entry["symbols"]}
+    errors = []
+    for symbol, line in sorted(unused.items()):
+        path, _, name = symbol.rpartition(":")
+        if symbol not in listed:
+            errors.append(
+                f"REACH-001 {path}:{line}: {name} is not used by the Player, Workbench, SDK, a project or a sample that "
+                f'CI runs. Use it, delete it, or list "{symbol}" in {REACH_EXCEPTIONS_FILE}.'
+            )
+    for owner, entry in exceptions.items():
+        symbols, until, reason = entry["symbols"], entry["until"], entry["reason"]
+        errors += [
+            f"REACH-001 {owner}: {symbol} is used or gone. Remove it from {REACH_EXCEPTIONS_FILE}."
+            for symbol in symbols if symbol not in unused
+        ]
+        if tuple(map(int, until.split("."))) <= tuple(map(int, version.split("."))):
+            errors.append(f"REACH-001 {owner}: expired at {version} with {len(symbols)} symbols. {reason}")
     return errors
 
 
