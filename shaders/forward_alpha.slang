@@ -81,8 +81,11 @@ float4 fs_forward_alpha(AlphaVSOut input, float4 frag_coord : SV_Position) : SV_
         SurfaceOverride surface = load_surface(pc.bda_sirius_globals, input.entity_id);
         emission = mat.emissive;
         uint slot = emission_slot(pc.bda_sirius_globals[0].bda_materials, midx);
-        if (slot < 4096u) {
-            emission *= g_bindless_textures[NonUniformResourceIndex(slot)].Sample(g_bindless_samplers[1], input.uv * surface_uv_scale(surface)).rgb;
+        if ((slot & ~TEX_SLOT_RAW) < 4096u) {
+            float3 map = g_bindless_textures[NonUniformResourceIndex(slot & ~TEX_SLOT_RAW)]
+                .Sample(g_bindless_samplers[1], input.uv * surface_uv_scale(surface)).rgb;
+            emission *= map;
+            if ((slot & TEX_SLOT_RAW) != 0u) surface.data.emissive *= map;
         }
         albedo = mat.albedo;
         rough  = clamp(mat.roughness, 0.04f, 0.90f);

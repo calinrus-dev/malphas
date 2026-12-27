@@ -549,6 +549,7 @@ struct GlbInstance(TrivialRegisterPassable):
     var alpha_cutoff: Float32
     var alpha_mode: UInt32
     var mesh: UInt32
+    var material: UInt32
 
 
 @fieldwise_init
@@ -556,7 +557,7 @@ struct GlbImport(TrivialRegisterPassable):
     var instances_ptr: UInt64
     var instance_count: UInt32
     var first_mesh_id: UInt32
-    var material_id: UInt32
+    var first_material_id: UInt32
     var reserved0: UInt32
     var message: StaticTuple[UInt8, 104]
 
@@ -728,7 +729,7 @@ def verify_abi_sizes():
     comptime assert size_of[AudioTable]() == 64, "AudioTable must be 64 bytes"
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
-    comptime assert size_of[GlbInstance]() == 68, "GlbInstance must be 68 bytes"
+    comptime assert size_of[GlbInstance]() == 72, "GlbInstance must be 72 bytes"
     comptime assert size_of[GlbImport]() == 128, "GlbImport must be 128 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
     comptime assert size_of[GpuTelemetry]() == 128, "GpuTelemetry must be 128 bytes"

@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 2u
+#define MALPHAS_ABI_VERSION 3u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u
@@ -225,16 +225,17 @@ typedef struct MalphasGlbInstance {
     float    alpha_cutoff;
     uint32_t alpha_mode; /* 0 = opaque, 1 = mask, 2 = blend */
     uint32_t mesh;       /* added to first_mesh_id */
+    uint32_t material;   /* added to first_material_id. It holds the maps, and the factors above multiply them. */
 } MalphasGlbInstance;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 68, "MalphasGlbInstance must be 68 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 72, "MalphasGlbInstance must be 72 bytes");
 
 /* The host owns the instances until the renderer is destroyed. */
 typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
     uint64_t instances_ptr; /* const MalphasGlbInstance[instance_count] */
     uint32_t instance_count;
     uint32_t first_mesh_id;
-    uint32_t material_id;   /* neutral pool material that the instance factors multiply */
+    uint32_t first_material_id;
     uint32_t reserved0;
     char     message[104];  /* what was imported, or why the import failed */
 } MalphasGlbImport;

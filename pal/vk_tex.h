@@ -26,6 +26,9 @@ extern "C" {
 #define MALPHAS_MTEX_MAX_DIM            4096u
 #define MALPHAS_MTEX_MAX_MIPS           13u
 #define MALPHAS_MAX_PBR_TEXTURES        2048u
+/* Set in the nrm_arm and emission slots of an import. Its maps are raw, so the values of an entity multiply them. The maps
+ * of a pack contain the factors of their material, and the values of an entity replace those of nrm_arm. */
+#define MALPHAS_TEX_SLOT_RAW            0x80000000u
 
 typedef struct MtexHeaderC {
     uint64_t magic;

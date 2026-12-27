@@ -279,6 +279,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
                 str(ROOT / "pal" / "vk_capture.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
+                str(ROOT / "pal" / "pal_png.c"), str(ROOT / "pal" / "pal_jpeg.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
@@ -426,6 +427,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             f'"{ROOT / "pal" / "vk_capture.c"}" '
             f'"{ROOT / "pal" / "vk_mesh.c"}" '
             f'"{ROOT / "pal" / "vk_mesh_import.c"}" "{ROOT / "pal" / "pal_glb.c"}" '
+            f'"{ROOT / "pal" / "pal_png.c"}" "{ROOT / "pal" / "pal_jpeg.c"}" '
             f'"{ROOT / "pal" / "vk_tex.c"}" '
             f'"{ROOT / "pal" / "vk_rt.c"}" '
             f'"{ROOT / "pal" / "vk_sirius.c"}" '
@@ -565,6 +567,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
                 str(ROOT / "pal" / "vk_capture.c"),
                 str(ROOT / "pal" / "vk_mesh.c"),
                 str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
+                str(ROOT / "pal" / "pal_png.c"), str(ROOT / "pal" / "pal_jpeg.c"),
                 str(ROOT / "pal" / "vk_tex.c"),
                 str(ROOT / "pal" / "vk_rt.c"),
                 str(ROOT / "pal" / "vk_sirius.c"),
@@ -696,6 +699,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
                 f"-I{stolas_pal}",
                 str(ROOT / "tests" / "test_vk_mesh.c"),
                 str(ROOT / "pal" / "vk_mesh_import.c"), str(ROOT / "pal" / "pal_glb.c"),
+                str(ROOT / "pal" / "pal_png.c"), str(ROOT / "pal" / "pal_jpeg.c"),
                 *extra_libs,
                 "-o", str(exe_mesh),
             ],
@@ -807,6 +811,17 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             "-o", str(exe_glb),
         ])
         gates.run([str(exe_glb)], cwd=ROOT, check=True)
+        exe_image = build_dir / "test_pal_image"
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            str(ROOT / "tests" / "test_pal_image.c"),
+            str(ROOT / "pal" / "pal_png.c"), str(ROOT / "pal" / "pal_jpeg.c"),
+            *extra_libs,
+            "-o", str(exe_image),
+        ])
+        gates.run([str(exe_image)], check=True)
         fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
         for version, fixture in zip((1, 2), fixtures):
             gates.compile([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",

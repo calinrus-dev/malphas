@@ -529,12 +529,9 @@ int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* c
     r->rt_blas         = (VkAccelerationStructureKHR*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(VkAccelerationStructureKHR));
     r->rt_blas_bda     = (uint64_t*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(uint64_t));
     r->buf_rt_blas     = (BdaBuffer*)calloc(MALPHAS_RT_MAX_BLAS, sizeof(BdaBuffer));
-    r->pbr_tex_images  = (VkImage*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImage));
-    r->pbr_tex_allocs  = (MalphasVramAlloc*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(MalphasVramAlloc));
-    r->pbr_tex_views   = (VkImageView*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(VkImageView));
-    r->pbr_tex_slots   = (uint32_t*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(uint32_t));
+    r->pbr_tex         = (PoolTexture*)calloc(MALPHAS_MAX_PBR_TEXTURES, sizeof(PoolTexture));
     if (!r->mesh_vcounts || !r->mesh_alpha_mask || !r->mesh_bounds || !r->rt_blas || !r->rt_blas_bda || !r->buf_rt_blas ||
-        !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return -15;
+        !r->pbr_tex) return -15;
     const VkFlags ssbo       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags ssbo_clr   = ssbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     const VkFlags ind_usage  = ssbo_clr | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
@@ -581,7 +578,7 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
     malphas_vk_swarm_destroy(r);
     malphas_vk_particles_destroy(r);
     malphas_vk_mesh_pool_destroy(r);
-    malphas_vk_imports_free(r->imports);
+    malphas_vk_imports_free(r, r->imports);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_xform);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_meta);
@@ -607,10 +604,7 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
     free(r->rt_blas);        r->rt_blas        = NULL;
     free(r->rt_blas_bda);    r->rt_blas_bda    = NULL;
     free(r->buf_rt_blas);    r->buf_rt_blas    = NULL;
-    free(r->pbr_tex_images); r->pbr_tex_images = NULL;
-    free(r->pbr_tex_allocs); r->pbr_tex_allocs = NULL;
-    free(r->pbr_tex_views);  r->pbr_tex_views  = NULL;
-    free(r->pbr_tex_slots);  r->pbr_tex_slots  = NULL;
+    free(r->pbr_tex);        r->pbr_tex        = NULL;
 }
 
 void malphas_vk_destroy_sync_and_cmds(MalphasVkRenderer* r) {

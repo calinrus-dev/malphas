@@ -147,27 +147,16 @@ int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* ou
 #include "vk_internal.h"
 #include "pal_jobs.h"
 
+void malphas_vk_tex_release(MalphasVkRenderer* r, PoolTexture* texture) {
+    malphas_vk_bindless_free_texture(r, texture->slot);
+    r->destroy_image_view(r->device, texture->view, NULL);
+    r->destroy_image(r->device, texture->image, NULL);
+    malphas_vram_free(&r->vram, &texture->alloc);
+    memset(texture, 0, sizeof(*texture));
+}
+
 void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) {
-    if (!r || !r->device || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots) return;
-    for (uint32_t i = 0u; i < r->pbr_tex_count; ++i) {
-        if (r->pbr_tex_slots[i] != MALPHAS_BINDLESS_INVALID_SLOT) {
-            malphas_vk_bindless_free_texture(r, r->pbr_tex_slots[i]);
-            r->pbr_tex_slots[i] = MALPHAS_BINDLESS_INVALID_SLOT;
-        }
-        if (r->pbr_tex_views[i]) {
-            r->destroy_image_view(r->device, r->pbr_tex_views[i], NULL);
-            r->pbr_tex_views[i] = 0;
-        }
-        if (r->pbr_tex_images[i]) {
-            r->destroy_image(r->device, r->pbr_tex_images[i], NULL);
-            r->pbr_tex_images[i] = 0;
-        }
-        if (r->pbr_tex_allocs[i].size > 0ULL) {
-            malphas_vram_free(&r->vram, &r->pbr_tex_allocs[i]);
-            memset(&r->pbr_tex_allocs[i], 0, sizeof(r->pbr_tex_allocs[i]));
-        }
-    }
-    r->pbr_tex_count = 0u;
+    while (r->pbr_tex_count > 0u) malphas_vk_tex_release(r, &r->pbr_tex[--r->pbr_tex_count]);
 }
 
 static int32_t mtex_to_vk_format(uint32_t fmt) {
@@ -276,6 +265,12 @@ static int32_t tex_batch_ensure(MalphasVkRenderer* r, TexUploadBatch* batch, uin
     return 0;
 }
 
+/* Uploads record into the command buffers of the frames, so the device has to be idle. */
+static void tex_batch_open(const MalphasVkRenderer* r, TexUploadBatch* batch) {
+    memset(batch, 0, sizeof(*batch));
+    for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) batch->slots[i].cb = r->cmd_buf[i];
+}
+
 static void tex_batch_close(MalphasVkRenderer* r, TexUploadBatch* batch) {
     tex_batch_flush(r, batch);
     for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
@@ -286,10 +281,7 @@ static void tex_batch_close(MalphasVkRenderer* r, TexUploadBatch* batch) {
     }
 }
 
-static uint32_t upload_mtex_batched(MalphasVkRenderer* r, TexUploadBatch* batch, const MalphasMtexView* tv) {
-    if (!r || !batch || !tv || !r->pbr_tex_images || !r->pbr_tex_allocs || !r->pbr_tex_views || !r->pbr_tex_slots ||
-        r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
-
+static uint32_t upload_mtex_batched(MalphasVkRenderer* r, TexUploadBatch* batch, const MalphasMtexView* tv, PoolTexture* out) {
     uint64_t mip_rel_off[MALPHAS_MTEX_MAX_MIPS];
     uint64_t tex_bytes = 0ULL;
     for (uint32_t m = 0u; m < tv->header.mip_count; ++m) {
@@ -368,12 +360,27 @@ static uint32_t upload_mtex_batched(MalphasVkRenderer* r, TexUploadBatch* batch,
     r->cmd_barrier2(up->cb, &dep);
 
     batch->used += tex_bytes;
-    const uint32_t idx = r->pbr_tex_count++;
-    r->pbr_tex_images[idx] = img;
-    r->pbr_tex_allocs[idx] = alloc;
-    r->pbr_tex_views[idx]  = view;
-    r->pbr_tex_slots[idx]  = slot;
+    *out = (PoolTexture){ img, view, alloc, slot };
     return slot;
+}
+
+static uint32_t upload_pack_texture(MalphasVkRenderer* r, TexUploadBatch* batch, const MalphasMtexView* tv) {
+    if (!r->pbr_tex || r->pbr_tex_count >= MALPHAS_MAX_PBR_TEXTURES) return MALPHAS_BINDLESS_INVALID_SLOT;
+    const uint32_t slot = upload_mtex_batched(r, batch, tv, &r->pbr_tex[r->pbr_tex_count]);
+    r->pbr_tex_count += slot != MALPHAS_BINDLESS_INVALID_SLOT;
+    return slot;
+}
+
+int32_t malphas_vk_tex_upload(MalphasVkRenderer* r, const MalphasMtexView* views, uint32_t count, PoolTexture* out) {
+    TexUploadBatch batch;
+    uint32_t done = 0u;
+    r->device_wait_idle(r->device);
+    tex_batch_open(r, &batch);
+    while (done < count && upload_mtex_batched(r, &batch, &views[done], &out[done]) != MALPHAS_BINDLESS_INVALID_SLOT) ++done;
+    tex_batch_close(r, &batch);
+    if (done == count) return 0;
+    while (done > 0u) malphas_vk_tex_release(r, &out[--done]);
+    return -1;
 }
 
 static int emission_slice_parse(const MalphasMpakSlice* sl, MalphasMtexView* tv) {
@@ -417,8 +424,7 @@ int32_t malphas_vk_tex_load_from_mpak(
     malphas_vk_tex_destroy_all(r);
 
     TexUploadBatch batch;
-    memset(&batch, 0, sizeof(batch));
-    for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) batch.slots[i].cb = r->cmd_buf[i];
+    tex_batch_open(r, &batch);
 
     uint32_t loaded_cnt = 0u;
     int bad_emission = 0;
@@ -431,7 +437,7 @@ int32_t malphas_vk_tex_load_from_mpak(
         snprintf(path, sizeof(path), "tex/%u_emission.ktx2", m);
         if (malphas_mpak_find_path(mpak, path, &sl) == 0) {
             if (emission_slice_parse(&sl, &tv)) {
-                emission_slots[m] = upload_mtex_batched(r, &batch, &tv);
+                emission_slots[m] = upload_pack_texture(r, &batch, &tv);
             }
             if (emission_slots[m] == MALPHAS_BINDLESS_INVALID_SLOT) {
                 fprintf(stderr, "Cannot load sRGB emission texture %s\n", path);
@@ -448,7 +454,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             found_alb = (malphas_mpak_find_path(mpak, path, &sl) == 0);
         }
         if (found_alb && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
-            uint32_t slot = upload_mtex_batched(r, &batch, &tv);
+            uint32_t slot = upload_pack_texture(r, &batch, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].albedo_slot = slot;
                 out_tex_info[m].uv_scale    = (tv.header.flags & 1u) ? 2.0f : 1.0f;
@@ -464,7 +470,7 @@ int32_t malphas_vk_tex_load_from_mpak(
             found_nrm = (malphas_mpak_find_path(mpak, path, &sl) == 0);
         }
         if (found_nrm && malphas_mtex_parse(sl.data, (size_t)sl.size, &tv) == 0) {
-            uint32_t slot = upload_mtex_batched(r, &batch, &tv);
+            uint32_t slot = upload_pack_texture(r, &batch, &tv);
             if (slot != MALPHAS_BINDLESS_INVALID_SLOT) {
                 out_tex_info[m].nrm_arm_slot = slot;
                 if ((out_tex_info[m].flags & 1u) == 0u) {

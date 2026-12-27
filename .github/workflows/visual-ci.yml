@@ -33,6 +33,7 @@ on:
       - "tests/*guide*"
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
+      - "tests/test_glb_textures.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -70,6 +71,7 @@ on:
       - "tests/*guide*"
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
+      - "tests/test_glb_textures.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -144,6 +146,9 @@ jobs:
 
       - name: Capture the live Workbench through the MCP server
         run: python3 -m unittest -v tests/test_viewport_capture.py
+
+      - name: Import a textured .glb into the live Workbench
+        run: python3 -m unittest -v tests/test_glb_textures.py
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |

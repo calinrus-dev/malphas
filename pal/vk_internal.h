@@ -219,12 +219,29 @@ typedef struct TempMesh {
     GpuMeshBounds32  bounds;
 } TempMesh;
 
-/* An imported .glb. Its meshes stay in host memory, because every load of the pool rebuilds the GPU copies. */
+typedef struct PoolTexture {
+    VkImage          image;
+    VkImageView      view;
+    MalphasVramAlloc alloc;
+    uint32_t         slot; /* bindless */
+} PoolTexture;
+
+typedef struct ImportMaterial {
+    GpuMaterialTexInfo16 maps;
+    uint32_t             emission_slot;
+} ImportMaterial;
+
+/* An imported .glb. Its meshes stay in host memory, because every load of the pool rebuilds the GPU copies. Its textures
+ * outlive those loads. */
 typedef struct MeshImport {
     struct MeshImport* next;
     uint64_t           content_hash;
     uint32_t           mesh_count;
+    uint32_t           material_count;
+    uint32_t           texture_count;
     TempMesh*          meshes; /* attr is the block of all three streams */
+    ImportMaterial*    materials;
+    PoolTexture*       textures;
     MalphasGlbImport   result;
 } MeshImport;
 
@@ -424,10 +441,7 @@ typedef struct MalphasVkRenderer {
     BdaBuffer         buf_swarm_pos;
     BdaBuffer         buf_swarm_vel;
     BdaBuffer         buf_swarm_meta;
-    VkImage*          pbr_tex_images;
-    MalphasVramAlloc* pbr_tex_allocs;
-    VkImageView*      pbr_tex_views;
-    uint32_t*         pbr_tex_slots;
+    PoolTexture*      pbr_tex; /* of the pack */
     uint32_t          pbr_tex_count;
     BdaBuffer         buf_inst_xform;
     BdaBuffer         buf_inst_meta;
@@ -592,7 +606,9 @@ void malphas_vk_fill_image_barrier2(
 int32_t malphas_vk_device_init_common(MalphasVkRenderer* r, MalphasVkCaps* caps, PFN_vkGetInstanceProcAddr gipa);
 int32_t malphas_vk_renderer_create_finish(MalphasVkRenderer* r, MalphasVkCaps* caps, uint32_t width, uint32_t height, const char* shader_dir, const char* pak_path, void** out_renderer);
 uint8_t* malphas_vk_read_file(const char* path, size_t* out_size); /* free() the result */
-void    malphas_vk_imports_free(MeshImport* first);
+void    malphas_vk_imports_free(MalphasVkRenderer* r, MeshImport* first);
+int32_t malphas_vk_tex_upload(MalphasVkRenderer* r, const MalphasMtexView* views, uint32_t count, PoolTexture* out); /* -1 leaves none */
+void    malphas_vk_tex_release(MalphasVkRenderer* r, PoolTexture* texture);
 void    malphas_vk_mesh_apply_lights(const MalphasVkRenderer* r, GpuLightEnvHeader32* env);
 void    malphas_vk_mesh_seed_pak_instances(MalphasVkRenderer* r, uint32_t fi, uint32_t* io_dirty, uint32_t* io_draw);
 uint32_t malphas_vk_find_mem_type(const VkPhysicalDeviceMemoryProperties* mp, uint32_t type_bits, VkFlags req);

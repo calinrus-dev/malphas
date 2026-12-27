@@ -5,8 +5,8 @@
  * Binary glTF 2.0 (.glb) parser. Input bytes are untrusted: a file either parses completely or is
  * rejected with a message. Accepts triangle lists whose buffer is the embedded BIN chunk. Rejects
  * sparse accessors, external buffers, other primitive modes and any extensionsRequired entry except
- * KHR_texture_basisu and KHR_materials_emissive_strength. Skins, morph targets, animations, cameras
- * and lights are not extracted.
+ * KHR_texture_basisu, EXT_texture_webp and KHR_materials_emissive_strength. Skins, morph targets,
+ * animations, cameras and lights are not extracted.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -21,9 +21,12 @@ extern "C" {
 
 enum { PAL_GLB_ALPHA_OPAQUE = 0, PAL_GLB_ALPHA_MASK = 1, PAL_GLB_ALPHA_BLEND = 2 };
 
-enum { PAL_GLB_IMAGE_NONE = 0, PAL_GLB_IMAGE_PNG = 1, PAL_GLB_IMAGE_JPEG = 2, PAL_GLB_IMAGE_KTX2 = 3 };
+enum {
+    PAL_GLB_IMAGE_NONE = 0, PAL_GLB_IMAGE_PNG = 1, PAL_GLB_IMAGE_JPEG = 2, PAL_GLB_IMAGE_KTX2 = 3, PAL_GLB_IMAGE_WEBP = 4
+};
 
-/* data is a slice of the buffer given to pal_glb_parse. Without a texture, image_index is -1 and data is NULL. */
+/* data is a slice of the buffer given to pal_glb_parse. Without a texture, image_index is -1 and data is NULL. A texture
+ * with a PNG or JPEG image beside its KTX2 or WebP one gives the first. */
 typedef struct PalGlbTextureRef {
     const uint8_t* data;
     size_t         size;
