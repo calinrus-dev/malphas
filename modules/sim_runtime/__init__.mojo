@@ -19,6 +19,7 @@ from .gameplay import (
     third_person_input_from_map,
 )
 from .hud_resource import HUD_OVERLAY_QUADS, HudBuffer, HudOverlay, sim_bind_hud_resource, sim_hud
+from .joint_resource import sim_joint_travel, sim_joints_destroy, sim_set_joint, sim_sync_joints
 from .level_colliders import (
     LevelColliderBank,
     MAX_LEVEL_HULLS,

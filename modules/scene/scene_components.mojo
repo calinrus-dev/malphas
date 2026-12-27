@@ -240,6 +240,48 @@ struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable):
     var flags: UInt32
 
 
+comptime JOINT_COMP_FIXED: UInt32 = 0
+comptime JOINT_COMP_DISTANCE: UInt32 = 1
+comptime JOINT_COMP_HINGE: UInt32 = 2
+comptime JOINT_COMP_SLIDER: UInt32 = 3
+comptime JOINT_COMP_FLAG_ENABLED: UInt32 = 1
+
+@fieldwise_init
+struct Joint(Copyable, Movable, TrivialRegisterPassable):
+    """80-byte Planar SoA physics constraint connecting this entity (B) to `target_entity` (A, or 0 for parent/ground)."""
+    var kind: UInt32
+    var flags: UInt32
+    var target_entity: UInt64
+    var anchor_ax: Float32
+    var anchor_ay: Float32
+    var anchor_az: Float32
+    var anchor_bx: Float32
+    var anchor_by: Float32
+    var anchor_bz: Float32
+    var axis_x: Float32
+    var axis_y: Float32
+    var axis_z: Float32
+    var rest_length: Float32
+    var stiffness: Float32
+    var damping: Float32
+    var low_limit: Float32
+    var high_limit: Float32
+    var motor_speed: Float32
+    var motor_force: Float32
+    @staticmethod
+    def distance(target: UInt64, a: Vec3f, b: Vec3f, length: Float32, stiffness: Float32 = 1.0, damping: Float32 = 0.25) -> Self:
+        return Self(JOINT_COMP_DISTANCE, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, 0.0, 0.0, 1.0, length, stiffness, damping, 1.0, -1.0, 0.0, 0.0)
+    @staticmethod
+    def hinge(target: UInt64, a: Vec3f, b: Vec3f, axis: Vec3f, low: Float32 = 1.0, high: Float32 = -1.0, speed: Float32 = 0.0, force: Float32 = 0.0) -> Self:
+        return Self(JOINT_COMP_HINGE, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, axis.x, axis.y, axis.z, 0.0, 1.0, 0.25, low, high, speed, force)
+    @staticmethod
+    def fixed(target: UInt64, a: Vec3f, b: Vec3f) -> Self:
+        return Self(JOINT_COMP_FIXED, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, 0.0, 0.0, 1.0, 0.0, 1.0, 0.25, 1.0, -1.0, 0.0, 0.0)
+    @staticmethod
+    def slider(target: UInt64, a: Vec3f, b: Vec3f, axis: Vec3f, low: Float32 = 1.0, high: Float32 = -1.0, speed: Float32 = 0.0, force: Float32 = 0.0) -> Self:
+        return Self(JOINT_COMP_SLIDER, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, axis.x, axis.y, axis.z, 0.0, 1.0, 0.25, low, high, speed, force)
+
+
 @fieldwise_init
 struct Collider(Copyable, Movable, TrivialRegisterPassable):
     """How an entity collides while a project runs. Without one it takes the shape of its mesh."""
@@ -441,6 +483,7 @@ def rhi_register_scene_components(
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
     var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
     _ = ecs_register_typed[LevelColliderRef](world, alloc_fn, free_fn)
+    _ = ecs_register_typed[Joint](world, alloc_fn, free_fn)
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 

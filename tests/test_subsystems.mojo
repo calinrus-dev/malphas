@@ -121,6 +121,7 @@ from scene.scene_components import (
     COLLIDER_NONE,
     COLLIDER_TRIMESH,
     Collider,
+    Joint,
     ENV_FLAG_AMBIENT,
     GpuLight64,
     GpuLightEnvHeader32,
@@ -159,9 +160,12 @@ from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHE
 from physics.world import body_quat, load_vec3
 from sim_runtime import (
     sim_build_physics,
+    sim_joint_travel,
+    sim_joints_destroy,
     sim_level_colliders_destroy,
     sim_register_level_hull,
     sim_register_level_mesh,
+    sim_set_joint,
     sim_set_level_collider,
     sim_step_physics_with_audio,
 )
@@ -1721,6 +1725,49 @@ def test_level_hull_and_trimesh_colliders() raises:
 
     keep(scratch)
     sim_level_colliders_destroy(w, _tracked_free)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_scene_joint_component_hinge_and_distance() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    comptime DT = Float32(1.0 / 60.0)
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+
+    # Distance pendulum: static anchor at (0, 6, 0), dynamic bob at (2, 6, 0) suspended at length 2.0.
+    var pivot = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0.0, 6.0, 0.0)
+    var bob = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 2.0, 6.0, 0.0)
+    assert_true(sim_set_joint(w, bob, Joint.distance(pivot, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), 2.0)))
+
+    # Motorized hinge with limits: static post at (8, 4, 0), dynamic arm at (8, 4, 0) rotating around +Y.
+    var post = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
+    var arm = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 8.0, 4.0, 0.0)
+    assert_true(sim_set_joint(w, arm, Joint.hinge(post, Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), -0.6, 0.6, 3.0, 25.0)))
+    _ = ecs_propagate_waves(w)
+
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+
+    for _ in range(90):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        _ = ecs_propagate_waves(w)
+
+    var bp = ecs_get_telemetry(w, bob)
+    var dist = (Vec3f(bp.world_x, bp.world_y, bp.world_z) - Vec3f(0.0, 6.0, 0.0)).length()
+    assert_almost_equal(dist, Float32(2.0), atol=0.08)
+    assert_true(bp.world_y > Float32(3.8))  # Held aloft by the joint instead of falling to the ground.
+
+    var travel = sim_joint_travel(w, arm)
+    assert_true(travel > Float32(0.35))
+    assert_true(travel <= Float32(0.70))
+
+    keep(scratch)
+    sim_joints_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
 
