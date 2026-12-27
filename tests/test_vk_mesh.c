@@ -205,9 +205,11 @@ static int check_glb_import(void) {
     g_backed = 1;
     MalphasGlbImport got, again;
     CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && r.mesh_count == 4u);
-    CHECK(malphas_vk_renderer_import_glb(&r, "tests/test_vk_mesh.c", &got) == -1 && got.message[0] && r.mesh_count == 4u && !r.imports);
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 3u && got.first_mesh_id == 4u && r.mesh_count == 6u);
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &again) == 0 && again.instances_ptr == got.instances_ptr && r.mesh_count == 6u);
+    CHECK(malphas_vk_renderer_import_glb(&r, "tests/test_vk_mesh.c", 0u, &got) == -1 && got.message[0] && r.mesh_count == 4u && !r.imports);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == 0 && got.instance_count == 3u && got.first_mesh_id == 4u && r.mesh_count == 6u);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &again) == 0 && again.instances_ptr == got.instances_ptr && r.mesh_count == 6u);
+    CHECK(malphas_vk_renderer_import_glb(&r, NULL, 3u, &again) == -1 && malphas_vk_renderer_import_glb(&r, NULL, 6u, &again) == -1);
+    CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.first_mesh_id == 4u && again.mesh_count == 2u);
     CHECK(got.first_material_id == r.material_count && ((const GpuMaterial32*)r.buf_materials.mapped)[got.first_material_id - 1u].albedo[1] == 1.0f);
     /* A World Cache ray ends its walk at the first mesh that needs its volume, so the tree lists that one last. */
     const GuideNode32* tree = (const GuideNode32*)r.buf_guide_nodes.mapped;
@@ -218,6 +220,8 @@ static int check_glb_import(void) {
         const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr + i;
         const GpuMeshAsset* mesh = &assets[got.first_mesh_id + it->mesh];
         const float *pos = (const float*)(uintptr_t)mesh->vertex_pos_bda, *m = node[i];
+        const MalphasGlbMesh* part = (const MalphasGlbMesh*)(uintptr_t)got.meshes_ptr + it->mesh;
+        CHECK(part->vertex_count == 3u && part->index_count == 3u && memcmp((const void*)(uintptr_t)part->positions_ptr, pos, 36u) == 0);
         CHECK(it->mesh == i % 2u && it->alpha_mode == 2u && it->base_color[3] == 0.25f && ((const uint32_t*)(uintptr_t)mesh->index_bda)[1] == (i == 1u ? 2u : 1u));
         for (uint32_t k = 0u; k < 9u; ++k) {
             const float* p = positions + k / 3u * 3u;
@@ -303,14 +307,14 @@ static int check_glb_textures(void) {
 
     /* A failure leaves the pool and no texture behind. */
     r.material_count = MALPHAS_MAX_GPU_MATERIALS - 1u;
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == -1 && strstr(got.message, "material table is full") && g_uploaded == 0u);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "material table is full") && g_uploaded == 0u);
     r.material_count = 10u;
     g_uploads_left = 1u;
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == -1 && strstr(got.message, "texture table") && g_live == 0u && r.mesh_count == 4u && !r.imports);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "texture table") && g_live == 0u && r.mesh_count == 4u && !r.imports);
     g_uploads_left = 8u;
 
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && got.instance_count == 5u && r.mesh_count == 9u && g_live == 2u);
-    CHECK(strcmp(got.message, "Imported 5 objects, 2 textures (1 skipped: KTX2). A saved scene does not keep their meshes") == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == 0 && got.instance_count == 5u && r.mesh_count == 9u && g_live == 2u);
+    CHECK(strcmp(got.message, "Imported 5 objects, 2 textures (1 skipped: KTX2)") == 0);
     const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr;
     CHECK(it[0].material == it[1].material && it[0].material == it[4].material && it[2].material != it[0].material && it[3].material != it[0].material);
     CHECK(it[0].roughness == 0.5f && it[1].roughness == 1.0f && it[0].emissive[1] == 0.5f && got.first_material_id == 11u);
@@ -325,7 +329,7 @@ static int check_glb_textures(void) {
 
     /* The textures outlive the pool. */
     CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0 && g_uploaded == 2u && g_live == 2u);
-    CHECK(malphas_vk_renderer_import_glb(&r, path, &got) == 0 && g_uploaded == 2u && r.material_count == 13u);
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == 0 && g_uploaded == 2u && r.material_count == 13u);
     const GpuMaterialTexInfo16* maps = (const GpuMaterialTexInfo16*)((const GpuMaterial32*)r.buf_materials.mapped + MALPHAS_MAX_GPU_MATERIALS);
     const uint32_t* emission = (const uint32_t*)(maps + MALPHAS_MAX_GPU_MATERIALS);
     const uint32_t mapped = got.first_material_id - 1u + it[0].material, plain = got.first_material_id - 1u + it[3].material;

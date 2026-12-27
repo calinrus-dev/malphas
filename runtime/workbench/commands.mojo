@@ -268,7 +268,7 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_PLAY_TOGGLE:
         if state.mode == EDITOR_MODE_EDIT:
-            guard pie_enter(state, alloc_fn, free_fn) else:
+            guard pie_enter(state, alloc_fn, free_fn, frame.render_table()) else:
                 return CommandResult.fail()
             if cmd.arg0 != 0:
                 pie_toggle_pause(state)
@@ -312,7 +312,7 @@ def editor_dispatch_command(
         return CommandResult.success() if rc == VFS_OK else CommandResult.fail()
 
     if cmd.kind == CMD_IMPORT_GLB:
-        return import_glb(state, frame, UInt32(cmd.arg0) + 1, alloc_fn, free_fn)
+        return import_glb(state, frame, alloc_fn, free_fn)
 
     if cmd.kind == CMD_OPEN_PROJECT:
         if open_project(state, frame, Int(cmd.arg0), alloc_fn, free_fn):

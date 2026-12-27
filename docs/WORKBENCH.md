@@ -14,7 +14,7 @@ Run the commands below from the repository root on Linux. Follow the [Quick Star
 | Test a trusted project's Mojo systems | `pixi run project-editor "../My Game"`, or `malphas dev "../My Game"` once the engine is built | The first scene in the manifest, with a separate build of the project's systems. Press Play to run them. |
 | Explore the architectural showcase | `pixi run run-editor` | The baked showcase pack. Its mesh slots differ from the built-in project slots. |
 
-A scene stores mesh slot numbers. Keep the matching geometry available when you reopen it. Workbench cannot infer which object occupied a slot in another pack.
+A scene stores mesh slot numbers. Keep the matching geometry available when you reopen it. Workbench cannot infer which object occupied a slot in another pack. The objects of a `.glb` imported into a project need no such care: the scene stores [the path of the file](ASSETS.md#drop-a-file-on-workbench).
 
 ## Build and reopen your first scene
 
@@ -179,7 +179,7 @@ End each request with a newline. The client connects only to a socket owned by i
 
 Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
 
-`{"tool":"inspect_entity","entity_id":7}` returns the roles of an entity and its components, with the name and value of each field. A reply takes 4 KB. If it ends with `"truncated":true`, read one part with `"component":"Joint"`. `set_field` takes the same names: `{"tool":"set_field","entity_id":7,"component":"Joint","field":"stiffness","value":0.5}`.
+`{"tool":"inspect_entity","entity_id":7}` returns the roles of an entity and its components, with the name and value of each field. A reply takes 4 KB. If it ends with `"truncated":true`, read one part with `"component":"Joint"`. An object of a dropped `.glb` has a `MeshAssetRef` with the path of the `file`. `set_field` takes the same names: `{"tool":"set_field","entity_id":7,"component":"Joint","field":"stiffness","value":0.5}`.
 
 ### Play from an agent
 
@@ -252,6 +252,8 @@ For a spot light, set **Inner cone (deg)** below **Outer cone (deg)** between 0 
 
 Every mesh collides in Play. **Velocity** (V) makes an object move, and without it the object is a fixed obstacle. Its shape comes from the mesh: a ball for a sphere, a capsule for a sphere stretched upwards and a box for the rest, never thinner than 0.3 units. Choose **+ Components -> Collider** to change that.
 
+An object of a [dropped `.glb`](ASSETS.md#drop-a-file-on-workbench) collides as it looks, at its scale on each axis. A fixed one has the triangles of its mesh, which stop what comes from their front side. One with Velocity has its convex hull, with up to 64 corners, or a thin box if the mesh is flat. Workbench and the Player build these shapes when the game starts, so a dense mesh delays it. Objects with the same mesh and scale share a shape. One that changes its scale in every tick builds a new shape each time.
+
 | Property | Meaning |
 | --- | --- |
 | Shape | From the mesh, Box, Sphere, Capsule or None |
@@ -261,7 +263,7 @@ Every mesh collides in Play. **Velocity** (V) makes an object move, and without 
 
 A group with a collider is an invisible obstacle, 1 unit on each side before Width, Height and Depth. **None** lets everything pass, and with Velocity the object keeps moving at that speed. The parts of an object with Velocity do not collide, with a collider or without it.
 
-Play and the Player grow the physics world and joint bank dynamically rather than capping them at a fixed body or joint count. Project code can also attach convex hulls and static triangle meshes via `modules/sim_runtime/`, though `+ Components` and MCP do not expose them yet.
+Play and the Player grow the physics world and joint bank dynamically rather than capping them at a fixed body or joint count. Project code can also build a convex hull or a static triangle mesh from its own points (`sim_register_level_hull`, `sim_register_level_mesh`) and give it to an entity with `sim_set_level_collider`. It takes the scale of the entity. `+ Components` and MCP do not offer this.
 
 Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
 

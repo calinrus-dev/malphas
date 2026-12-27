@@ -95,7 +95,13 @@ comptime AiPublishCtxFn = def(
     UInt32,
     UInt32,
 ) thin abi("C") -> Int32
-comptime ImportGlbFn = def(OpaquePointer[MutUntrackedOrigin], UInt32, OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> Int32
+comptime TakeDropFn = def(OpaquePointer[MutUntrackedOrigin], Pointer[UInt8, MutUntrackedOrigin], UInt32) thin abi("C") -> Int32
+comptime ImportGlbFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Optional[Pointer[UInt8, ImmAnyOrigin]],
+    UInt32,
+    OpaquePointer[MutUntrackedOrigin],
+) thin abi("C") -> Int32
 comptime AudioOpenFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
@@ -414,7 +420,29 @@ struct HostRenderTable(TrivialRegisterPassable):
     var skin_generation: UInt64
     var skin_set_morph_weights: SkinSetMorphFn
     var surface_ptr: UInt64
-    var surface_bytes: UInt64
+    var import_glb: ImportGlbFn
+
+    @staticmethod
+    def at(addr: UInt64) -> Optional[Self]:
+        """The table behind `HostIoTable.render_table_ptr`, or None on a host without a renderer."""
+        return _struct_at[Self](addr)
+
+    def _import(self, path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32) -> Tuple[Int32, GlbImport]:
+        var imported = GlbImport.empty()
+        var rc = self.import_glb(
+            self.ctx, path, mesh, Pointer(to=imported).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),
+        )
+        keep(imported)
+        return (rc, imported)
+
+    def load_glb(self, path: Pointer[UInt8, ImmAnyOrigin]) -> Tuple[Int32, GlbImport]:
+        """Adds the .glb at a C string path to the pools of the renderer. The code is 0 when the second value describes it."""
+        return self._import(path, 0)
+
+    def glb_of(self, mesh: UInt32) -> Optional[GlbImport]:
+        """The .glb that a mesh of the pool comes from, or None for one of the pack."""
+        var found = self._import(None, mesh)
+        return found[1] if found[0] == 0 else None
 
 
 @fieldwise_init
@@ -503,7 +531,7 @@ struct AiBridgeTable(TrivialRegisterPassable):
     var poll_tool_req: AiPollToolFn
     var submit_tool_result: AiToolResultFn
     var publish_scene_ctx: AiPublishCtxFn
-    var import_glb: ImportGlbFn
+    var take_drop: TakeDropFn
 
     def poll_reply(self, text: Span[mut=True, UInt8, _], mut status: AiStatus) -> Int32:
         """Reads the provider status and the newest reply. Not 0 while a request is open."""
@@ -527,14 +555,9 @@ struct AiBridgeTable(TrivialRegisterPassable):
         id = polled
         return rc == 1
 
-    def import_files(self, op: UInt32) -> Tuple[Int32, GlbImport]:
-        """Runs one import step of the host. Its code is 0 when the second value describes an uploaded file."""
-        var imported = GlbImport.empty()
-        var rc = self.import_glb(
-            self.ctx, op, Pointer(to=imported).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),
-        )
-        keep(imported)
-        return (rc, imported)
+    def next_drop(self, path: Span[mut=True, UInt8, _]) -> Int:
+        """Takes the oldest file dropped on the window, as a C string path. Returns its length, or 0 if none waits."""
+        return Int(self.take_drop(self.ctx, path.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), UInt32(len(path))))
 
 
 @fieldwise_init
@@ -553,20 +576,36 @@ struct GlbInstance(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct GlbMesh(TrivialRegisterPassable):
+    """24-byte triangle list of an imported mesh (mirrors MalphasGlbMesh)."""
+    var positions: Pointer[Float32, ImmUntrackedOrigin]
+    var indices: Pointer[UInt32, ImmUntrackedOrigin]
+    var vertex_count: UInt32
+    var index_count: UInt32
+
+
+@fieldwise_init
 struct GlbImport(TrivialRegisterPassable):
     var instances_ptr: UInt64
+    var meshes_ptr: UInt64
     var instance_count: UInt32
+    var mesh_count: UInt32
     var first_mesh_id: UInt32
     var first_material_id: UInt32
-    var reserved0: UInt32
-    var message: StaticTuple[UInt8, 104]
+    var message: StaticTuple[UInt8, 96]
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, StaticTuple[UInt8, 104](fill=0))
+        return Self(0, 0, 0, 0, 0, 0, StaticTuple[UInt8, 96](fill=0))
+
+    def mesh_of(self, mesh: UInt32) -> Optional[GlbMesh]:
+        """The triangles of a mesh of the pool that belongs to this file. The host keeps them with its renderer."""
+        guard mesh >= self.first_mesh_id and mesh - self.first_mesh_id < self.mesh_count else:
+            return None
+        return _struct_at[GlbMesh](self.meshes_ptr + UInt64(Int(mesh - self.first_mesh_id) * size_of[GlbMesh]()))
 
     def instances(self) -> Span[GlbInstance, ImmAnyOrigin]:
-        """One entry per object of the file, in memory that the host keeps until the next import."""
+        """One entry per object of the file, in memory that the host keeps with its renderer."""
         guard self.instances_ptr != 0 else:
             return Span[GlbInstance, ImmAnyOrigin]()
         return Span[GlbInstance, ImmAnyOrigin](
@@ -680,6 +719,11 @@ struct FrameState(TrivialRegisterPassable):
     def io_table(self) -> Optional[HostIoTable]:
         return HostIoTable.at(self.io_table_ptr)
 
+    def render_table(self) -> Optional[HostRenderTable]:
+        """The services of the renderer, or None on a host without one."""
+        var io = self.io_table()
+        return HostRenderTable.at(io.value().render_table_ptr) if io else None
+
     def gpu_telemetry(self) -> Optional[GpuTelemetry]:
         return GpuTelemetry.at(self.gpu_telemetry_ptr)
 
@@ -730,6 +774,7 @@ def verify_abi_sizes():
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
     comptime assert size_of[GlbInstance]() == 72, "GlbInstance must be 72 bytes"
+    comptime assert size_of[GlbMesh]() == 24, "GlbMesh must be 24 bytes"
     comptime assert size_of[GlbImport]() == 128, "GlbImport must be 128 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
     comptime assert size_of[GpuTelemetry]() == 128, "GpuTelemetry must be 128 bytes"

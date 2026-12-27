@@ -9,6 +9,7 @@ from abi.host import (
 )
 from ecs import Entity
 from ecs.archetype import entity_index
+from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
     MAX_COMPONENTS,
     CompMask256,
@@ -21,6 +22,7 @@ from ecs.world import (
     ecs_get_telemetry,
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
+from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root
@@ -336,6 +338,9 @@ def draw_inspector_panel(
                     draw_joint_status(state, frame, eid, cids, alloc_fn, free_fn)
                 if cd.field_desc_count == 0:  # A scene file only has the name.
                     ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), String("Play once to see its fields"), th.text_muted, th.font_sm)
+                if cd.name_hash == schema_hash_of[MeshAssetRef]():
+                    var asset = ecs_get_mesh_asset(state.ecs, eid).value()
+                    ui_label_span(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), asset.file(), th.text_primary, th.font_sm)
                 draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
         if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
             # Groups and lights have no scale section. They turn what they hold, or aim.

@@ -249,7 +249,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
         wp.contact_scratch_ptr = UInt64(Int(smem.value()))
         wp.contact_scratch_cap = PLAYER_CONTACT_SCRATCH_BYTES
     wp.hud_buffer.reserve(h[].alloc_pages_fn)
-    guard sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn) else:
+    guard sim_build_physics(wp.physics, wp.ecs, h[].alloc_pages_fn, h[].free_pages_fn, fp[].render_table()) else:
         return "Out of memory for the project"
     scene_set_sim_running(wp.ecs, 1)
     wp.project_mode = 1
@@ -420,7 +420,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             restarted = sim_restart_authored(
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].authored_snap_ptr, wp[].authored_snap_len, wp[].authored_cam,
-                h[].alloc_pages_fn, h[].free_pages_fn,
+                h[].alloc_pages_fn, h[].free_pages_fn, fp[].render_table(),
             )
             if restarted:
                 wp[].play_keys = make_third_person_input_map()

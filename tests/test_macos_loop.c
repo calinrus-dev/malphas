@@ -135,7 +135,8 @@ int32_t malphas_vk_renderer_create_metal(
 int32_t malphas_vk_renderer_set_swarm(void* r, uint32_t count, uint32_t mode) { (void)r; (void)count; (void)mode; return 0; }
 void malphas_vk_renderer_set_env(void* r, const MalphasBenchConfig* b) { (void)r; (void)b; }
 int32_t malphas_vk_renderer_load_hdri(void* r, const char* sd, const char* hp) { (void)r; (void)sd; (void)hp; return 0; }
-void* malphas_vk_renderer_render_table_ptr(void* r) { (void)r; return &g_stub.dummy_render_table; }
+int32_t malphas_vk_renderer_import_glb(void* r, const char* p, uint32_t m, void* o) { (void)r; (void)p; (void)m; (void)o; return -1; }
+void* malphas_vk_renderer_render_table_ptr(void* r, MalphasImportGlbFn import_glb) { (void)r; (void)import_glb; return &g_stub.dummy_render_table; }
 int32_t malphas_vk_renderer_resize(void* r, uint32_t w, uint32_t h) { (void)r; (void)w; (void)h; return 0; }
 
 int32_t malphas_vk_renderer_begin_frame(void* r, uint64_t frame_index, MalphasVkCaps* caps) {

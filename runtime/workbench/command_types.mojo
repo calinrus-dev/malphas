@@ -56,7 +56,7 @@ comptime CMD_PLAY_STEP: UInt16 = 55  # arg0: ticks, 0 = one. tag: codes of the h
 comptime CMD_BIND_ROLE: UInt16 = 56
 comptime CMD_SET_ROTATION: UInt16 = 57
 comptime CMD_ANIM_CUE: UInt16 = 58
-comptime CMD_IMPORT_GLB: UInt16 = 59  # arg0: 0 = the next dropped file, 1 = the last one again
+comptime CMD_IMPORT_GLB: UInt16 = 59  # The file at EditorWorldState.import_path
 comptime CMD_REMOVE_COMPONENT: UInt16 = 60  # arg0: component id
 comptime CMD_UNBIND_ROLE: UInt16 = 61  # arg0, arg1: the role, as in CMD_BIND_ROLE
 

@@ -56,7 +56,11 @@ Use a Vulkan desktop. Repeat with `instanced.mpak` from the same camera. Check s
 
 ## Drop a file on Workbench
 
-Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes and textures join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Skins, animations and lights are not imported, and a saved scene does not keep the meshes. Bake the file to keep them.
+Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes and textures join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Skins, animations and lights are not imported.
+
+With a project open, Workbench copies the file to the assets folder under a name of ASCII letters, digits, `-` and `_`. If a different file has that name already, the copy gets a number. A file that lies in the assets folder, or below it, stays where it is if its path from the project folder has at most 62 bytes. Every object keeps this path and its place in the file (`MeshAssetRef`), so Workbench and the Player load the meshes and textures with the scene, and `malphas pack` ships the file. Open the scene again to see a file that you exported anew. Where the file or an object in it is missing, a cube shows and the Console names the file. Without a project the file is not copied, and a saved scene does not keep the meshes.
+
+The objects [collide as they look](WORKBENCH.md#colliders-and-bodies) in Play and in the Player.
 
 Embedded PNG and JPEG images become the base color, normal, metallic-roughness and emission maps, and the factors of the file multiply them. Images above 4,096 pixels a side lose their largest mips. The import leaves out KTX2 and WebP images, CMYK and 12-bit JPEG, images above 8,192 pixels a side, and maps on another UV set than the first map of their material. The status line counts them, and standard error names each one. Occlusion maps, samplers and texture transforms have no effect, so every texture repeats.
 
@@ -68,6 +72,6 @@ Embedded PNG and JPEG images become the base color, normal, metallic-roughness a
 | An archive opens but an object is missing | Compare primitive modes, active scene roots and mesh counts. Check the flattened and instanced exports separately. |
 | Colors change after sorting materials | Compare the explicit factors and UV set. Repeat with a separate copy of the image for each tint to isolate shared-image handling. |
 | A character looks right only at rest | Check joint order, interpolation, morph targets, weights and the node's linear transform. |
-| Workbench shows the wrong mesh after opening a scene | Reopen with the original pack and mesh ordering. [Workbench](WORKBENCH.md) saves slot references. |
+| Workbench shows the wrong mesh after opening a scene | Reopen with the original pack and mesh ordering. [Workbench](WORKBENCH.md) saves slot references, except for the objects of a `.glb` imported into a project. |
 
 For a reproducible report, include the smallest redistributable source, exact command, counts, expected and actual output, camera, selected pack and revision. Keep raw production assets out of the report.

@@ -623,7 +623,7 @@ int main(int argc, char** argv) {
         }
         malphas_vk_renderer_set_env(vk_renderer, &bench);
         if (bench.hdri_path) (void)malphas_vk_renderer_load_hdri(vk_renderer, shader_dir, bench.hdri_path);
-        io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer);
+        io_table.render_table_ptr   = (uint64_t)(uintptr_t)malphas_vk_renderer_render_table_ptr(vk_renderer, malphas_vk_renderer_import_glb);
         frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
     }
@@ -642,8 +642,7 @@ int main(int argc, char** argv) {
     memset(&ai_bridge, 0, sizeof(ai_bridge));
     if (ai_rt) {
         pal_ai_fill_bridge(ai_rt, &ai_bridge);
-        ai_bridge.import_glb = pal_import_glb;
-        g_imports.renderer = vk_renderer;
+        ai_bridge.take_drop = pal_import_take;
         if (hwnd) DragAcceptFiles(hwnd, TRUE);
         frame.ai_bridge_ptr = (uint64_t)(uintptr_t)&ai_bridge;
     }

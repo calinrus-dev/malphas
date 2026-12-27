@@ -625,7 +625,6 @@ void malphas_vk_begin_surfaces(MalphasVkRenderer* r, uint32_t fi) {
         surfaces->draws[0].slot = 0u; /* No ECS slot map until the core publishes this frame. */
     }
     r->render_table.surface_ptr = (uint64_t)(uintptr_t)surfaces;
-    r->render_table.surface_bytes = surfaces ? sizeof(*surfaces) : 0u;
 }
 
 uint32_t malphas_vk_surface_flags(const MalphasVkRenderer* r, uint32_t fi) {

@@ -75,7 +75,6 @@ from workbench.state import (
     editor_set_status,
 )
 
-from workbench.glb_import import dropped_files
 from workbench.asset_catalog import ASSET_CATALOG_COUNT, ASSET_FAVORITES, ASSET_RECENT
 from workbench.state_fmt import LabelText, text_ptr, text_span, ui_label_span, ui_text_field
 
@@ -237,7 +236,11 @@ def _spawn_asset_card(
 
 def asset_import_tick(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
     """Imports the files dropped on the window. They wait for playback and gizmo drags to end."""
-    while state.mode == EDITOR_MODE_EDIT and state.gizmo_drag_axis == GIZMO_AXIS_NONE and dropped_files(frame) > 0:
+    var host = frame.ai_bridge()
+    while (
+        host and state.mode == EDITOR_MODE_EDIT and state.gizmo_drag_axis == GIZMO_AXIS_NONE
+        and host.value().next_drop(text_span(state.import_path)) > 0
+    ):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_IMPORT_GLB, CMD_SRC_HUMAN), alloc_fn, free_fn)
 
 
@@ -401,11 +404,9 @@ def draw_asset_browser_body(
     var cols = max(Int((avail_w + pad) / (card_min_w + pad)), 1)
     var card_w = (avail_w - pad * Float32(cols - 1)) / Float32(cols)
 
-    if state.glb_imported and state.asset_filter == ASSET_FILTER_ALL and state.asset_search_len == 0:
+    if state.import_path[0] != 0 and state.asset_filter == ASSET_FILTER_ALL and state.asset_search_len == 0:
         if ui_button(state.ui_ctx, ui_id("import_again"), ui_next_rect(state.ui_ctx, 0.0, th.row_height), String("Import the last .glb again")):
-            var again = EditorCommand.make(CMD_IMPORT_GLB, CMD_SRC_HUMAN)
-            again.arg0 = 1
-            _ = editor_dispatch_command(state, frame, again, alloc_fn, free_fn)
+            _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_IMPORT_GLB, CMD_SRC_HUMAN), alloc_fn, free_fn)
     if vis_cnt == 0:
         var empty = ui_next_rect(state.ui_ctx, 0.0, card_h)
         ui_label(state.ui_ctx, empty, String("No matching assets"), th.text_secondary, th.font_md, False, True)

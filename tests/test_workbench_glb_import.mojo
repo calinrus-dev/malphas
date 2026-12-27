@@ -1,30 +1,63 @@
-"""Import a .glb through a stand-in host table, take it back, and leave the scene alone when it fails."""
+"""Import a .glb through a stand-in host, keep it in the project, take it back, and leave the scene alone when it fails."""
 
+from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
-from abi.host import FrameState, GlbImport, GlbInstance, ImportGlbFn
+from abi.host import AiBridgeTable, FrameState, GlbImport, GlbInstance, HostRenderTable
+from audio import MalphasAudioWorld
+from ecs import World
 from ecs.archetype import entity_index, make_entity_id
 from ecs.planar_typed import ecs_get_typed
 from ecs.slab import COL_PACKED_META, slab_col_u32, unpack_material_id
 from ecs.world import ecs_get_telemetry
-from scene.scene_components import MaterialCoverage, PbrMaterial, rhi_lookup_scene_comp_ids
+from ecs.world_memory import free_pages
+from physics import PhysicsWorld, physics_world_destroy
+from scene.scene_components import PRIM_SPHERE, MaterialCoverage, PbrMaterial, rhi_lookup_scene_comp_ids
+from scene.scene_refs import ecs_get_mesh_asset
+from sim_runtime import sim_load_mscene, sim_restart_authored, sim_world_destroy
+from vfs.vfs import MsceneCamera
+from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, use_project
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.asset_browser import asset_import_tick
-from workbench.commands import CMD_IMPORT_GLB, CMD_REDO, CMD_UNDO, EditorCommand, editor_dispatch_command
+from workbench.commands import CMD_IMPORT_GLB, CMD_REDO, CMD_REPLACE_MESH, CMD_UNDO, EditorCommand, editor_dispatch_command
+from workbench.glb_import import _portable_stem
 from workbench.mesh_sources import object_mesh
+from workbench.play_session import scene_load_mscene_path, scene_save_mscene_path
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
+from workbench.state_fmt import text_span
+
+comptime ITEMS_BYTES: UInt64 = 72 * 5000
 
 
-def host_import(ctx: OpaquePointer[MutUntrackedOrigin], op: UInt32, into: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
-    """The context is the result to hand out. Its reserved word counts the dropped files."""
-    var res = Pointer[GlbImport, MutUntrackedOrigin](unsafe_from_address=Int(ctx))
-    if op == 0:
-        return Int32(res[].reserved0)
-    res[].reserved0 = 0
-    Pointer[GlbImport, MutUntrackedOrigin](unsafe_from_address=Int(into))[] = res[]
-    return 0 if res[].instance_count != 0 else -1
+struct Host(Movable):
+    """The file that every path leads to, and the one that waits on the window."""
+    var file: GlbImport
+    var drop: String
+
+    def __init__(out self, file: GlbImport):
+        self.file = file
+        self.drop = String("")
+
+
+def host_drop(ctx: OpaquePointer[MutUntrackedOrigin], path: Pointer[UInt8, MutUntrackedOrigin], cap: UInt32) abi("C") -> Int32:
+    ref host = ctx.unsafe_bitcast[Host]()[]
+    var n = host.drop.byte_length()
+    for i in range(n):
+        path[unsafe_offset=i] = host.drop.as_bytes()[i]
+    if n > 0:
+        path[unsafe_offset=n] = 0
+    host.drop = String("")
+    return Int32(n)
+
+
+def host_import(
+    ctx: OpaquePointer[MutUntrackedOrigin], path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32,
+    into: OpaquePointer[MutUntrackedOrigin],
+) abi("C") -> Int32:
+    into.unsafe_bitcast[GlbImport]()[] = ctx.unsafe_bitcast[Host]()[].file
+    return 0 if ctx.unsafe_bitcast[Host]()[].file.instance_count != 0 else -1
 
 
 def run(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, ok: Bool, alive: UInt32) raises:
@@ -32,29 +65,137 @@ def run(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, ok: Bool, aliv
     assert_equal(UInt32(s.ecs.entity_count()), alive)
 
 
+def object_of(s: EditorWorldState, place: Int) -> UInt64:
+    """The group of an import is selected. Its objects come after it."""
+    var idx = Int(entity_index(s.selected_entity_id)) + 1 + place
+    return make_entity_id(UInt32(idx), s.ecs.raw().generation_of(idx))
+
+
+def material_of(s: EditorWorldState, eid: UInt64) -> Int:
+    var rec = s.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    return Int(unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]))
+
+
+def drop(mut s: EditorWorldState, mut f: FrameState, mut host: Host, path: String) raises -> String:
+    """Drops a file on the window and returns the path that its first object keeps."""
+    host.drop = path
+    asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
+    assert_equal(host.drop, "")
+    var asset = ecs_get_mesh_asset(s.ecs, object_of(s, 0)).value()
+    return String(StringSpan(unsafe_from_utf8=asset.file()))
+
+
+def check_project(mut f: FrameState, mut host: Host) raises:
+    """The project gets a copy of each file once, and a scene finds the meshes again in another session."""
+    var dir = disk_temp_dir()
+    for folder in ["/game", "/game/assets", "/game/assets/props"]:
+        var path = dir + folder + "\0"
+        assert_equal(external_call["mkdir", Int32](path.as_bytes().unsafe_ptr(), UInt32(493)), 0)
+    disk_write(dir + "/Old Chair.v2.glb", [1, 2, 3, 4])
+    disk_write(dir + "/game/assets/props/chair 1.glb", [1, 2, 3, 4])
+    var s = EditorWorldState()
+    _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
+    use_project(s, dir + "/game")
+    for i in range(6):
+        s.document.project.assets[i] = StaticString("assets").as_bytes()[i]
+
+    assert_equal(drop(s, f, host, dir + "/Old Chair.v2.glb"), "assets/Old_Chair_v2.glb")
+    assert_equal(len(disk_read(dir + "/game/assets/Old_Chair_v2.glb")), 4)
+    assert_true(StringSpan(unsafe_from_utf8=text_span(s.status_buf, Int(s.status_len))).startswith("assets/Old_Chair_v2.glb"))
+    assert_equal(drop(s, f, host, dir + "/Old Chair.v2.glb"), "assets/Old_Chair_v2.glb")
+    assert_equal(drop(s, f, host, dir + "/game/assets/props/chair 1.glb"), "assets/props/chair 1.glb")
+    disk_write(dir + "/Old Chair.v2.glb", [1, 2, 3, 5])
+    assert_equal(drop(s, f, host, dir + "/Old Chair.v2.glb"), "assets/Old_Chair_v2-2.glb")
+    assert_equal(disk_read(dir + "/game/assets/Old_Chair_v2.glb")[3], 4)
+    var before = UInt32(s.ecs.entity_count())
+    host.drop = dir + "/gone.glb"
+    asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
+    assert_equal(UInt32(s.ecs.entity_count()), before)
+
+    # The user gives the second object another mesh, and saves. The next session has other slots.
+    s.meshes.begin_pack()
+    assert_true(s.meshes.bind(PRIM_SPHERE, 1, 3, -0.5))
+    var replace = EditorCommand.make(CMD_REPLACE_MESH)
+    replace.entity_id = object_of(s, 1)
+    replace.arg0 = PRIM_SPHERE
+    assert_true(editor_dispatch_command(s, f, replace, _test_alloc_pages, _test_free_pages).ok)
+    var kept = object_of(s, 0)
+    var replaced = object_of(s, 1)
+    var path = dir + "/game/level.mscene\0"
+    assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
+    editor_world_destroy(s, _test_free_pages)
+    host.file.first_mesh_id = 40
+    host.file.first_material_id = 50
+    s = EditorWorldState()
+    _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
+    assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
+    assert_equal(object_mesh(s.ecs, kept), 41)
+    assert_equal(material_of(s, kept), 53)
+    assert_equal(object_mesh(s.ecs, replaced), 1)
+
+    # The Player finds them as well, and a restart shows them without the file.
+    var w = World.empty()
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var cam = MsceneCamera.default()
+    var flags = UInt32(0)
+    var snap = UInt64(0)
+    var cap = UInt64(0)
+    var size = UInt64(0)
+    assert_equal(sim_load_mscene(
+        w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size,
+    ), 0)
+    host.file.instance_count = 0  # As a file that is gone
+    assert_true(sim_restart_authored(w, physics, audio, snap, size, cam, _test_alloc_pages, _test_free_pages))
+    assert_equal(object_mesh(w, kept), 41)
+    physics_world_destroy(physics, _test_free_pages)
+    sim_world_destroy(w, _test_free_pages)
+    free_pages(_test_free_pages, snap, cap)
+    assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
+    assert_equal(object_mesh(s.ecs, kept), 0)
+    assert_true(StringSpan(unsafe_from_utf8=text_span(s.status_buf, Int(s.status_len))).startswith("Objects missing from assets/"))
+    host.file.instance_count = 2
+    editor_world_destroy(s, _test_free_pages)
+    disk_remove_dir(dir + "/game/assets/props", ["chair 1.glb"])
+    disk_remove_dir(dir + "/game/assets", ["Old_Chair_v2.glb", "Old_Chair_v2-2.glb"])
+    disk_remove_dir(dir + "/game", ["level.mscene"])
+    disk_remove_dir(dir, ["Old Chair.v2.glb"])
+
+
 def main() raises:
+    for sample in [
+        ("/a b/ramp.glb", "ramp"), ("C:\\x\\Casa 1.GLB", "Casa_1"), ("\u00e1rbol.glb", "_rbol"), ("/a.b/.glb", "mesh"),
+        ("con.glb", "mesh"), ("/a/the-name-of-a-very-long-file.glb", "the-name-of-a-very-long"),
+    ]:
+        var stem = _portable_stem(sample[0].as_bytes())
+        assert_equal(String(StringSpan(unsafe_from_utf8=stem.span())), String(sample[1]))
     var track = _trk_begin()
     var s = EditorWorldState()
     var f = _make_empty_frame()
     _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
     var before = UInt32(s.ecs.entity_count())
-    run(s, f, CMD_IMPORT_GLB, False, before)  # No host table
+    s.import_path[0] = 47
+    run(s, f, CMD_IMPORT_GLB, False, before)  # No renderer
     var item = GlbInstance(StaticTuple[Float32, 3](1, 2, 3), 4, StaticTuple[Float32, 4](fill=0.5), StaticTuple[Float32, 3](fill=0.25), 6, 0.375, 0.75, 0.125, 2, 1, 3)
-    var items = Pointer[GlbInstance, MutUntrackedOrigin](unsafe_from_address=Int(_test_alloc_pages(72 * 5000, 64).value()))
+    var items = _test_alloc_pages(ITEMS_BYTES, 64).value().unsafe_bitcast[GlbInstance]()
     for i in range(5000):
         items[unsafe_offset=i] = item
-    var res = GlbImport(UInt64(Int(items)), 2, 7, 11, 1, StaticTuple[UInt8, 104](fill=0))
-    var bridge = StaticTuple[UInt64, 8](fill=UInt64(Int(Pointer(to=res))))  # An AiBridgeTable of which only ctx and import_glb are used
-    var callback: ImportGlbFn = host_import
-    bridge[7] = Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=callback)))[]
+    var host = Host(GlbImport(UInt64(Int(items)), 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0)))
+    var words = StaticTuple[UInt64, 8](fill=UInt64(Int(Pointer(to=host))))  # Only the context and one callback are used
+    var bridge = Pointer(to=words).unsafe_bitcast[AiBridgeTable]()[]
+    bridge.take_drop = host_drop
+    var render = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    render.import_glb = host_import
+    var io = disk_io()
+    io.render_table_ptr = UInt64(Int(Pointer(to=render)))
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     f.ai_bridge_ptr = UInt64(Int(Pointer(to=bridge)))
-    asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
-    var last = Int(entity_index(s.selected_entity_id)) + 2  # The group, then its two objects
-    var eid = make_entity_id(UInt32(last), s.ecs.raw().generation_of(last))
+    assert_equal(drop(s, f, host, "/nowhere/ramp.glb"), "")  # Without a project the file stays where it is
+    var eid = object_of(s, 1)
     assert_equal(object_mesh(s.ecs, eid), 8)
+    assert_equal(ecs_get_mesh_asset(s.ecs, eid).value().object, 1)
     assert_equal(ecs_get_telemetry(s.ecs.raw(), eid).local_z, Float32(3))
-    var rec = s.ecs.raw().entities()[unsafe_offset=last]
-    assert_equal(unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]), UInt32(14))
+    assert_equal(material_of(s, eid), 14)
     var cids = rhi_lookup_scene_comp_ids(s.ecs)
     var surface = PbrMaterial.default_dielectric()
     var coverage = MaterialCoverage.opaque()
@@ -68,13 +209,15 @@ def main() raises:
     s.mode = EDITOR_MODE_PLAY
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
     s.mode = EDITOR_MODE_EDIT
-    res.instance_count = 0
+    host.file.instance_count = 0
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
-    res.instance_count = 5000  # More than the world holds: what did spawn is taken back
+    host.file.instance_count = 5000  # More than the world holds: what did spawn is taken back
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
-    _ = (res.instance_count, bridge[0])  # The host reads them by address
-    _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(items)), 72 * 5000)
+    host.file.instance_count = 2
     editor_world_destroy(s, _test_free_pages)
+    check_project(f, host)
+    _ = (host.drop, words[0], bridge.ctx, render.ctx, io.audio_table_ptr)  # The core reads them by address
+    _test_free_pages(items.unsafe_bitcast[NoneType](), ITEMS_BYTES)
     assert_true(track[] > 0 and track[] == track[unsafe_offset=1] and track[unsafe_offset=7] == 0)
     _trk_end(track)
     print("PASS Workbench .glb import")

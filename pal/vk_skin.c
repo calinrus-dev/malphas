@@ -532,7 +532,7 @@ static int32_t render_skin_set_morph_weights(void* ctx, uint32_t slot, const flo
     return malphas_vk_skin_set_morph_weights((MalphasVkRenderer*)ctx, slot, weights, target_count);
 }
 
-void* malphas_vk_renderer_render_table_ptr(void* renderer) {
+void* malphas_vk_renderer_render_table_ptr(void* renderer, MalphasImportGlbFn import_glb) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return NULL;
     r->render_table.ctx                    = r;
@@ -540,6 +540,7 @@ void* malphas_vk_renderer_render_table_ptr(void* renderer) {
     r->render_table.skin_describe          = render_skin_describe;
     r->render_table.skin_set_palette       = render_skin_set_palette;
     r->render_table.skin_set_morph_weights = render_skin_set_morph_weights;
+    r->render_table.import_glb             = import_glb;
     return &r->render_table;
 }
 

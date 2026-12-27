@@ -6,7 +6,7 @@ from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 
-from abi.host import AiBridgeTable, AiStatus, FrameState, GlbImport, HostIoTable
+from abi.host import AiBridgeTable, AiStatus, FrameState, GlbImport, HostIoTable, HostRenderTable
 from ecs import World
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
@@ -111,8 +111,16 @@ def _host_tool(
     return 1
 
 
-def _host_import(ctx: OpaquePointer[MutUntrackedOrigin], op: UInt32, into: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
-    into.unsafe_bitcast[GlbImport]()[].instance_count = op
+def _host_drop(ctx: OpaquePointer[MutUntrackedOrigin], path: Pointer[UInt8, MutUntrackedOrigin], cap: UInt32) abi("C") -> Int32:
+    path[] = 47
+    return Int32(cap)
+
+
+def _host_import(
+    ctx: OpaquePointer[MutUntrackedOrigin], path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32,
+    into: OpaquePointer[MutUntrackedOrigin],
+) abi("C") -> Int32:
+    into.unsafe_bitcast[GlbImport]()[].instance_count = UInt32(path.value()[]) if path else mesh
     return 0
 
 
@@ -138,7 +146,7 @@ def test_host_accessors() raises:
     var bridge = _alloc(64, 64).value().unsafe_bitcast[AiBridgeTable]()
     bridge[].poll_state = _host_reply
     bridge[].poll_tool_req = _host_tool
-    bridge[].import_glb = _host_import
+    bridge[].take_drop = _host_drop
     frame[].ai_bridge_ptr = UInt64(Int(bridge))
     var agent = frame[].ai_bridge().value()
     var status = AiStatus.empty()
@@ -149,7 +157,16 @@ def test_host_accessors() raises:
     var call = LabelText[8]()
     assert_true(agent.next_tool_request(Span(call.bytes), id))
     assert_true(id == 9 and call.bytes[0] == 123, "next_tool_request")
-    assert_equal(agent.import_files(5)[1].instance_count, 5, "import_files")
+    var drop = LabelText[8]()
+    assert_true(agent.next_drop(Span(drop.bytes)) == 8 and drop.bytes[0] == 47, "next_drop")
+
+    var render = _alloc(64, 64).value().unsafe_bitcast[HostRenderTable]()
+    render[].import_glb = _host_import
+    io[].render_table_ptr = UInt64(Int(render))
+    var pools = frame[].render_table().value()
+    assert_equal(pools.load_glb(StaticString("a\0").unsafe_ptr())[1].instance_count, 97, "load_glb")
+    assert_equal(pools.glb_of(5).value().instance_count, 5, "glb_of")
+    _free(render.unsafe_bitcast[NoneType](), 64)
     _free(bridge.unsafe_bitcast[NoneType](), 64)
     _free(io.unsafe_bitcast[NoneType](), 64)
     _free(frame.unsafe_bitcast[NoneType](), 192)

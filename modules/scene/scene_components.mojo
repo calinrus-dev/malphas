@@ -22,7 +22,7 @@ from ecs.world import (
 )
 from scene.acoustic_material import AcousticMaterial
 from scene.gpu_slots import scene_gpu_slot_count
-from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid
+from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid, ecs_ensure_role_bindings_cid
 from scene.scene_state import scene_root
 
 # =========================================================================
@@ -237,7 +237,7 @@ comptime COLLIDER_TRIMESH: UInt32 = 6
 struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable):
     """Selects a registered convex hull or static triangle mesh in the world's `LevelColliderBank`."""
     var shape_id: UInt32  # 1-based slot in LevelColliderBank (0 = none)
-    var flags: UInt32
+    var flags: UInt32  # LEVEL_REF_FROM_MESH
 
 comptime JOINT_COMP_FIXED: UInt32 = 0
 comptime JOINT_COMP_DISTANCE: UInt32 = 1
@@ -480,6 +480,7 @@ def rhi_register_scene_components(
     var coverage = ecs_register_typed[MaterialCoverage](world.raw_mut(), alloc_fn, free_fn)
     _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
+    _ = ecs_ensure_mesh_asset_cid(world, alloc_fn, free_fn)
     var collider = ecs_register_typed[Collider](world.raw_mut(), alloc_fn, free_fn)
     _ = ecs_register_typed[LevelColliderRef](world.raw_mut(), alloc_fn, free_fn)
     var joint = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
@@ -789,7 +790,7 @@ def rhi_sync_world_lights_and_env(world: World, camera_gpu_ptr: UInt64, surfaces
 def verify_scene_component_layouts():
     comptime assert size_of[SceneLight]() == 48, "SceneLight must be 48 bytes"
     comptime assert size_of[SurfaceDraw]() == 24
-    comptime assert size_of[InstanceSurfaces]() == SURFACE_BYTES
+    comptime assert size_of[InstanceSurfaces]() == SURFACE_BYTES == 512 + 4096 * (48 + 24), "Surface upload layout"
     comptime assert size_of[PbrMaterial]() == 48, "PbrMaterial must be 48 bytes"
     comptime assert size_of[SceneCamera]() == 48, "SceneCamera must be 48 bytes"
     comptime assert size_of[SceneEnvironment]() == 48, "SceneEnvironment must be 48 bytes"

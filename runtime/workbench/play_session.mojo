@@ -1,5 +1,5 @@
 from std.memory import OpaquePointer
-from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable, HostRenderTable
 from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -12,6 +12,7 @@ from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_arc
 from ecs.world_memory import free_pages
 from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_refs import MeshAssetRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
     scene_root, scene_set_camera, scene_set_root, scene_set_sim_running, scene_state_get,
@@ -26,8 +27,8 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    make_third_person_input_map, match_scene_components, sim_build_physics, sim_joints_refused, sim_mark_synced_positions,
-    sim_step_physics_with_audio, sim_world_destroy,
+    make_third_person_input_map, match_scene_components, sim_build_physics, sim_joints_refused, sim_load_mesh_assets,
+    sim_mark_synced_positions, sim_step_physics_with_audio, sim_world_destroy,
 )
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -108,11 +109,13 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.pie_authored.destroy_in_place()
 
 
-def _pie_populate_physics(mut state: EditorWorldState, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+def _pie_populate_physics(
+    mut state: EditorWorldState, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, host: Optional[HostRenderTable],
+) -> Bool:
     physics_world_destroy(state.physics, free_fn)
     if state.pie_physics_enabled == 0:
         return True
-    return sim_build_physics(state.physics, world, alloc_fn, free_fn)
+    return sim_build_physics(state.physics, world, alloc_fn, free_fn, host)
 
 
 def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs: Optional[DispatchJobsFn] = None):
@@ -190,8 +193,9 @@ def pie_enter(
     mut state: EditorWorldState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
+    host: Optional[HostRenderTable] = None,
 ) -> Bool:
-    """Snapshots exact authored ECS world and enters Play-in-Editor sandbox."""
+    """Snapshots exact authored ECS world and enters Play-in-Editor sandbox. `host` has the triangles of imported meshes."""
     if state.mode != EDITOR_MODE_EDIT:
         return False
     var cap = state.pie_snapshot_cap if state.pie_snapshot_cap >= PIE_DEFAULT_SNAP_BYTES else PIE_DEFAULT_SNAP_BYTES
@@ -220,7 +224,7 @@ def pie_enter(
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
     # The restored world already has its hierarchy propagated. Leave the authored one untouched.
-    if not _pie_populate_physics(state, sandbox, alloc_fn, free_fn):
+    if not _pie_populate_physics(state, sandbox, alloc_fn, free_fn, host):
         physics_world_destroy(state.physics, free_fn)
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
@@ -571,9 +575,11 @@ def scene_load_mscene_path(
         ok = match_scene_components(state.ecs, view) and stage_snapshot(
             state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
         )
+    var lost = Optional[MeshAssetRef](None)
     if ok:
         _name_components(incoming, view)
         _ = rebind_scene_meshes(incoming, state.meshes)
+        lost = sim_load_mesh_assets(incoming, frame.render_table(), path_cstr, alloc_fn, free_fn)[1]
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
     if ok:
         state.prefab_overrides.release(free_fn)
@@ -597,6 +603,12 @@ def scene_load_mscene_path(
             _mark_saved(state, state.ecs.epoch())
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
+        if lost:
+            var text = LabelText[120]()
+            text.text("Objects missing from ")
+            text.text(lost.value().file())
+            text.text(" show as cubes")
+            editor_set_status(state, StringSpan(unsafe_from_utf8=text.span()), LOG_ERR)
     else:
         staged_overrides.release(free_fn)
         editor_set_status(state, "Load failed: invalid snapshot", LOG_ERR)

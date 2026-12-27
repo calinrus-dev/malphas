@@ -14,7 +14,7 @@ from .clip_resource import ClipQueue, ClipRequest
 from .cue_resource import CueQueue
 from .hud_resource import HudOverlay
 from .joint_resource import JointBankHandle, SceneJoints
-from .level_colliders import LevelColliderBank
+from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
 from .motion_resource import BodyMotion, MotionQueue
 
 
@@ -48,6 +48,8 @@ def _shared_types() -> UInt64:
     hash = _fold[PhysicsJoint](hash)
     hash = _fold[JointState](hash)
     hash = _fold[LevelColliderBank](hash)
+    hash = _fold[LevelGeometry](hash)
+    hash = _fold[LevelShape](hash)
     hash = _fold[PhysicsHull](hash)
     hash = _fold[PhysicsMesh](hash)
     hash = _fold[MeshTriangle](hash)

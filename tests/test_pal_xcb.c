@@ -18,7 +18,6 @@ static int no_flush(xcb_connection_t* c) { (void)c; return 0; }
 
 static const char list[] = "# comment\r\nfile:///a%20b.glb\r\nhttp://x/y.glb\r\nfile://host/c%zz.glb\r\n";
 static uint32_t sent[2], converted;
-int32_t malphas_vk_renderer_import_glb(void* r, const char* path, MalphasGlbImport* out) { (void)r; (void)path; (void)out; return -1; }
 static xcb_void_cookie_t record_event(xcb_connection_t* c, uint8_t p, uint32_t to, uint32_t mask, const char* ev) {
     (void)c; (void)p; (void)to; (void)mask;
     sent[0] = ((const xcb_client_message_event_t*)(const void*)ev)->type;
@@ -40,7 +39,9 @@ static int check_drop(void) {
     CHECK(xcb_drop_handle(&d, (void*)drop) && converted == 55u && !xcb_drop_handle(&d, (void*)other), "asks for the list");
     CHECK(xcb_drop_handle(&d, (void*)failed) && sent[0] == 100u + XDND_FINISHED && sent[1] == 0u && d.source == 0u, "no list");
     pal_import_push_uri_list(list, sizeof(list) - 1u);
-    CHECK(g_imports.count == 2u && strcmp(g_imports.paths[0], "/a b.glb") == 0 && strcmp(g_imports.paths[1], "/c%zz.glb") == 0, "local files");
+    char path[PAL_IMPORT_PATH_CAP];
+    CHECK(pal_import_take(NULL, path, 8u) == 0 && pal_import_take(NULL, path, sizeof(path)) == 8 && strcmp(path, "/a b.glb") == 0, "oldest file");
+    CHECK(pal_import_take(NULL, path, sizeof(path)) == 9 && strcmp(path, "/c%zz.glb") == 0 && !pal_import_take(NULL, path, sizeof(path)), "last file");
     return 0;
 }
 

@@ -3,6 +3,8 @@ from std.memory import OpaquePointer
 from std.ffi import external_call
 from std.math import cos, sin, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
+from std.utils import StaticTuple
+from abi.host import GlbImport, GlbInstance, GlbMesh, HostRenderTable
 from math.vec import PI, TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
@@ -81,8 +83,9 @@ from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import FIELD_FLAG_UI_READONLY
 from ecs.slab import (
-    COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER,
-    COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32,
+    COL_PACKED_META, COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB,
+    COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32, slab_col_u32, unpack_material_id,
+    unpack_mesh_asset_id,
 )
 from ecs.types import AllocPagesFn
 from ecs.world import (
@@ -111,7 +114,8 @@ from ecs.world import (
 )
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_refs import (
-    ROLE_MOVE, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh,
+    ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid,
+    ecs_ensure_role_bindings_cid, ecs_set_authored_mesh,
 )
 from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
@@ -123,6 +127,7 @@ from scene.scene_components import (
     COLLIDER_CAPSULE,
     COLLIDER_HULL,
     COLLIDER_NONE,
+    COLLIDER_SPHERE,
     COLLIDER_TRIMESH,
     Collider,
     Joint,
@@ -177,6 +182,7 @@ from sim_runtime import (
     MOTION_CAPACITY,
     find_role,
     get_position,
+    mesh_asset_path_valid,
     rotate_y,
     set_position,
     set_scale,
@@ -189,6 +195,7 @@ from sim_runtime import (
     sim_joints_destroy,
     sim_joints_refused,
     sim_level_colliders_destroy,
+    sim_load_mesh_assets,
     sim_motions,
     sim_motions_overflowed,
     sim_register_level_hull,
@@ -202,6 +209,7 @@ from sim_runtime import (
     sim_world_destroy,
     translate,
 )
+from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address
 from vfs.scene_fmt import MsceneCamera
 
 
@@ -1965,6 +1973,305 @@ def test_level_hull_and_trimesh_colliders() raises:
     sim_level_colliders_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
     w^.destroy()
+
+
+def _corners(half: Vec3f, top: Float32) -> List[Vec3f]:
+    """A box around the origin whose upper face is `top` times as wide as the lower one."""
+    var points = List[Vec3f]()
+    for i in range(8):
+        var wide = top if (i & 2) != 0 else Float32(1.0)
+        points.append(Vec3f(
+            half.x * wide if (i & 1) != 0 else -half.x * wide, half.y if (i & 2) != 0 else -half.y,
+            half.z * wide if (i & 4) != 0 else -half.z * wide,
+        ))
+    return points^
+
+
+def _box_triangles() -> List[UInt32]:
+    """Of `_corners`, counterclockwise seen from outside."""
+    return [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5]
+
+
+def _body_of(physics: PhysicsWorld, entity: UInt64) raises -> Int:
+    var body = sim_body_of(physics, entity)
+    assert_true(body != INVALID_BODY)
+    return body_handle_index(body)
+
+
+def _settle(mut w: World, mut physics: PhysicsWorld, ticks: Int = 150):
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=0)
+    for _ in range(ticks):
+        _ = sim_step_physics_with_audio(w, physics, audio, UInt64(Int(scratch.unsafe_ptr())), 64, Float32(1.0 / 60.0))
+        _ = ecs_propagate_waves(w.raw_mut())
+    keep(scratch)
+
+
+def test_level_collider_scale() raises:
+    comptime BALL = _FIXED_BOX | COMP_VELOCITY
+    var track = _tracker_begin()
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var points = _corners(Vec3f(0.5, 0.1, 0.5), 1.0)
+    var triangles = _box_triangles()
+    var slab = sim_register_level_mesh(w, points.unsafe_ptr().as_imm(), 8, triangles.unsafe_ptr().as_imm(), 12)
+    var post = sim_register_level_hull(w, points.unsafe_ptr().as_imm(), 8, Vec3f(2.0, 2.0, 2.0))
+    assert_true(slab == 1 and post == 2)
+    points.clear()  # The world has its own copies.
+    triangles.clear()
+
+    # A slab of 4 x 1 x 2 m, another of the same size, and one with a hull instead of triangles.
+    var floor = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 1, 0, 0, 0, 0, 4, 5, 2)
+    var twin = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 20, 1, 0, 0, 0, 0, 4, 5, 2)
+    var hull = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 40, 1, 0, 0, 0, 0, 4, 5, 2)
+    assert_true(sim_set_level_collider(w, floor, COLLIDER_TRIMESH, slab) and sim_set_level_collider(w, twin, COLLIDER_TRIMESH, slab))
+    assert_true(sim_set_level_collider(w, hull, COLLIDER_HULL, post))
+    var balls = List[UInt64]()
+    for i in range(3):
+        balls.append(ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, BALL, 0, INVALID_ENTITY, Float32(20 * i) + 1.5, 2.5, 0.5))
+        var ball = Collider(COLLIDER_SPHERE, 1, 1, 1, 0.8, 0.0, 1.0)
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, balls[i], ids.collider_cid, ball))
+    _ = ecs_propagate_waves(w.raw_mut())
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    _settle(w, physics)
+    for ball in balls:
+        assert_almost_equal(ecs_get_telemetry(w.raw(), ball).world_y, Float32(2.0), atol=0.02)
+    assert_equal(body_level_address(physics, _body_of(physics, floor)), body_level_address(physics, _body_of(physics, twin)))
+    var other = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 60, 1, 0, 0, 0, 0, 3, 3, 3)
+    assert_true(sim_set_level_collider(w, other, COLLIDER_TRIMESH, slab))
+    _settle(w, physics, 3)
+    assert_true(body_level_address(physics, _body_of(physics, other)) != body_level_address(physics, _body_of(physics, twin)))
+    # 2 m deep: 0.9 m from the middle there is slab, and 1.1 m from it only the ground.
+    assert_almost_equal(physics_raycast(physics, Vec3f(-1.5, 5.0, 0.9), Vec3f(0.0, -1.0, 0.0), 10.0).distance, Float32(3.5), atol=1e-3)
+    assert_almost_equal(physics_raycast(physics, Vec3f(-1.5, 5.0, 1.1), Vec3f(0.0, -1.0, 0.0), 10.0).distance, Float32(5.0), atol=1e-3)
+
+    # A scale that changes while the game runs moves the surface, for its entity alone, and leaves no old shape behind.
+    set_scale(w, Entity.from_raw(floor), Vec3f(4.0, 2.0, 2.0))
+    _settle(w, physics)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), balls[0]).world_y, Float32(1.7), atol=0.02)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), balls[1]).world_y, Float32(2.0), atol=0.02)
+    var live = track[] - track[unsafe_offset=1]
+    for i in range(20):
+        set_scale(w, Entity.from_raw(floor), Vec3f(4.0, 2.0 - Float32(i) * 0.05, 2.0))
+        _settle(w, physics, 2)
+    assert_equal(track[] - track[unsafe_offset=1], live)
+    for bad in [Float32(0.0) / Float32(0.0), Float32(1.0) / Float32(0.0)]:  # No body, and nothing built in vain
+        set_scale(w, Entity.from_raw(floor), Vec3f(4.0, bad, 2.0))
+        _settle(w, physics, 5)
+        assert_equal(sim_body_of(physics, floor), INVALID_BODY)
+        assert_true(track[] - track[unsafe_offset=1] < live)
+    set_scale(w, Entity.from_raw(floor), Vec3f(4.0, 5.0, 2.0))
+    _settle(w, physics, 1)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, floor)], SHAPE_MESH)
+
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+
+
+struct _MeshHost:
+    """A renderer with one imported file. Its meshes follow `first_mesh_id`: a slab, a plinth and a flat card."""
+    var file: GlbImport
+    var loads: Int
+    var path: Array[UInt8, 64]
+    var points: List[Vec3f]
+    var triangles: List[UInt32]
+    var meshes: List[GlbMesh]
+    var objects: List[GlbInstance]
+
+    def __init__(out self):
+        self.file = GlbImport.empty()
+        self.loads = 0
+        self.path = Array[UInt8, 64](fill=0)
+        self.points = _corners(Vec3f(0.5, 0.1, 0.5), 1.0)
+        self.points.extend(_corners(Vec3f(0.3, 0.5, 0.3), 0.5))
+        self.points.extend(_corners(Vec3f(0.5, 0.0, 0.25), 1.0))
+        self.triangles = _box_triangles()
+        self.meshes = List[GlbMesh]()
+        self.objects = List[GlbInstance]()
+
+    def publish(mut self):
+        var corners = self.points.unsafe_ptr().unsafe_bitcast[Float32]().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        var indices = self.triangles.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        for i in range(3):
+            self.meshes.append(GlbMesh(corners.unsafe_offset(24 * i), indices, 8, 36))
+            self.objects.append(GlbInstance(
+                StaticTuple[Float32, 3](fill=0), 1, StaticTuple[Float32, 4](fill=1), StaticTuple[Float32, 3](fill=0), 1, 1, 0, 0, 0,
+                UInt32(i), UInt32(i),
+            ))
+        self.file.meshes_ptr = UInt64(Int(self.meshes.unsafe_ptr()))
+        self.file.mesh_count = 3
+        self.file.instances_ptr = UInt64(Int(self.objects.unsafe_ptr()))
+        self.file.instance_count = 3
+        self.file.first_mesh_id = 5
+        self.file.first_material_id = 11
+
+
+def _import_glb(
+    ctx: OpaquePointer[MutUntrackedOrigin], path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32,
+    result: OpaquePointer[MutUntrackedOrigin],
+) abi("C") -> Int32:
+    ref host = ctx.unsafe_bitcast[_MeshHost]()[]
+    if path:
+        host.loads += 1
+        for i in range(64):
+            host.path[i] = path.value()[unsafe_offset=i]
+            if host.path[i] == 0:
+                break
+    elif not host.file.mesh_of(mesh):
+        return -1
+    result.unsafe_bitcast[GlbImport]()[] = host.file
+    return 0
+
+
+def _table_of(host: Pointer[_MeshHost, MutUntrackedOrigin]) -> HostRenderTable:
+    """Only `ctx` and `import_glb` may be called."""
+    var words = Array[UInt64, 8](fill=UInt64(Int(host)))
+    var table = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    table.import_glb = _import_glb
+    return table
+
+
+def test_imported_meshes_collide_as_they_look() raises:
+    comptime MOVING = _FIXED_BOX | COMP_VELOCITY
+    var track = _tracker_begin()
+    var host = _MeshHost()
+    host.publish()
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var asset_cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    var own = sim_register_level_hull(w, host.points.unsafe_ptr().as_imm(), 8)
+
+    # Mesh slot, height, size, and whether it moves. The first slab lies in the ground but for its upper half meter.
+    var slots: List[UInt32] = [5, 6, 7, 5, 0, 5, 5]
+    var heights: List[Float32] = [-0.5, 3.0, 2.0, 1.0, 1.0, 1.0, 1.0]
+    var sizes: List[Vec3f] = [
+        Vec3f(4, 10, 4), Vec3f(2, 2, 2), Vec3f(2, 2, 2), Vec3f(2, 2, 2), Vec3f(0.1, 0.1, 0.1), Vec3f(1, 1, 1), Vec3f(3, 3, 3),
+    ]
+    var kinds = [SHAPE_MESH, SHAPE_HULL, SHAPE_BOX, SHAPE_BOX, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH]
+    var objects = List[UInt64]()
+    for i in range(7):
+        var size = sizes[i]
+        var eid = ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, MOVING if i == 1 or i == 2 else _FIXED_BOX, 0, INVALID_ENTITY,
+            Float32(10 * i), heights[i], 0, 0, 0, 0, size.x, size.y, size.z, 0, 11, 0, slots[i],
+        )
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, eid, asset_cid, MeshAssetRef.empty()))
+        objects.append(eid)
+    # The fourth has a simple shape of the user, and the sixth a hull of the project. The last comes from a checkpoint of
+    # another Play, whose ids mean nothing here.
+    var box = Collider(COLLIDER_BOX, 1, 1, 1, 0.5, 0.0, 1.0)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[3], ids.collider_cid, box))
+    assert_true(sim_set_level_collider(w, objects[5], COLLIDER_HULL, own))
+    assert_true(sim_set_level_collider(w, objects[6], COLLIDER_TRIMESH, 77, flags=LEVEL_REF_FROM_MESH))
+    var ball = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, MOVING, 0, INVALID_ENTITY, 1.5, 3, 1.5)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, ball, ids.collider_cid, Collider(COLLIDER_SPHERE, 1, 1, 1, 0.8, 0.0, 1.0)))
+    var template = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX | COMP_PREFAB, 0, INVALID_ENTITY, 0, 9, 9, 0, 0, 0, 1, 1, 1, 0, 11, 0, 6,
+    )
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, template, asset_cid, MeshAssetRef.empty()))
+    _ = ecs_propagate_waves(w.raw_mut())
+
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free, table))
+    for i in range(7):
+        assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, objects[i])], kinds[i], String(i))
+    # A flat card that moves is as thin as it looks, and without a mesh a small object keeps its size.
+    for at in [(2, Vec3f(1.0, 0.01, 0.5)), (4, Vec3f(0.05, 0.05, 0.05))]:
+        var b = _body_of(physics, objects[at[0]])
+        assert_true((load_vec3(physics, physics.off_hx, physics.off_hy, physics.off_hz, b) - at[1]).length() < 1e-5)
+    _settle(w, physics, 240)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), ball).world_y, Float32(1.0), atol=0.02)
+    assert_almost_equal(ecs_get_telemetry(w.raw(), objects[1]).world_y, Float32(1.0), atol=0.02)
+    assert_equal(host.loads, 0)
+
+    # So does a copy that the project makes while the game runs, and an object that gets a collider without a shape.
+    var copies: Array[Entity, 1] = [Entity.from_raw(0)]
+    assert_equal(w.instantiate_prefab(Entity.from_raw(template), 1, Span(copies)), 1)
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[1], ids.collider_cid, Collider.of_mesh()))
+    _settle(w, physics, 2)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, copies[0].raw())], SHAPE_MESH)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, objects[1])], SHAPE_HULL)
+    assert_true(ecs_transition_component(w.raw_mut(), _tracked_alloc, _tracked_free, objects[1], COMP_VELOCITY, 1))
+    _settle(w, physics, 1)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, objects[1])], SHAPE_MESH)
+
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+    keep(host.loads)
+
+
+def _asset(path: StaticString, object: UInt32, material: UInt32) -> MeshAssetRef:
+    var asset = MeshAssetRef.empty()
+    for i in range(path.byte_length()):
+        asset.path[i] = path.as_bytes()[i]
+    asset.object = object
+    asset.material = material
+    return asset
+
+
+def test_scene_finds_its_mesh_files() raises:
+    var good: List[StaticString] = ["assets/ramp.glb", "a/b c/Casa (1).GLB", "assets/..ramp.glb", "assets/silla-2.glb"]
+    var bad: List[StaticString] = [
+        "", ".glb", "assets/.glb", "ramp.gltf", "/assets/ramp.glb", "../ramp.glb", "assets/../../ramp.glb", "assets/.. /ramp.glb",
+        "assets/./ramp.glb", "assets//ramp.glb", "assets\\ramp.glb", "C:/ramp.glb", "assets/a\nb.glb", "assets/a?.glb",
+        "assets/a-name-that-does-not-fit-after-the-folder-of-a-project.glb",
+    ]
+    for path in good:
+        assert_true(mesh_asset_path_valid(path.as_bytes()), String(path))
+    for path in bad:
+        assert_false(mesh_asset_path_valid(path.as_bytes()), String(path))
+
+    var host = _MeshHost()
+    host.publish()
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    # As another session saved them, with mesh 30 and material 40: an object, one whose material the user changed, one
+    # whose mesh the user changed, one that the file no longer has, one that leaves the project and one without a file.
+    var assets = [
+        _asset("assets/ramp.glb", 1, 40), _asset("assets/ramp.glb", 2, 39), _asset("assets/ramp.glb", 0, 40),
+        _asset("assets/ramp.glb", 3, 40), _asset("../ramp.glb", 0, 40), _asset("", 0, 40),
+    ]
+    var want = [(6, 12), (7, 40), (30, 40), (0, 1), (0, 1), (30, 40)]
+    var objects = List[UInt64]()
+    for asset in assets:
+        objects.append(ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+        ))
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[len(objects) - 1], cid, asset))
+    assert_true(ecs_set_authored_mesh(w, _tracked_alloc, _tracked_free, objects[2], PRIM_CUBE))
+    for again in range(2):  # The second time with other slots, as after a restart of the host
+        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+        assert_equal(result[0], 4)
+        assert_equal(result[1].value().object, 3)
+        assert_equal(host.loads, again + 1)
+        assert_true(bytes_equal(Span(host.path), "/home/me/game/assets/ramp.glb\0"))
+        for i in range(6):
+            var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
+            var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+            var moved = 100 * again if i < 2 else 0
+            assert_equal(Int(unpack_mesh_asset_id(meta)), want[i][0] + moved, String(i))
+            assert_equal(Int(unpack_material_id(meta)), want[i][1] + (moved if i == 0 else 0), String(i))
+        host.file.first_mesh_id += 100
+        host.file.first_material_id += 100
+    w^.destroy()
+
+
+def bytes_equal(a: Span[UInt8, _], b: StaticString) -> Bool:
+    for i in range(b.byte_length()):
+        if a[i] != b.as_bytes()[i]:
+            return False
+    return True
 
 
 def test_scene_joint_component_hinge_and_distance() raises:

@@ -4,12 +4,12 @@
     "docs_truth_errors": 0,
     "o3_werror_suites": 46,
     "project_boundary_o3": 3,
-    "raw_address_engine": 170,
+    "raw_address_engine": 168,
     "raw_address_sdk": 38,
     "total_mojo_suites": 80,
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
-    "unused_symbols": 396,
+    "unused_symbols": 391,
     "user_raw_world_calls": 0,
     "visual_ci_skips": 11
   },
@@ -65,17 +65,17 @@
     },
     "physics": {
       "Q": 8.0,
-      "R": 7.89,
-      "gap": 0.11,
-      "prod_symbols": 418,
-      "symbols": 485
+      "R": 7.92,
+      "gap": 0.08,
+      "prod_symbols": 433,
+      "symbols": 495
     },
     "player": {
       "Q": 9.03,
-      "R": 9.88,
-      "gap": -0.85,
-      "prod_symbols": 57,
-      "symbols": 58
+      "R": 9.89,
+      "gap": -0.86,
+      "prod_symbols": 63,
+      "symbols": 64
     },
     "procgen": {
       "Q": 8.75,
@@ -85,11 +85,11 @@
       "symbols": 19
     },
     "renderer": {
-      "Q": 9.7,
-      "R": 7.21,
-      "gap": 2.49,
-      "prod_symbols": 135,
-      "symbols": 164
+      "Q": 9.77,
+      "R": 7.2,
+      "gap": 2.57,
+      "prod_symbols": 140,
+      "symbols": 169
     },
     "vfs": {
       "Q": 9.06,
@@ -102,8 +102,8 @@
       "Q": 6.0,
       "R": 9.9,
       "gap": -3.9,
-      "prod_symbols": 432,
-      "symbols": 438
+      "prod_symbols": 431,
+      "symbols": 437
     }
   },
   "schema": 1

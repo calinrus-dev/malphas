@@ -33,6 +33,7 @@ on:
       - "tests/*guide*"
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
+      - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
@@ -72,6 +73,7 @@ on:
       - "tests/*guide*"
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
+      - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
@@ -155,6 +157,9 @@ jobs:
 
       - name: Import a textured .glb into the live Workbench
         run: python3 -m unittest -v tests/test_glb_textures.py
+
+      - name: Reopen a project with an imported .glb and play on it in Workbench and the Player
+        run: python3 -m unittest -v tests/test_glb_persist.py
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |

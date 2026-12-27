@@ -47,12 +47,13 @@ def _read(path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOri
     var fd = external_call["openat", Int32](Int32(0), path, Int32(0))
     if fd < 0:
         return -1
+    out_n[] = external_call["lseek", UInt64](fd, Int(0), Int32(2))
+    _ = external_call["lseek", UInt64](fd, Int(0), Int32(0))
     var got = external_call["read", Int](fd, dst, Int(cap))
     _ = external_call["close", Int32](fd)
     if got < 0:
         return -3
-    out_n[] = UInt64(got)
-    return 0
+    return 0 if out_n[] <= cap else -2
 
 
 def disk_io() -> HostIoTable:

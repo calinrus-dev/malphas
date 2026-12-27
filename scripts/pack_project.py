@@ -47,8 +47,8 @@ from project_update import _scene_pack, read_manifest  # noqa: E402
 
 PROFILES = ("debug", "release")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
-# The Player opens packs and sounds by path, and nothing unpacks project.mpak.zst for it.
-LOOSE_SUFFIXES = (".mpak", ".wav")
+# The Player opens packs, sounds and imported models by path, and nothing unpacks project.mpak.zst for it.
+LOOSE_SUFFIXES = (".glb", ".mpak", ".wav")
 
 
 def _mpak_kind_for_path(rel_posix: str) -> int:
