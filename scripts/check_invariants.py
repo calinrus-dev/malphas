@@ -51,7 +51,9 @@ VERSION_SITES = {
 ARCHIVE_TEXT = ("README.md", "docs/*.md", "sdk/README.md", "scripts/install.*")
 ARCHIVE_HISTORY = "docs/MIGRATION.md"  # Each section keeps the archive names of its release.
 ARCHIVE_FAMILIES = frozenset({"", "player-", "libs-src-", "sdk-"})
-ARCHIVE_RE = re.compile(r"\bmalphas-((?:[a-z]+-)*)(\d+\.\d+\.\d+)")
+ARCHIVE_RE = re.compile(r"(dist[/\\])?\bmalphas-((?:[a-z]+-)*)(\d+\.\d+\.\d+)")
+RELEASE_TAG_RE = re.compile(r"releases/download/([^/\s]+)/")
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 # Enclosing function of each raw CPU count that predates the affinity rule.
 CPU_COUNT_ALLOWED: set[tuple[str, str]] = set()
@@ -465,21 +467,42 @@ def check_reachability(root: Path) -> list[str]:
 
 
 def check_versions(root: Path, sites: dict[str, str] = VERSION_SITES) -> list[str]:
-    """Requires every copy of the engine version, and every archive that a guide names, to match pixi.toml."""
+    """Requires tool versions to match pixi.toml, dist/ archives to match pixi.toml, and downloads to match published."""
     version = tomllib.loads((root / "pixi.toml").read_text(encoding="utf-8"))["workspace"]["version"]
     errors = []
     for rel, pattern in sites.items():
         found = re.search(pattern, (root / rel).read_text(encoding="utf-8"), re.MULTILINE)
         if not found or found[1] != version:
             errors.append(f"VER-001 {rel}: {found[1] if found else 'no version'} where pixi.toml has {version}.")
+    maturity_path = root / "docs/maturity.json"
+    published = version
+    if maturity_path.is_file():
+        try:
+            maturity_data = json.loads(maturity_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            maturity_data = None
+        raw_pub = maturity_data.get("published") if isinstance(maturity_data, dict) else None
+        if isinstance(raw_pub, str) and SEMVER_RE.fullmatch(raw_pub):
+            published = raw_pub
+        else:
+            errors.append(f"VER-001 docs/maturity.json: missing or invalid `published` semver ({raw_pub!r}).")
     written = ", ".join(f"malphas-{family}{version}" for family in sorted(ARCHIVE_FAMILIES))
     for path in sorted({p for pattern in ARCHIVE_TEXT for p in root.glob(pattern)} - {root / ARCHIVE_HISTORY}):
+        rel_path = path.relative_to(root).as_posix()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            errors += (
-                f"VER-001 {path.relative_to(root).as_posix()}:{number}: `{name[0]}` is no release archive. "
-                f"The packaging scripts write {written}."
-                for name in ARCHIVE_RE.finditer(line) if name[1] not in ARCHIVE_FAMILIES or name[2] != version
-            )
+            for tag_match in RELEASE_TAG_RE.finditer(line):
+                if tag_match[1] != f"v{published}":
+                    errors.append(
+                        f"VER-001 {rel_path}:{number}: `{tag_match[0]}` does not match published tag `v{published}`."
+                    )
+            for name in ARCHIVE_RE.finditer(line):
+                is_dist, family, arch_ver = bool(name[1]), name[2], name[3]
+                expected = version if is_dist else published
+                if family not in ARCHIVE_FAMILIES or arch_ver != expected:
+                    errors.append(
+                        f"VER-001 {rel_path}:{number}: `{name[0]}` expected version {expected} "
+                        f"({'local dist/' if is_dist else 'published release'}; packaging writes {written})."
+                    )
     return errors
 
 
