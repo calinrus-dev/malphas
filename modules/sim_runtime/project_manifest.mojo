@@ -151,7 +151,7 @@ def read_project_manifest(
     _append_bytes(path, pos, StaticString("/malphas.project").as_bytes())
     var bytes = Array[UInt8, 4096](fill=0)
     var length = UInt64(0)
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
+    var io = HostIoTable.at(io_addr).value()
     var rc = io.read_file_fn(
         path.unsafe_ptr().as_imm(),
         bytes.unsafe_ptr().unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),

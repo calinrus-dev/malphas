@@ -69,7 +69,6 @@ OUT_PARAM_ALLOWED = {
     "modules/sim_runtime/gameplay.mojo": "_detect_triggers:hits",
     "modules/sim_runtime/project_manifest.mojo": "read_project_manifest:path read_project_manifest:bytes",
     "packages/physics/contact_tiles.mojo": "prepare_tiles:blank",
-    "packages/vfs/archive.mojo": "mpak_load_via_io:out_size",
 }
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")

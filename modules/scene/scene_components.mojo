@@ -706,8 +706,8 @@ def rhi_sync_lights_and_env_counts(
     if camera_gpu_ptr == 0:
         return SceneLightCounts(0, 0, 0)
 
-    var light_ptr = Pointer[GpuLight64, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_ARRAY_OFFSET)
-    var out_lights = Span(unsafe_ptr=light_ptr, length=MAX_GPU_LIGHTS)
+    var block = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr))
+    var out_lights = Span(unsafe_ptr=block.unsafe_offset(CAMERA_LIGHT_ARRAY_OFFSET).unsafe_bitcast[GpuLight64](), length=MAX_GPU_LIGHTS)
     var basis_cid = ecs_basis_component(world)
     var lim = Int(world.next_entity_index)
     var requested = 0
@@ -760,14 +760,12 @@ def rhi_sync_lights_and_env_counts(
         header.ambient_intensity = env.ambient_intensity
         header.tonemap_mode = env.tonemap_mode
         header.fog_density = env.fog_density
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_AZIMUTH_OFFSET)[] = env.sun_azimuth_deg
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_SUN_ELEVATION_OFFSET)[] = env.sun_elevation_deg
+        block.unsafe_offset(CAMERA_SUN_AZIMUTH_OFFSET).unsafe_bitcast[Float32]()[] = env.sun_azimuth_deg
+        block.unsafe_offset(CAMERA_SUN_ELEVATION_OFFSET).unsafe_bitcast[Float32]()[] = env.sun_elevation_deg
         header.flags |= ENV_FLAG_EXPOSURE | ENV_FLAG_AMBIENT | ENV_FLAG_SUN_ANGLES
 
     header.light_count = UInt32(packed)
-    Pointer[GpuLightEnvHeader32, MutUntrackedOrigin](
-        unsafe_from_address=Int(camera_gpu_ptr) + CAMERA_LIGHT_HEADER_OFFSET
-    )[] = header
+    block.unsafe_offset(CAMERA_LIGHT_HEADER_OFFSET).unsafe_bitcast[GpuLightEnvHeader32]()[] = header
     return SceneLightCounts(UInt32(requested), UInt32(packed), UInt32(requested - packed))
 
 
