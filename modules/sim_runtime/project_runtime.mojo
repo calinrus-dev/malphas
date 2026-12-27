@@ -47,6 +47,7 @@ from scene.scene_runtime import scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.gameplay import GAMEPLAY_ACTION_JUMP
+from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.scene_ids import match_scene_components
@@ -307,6 +308,7 @@ def sim_build_physics(
     mut physics: PhysicsWorld, mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> Bool:
     """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities."""
+    sim_joints_destroy(world, free_fn)
     physics_world_destroy(physics, free_fn)
     if physics_world_init(physics, alloc_fn, max(Int(world.alive_entity_count) + 64, 256)) != 0:
         return False
@@ -314,6 +316,7 @@ def sim_build_physics(
     var ids = _BodyIds.of(world)
     for idx in range(1, Int(world.next_entity_index)):
         _sim_spawn_body(physics, world, idx, ids)
+    _ = sim_sync_joints(world, physics)
     return True
 
 
@@ -483,12 +486,16 @@ def sim_step_physics_with_audio(
         return 0
     var scratch = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
     _sim_sync_bodies(ecs, physics, Span(unsafe_ptr=scratch, length=Int(scratch_cap)))
+    var jbank = sim_sync_joints(ecs, physics)
     # `physics_step` cuts longer steps, so a slow frame takes several. Time beyond the last one is dropped.
     var elapsed = min(dt_sec, Float32(MAX_FRAME_STEPS) * MAX_STEP)
     var steps = max(Int(ceil(elapsed / MAX_STEP - Float32(1e-3))), 1)
     var triggered = UInt32(0)
     for _ in range(steps):
-        physics_step(physics, elapsed / Float32(steps), dispatch_jobs)
+        if jbank:
+            physics_step(physics, jbank.value()[], elapsed / Float32(steps), dispatch_jobs)
+        else:
+            physics_step(physics, elapsed / Float32(steps), dispatch_jobs)
         triggered += _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
 
     var flags = physics.u32_col(physics.off_flags)
@@ -653,6 +660,7 @@ def sim_load_mscene(
     _ = ecs_propagate_waves(incoming, True)
     ecs_mark_all_sim_dirty(incoming)
 
+    sim_joints_destroy(ecs, free_fn)
     sim_level_colliders_destroy(ecs, free_fn)
     ecs_world_destroy(ecs, free_fn)
     ecs = incoming^
@@ -696,6 +704,7 @@ def sim_restart_authored(
     scene_state_set(fresh, st)
     _ = ecs_propagate_waves(fresh, True)
     ecs_mark_all_sim_dirty(fresh)
+    sim_joints_destroy(ecs, free_fn)
     sim_level_colliders_destroy(ecs, free_fn)
     ecs_world_destroy(ecs, free_fn)
     ecs = fresh^
