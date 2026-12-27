@@ -1,10 +1,10 @@
 """HUD quads that a project system draws and the host puts over the frame. An ECS resource points to them."""
 
-from std.memory import OpaquePointer
 from std.sys import size_of
 from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import EcsWorld, ecs_register_resource
+from ecs.world_memory import free_pages
 from hud import HudQuad
 from scene.gpu_slots import scene_resource
 
@@ -29,9 +29,8 @@ struct HudBuffer(TrivialRegisterPassable):
             self.address = UInt64(Int(pages.value())) if pages else 0
 
     def release(mut self, free_fn: FreePagesFn):
-        if self.address != 0:
-            free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(self.address)), _BUFFER_BYTES)
-            self.address = 0
+        free_pages(free_fn, self.address, _BUFFER_BYTES)
+        self.address = 0
 
 
 @fieldwise_init
@@ -46,14 +45,15 @@ struct HudOverlay(Copyable, Movable):
     var count: Int
     var address: UInt64
 
+    def _quads(ref self) -> Pointer[HudQuad, origin_of(self)]:
+        return Pointer[HudQuad, origin_of(self)](unsafe_from_address=Int(self.address))
+
     def storage(mut self) -> Span[HudQuad, origin_of(self)]:
         """Room for `HUD_OVERLAY_QUADS` quads."""
-        var quads = Pointer[HudQuad, origin_of(self)](unsafe_from_address=Int(self.address))
-        return Span(unsafe_ptr=quads, length=HUD_OVERLAY_QUADS)
+        return Span(unsafe_ptr=self._quads(), length=HUD_OVERLAY_QUADS)
 
     def view(self) -> Span[HudQuad, origin_of(self)]:
-        var quads = Pointer[HudQuad, origin_of(self)](unsafe_from_address=Int(self.address))
-        return Span(unsafe_ptr=quads, length=min(max(self.count, 0), HUD_OVERLAY_QUADS))
+        return Span(unsafe_ptr=self._quads(), length=min(max(self.count, 0), HUD_OVERLAY_QUADS))
 
 
 def sim_bind_hud_resource(mut ecs: EcsWorld, buffer: HudBuffer, width: UInt32, height: UInt32):

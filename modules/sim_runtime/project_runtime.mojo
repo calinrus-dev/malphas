@@ -2,7 +2,6 @@
 
 from std.benchmark import keep
 from std.math import atan2, ceil, isfinite
-from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, RESOURCE_HOST_SWARM_HASH
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
@@ -15,6 +14,8 @@ from ecs.slab import (
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.planar_meta import schema_hash_of
+from ecs.row_site import f32_column
+from ecs.world_memory import free_pages
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash
@@ -52,6 +53,7 @@ from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.scene_ids import match_scene_components
+from vfs.archive import vfs_copy_bytes
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -478,7 +480,7 @@ def _sim_write_pose(mut ecs: EcsWorld, eid: UInt64, pos: Vec3f, q: Quat, ids: _B
     if turn != 0:
         var leaves = SIMD[DType.float32, 4](own.x, own.y, own.z, own.w)
         for k in range(4):
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(turn) + k * (Int(hdr.col_stride_64) << 6))[] = leaves[k]
+            f32_column(turn, Int(hdr.col_stride_64) << 6, k)[] = leaves[k]
     ecs_set_local_pos(ecs, eid, local.x, local.y, local.z)
 
 
@@ -549,9 +551,8 @@ def sim_mark_synced_positions(mut ecs: EcsWorld, physics: PhysicsWorld):
 
 def sim_bind_host_swarm_resource(mut ecs: EcsWorld, gpu_telemetry_ptr: UInt64):
     """Publishes the host MalphasSwarmTable address as a generic ECS resource for project systems."""
-    var swarm_addr: UInt64 = 0
-    if gpu_telemetry_ptr != 0:
-        swarm_addr = Pointer[GpuTelemetry, ImmAnyOrigin](unsafe_from_address=Int(gpu_telemetry_ptr))[].swarm_table_ptr
+    var telemetry = GpuTelemetry.at(gpu_telemetry_ptr)
+    var swarm_addr = telemetry.value().swarm_table_ptr if telemetry else UInt64(0)
     var rid = -1
     var slots = ecs.resources()
     for i in range(Int(ecs.resource_count)):
@@ -609,26 +610,25 @@ def sim_load_mscene(
     mut out_snap_len: UInt64,
 ) -> Int32:
     """Loads a .mscene into a fresh EcsWorld and retains a clean authored snapshot for restart."""
-    guard io_addr != 0 else:
+    var io = HostIoTable.at(io_addr)
+    guard io else:
         return VFS_ERR_NULL
-    var io = Pointer[HostIoTable, ImmAnyOrigin](unsafe_from_address=Int(io_addr))[]
     var view = MsceneView.empty()
     var alloc_ptr: UInt64 = 0
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
-        io.read_file_fn, alloc_fn, free_fn, path_cstr,
+        io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
         mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES), view, alloc_ptr, alloc_bytes,
     )
     guard rc == VFS_OK else:
         return rc
-    var file = OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr))
     if view.payload_size > SIM_MAX_SNAP_BYTES or view.payload_size == 0:
-        free_fn(file, alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_OVERFLOW
 
     var incoming = EcsWorld.empty()
     if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
-        free_fn(file, alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
 
@@ -637,7 +637,7 @@ def sim_load_mscene(
         or ecs_world_snapshot_load(incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
     ):
         ecs_world_destroy(incoming, free_fn)
-        free_fn(file, alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_CORRUPT
 
     # Retain exact authored snapshot copy for deterministic Stop/Restart.
@@ -645,15 +645,11 @@ def sim_load_mscene(
     var copy_mem = alloc_fn(copy_cap, 64)
     if not copy_mem:
         ecs_world_destroy(incoming, free_fn)
-        free_fn(file, alloc_bytes)
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
-    var src_b = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
-    var dst_b = copy_mem.value().unsafe_bitcast[UInt8]()
-    for i in range(Int(view.payload_size)):
-        dst_b[unsafe_offset=i] = src_b[unsafe_offset=i]
+    vfs_copy_bytes(UInt64(Int(copy_mem.value())), view.payload_ptr, view.payload_size)
 
-    if out_snap_ptr != 0 and out_snap_cap > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(out_snap_ptr)), out_snap_cap)
+    free_pages(free_fn, out_snap_ptr, out_snap_cap)
     out_snap_ptr = UInt64(Int(copy_mem.value()))
     out_snap_cap = copy_cap
     out_snap_len = view.payload_size
@@ -677,7 +673,7 @@ def sim_load_mscene(
     sim_level_colliders_destroy(ecs, free_fn)
     ecs_world_destroy(ecs, free_fn)
     ecs = incoming^
-    free_fn(file, alloc_bytes)
+    free_pages(free_fn, alloc_ptr, alloc_bytes)
     return VFS_OK
 
 

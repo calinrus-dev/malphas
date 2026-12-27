@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer, bitcast, unsafe_memcpy
 from std.sys import size_of
 
@@ -122,17 +123,23 @@ def vfs_align_up_8(v: UInt64) -> UInt64: return (v + 7) & ~UInt64(7)
 @always_inline
 def vfs_round_page_4k(v: UInt64) -> UInt64: return (v + 4095) & ~UInt64(4095)
 @always_inline
+def _vfs_ptr[T: AnyType](addr: UInt64) -> Pointer[T, MutUntrackedOrigin]:
+    """Memory that the caller or the host owns and a struct keeps as an address. Address 0 traps."""
+    return Pointer[T, MutUntrackedOrigin](unsafe_from_address=Int(addr))
+@always_inline
+def _vfs_ptr_imm[T: AnyType](addr: UInt64) -> Pointer[T, ImmAnyOrigin]:
+    """Read-only `_vfs_ptr`. The any origin tells the compiler that `addr` may be a local of some caller."""
+    return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(addr))
+@always_inline
 def vfs_copy_bytes(dst_addr: UInt64, src_addr: UInt64, byte_len: UInt64):
     if byte_len == 0 or dst_addr == 0 or src_addr == 0:
         return
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
-    var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
-    unsafe_memcpy(dest=dst, src=src, count=Int(byte_len))
+    unsafe_memcpy(dest=_vfs_ptr[UInt8](dst_addr), src=_vfs_ptr_imm[UInt8](src_addr), count=Int(byte_len))
 @always_inline
 def vfs_zero_bytes(dst_addr: UInt64, byte_len: UInt64):
     if byte_len == 0 or dst_addr == 0:
         return
-    var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(dst_addr))
+    var dst = _vfs_ptr[UInt8](dst_addr)
     for i in range(Int(byte_len)):
         dst[unsafe_offset=i] = 0
 # One unaligned little-endian load or store per field. Byte-wise forms stay byte-wise in the editor core,
@@ -377,7 +384,7 @@ def mpak_write_begin(
 
 def mpak_write_abort(mut w: MpakWriter, free_fn: VfsFreeFn):
     if w.toc_scratch_ptr != 0 and w.toc_scratch_bytes > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(w.toc_scratch_ptr)), w.toc_scratch_bytes)
+        free_fn(_vfs_ptr[NoneType](w.toc_scratch_ptr), w.toc_scratch_bytes)
     w = MpakWriter.empty()
 
 
@@ -400,7 +407,7 @@ def mpak_write_add_entry(
         vfs_zero_bytes(w.out_buf_ptr + w.write_pos, aligned_off - w.write_pos)
     if data_size > 0:
         vfs_copy_bytes(w.out_buf_ptr + aligned_off, UInt64(Int(data_ptr.value())), data_size)
-    var toc = Pointer[MpakTocEntry, MutUntrackedOrigin](unsafe_from_address=Int(w.toc_scratch_ptr))
+    var toc = _vfs_ptr[MpakTocEntry](w.toc_scratch_ptr)
     toc[unsafe_offset=Int(w.entry_count)] = MpakTocEntry(path_hash, aligned_off, data_size, kind, entry_flags)
     w.entry_count += 1
     w.write_pos = aligned_off + data_size
@@ -424,11 +431,11 @@ def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes
     if toc_offset < w.write_pos or toc_offset > w.out_cap or toc_bytes > w.out_cap - toc_offset:
         mpak_write_abort(w, free_fn)
         return VFS_ERR_CAPACITY
-    var out_u8 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(w.out_buf_ptr))
+    var out_u8 = _vfs_ptr[UInt8](w.out_buf_ptr)
     if toc_offset > w.write_pos:
         vfs_zero_bytes(w.out_buf_ptr + w.write_pos, toc_offset - w.write_pos)
     if count > 0:
-        var toc = Pointer[MpakTocEntry, MutUntrackedOrigin](unsafe_from_address=Int(w.toc_scratch_ptr))
+        var toc = _vfs_ptr[MpakTocEntry](w.toc_scratch_ptr)
         _heapsort_toc(toc, count)
         for i in range(1, count):
             if toc[unsafe_offset=i].path_hash == toc[unsafe_offset=i - 1].path_hash:
@@ -512,7 +519,7 @@ def mpak_find_hash(reader: MpakReader, path_hash: UInt64, mut out_entry: MpakToc
     out_entry = MpakTocEntry.empty()
     if reader.base_ptr == 0 or reader.entry_count == 0:
         return VFS_ERR_NOT_FOUND
-    var base = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(reader.base_ptr))
+    var base = _vfs_ptr_imm[UInt8](reader.base_ptr)
     var lo: Int = 0
     var hi: Int = Int(reader.entry_count) - 1
     while lo <= hi:
@@ -553,7 +560,7 @@ def mpak_entry_at(reader: MpakReader, index: UInt32, mut out_entry: MpakTocEntry
     out_entry = MpakTocEntry.empty()
     if reader.base_ptr == 0 or index >= reader.entry_count:
         return VFS_ERR_NOT_FOUND
-    out_entry = _read_toc_entry(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(reader.base_ptr)), reader.toc_offset, Int(index))
+    out_entry = _read_toc_entry(_vfs_ptr_imm[UInt8](reader.base_ptr), reader.toc_offset, Int(index))
     return VFS_OK
 
 
@@ -570,13 +577,15 @@ def mpak_load_via_io(
     if not mem:
         return VFS_ERR_ALLOC
     var out_size: UInt64 = 0
-    if read_fn(path_cstr, mem.value(), max_bytes, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=out_size)))) != 0:
+    var read_rc = read_fn(path_cstr, mem.value(), max_bytes, Pointer(to=out_size).unsafe_origin_cast[MutUntrackedOrigin]())
+    keep(out_size)
+    if read_rc != 0:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_IO
     if out_size > max_bytes:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_OVERFLOW
-    var open_rc = mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value())), out_size, out_reader)
+    var open_rc = mpak_open(mem.value().unsafe_bitcast[UInt8]().as_imm(), out_size, out_reader)
     if open_rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
         return open_rc
@@ -586,7 +595,7 @@ def mpak_load_via_io(
 
 def mpak_unload_io(free_fn: VfsFreeFn, mut alloc_ptr: UInt64, mut alloc_bytes: UInt64):
     if alloc_ptr != 0 and alloc_bytes > 0:
-        free_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(alloc_ptr)), alloc_bytes)
+        free_fn(_vfs_ptr[NoneType](alloc_ptr), alloc_bytes)
     alloc_ptr = 0; alloc_bytes = 0
 
 
@@ -594,7 +603,7 @@ def mpak_write_begin_span[o: MutOrigin](
     mut w: MpakWriter, out_buf: Span[UInt8, o], max_entries: UInt32,
     alloc_fn: VfsAllocFn, flags: UInt32 = MPAK_FLAG_NONE,
 ) -> VfsStatus:
-    var p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+    var p = out_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     return vfs_status_from_i32(mpak_write_begin(w, p, UInt64(len(out_buf)), max_entries, alloc_fn, flags))
 
 
@@ -603,7 +612,7 @@ def mpak_write_add_span[o: ImmOrigin](
 ) -> VfsStatus:
     var opt_p: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
     if len(data) > 0:
-        opt_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+        opt_p = data.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
     return vfs_status_from_i32(mpak_write_add_entry_path(w, path, kind, mode.to_u32(), opt_p, UInt64(len(data))))
 
 
@@ -615,7 +624,7 @@ def mpak_open_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_reader: MpakReader
     if len(buf) == 0:
         out_reader = MpakReader.empty()
         return VfsStatus.truncated
-    var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var p = buf.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
     return vfs_status_from_i32(mpak_open(p, UInt64(len(buf)), out_reader))
 
 

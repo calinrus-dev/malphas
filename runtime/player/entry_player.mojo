@@ -19,6 +19,7 @@ from ecs.world import (
     ECS_WORLD_SCHEMA_HASH, EcsWorld,
     ecs_world_destroy, verify_ecs_layouts,
 )
+from ecs.world_memory import free_pages
 from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
@@ -176,9 +177,17 @@ def _make_player_input_map() -> InputActionMap:
 
 
 def _log_error(h: Pointer[HostTable, MutUntrackedOrigin], text: StaticString):
-    h[].log_msg_fn(
-        LOG_LEVEL_ERROR, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.unsafe_ptr())), UInt32(text.byte_length())
-    )
+    h[].log_msg_fn(LOG_LEVEL_ERROR, text.unsafe_ptr(), UInt32(text.byte_length()))
+
+
+def _player_world(world_addr: UInt64) -> Pointer[PlayerWorldState, MutUntrackedOrigin]:
+    """The Player state in the pages that `malphas_init` allocated and the host keeps across reloads."""
+    return Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))
+
+
+def _project_service(frame: FrameState) -> ProjectIo:
+    """The table of the project launcher, which extends the I/O table of the frame. Only with `FRAME_FLAG_PROJECT`."""
+    return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
 
 
 def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> StaticString:
@@ -186,7 +195,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var fp = h[].frame_state
     guard (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0 else:
         return ""
-    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(fp[].io_table_ptr))[]
+    var service = _project_service(fp[])
     guard service.root != 0 else:
         return ""
     var root = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
@@ -200,8 +209,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var cam = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0)
     var sirius_flags = UInt32(0)
     var rc = sim_load_mscene(
-        wp.ecs, fp[].io_table_ptr,
-        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(scene_path.unsafe_ptr())),
+        wp.ecs, fp[].io_table_ptr, scene_path.unsafe_ptr().as_imm(),
         h[].alloc_pages_fn, h[].free_pages_fn, cam, sirius_flags,
         wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len,
     )
@@ -230,7 +238,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
 
 def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState, dt: Float32):
     """Runs the systems of the project. The game goes on without them if they fail, so the log says it once."""
-    var service = Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+    var service = _project_service(frame)
     sim_bind_host_swarm_resource(wp.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(wp.ecs, wp.physics)
     sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
@@ -244,7 +252,7 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     var schema = ComponentSchema(PLAYER_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
     var sref = Pointer(to=schema)
-    var rc = host[].register_schema_fn(OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(sref)), 1)
+    var rc = host[].register_schema_fn(sref.as_imm().unsafe_bitcast[NoneType](), 1)
     return -4 if sref[].schema_hash == 0 else rc
 
 
@@ -296,7 +304,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     _ = scene_populate_default_scene(ecs, h[].alloc_pages_fn, h[].free_pages_fn, 8)
     var sc_cids = rhi_register_scene_components(ecs, h[].alloc_pages_fn, h[].free_pages_fn)
     rhi_seed_sanctum_lighting(ecs, sc_cids, h[].alloc_pages_fn, h[].free_pages_fn)
-    var world_ptr = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var world_ptr = mem.value().unsafe_bitcast[PlayerWorldState]()
     world_ptr[] = PlayerWorldState(
         ecs^, _make_player_input_map(), make_gameplay_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
@@ -326,7 +334,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         return 0
 
-    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(fp[].world_state_ptr))
+    var wp = _player_world(fp[].world_state_ptr)
     if wp[].project_mode == 0 and fp[].frame_index == 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0:
         var failure = _try_boot_project(wp[], h)
         if failure:
@@ -337,9 +345,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if not (dt > 0.0 and isfinite(dt)):
         dt = 0.0
     wp[].input_map.begin_frame(dt, fp[].key_modifiers)
-    if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-        var raw_ptr = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
-        wp[].input_map.ingest_events(raw_ptr, min(Int(fp[].input_count), 64))
+    var events = fp[].input_events()
+    if len(events) > 0:
+        wp[].input_map.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     wp[].input_map.evaluate(dt)
 
     if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
@@ -362,9 +370,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             wp[].last_collision_triggers = 0
             restarted = True
         wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
-        if fp[].input_count > 0 and fp[].input_events_ptr != 0:
-            var raw_p = Pointer[RawInputEvent, ImmAnyOrigin](unsafe_from_address=Int(fp[].input_events_ptr))
-            wp[].play_keys.ingest_events(raw_p, min(Int(fp[].input_count), 64))
+        if len(events) > 0:
+            wp[].play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
         wp[].play_keys.evaluate(dt)
         var cur_running = scene_sim_running(wp[].ecs)
         if not restarted and cur_running != 0 and dt > 0.0:
@@ -468,7 +475,7 @@ def malphas_reload(host: Optional[Pointer[HostTable, MutUntrackedOrigin]], prev_
         return -5
     if _register_player_schema(h) < 0:
         return -2
-    var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(prev_world_ptr))
+    var wp = _player_world(prev_world_ptr)
     if wp[].ecs.schema_hash != ECS_WORLD_SCHEMA_HASH:
         return -3
     scene_rebind_world_hooks(wp[].ecs)
@@ -484,23 +491,15 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
     var h = host.value()
     var ptr = h[].frame_state[].world_state_ptr
     if ptr != 0:
-        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
+        var wp = _player_world(ptr)
         skin_runtime_release(wp[].skin, h[].frame_state[], h[].free_pages_fn)
         audio_reset_playback(wp[].audio)
         audio_world_destroy(wp[].audio, h[].free_pages_fn)
         physics_world_destroy(wp[].physics, h[].free_pages_fn)
-        if wp[].authored_snap_ptr != 0 and wp[].authored_snap_cap > 0:
-            h[].free_pages_fn(
-                OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(wp[].authored_snap_ptr)),
-                wp[].authored_snap_cap,
-            )
-        if wp[].contact_scratch_ptr != 0 and wp[].contact_scratch_cap > 0:
-            h[].free_pages_fn(
-                OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(wp[].contact_scratch_ptr)),
-                wp[].contact_scratch_cap,
-            )
+        free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
+        free_pages(h[].free_pages_fn, wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         wp[].hud_buffer.release(h[].free_pages_fn)
         _player_stream_destroy(wp[], h[].free_pages_fn)
         ecs_world_destroy(wp[].ecs, h[].free_pages_fn)
-        h[].free_pages_fn(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(ptr)), PLAYER_PAGE_BYTES)
+        free_pages(h[].free_pages_fn, ptr, PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0

@@ -1,6 +1,5 @@
 """Dense GPU instance slot table attached to COMP_RENDER via ECS lifecycle hooks."""
 
-from std.memory import OpaquePointer
 from std.sys import size_of
 from ecs.archetype import INVALID_ENTITY, WorldHookFn, entity_index
 from ecs.registry import LifecycleFn
@@ -25,6 +24,8 @@ from ecs.world import (
     ecs_register_resource,
     ecs_register_world_hook,
 )
+from ecs.world_core import world_at
+from ecs.world_memory import free_pages
 from ecs.world_storage import ecs_find_resource_by_hash
 
 comptime GPU_SLOTS_RESOURCE_HASH: UInt64 = 0x475055534C4F5431  # "GPUSLOT1"
@@ -63,7 +64,7 @@ def _round_4k(n: UInt64) -> UInt64:
 @always_inline
 def world_from_hook(world_addr: UInt64) -> ref [MutUntrackedOrigin] EcsWorld:
     """The world an ECS hook was called for."""
-    return Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(world_addr))[]
+    return world_at[MutUntrackedOrigin](world_addr)[]
 
 
 @always_inline
@@ -193,13 +194,8 @@ def scene_gpu_slots_on_destroy(world_addr: UInt64, free_fn_addr: UInt64) abi("C"
     if not found:
         return
     ref table = found.value()[]
-    if table.owners_ptr != 0 and table.owners_bytes > 0:
-        var ff_addr = free_fn_addr
-        var free_fn = Pointer(to=ff_addr).unsafe_bitcast[FreePagesFn]()[]
-        free_fn(
-            OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(table.owners_ptr)),
-            table.owners_bytes,
-        )
+    var ff_addr = free_fn_addr
+    free_pages(Pointer(to=ff_addr).unsafe_bitcast[FreePagesFn]()[], table.owners_ptr, table.owners_bytes)
     table = GpuSlotTable.empty()
 
 

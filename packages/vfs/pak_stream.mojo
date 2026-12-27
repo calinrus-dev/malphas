@@ -4,8 +4,6 @@
 # frame, which the caller must not read unless the page is pinned. The caller
 # performs the reads that `pop_io_request` hands out.
 
-from vfs.handles import _hash_mix
-
 comptime _NIL: Int32 = -1
 
 
@@ -361,8 +359,9 @@ struct PakStreamCache[max_pages: Int](Movable):
 
     @always_inline
     def _bucket(self, key: StreamPageKey) -> Int:
-        var mixed = _hash_mix((UInt64(key.pak_id) << 32) | UInt64(key.chunk_index))
-        return Int(mixed % UInt64(Self.max_pages))
+        var h = (UInt64(key.pak_id) << 32) | UInt64(key.chunk_index)
+        h = (h ^ (h >> 33)) * 0xFF51AFD7ED558CCD
+        return Int((h ^ (h >> 33)) % UInt64(Self.max_pages))
 
     def _find(self, key: StreamPageKey) -> Int32:
         var slot = self.buckets[self._bucket(key)]

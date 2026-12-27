@@ -1,8 +1,7 @@
 from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.sys import size_of
 from vfs.archive import (
-    VfsAllocFn, VfsFreeFn, VfsReadFn, VfsWriteFn,
+    _vfs_ptr_imm, VfsAllocFn, VfsFreeFn, VfsReadFn, VfsWriteFn,
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_CORRUPT, VFS_ERR_NOT_FOUND,
     VFS_ERR_ALLOC, VFS_ERR_IO, VFS_ERR_DUPLICATE,
@@ -494,7 +493,7 @@ def mscene_read_schema(view: MsceneView, index: UInt32, mut out_entry: MsceneSch
     out_entry = MsceneSchemaEntry.empty()
     if view.schemas_ptr == 0 or index >= view.header.schema_count:
         return VFS_ERR_NOT_FOUND
-    var base = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.schemas_ptr))
+    var base = _vfs_ptr_imm[UInt8](view.schemas_ptr)
     var off = Int(index) * Int(MSCENE_SCHEMA_ENTRY_BYTES)
     out_entry = MsceneSchemaEntry(
         vfs_rd_u16_le(base, off), vfs_rd_u16_le(base, off + 2), vfs_rd_u32_le(base, off + 4),
@@ -518,8 +517,8 @@ def mscene_save_io(
     if create_only:
         # Legacy hosts ignore write flags. Probe with an empty path before sending a real filename.
         var empty = UInt8(0)
-        var probe = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=empty)))
-        var probe_rc = write_fn(probe, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(probe)), 0, 1)
+        var probe = Pointer(to=empty).as_imm().unsafe_origin_cast[ImmAnyOrigin]()
+        var probe_rc = write_fn(probe, probe.unsafe_bitcast[NoneType](), 0, 1)
         keep(empty)
         guard probe_rc == 1 else:
             return VFS_ERR_IO
@@ -532,14 +531,14 @@ def mscene_save_io(
     var mem = alloc_fn(alloc_bytes, 64)
     if not mem:
         return VFS_ERR_ALLOC
-    var out_u8 = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(mem.value()))
+    var out_u8 = mem.value().unsafe_bitcast[UInt8]()
     var written: UInt64 = 0
     var rc = mscene_save(camera, sirius_flags, env_flags, schemas_ptr, schema_count, payload_ptr, payload_size, out_u8, alloc_bytes, written, overrides=overrides)
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
         return rc
     # Flag 1 publishes only if the destination does not exist.
-    var io_rc = write_fn(path_cstr, OpaquePointer[ImmAnyOrigin](unsafe_from_address=Int(mem.value())), written, UInt32(create_only))
+    var io_rc = write_fn(path_cstr, mem.value().as_imm(), written, UInt32(create_only))
     free_fn(mem.value(), alloc_bytes)
     if create_only and io_rc == VFS_ERR_DUPLICATE:
         return VFS_ERR_DUPLICATE
@@ -561,7 +560,7 @@ def mscene_load_io(
     if not mem:
         return VFS_ERR_ALLOC
     var read_size: UInt64 = 0
-    var size_ptr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=read_size)))
+    var size_ptr = Pointer(to=read_size).unsafe_origin_cast[MutUntrackedOrigin]()
     var read_rc = read_fn(path_cstr, mem.value(), max_bytes, size_ptr)
     keep(read_size)
     if read_rc != 0:
@@ -570,7 +569,7 @@ def mscene_load_io(
     if read_size > max_bytes:
         free_fn(mem.value(), alloc_bytes)
         return VFS_ERR_OVERFLOW
-    var im_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mem.value()))
+    var im_ptr = mem.value().unsafe_bitcast[UInt8]().as_imm()
     var rc = mscene_load(im_ptr, read_size, out_view)
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
@@ -589,11 +588,11 @@ def mscene_save_span[so: ImmOrigin, po: ImmOrigin, oo: MutOrigin](
 ) -> VfsStatus:
     var sp: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]] = None
     if len(schemas) > 0:
-        sp = Pointer[MsceneSchemaEntry, ImmAnyOrigin](unsafe_from_address=Int(schemas.unsafe_ptr()))
+        sp = schemas.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
     var pp: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
     if len(payload) > 0:
-        pp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
-    var out_p = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf.unsafe_ptr()))
+        pp = payload.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
+    var out_p = out_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     return vfs_status_from_i32(mscene_save(
         camera, sirius_flags, env_flags, sp, UInt32(len(schemas)),
         pp, UInt64(len(payload)), out_p, UInt64(len(out_buf)), out_written, flags, overrides,
@@ -604,7 +603,7 @@ def mscene_load_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_view: MsceneView
     if len(buf) == 0:
         out_view = MsceneView.empty()
         return VfsStatus.truncated
-    var p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(buf.unsafe_ptr()))
+    var p = buf.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
     return vfs_status_from_i32(mscene_load(p, UInt64(len(buf)), out_view))
 
 
