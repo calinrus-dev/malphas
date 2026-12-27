@@ -1,0 +1,110 @@
+{
+  "metrics": {
+    "demo_only_symbols": 112,
+    "docs_truth_errors": 2,
+    "o3_werror_suites": 39,
+    "project_boundary_o3": 0,
+    "raw_address_engine": 172,
+    "raw_address_sdk": 38,
+    "total_mojo_suites": 77,
+    "unowned_exceptions": 62,
+    "unused_pal_headers": 2,
+    "unused_symbols": 483,
+    "user_raw_world_calls": 30,
+    "visual_ci_skips": 11
+  },
+  "pillars": {
+    "animation": {
+      "Q": 9.53,
+      "R": 4.96,
+      "gap": 4.57,
+      "prod_symbols": 114,
+      "symbols": 154
+    },
+    "audio": {
+      "Q": 8.69,
+      "R": 6.7,
+      "gap": 1.99,
+      "prod_symbols": 67,
+      "symbols": 74
+    },
+    "behavior": {
+      "Q": 9.93,
+      "R": 9.08,
+      "gap": 0.85,
+      "prod_symbols": 97,
+      "symbols": 126
+    },
+    "ecs": {
+      "Q": 6.3,
+      "R": 8.07,
+      "gap": -1.77,
+      "prod_symbols": 438,
+      "symbols": 660
+    },
+    "input": {
+      "Q": 10.0,
+      "R": 6.88,
+      "gap": 3.12,
+      "prod_symbols": 33,
+      "symbols": 51
+    },
+    "nav": {
+      "Q": 8.75,
+      "R": 7.1,
+      "gap": 1.65,
+      "prod_symbols": 24,
+      "symbols": 31
+    },
+    "net": {
+      "Q": 8.75,
+      "R": 0.0,
+      "gap": 8.75,
+      "prod_symbols": 0,
+      "symbols": 25
+    },
+    "physics": {
+      "Q": 8.0,
+      "R": 7.72,
+      "gap": 0.28,
+      "prod_symbols": 394,
+      "symbols": 471
+    },
+    "player": {
+      "Q": 6.93,
+      "R": 9.88,
+      "gap": -2.95,
+      "prod_symbols": 57,
+      "symbols": 58
+    },
+    "procgen": {
+      "Q": 8.75,
+      "R": 0.0,
+      "gap": 8.75,
+      "prod_symbols": 0,
+      "symbols": 19
+    },
+    "renderer": {
+      "Q": 9.7,
+      "R": 6.95,
+      "gap": 2.75,
+      "prod_symbols": 121,
+      "symbols": 159
+    },
+    "vfs": {
+      "Q": 9.06,
+      "R": 4.47,
+      "gap": 4.59,
+      "prod_symbols": 89,
+      "symbols": 144
+    },
+    "workbench": {
+      "Q": 6.0,
+      "R": 9.58,
+      "gap": -3.58,
+      "prod_symbols": 409,
+      "symbols": 435
+    }
+  },
+  "schema": 1
+}

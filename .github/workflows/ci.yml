@@ -55,6 +55,8 @@ jobs:
           python3 -m unittest discover -s tests -p test_status_charts.py
           python3 scripts/repo_footprint.py --check
           python3 -m unittest discover -s tests -p test_repo_footprint.py
+          python3 scripts/audit_engine.py --check --base HEAD^1
+          python3 -m unittest discover -s tests -p test_audit_engine.py
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates
