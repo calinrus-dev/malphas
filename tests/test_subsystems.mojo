@@ -93,6 +93,7 @@ from ecs.world import (
     ecs_get_component_field_range,
     ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
+    ecs_get_rotation,
     ecs_get_telemetry,
     ecs_has_component,
     ecs_instantiate_prefab,
@@ -109,7 +110,9 @@ from ecs.world import (
     ecs_world_snapshot_save,
 )
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
-from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh
+from scene.scene_refs import (
+    ROLE_MOVE, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh,
+)
 from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
     CAMERA_LIGHT_ARRAY_OFFSET,
@@ -162,7 +165,7 @@ from renderer.planner import (
 )
 from audio import AUDIO_MAT_GLASS, AUDIO_MAT_WOOD, MalphasAudioWorld, audio_world_destroy, audio_world_init
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
-from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
+from scene.acoustic_material import AcousticMaterial
 from math.vec import Vec3f
 from physics import (
     BODY_FLAG_ALIVE, INVALID_BODY, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsJointBank,
@@ -172,6 +175,12 @@ from physics import (
 from physics.world import body_quat, load_vec3
 from sim_runtime import (
     MOTION_CAPACITY,
+    find_role,
+    get_position,
+    rotate_y,
+    set_position,
+    set_scale,
+    set_yaw,
     sim_apply_impulse,
     sim_bind_motion_resource,
     sim_body_of,
@@ -191,6 +200,7 @@ from sim_runtime import (
     sim_step_physics_with_audio,
     sim_sync_joints,
     sim_world_destroy,
+    translate,
 )
 from vfs.scene_fmt import MsceneCamera
 
@@ -2262,9 +2272,9 @@ def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
     _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
 
     var wood_box = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, -4.0, 0.56, 0.0, material_id=4)
-    assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, wood_box, AcousticMaterial.wood(1.2, 1.1)))
+    assert_true(w.insert(Entity.from_raw(wood_box), AcousticMaterial.wood(1.2, 1.1)))
     var glass_box = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 4.0, 0.56, 0.0, material_id=4)
-    assert_true(ecs_set_acoustic_material(w, _tracked_alloc, _tracked_free, glass_box, AcousticMaterial.glass(1.0, 0.95)))
+    assert_true(w.insert(Entity.from_raw(glass_box), AcousticMaterial.glass(1.0, 0.95)))
     _ = ecs_propagate_waves(w.raw_mut())
 
     var physics = PhysicsWorld.empty()
@@ -2287,6 +2297,55 @@ def test_per_entity_acoustic_material_strikes_wood_and_glass() raises:
     keep(scratch)
     audio_world_destroy(audio, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
+    w^.destroy()
+
+
+def test_project_api_finds_roles_and_moves_objects() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 1, 64, _tracked_free), Int32(0))
+    var root = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN & ~COMP_RENDER, 0, INVALID_ENTITY, 0, 0, 0)
+    var cube = Entity.from_raw(ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, root, 1, 2, 3))
+    var ball = Entity.from_raw(
+        ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, root, 4, 0, 0, mesh_asset_id=PRIM_SPHERE - 1)
+    )
+
+    # Without a binding the starter object stands in, if it shows the mesh. A binding wins, also once its object is gone.
+    assert_false(Bool(find_role(w, "move")))
+    assert_true(find_role(w, "move", 2).value() == cube)
+    assert_true(find_role(w, "move", 2, PRIM_CUBE).value() == cube)
+    assert_false(Bool(find_role(w, "move", 2, PRIM_SPHERE)))
+    assert_true(ecs_bind_role(w, _tracked_alloc, _tracked_free, ROLE_MOVE, ball.raw()))
+    assert_true(find_role(w, "move", 2, PRIM_CUBE).value() == ball)
+    assert_true(w.despawn(ball))
+    assert_false(Bool(find_role(w, "move", 2, PRIM_CUBE)))
+
+    translate(w, cube, Vec3f(0.5, 0.0, -1.0))
+    assert_equal(get_position(w, cube).value().distance(Vec3f(1.5, 2.0, 2.0)), Float32(0.0))
+    set_scale(w, cube, Vec3f(2.0, 3.0, 4.0))
+    rotate_y(w, cube, -0.5)
+    var frame = ecs_frame(w.raw(), cube.raw())
+    assert_true((Vec3f(frame.x.length(), frame.y.length(), frame.z.length()) - Vec3f(2.0, 3.0, 4.0)).length() < 1e-5)
+    assert_true(abs(frame.turn.dot(Quat.from_yaw(-0.5))) > 0.99999)
+    # A tilted object has a quaternion, which replaces the yaw.
+    var tilt = Quat.from_axis_angle(Vec3f(1.0, 0.0, 0.0), 0.4)
+    assert_true(ecs_set_rotation(w.raw_mut(), _tracked_alloc, _tracked_free, cube.raw(), tilt))
+    rotate_y(w, cube, 0.7)
+    assert_true(abs(ecs_get_rotation(w.raw(), cube.raw()).value().dot(Quat.from_yaw(0.7).mul(tilt))) > 0.99999)
+    set_yaw(w, cube, 0.3)
+    assert_true(abs(ecs_frame(w.raw(), cube.raw()).turn.dot(Quat.from_yaw(0.3))) > 0.99999)
+
+    # The next object in the slot of a dead one stays where it is.
+    var next = Entity.from_raw(ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, DRAWN, 0, root, 7, 0, 0))
+    assert_equal(next.index(), ball.index())
+    assert_false(Bool(get_position(w, ball)))
+    set_position(w, ball, Vec3f(1.0, 1.0, 1.0))
+    translate(w, ball, Vec3f(1.0, 1.0, 1.0))
+    set_scale(w, ball, Vec3f(9.0, 9.0, 9.0))
+    rotate_y(w, ball, 1.0)
+    set_yaw(w, ball, 1.0)
+    frame = ecs_frame(w.raw(), next.raw())
+    assert_true(frame.at.distance(Vec3f(7.0, 0.0, 0.0)) == 0.0 and frame.x.distance(Vec3f(1.0, 0.0, 0.0)) == 0.0)
     w^.destroy()
 
 

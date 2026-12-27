@@ -1,7 +1,7 @@
 """Read access to the stepped physics world for project systems, as an ECS resource."""
 
 from std.benchmark import keep
-from ecs import World
+from ecs import Entity, World
 from ecs.world import ecs_register_resource, ecs_set_resource
 from ecs.world_storage import ecs_find_resource_by_hash
 from physics import PhysicsWorld, physics_body_of
@@ -31,3 +31,7 @@ def sim_physics(ref world: World) -> Optional[Pointer[PhysicsWorld, ImmAnyOrigin
 def sim_body_of(physics: PhysicsWorld, entity: UInt64) -> UInt64:
     """Returns the host body of `entity`, or INVALID_BODY. Pass it as `ignore_body` to sweeps that start at the entity."""
     return physics_body_of(physics, entity)
+
+
+def sim_body_of(physics: PhysicsWorld, entity: Entity) -> UInt64:
+    return physics_body_of(physics, entity.raw())

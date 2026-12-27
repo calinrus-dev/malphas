@@ -29,7 +29,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
 | `scene` | `modules/scene/` | Scene Module | `scene_*`, `rhi_*` (component registration), `ecs_*` (role and mesh references) | Lights, materials, cameras, environment and prefabs on the ECS. |
 | `anim_runtime` | `modules/anim_runtime/` | Anim Runtime Module | `skin_*` | Skin slots, animation graph, `SceneAnimator` sync. |
-| `sim_runtime` | `modules/sim_runtime/` | Sim Runtime Module | `sim_*`, `replay_*` | Project lifecycle of Play and the Player, HUD and sound queues, replay. |
+| `sim_runtime` | `modules/sim_runtime/` | Sim Runtime Module | `sim_*`, `replay_*`, plain verbs in `project_api.mojo` (`find_role`, `set_position`) | Project lifecycle of Play and the Player, project API, HUD and sound queues, replay. |
 | `hud_overlay` | `modules/hud_overlay/` | HUD Overlay Module | `hud_draw_*` | `HudQuad` lists drawn with the UI pass. |
 | `gameplay` | `modules/gameplay/` | Gameplay Module | *(type-led: `SpringArm*`, `Trigger*`)* | Camera rig, trigger volumes, checkpoints, collectibles. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |

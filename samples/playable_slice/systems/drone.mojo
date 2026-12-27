@@ -4,25 +4,19 @@ A behavior tree chooses what it does, from what it senses four times a second.
 """
 
 from std.math import sqrt
-from std.sys import size_of
 from audio import AUDIO_MAT_GLASS
 from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
 )
-from ecs import World
-from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
+from ecs import Entity, World
 from math.vec import Vec3f
 from nav import NavAgentShape, NavGrid, NavNode, NavPathStatus, NavScratch, nav_find_path
 from physics import BODY_FLAG_ALIVE, PhysicsWorld
-from scene.gpu_slots import scene_resource
-from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
-from sim_runtime import sim_cues
+from sim_runtime import find_role, get_position, set_position, sim_cues
 from tween import Spring, SpringFloat
 
 from .effects import emit_strike
 
-comptime DRONE_RESOURCE_HASH: UInt64 = 0x534C49434544524E  # "SLICEDRN"
-comptime ROLE: StaticString = "drone"
 # Straight lines between the posts cross the two pillars of the room.
 comptime POST_COUNT: Int = 3
 comptime POSTS: Array[Vec3f, POST_COUNT] = [Vec3f(-4.1, 0.0, -3.0), Vec3f(0.0, 0.0, -2.9), Vec3f(4.1, 0.0, -2.8)]
@@ -261,18 +255,15 @@ def _corner(physics: PhysicsWorld, x: Int, y: Int, z: Int, body: Int) -> Vec3f:
 
 def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float32) -> Bool:
     """Moves the drone, and returns whether it chases the player."""
-    var entity = ecs_resolve_role(world, ecs_role_hash_bytes(ROLE.unsafe_ptr(), ROLE.byte_length()))
-    if not scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH):
-        var at = Vec3f(0.0, 0.0, 0.0)
-        _ = ecs_get_pos_checked(world.raw(), entity, at.x, at.y, at.z)
+    var entity = find_role(world, "drone").or_else(Entity.INVALID)
+    if not world.resource[SliceGuard]():
+        var at = get_position(world, entity).or_else(Vec3f(0.0, 0.0, 0.0))
         try:
-            var sentry = SliceGuard(at)
-            _ = ecs_register_resource(world.raw_mut(), DRONE_RESOURCE_HASH, size_of[SliceGuard]())
-            scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH).value()[] = sentry^
+            _ = world.insert_resource(SliceGuard(at))
         except:
             print("GUARD error: malformed tree")
             return False
-    ref sentry = scene_resource[SliceGuard](world, DRONE_RESOURCE_HASH).value()[]
+    ref sentry = world.resource_mut[SliceGuard]().value().get()
     sentry.tick(physics, player, dt)
     var at = sentry.drone.position
     at.y = HOVER_Y
@@ -280,5 +271,5 @@ def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float
     if sentry.drone.alarmed:
         sentry.drone.alarmed = False
         emit_strike(sim_cues(world).value()[], "alert", AUDIO_MAT_GLASS, at, ALERT_STRIKE)
-    ecs_set_local_pos(world.raw_mut(), entity, at.x, at.y, at.z)
+    set_position(world, entity, at)
     return chasing

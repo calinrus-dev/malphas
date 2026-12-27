@@ -130,6 +130,31 @@ A build error names the file and line in the project, in the terminal and in the
 
 See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, [playtest scripts](WORKBENCH.md#test-a-project-with-a-script), and IPC automation.
 
+### Write systems
+
+`tick` in `systems/gameplay.mojo` runs once per frame. These calls of `sim_runtime` take the `Entity` that `find_role` returns, and positions and angles are relative to the parent:
+
+| Call | Effect |
+| --- | --- |
+| `find_role(world, "move")` | The object bound to a role of the scene, or `None`. With `starter` and `mesh`, an object by index stands in until the scene binds one. |
+| `get_position(world, entity)`, `set_position(world, entity, at)`, `translate(world, entity, delta)` | Read, set or shift the position. |
+| `rotate_y(world, entity, radians)`, `set_yaw(world, entity, radians)` | Turn about Y, and stand upright at an angle. |
+| `set_scale(world, entity, scale)` | Set the size along each axis. |
+
+`World` keeps the rest: `world.insert(entity, component)`, `world.despawn(entity)`, and state between ticks with `world.insert_resource(state)` and `world.resource[State]()`. A restart clears that state. So does a live reload that changes the fields of `State`.
+
+```mojo
+from ecs import World
+from input import InputActionMap
+from sim_runtime import find_role, rotate_y
+
+
+def tick(mut world: World, keys: InputActionMap, dt: Float32):
+    var door = find_role(world, "door")
+    if door:
+        rotate_y(world, door.value(), 0.5 * dt)
+```
+
 ---
 
 ## 5. Package for Distribution (`malphas pack`)

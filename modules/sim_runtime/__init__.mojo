@@ -1,5 +1,6 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
+from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
 from .clip_resource import (
     CLIP_CAPACITY,
     ClipPlay,
@@ -51,6 +52,7 @@ from .motion_resource import (
     sim_set_velocity,
 )
 from .physics_resource import sim_bind_physics_resource, sim_body_of, sim_physics
+from .project_api import find_role, get_position, rotate_y, set_position, set_scale, set_yaw, translate
 from .project_layout import project_layout_hash
 from .project_manifest import (
     ProjectIo,

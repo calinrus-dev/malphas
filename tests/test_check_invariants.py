@@ -160,7 +160,7 @@ class InvariantTest(unittest.TestCase):
         with (
             mock.patch.multiple(
                 gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts,
-                USER_RAW_WORLD_BUDGETS={}, VERSION_SITES={},
+                VERSION_SITES={},
             ),
             mock.patch.object(gate, "check_reachability", return_value=[]),
             mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
@@ -350,7 +350,7 @@ class InvariantTest(unittest.TestCase):
         ])
 
     def test_reachability_tracks_methods_pal_headers_unowned_and_why(self):
-        """Struct methods, test-only PAL headers, exceptions without an owner, RAW-001 budgets, and --why chains."""
+        """Struct methods, test-only PAL headers, exceptions without an owner, and --why chains."""
         import symbol_reach
         struct_mod = """trait Drawable:
     def render(self): pass
@@ -408,12 +408,23 @@ struct Box(Drawable):
             kind_dead, _ = symbol_reach.Program(root).explain(f"{SHAPE}:Box.dead_method")
             self.assertEqual(kind_dead, "unreachable")
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            write(root, {"samples/demo/sys.mojo": "def tick(mut world: World):\n    _ = world.raw()\n    _ = world.raw_mut()\n"})
-            self.assertEqual(len(gate.check_user_raw_world(root, {})[0]), 1)
-            self.assertEqual(gate.check_user_raw_world(root, {"samples/demo/sys.mojo": 2}), ([], []))
-            self.assertEqual(len(gate.check_user_raw_world(root, {"samples/demo/sys.mojo": 3})[1]), 1)
+    def test_user_code_never_reaches_the_raw_world(self):
+        """One call in a sample, an example or a starter template fails. Engine code and comments may name it."""
+        tick = "def tick(mut world: World):\n    {}\n"
+        cases = [
+            ("samples/demo/systems/sys.mojo", "_ = world.raw()", 1),
+            ("examples/project/systems/gameplay.mojo", "ref raw = world.raw_mut()", 1),
+            ("scripts/new_project.py", "_ = world.raw(); _ = world.raw_mut()", 2),
+            ("samples/demo/systems/sys.mojo", "pass  # not world.raw()", 0),
+            ("modules/scene/roles.mojo", "_ = world.raw()", 0),
+        ]
+        for path, line, calls in cases:
+            with self.subTest(path=path, line=line), tempfile.TemporaryDirectory() as directory:
+                write(Path(directory), {path: tick.format(line)})
+                errors = gate.check_user_raw_world(Path(directory))
+                self.assertEqual([error[:len(f"RAW-001 {path}: {calls} ")] for error in errors],
+                                 [f"RAW-001 {path}: {calls} "] if calls else [])
+        self.assertEqual(gate.check_user_raw_world(ROOT), [])
 
     def test_reachability_exceptions_match_what_is_unused(self):
         """An entry covers its symbols until a release. A symbol that is used or gone has to leave the list."""
@@ -689,17 +700,15 @@ struct Box(Drawable):
                 self.assertEqual([error.split()[1].rstrip(":") for error in errors], sites)
 
     def test_repository_is_clean(self):
-        out_params, cpu_counts, raw_world = (
-            gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT), gate.check_user_raw_world(ROOT)
-        )
+        out_params, cpu_counts = gate.check_out_params(ROOT), gate.check_cpu_counts(ROOT)
         self.assertEqual(
             [
-                *out_params[0], *cpu_counts[0], *raw_world[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
+                *out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
                 *gate.check_versions(ROOT), *gate.check_derived_schema_hashes(ROOT), *gate.check_reachability(ROOT),
             ],
             [],
         )
-        self.assertEqual([*out_params[1], *cpu_counts[1], *raw_world[1]], [], "allowlist entries that are no longer needed")
+        self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
 
 
 if __name__ == "__main__":

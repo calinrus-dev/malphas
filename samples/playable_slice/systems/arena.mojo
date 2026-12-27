@@ -1,23 +1,16 @@
 """Beacons to collect and the checkpoint pad. The scene places them, and a role names each one."""
 
 from std.bit import count_trailing_zeros
-from std.sys import size_of
-from abi.host import AllocPagesFn, FreePagesFn
 from audio import AUDIO_MAT_METAL
 from ecs import Entity, World
-from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.slab import COL_SCALE_X, slab_col_f32
-from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_pos
 from foley import FoleyKind
 from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
 from math.vec import Vec3f
-from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
-from scene.gpu_slots import scene_resource
-from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
-from sim_runtime import CueQueue
+from scene.acoustic_material import AcousticMaterial
+from sim_runtime import CueQueue, find_role, get_position, set_position, set_scale
 
 from .effects import CHECKPOINT, PICKUP, emit_burst, emit_foley, emit_strike
-from .motion import BEACONS, MOTION_RESOURCE_HASH, BeaconPose, SliceMotion
+from .motion import BEACONS, BeaconPose, SliceMotion
 
 comptime ROLES: Array[StaticString, 4] = ["beacon_0", "beacon_1", "beacon_2", "checkpoint"]
 comptime PAD: Int = 3  # Trigger ID of the checkpoint. The beacons come before it.
@@ -43,8 +36,7 @@ struct SliceArena(Copyable, Movable):
         self.checkpoints = CheckpointTracker(RespawnPose(spawn, 0.0))
         self.centers = Array[Vec3f, 4](fill=Vec3f(0.0, 0.0, 0.0))
         for i in range(PAD + 1):
-            var at = Vec3f(0.0, 0.0, 0.0)
-            _ = ecs_get_pos_checked(world.raw(), _entity(world, i), at.x, at.y, at.z)
+            var at = get_position(world, _entity(world, i)).or_else(Vec3f(0.0, 0.0, 0.0))
             self.centers[i] = at
             if i == PAD:
                 _ = self.triggers.add_box(at + Vec3f(0.0, 1.0, 0.0), Vec3f(0.35, 1.0, 0.35))
@@ -73,17 +65,10 @@ struct SliceArena(Copyable, Movable):
         """Moves the beacons with their tweens, removes the collected ones and sinks the pad once it is active.
 
         Returns how strongly the HUD flashes for the score and for a respawn."""
-        if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
-            _ = ecs_register_resource(world.raw_mut(), MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
-            scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()
-            var pad_ent = _entity(world, PAD)
-            if pad_ent != INVALID_ENTITY and world.raw().alloc_fn_addr != 0 and world.raw().free_fn_addr != 0:
-                var a_addr = world.raw().alloc_fn_addr
-                var f_addr = world.raw().free_fn_addr
-                var alloc_fn = Pointer(to=a_addr).unsafe_bitcast[AllocPagesFn]()[]
-                var free_fn = Pointer(to=f_addr).unsafe_bitcast[FreePagesFn]()[]
-                _ = ecs_set_acoustic_material(world, alloc_fn, free_fn, pad_ent, AcousticMaterial.metal())
-        ref motion = scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[]
+        if not world.resource[SliceMotion]():
+            _ = world.insert_resource(SliceMotion())
+            _ = world.insert(_entity(world, PAD), AcousticMaterial.metal())
+        ref motion = world.resource_mut[SliceMotion]().value().get()
         var poses = Array[BeaconPose, BEACONS](fill=BeaconPose(0.0, 0.0))
         for i in range(BEACONS):
             if self.beacons.is_collected(i):
@@ -97,27 +82,17 @@ struct SliceArena(Copyable, Movable):
 
         for i in range(BEACONS):
             var entity = _entity(world, i)
-            if entity == INVALID_ENTITY:  # Collected before, or deleted in Workbench during Play.
+            if not entity.is_valid():  # Collected before, or deleted in Workbench during Play.
                 continue
             if poses[i].size > 0.0:
-                _set_size(world, entity, BEACON_SIZE * poses[i].size)
-                ecs_set_local_pos(world.raw_mut(), entity, self.centers[i].x, self.centers[i].y + poses[i].lift, self.centers[i].z)
+                set_scale(world, entity, Vec3f(1.0, 1.0, 1.0) * (BEACON_SIZE * poses[i].size))
+                set_position(world, entity, self.centers[i] + Vec3f(0.0, poses[i].lift, 0.0))
             else:
-                _ = world.despawn(Entity.from_raw(entity))
-        var pad = self.centers[PAD]
-        var pad_entity = _entity(world, PAD)
-        if pad_entity != INVALID_ENTITY:
-            ecs_set_local_pos(world.raw_mut(), pad_entity, pad.x, pad.y - (PAD_SINK if self.checkpoints.active else 0.0), pad.z)
+                _ = world.despawn(entity)
+        var sink = PAD_SINK if self.checkpoints.active else Float32(0.0)
+        set_position(world, _entity(world, PAD), self.centers[PAD] - Vec3f(0.0, sink, 0.0))
         return flashes
 
 
-def _set_size(mut world: World, entity: UInt64, size: Float32):
-    """Writes the three scale columns. The `ecs_set_local_pos` that follows marks the row for the renderer."""
-    var record = world.raw().entities()[unsafe_offset=Int(entity_index(entity))]
-    for axis in range(3):
-        slab_col_f32(record.slab_ptr, COL_SCALE_X + axis)[unsafe_offset=Int(record.row_in_slab)] = size
-
-
-def _entity(world: World, trigger: Int) -> UInt64:
-    var role = materialize[ROLES]()[trigger]
-    return ecs_resolve_role(world, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()))
+def _entity(world: World, trigger: Int) -> Entity:
+    return find_role(world, materialize[ROLES]()[trigger]).or_else(Entity.INVALID)

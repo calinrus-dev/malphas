@@ -690,7 +690,7 @@ struct World(Movable):
             return None
         var slots = self._raw.resources(); var slot = slots[unsafe_offset=rid]
         slot.changed_epoch = self._raw.change_epoch; slots[unsafe_offset=rid] = slot
-        return ResMut(value.value(), slot.changed_epoch)
+        return ResMut(value.value())
 
     def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw.events_ptr)]:
         comptime assert size_of[E]() <= size_of[EventRecord](), "Event type must fit in 32-byte EventRecord"
