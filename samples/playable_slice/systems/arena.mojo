@@ -11,7 +11,7 @@ from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerCont
 from math.vec import Vec3f
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ecs_resolve_role, ecs_role_hash_bytes
-from sim_runtime import CueQueue
+from sim_runtime import CueQueue, sim_register_level_hull
 
 from .effects import CHECKPOINT, PICKUP, emit_burst, emit_foley, emit_strike
 from .motion import BEACONS, MOTION_RESOURCE_HASH, BeaconPose, SliceMotion
@@ -32,6 +32,7 @@ struct SliceArena(Copyable, Movable):
     var beacons: CollectibleSet
     var checkpoints: CheckpointTracker
     var centers: Array[Vec3f, 4]
+    var pad_hull_id: UInt32
 
     def __init__(out self, world: EcsWorld, spawn: Vec3f):
         self.triggers = TriggerSystem()
@@ -39,6 +40,7 @@ struct SliceArena(Copyable, Movable):
         self.beacons = CollectibleSet()
         self.checkpoints = CheckpointTracker(RespawnPose(spawn, 0.0))
         self.centers = Array[Vec3f, 4](fill=Vec3f(0.0, 0.0, 0.0))
+        self.pad_hull_id = 0
         for i in range(PAD + 1):
             var at = Vec3f(0.0, 0.0, 0.0)
             _ = ecs_get_pos_checked(world, _entity(world, i), at.x, at.y, at.z)
@@ -66,10 +68,19 @@ struct SliceArena(Copyable, Movable):
             emit_strike(cues, "pad", AUDIO_MAT_METAL, self.centers[PAD], PAD_STRIKE)
         return changed
 
-    def show(self, mut world: EcsWorld, respawned: Bool, dt: Float32) -> Tuple[Float32, Float32]:
+    def show(mut self, mut world: EcsWorld, respawned: Bool, dt: Float32) -> Tuple[Float32, Float32]:
         """Moves the beacons with their tweens, removes the collected ones and sinks the pad once it is active.
 
         Returns how strongly the HUD flashes for the score and for a respawn."""
+        if self.pad_hull_id == 0:
+            var verts: Array[Vec3f, 8] = [
+                Vec3f(-0.45, -0.06, -0.45), Vec3f(0.45, -0.06, -0.45),
+                Vec3f(0.45, -0.06, 0.45), Vec3f(-0.45, -0.06, 0.45),
+                Vec3f(-0.35, 0.06, -0.35), Vec3f(0.35, 0.06, -0.35),
+                Vec3f(0.35, 0.06, 0.35), Vec3f(-0.35, 0.06, 0.35),
+            ]
+            self.pad_hull_id = sim_register_level_hull(world, verts.unsafe_ptr().as_imm(), 8)
+            _ = verts[0]
         if not scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH):
             _ = ecs_register_resource(world, MOTION_RESOURCE_HASH, size_of[SliceMotion](), 32)
             scene_resource[SliceMotion](world, MOTION_RESOURCE_HASH).value()[] = SliceMotion()

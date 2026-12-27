@@ -19,6 +19,18 @@ from .gameplay import (
     third_person_input_from_map,
 )
 from .hud_resource import HUD_OVERLAY_QUADS, HudBuffer, HudOverlay, sim_bind_hud_resource, sim_hud
+from .level_colliders import (
+    LevelColliderBank,
+    MAX_LEVEL_HULLS,
+    MAX_LEVEL_MESHES,
+    RESOURCE_LEVEL_COLLIDERS_HASH,
+    sim_level_colliders_destroy,
+    sim_level_hull_ptr,
+    sim_level_mesh_ptr,
+    sim_register_level_hull,
+    sim_register_level_mesh,
+    sim_set_level_collider,
+)
 from .physics_resource import sim_bind_physics_resource, sim_body_of, sim_physics
 from .project_layout import project_layout_hash
 from .project_manifest import (

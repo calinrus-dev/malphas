@@ -229,6 +229,15 @@ comptime COLLIDER_BOX: UInt32 = 1
 comptime COLLIDER_SPHERE: UInt32 = 2
 comptime COLLIDER_CAPSULE: UInt32 = 3
 comptime COLLIDER_NONE: UInt32 = 4
+comptime COLLIDER_HULL: UInt32 = 5
+comptime COLLIDER_TRIMESH: UInt32 = 6
+
+
+@fieldwise_init
+struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable):
+    """Selects a registered convex hull or static triangle mesh in the world's `LevelColliderBank`."""
+    var shape_id: UInt32  # 1-based slot in LevelColliderBank (0 = none)
+    var flags: UInt32
 
 
 @fieldwise_init
@@ -431,6 +440,7 @@ def rhi_register_scene_components(
     _ = ecs_ensure_authored_mesh_cid(world, alloc_fn, free_fn)
     _ = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
     var collider = ecs_register_typed[Collider](world, alloc_fn, free_fn)
+    _ = ecs_register_typed[LevelColliderRef](world, alloc_fn, free_fn)
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider)
 
 

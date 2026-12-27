@@ -117,7 +117,9 @@ from scene.scene_components import (
     CAMERA_SUN_ELEVATION_OFFSET,
     COLLIDER_BOX,
     COLLIDER_CAPSULE,
+    COLLIDER_HULL,
     COLLIDER_NONE,
+    COLLIDER_TRIMESH,
     Collider,
     ENV_FLAG_AMBIENT,
     GpuLight64,
@@ -153,9 +155,16 @@ from scene.scene_components import (
 from renderer.planner import DirtyXformPacket, build_camera_from_component, rhi_pack_dirty_xform_packets
 from audio import MalphasAudioWorld
 from math.vec import Vec3f
-from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
+from physics import SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_MESH, SHAPE_SPHERE, PhysicsWorld, physics_raycast, physics_world_destroy
 from physics.world import body_quat, load_vec3
-from sim_runtime import sim_build_physics, sim_step_physics_with_audio
+from sim_runtime import (
+    sim_build_physics,
+    sim_level_colliders_destroy,
+    sim_register_level_hull,
+    sim_register_level_mesh,
+    sim_set_level_collider,
+    sim_step_physics_with_audio,
+)
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -1621,6 +1630,97 @@ def test_scene_colliders_take_the_shape_of_the_mesh() raises:
     assert_almost_equal(physics.f32_col(physics.off_friction)[unsafe_offset=hit], Float32(0.3), atol=1e-6)
     assert_true(load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, hit).length() > 0.7 * vel.length())
     keep(scratch)
+    physics_world_destroy(physics, _tracked_free)
+    ecs_world_destroy(w, _tracked_free)
+
+
+def test_level_hull_and_trimesh_colliders() raises:
+    comptime DRAWN = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    comptime DT = Float32(1.0 / 60.0)
+    var w = EcsWorld.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 1024, _tracked_free), Int32(0))
+    var ids = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+
+    var ramp_verts: Array[Vec3f, 4] = [
+        Vec3f(-4.0, 3.4, -4.0),
+        Vec3f(-4.0, 3.4, 4.0),
+        Vec3f(4.0, 0.6, 4.0),
+        Vec3f(4.0, 0.6, -4.0),
+    ]
+    var ramp_idx: Array[UInt32, 6] = [0, 1, 2, 0, 2, 3]
+    var mesh_id = sim_register_level_mesh(w, ramp_verts.unsafe_ptr().as_imm(), 4, ramp_idx.unsafe_ptr().as_imm(), 2)
+    assert_true(mesh_id > 0)
+    _ = ramp_verts[0]
+    _ = ramp_idx[0]
+
+    # Truncated pyramid with non-zero center of mass offset in Y.
+    var hull_verts: Array[Vec3f, 8] = [
+        Vec3f(-0.45, 0.0, -0.45), Vec3f(0.45, 0.0, -0.45),
+        Vec3f(0.45, 0.0, 0.45), Vec3f(-0.45, 0.0, 0.45),
+        Vec3f(-0.25, 0.6, -0.25), Vec3f(0.25, 0.6, -0.25),
+        Vec3f(0.25, 0.6, 0.25), Vec3f(-0.25, 0.6, 0.25),
+    ]
+    var hull_id = sim_register_level_hull(w, hull_verts.unsafe_ptr().as_imm(), 8)
+    assert_true(hull_id > 0)
+    _ = hull_verts[0]
+
+    var ramp = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN, 0, INVALID_ENTITY, 0, 0, 0)
+    assert_true(sim_set_level_collider(w, ramp, COLLIDER_TRIMESH, mesh_id, 0.15, 0.0, 0.0))
+    var slider = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 2.35, 0)
+    assert_true(sim_set_level_collider(w, slider, COLLIDER_HULL, hull_id, 0.12, 0.0, 2.0))
+    var morph = ecs_spawn_archetype(w, _tracked_alloc, _tracked_free, DRAWN | COMP_VELOCITY, 0, INVALID_ENTITY, 10, 6.0, 0)
+    assert_true(ecs_set_typed(w, _tracked_alloc, _tracked_free, morph, ids.collider_cid, Collider(COLLIDER_BOX, 1, 1, 1, 0.5, 0.0, 1.0)))
+    _ = ecs_propagate_waves(w)
+
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=255)
+    var sp = UInt64(Int(scratch.unsafe_ptr()))
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+
+    var ramp_b = -1
+    var slider_b = -1
+    for b in range(physics.high_water):
+        if (physics.u32_col(physics.off_flags)[unsafe_offset=b] & 1) == 0:
+            continue
+        var eid = physics.u64_col(physics.off_entity)[unsafe_offset=b]
+        if eid == ramp:
+            ramp_b = b
+        elif eid == slider:
+            slider_b = b
+    assert_true(ramp_b >= 0 and slider_b >= 0)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=ramp_b], SHAPE_MESH)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=slider_b], SHAPE_HULL)
+    assert_almost_equal(physics.f32_col(physics.off_inv_mass)[unsafe_offset=slider_b], Float32(0.5), atol=1e-6)
+
+    for _ in range(90):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+        _ = ecs_propagate_waves(w)
+
+    var end_pos = ecs_get_telemetry(w, slider)
+    var ramp_y_at_x = Float32(2.0) - Float32(0.35) * end_pos.world_x
+    assert_true(end_pos.world_x > Float32(0.4))
+    assert_true(end_pos.world_y >= ramp_y_at_x - Float32(0.25))
+
+    # Hot-swap a moving box into a convex hull during Play and keep its falling velocity.
+    var morph_before_vy = Float32(0.0)
+    for b in range(physics.high_water):
+        if physics.u64_col(physics.off_entity)[unsafe_offset=b] == morph and (physics.u32_col(physics.off_flags)[unsafe_offset=b] & 1) != 0:
+            morph_before_vy = physics.f32_col(physics.off_vy)[unsafe_offset=b]
+    assert_true(sim_set_level_collider(w, morph, COLLIDER_HULL, hull_id, 0.25, 0.1, 4.0))
+    for _ in range(3):
+        _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, DT)
+    var morph_b = -1
+    for b in range(physics.high_water):
+        if physics.u64_col(physics.off_entity)[unsafe_offset=b] == morph and (physics.u32_col(physics.off_flags)[unsafe_offset=b] & 1) != 0:
+            morph_b = b
+    assert_true(morph_b >= 0)
+    assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=morph_b], SHAPE_HULL)
+    assert_almost_equal(physics.f32_col(physics.off_inv_mass)[unsafe_offset=morph_b], Float32(0.25), atol=1e-6)
+    assert_true(abs(physics.f32_col(physics.off_vy)[unsafe_offset=morph_b] - morph_before_vy) < Float32(2.0))
+
+    keep(scratch)
+    sim_level_colliders_destroy(w, _tracked_free)
     physics_world_destroy(physics, _tracked_free)
     ecs_world_destroy(w, _tracked_free)
 
