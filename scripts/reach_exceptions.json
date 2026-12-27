@@ -8,11 +8,25 @@
       "packages/physics/joint_bank.mojo:physics_joint_travel"
     ]
   },
+  "w7:purge": {
+    "until": "0.3.1",
+    "reason": "Test-only PAL headers not included by any product host. Delete them and their obsolete tests in w7:purge.",
+    "symbols": [
+      "pal/pal_keys.h",
+      "pal/pal_project_build.h"
+    ]
+  },
   "w7:scrub-exact": {
     "until": "0.4.0",
     "reason": "Play records its timeline, but no bar, key, command or MCP tool rewinds it, and nothing opens a preview client.",
     "symbols": [
       "runtime/workbench/play_scrub.mojo:MultiClientPreviewTable",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.find_tick",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.frame_count",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.load_tick",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.seek_index",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.seek_tick",
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.step_frame",
       "runtime/workbench/play_scrub.mojo:PreviewClientSlot",
       "runtime/workbench/play_session.mojo:pie_scrub_seek",
       "runtime/workbench/play_session.mojo:pie_scrub_step"
@@ -67,6 +81,33 @@
       "modules/sim_runtime/level_colliders.mojo:sim_set_level_collider",
       "packages/physics/hull.mojo:physics_hull_build",
       "packages/physics/mesh.mojo:physics_mesh_build"
+    ]
+  },
+  "w8:music-stream": {
+    "until": "0.4.0",
+    "reason": "Async asset streaming and pak page cache APIs mounted by hosts without an active product consumer yet. Connect in w8:music-stream or retire.",
+    "symbols": [
+      "packages/vfs/asset_server.mojo:AssetServer.add_dependency",
+      "packages/vfs/asset_server.mojo:AssetServer.clear_dirty",
+      "packages/vfs/asset_server.mojo:AssetServer.clone_handle",
+      "packages/vfs/asset_server.mojo:AssetServer.drain_events",
+      "packages/vfs/asset_server.mojo:AssetServer.gc_unreferenced",
+      "packages/vfs/asset_server.mojo:AssetServer.load_typed",
+      "packages/vfs/asset_server.mojo:AssetServer.mark_path_changed",
+      "packages/vfs/asset_server.mojo:AssetServer.pop_pending_load",
+      "packages/vfs/asset_server.mojo:AssetServer.release_handle",
+      "packages/vfs/asset_server.mojo:LoadState.is_pending",
+      "packages/vfs/asset_server.mojo:PendingLoad",
+      "packages/vfs/asset_server.mojo:TypedAssetHandle.erase",
+      "packages/vfs/asset_server.mojo:TypedAssetHandle.typed",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.evict_pak",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.page_state",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.pin",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.pop_io_request",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.request_page",
+      "packages/vfs/pak_stream.mojo:PakStreamCache.unpin",
+      "packages/vfs/pak_stream.mojo:StreamIoRequest",
+      "runtime/abi/host.mojo:StreamTable.submit"
     ]
   },
   "w8:scene-camera": {
@@ -243,8 +284,444 @@
       "packages/vfs/scene_fmt.mojo:mscene_save_span"
     ]
   },
-  "unowned:audio": {
+  "demo:anim-ragdoll": {
     "until": "0.4.0",
+    "reason": "Only samples/anim_ragdoll uses blend space 1D and ragdoll types.",
+    "symbols": [
+      "modules/anim_runtime/skin_anim_graph.mojo:skin_graph_apply_ragdoll",
+      "packages/animation/blend_tree.mojo:BlendSpace1D",
+      "packages/animation/blend_tree.mojo:BlendWeights",
+      "packages/animation/blend_tree.mojo:blend_poses_weighted",
+      "packages/animation/ragdoll.mojo:RagdollBlendConfig",
+      "packages/animation/ragdoll.mojo:RagdollBoneMap",
+      "packages/animation/ragdoll.mojo:blend_ragdoll_poses",
+      "packages/animation/skeleton.mojo:anim_clip_destroy",
+      "packages/animation/skeleton.mojo:anim_clip_init",
+      "packages/animation/skeleton.mojo:anim_clip_init_in_buffer",
+      "packages/animation/skeleton.mojo:anim_clip_required_bytes",
+      "packages/animation/skeleton.mojo:anim_clip_set_keyframe"
+    ]
+  },
+  "demo:minimal-3d": {
+    "until": "0.4.0",
+    "reason": "Only examples/minimal_3d and examples/sim_batch use App, State, Plugin, and typed World methods.",
+    "symbols": [
+      "packages/ecs/access.mojo:CoreData",
+      "packages/ecs/access.mojo:CoreDisabled",
+      "packages/ecs/access.mojo:CoreHierarchy",
+      "packages/ecs/access.mojo:CorePrefab",
+      "packages/ecs/access.mojo:CoreRender",
+      "packages/ecs/access.mojo:CoreTransform",
+      "packages/ecs/access.mojo:CoreVelocity",
+      "packages/ecs/access.mojo:CoreWorld",
+      "packages/ecs/access.mojo:Mut",
+      "packages/ecs/access.mojo:Read",
+      "packages/ecs/api.mojo:Query.iter",
+      "packages/ecs/api.mojo:Schedule",
+      "packages/ecs/api.mojo:World.insert_resource",
+      "packages/ecs/api.mojo:World.observe",
+      "packages/ecs/api.mojo:World.resource",
+      "packages/ecs/api.mojo:World.resource_mut",
+      "packages/ecs/api.mojo:World.schedule",
+      "packages/ecs/handle.mojo:Res",
+      "packages/ecs/handle.mojo:ResMut",
+      "packages/ecs/handle.mojo:TriggerKind",
+      "packages/ecs/handle.mojo:WorldRef",
+      "packages/ecs/plugins.mojo:App",
+      "packages/ecs/plugins.mojo:Plugin",
+      "packages/ecs/query_iter.mojo:MutRowIter",
+      "packages/ecs/registry.mojo:ScheduleWaveDispatchCtx",
+      "packages/ecs/states.mojo:AppError",
+      "packages/ecs/states.mojo:FixedTime",
+      "packages/ecs/states.mojo:FrameTime",
+      "packages/ecs/states.mojo:NextState",
+      "packages/ecs/states.mojo:ScheduleSet",
+      "packages/ecs/states.mojo:Stage",
+      "packages/ecs/states.mojo:StageSlot",
+      "packages/ecs/states.mojo:State",
+      "packages/ecs/states.mojo:in_state",
+      "packages/ecs/states.mojo:on_enter",
+      "packages/ecs/states.mojo:run_if_state",
+      "packages/ecs/views.mojo:MutRow",
+      "packages/ecs/world.mojo:PagePtr",
+      "packages/ecs/world_core.mojo:ecs_register_observer_comp_id",
+      "packages/ecs/world_hierarchy.mojo:ecs_remove_parent",
+      "packages/ecs/world_runtime.mojo:ecs_cmd_flush",
+      "packages/ecs/world_runtime.mojo:ecs_schedule_run",
+      "packages/ecs/world_storage.mojo:ecs_send_event"
+    ]
+  },
+  "demo:net-loopback": {
+    "until": "0.4.0",
+    "reason": "Only samples/net_loopback exercises net links and bitstreams.",
+    "symbols": [
+      "packages/net/bitstream.mojo:BitReader",
+      "packages/net/bitstream.mojo:BitWriter",
+      "packages/net/bitstream.mojo:NetStatus",
+      "packages/net/bitstream.mojo:pack_quat",
+      "packages/net/bitstream.mojo:unpack_quat",
+      "packages/net/rollback.mojo:ChecksumResult",
+      "packages/net/rollback.mojo:InputResult",
+      "packages/net/rollback.mojo:RollbackSession",
+      "packages/net/snapshot_delta.mojo:InterestArea",
+      "packages/net/snapshot_delta.mojo:NetEntityState",
+      "packages/net/snapshot_delta.mojo:decode_snapshot",
+      "packages/net/snapshot_delta.mojo:encode_snapshot",
+      "packages/net/snapshot_delta.mojo:read_snapshot_header",
+      "packages/net/snapshot_delta.mojo:select_relevant",
+      "packages/net/snapshot_delta.mojo:snapshot_checksum",
+      "packages/net/transport.mojo:DisconnectReason",
+      "packages/net/transport.mojo:LinkState",
+      "packages/net/transport.mojo:NetLink",
+      "packages/net/transport.mojo:PacketHeader",
+      "packages/net/transport.mojo:PacketKind",
+      "packages/net/transport.mojo:PacketReceipt",
+      "packages/net/transport.mojo:PacketResult",
+      "packages/net/transport.mojo:PacketSet",
+      "packages/net/transport.mojo:read_packet_header",
+      "packages/net/transport.mojo:write_packet_header"
+    ]
+  },
+  "demo:play-scrub": {
+    "until": "0.3.1",
+    "reason": "PlayScrubTimeline.frame is only matched via a console demo attribute; resolve with w7:scrub-exact.",
+    "symbols": [
+      "runtime/workbench/play_scrub.mojo:PlayScrubTimeline.frame"
+    ]
+  },
+  "demo:procgen-nav": {
+    "until": "0.4.0",
+    "reason": "Only samples/procgen_nav_terrain uses procedural noise, terrain, and spline builders.",
+    "symbols": [
+      "packages/nav/grid.mojo:NavGrid.bake_heights",
+      "packages/nav/obstacles.mojo:NavCover",
+      "packages/nav/obstacles.mojo:NavObstacle",
+      "packages/nav/obstacles.mojo:NavObstacleHandle",
+      "packages/nav/obstacles.mojo:NavObstacles",
+      "packages/procgen/fractal.mojo:FractalParams",
+      "packages/procgen/fractal.mojo:domain_warp",
+      "packages/procgen/fractal.mojo:fbm",
+      "packages/procgen/fractal.mojo:ridged_fbm",
+      "packages/procgen/heightfield.mojo:HeightSample",
+      "packages/procgen/heightfield.mojo:Heightfield",
+      "packages/procgen/heightfield.mojo:TerrainParams",
+      "packages/procgen/heightfield.mojo:terrain_height",
+      "packages/procgen/noise.mojo:GradientNoise",
+      "packages/procgen/noise.mojo:NoiseBasis",
+      "packages/procgen/noise.mojo:SimplexNoise",
+      "packages/procgen/noise.mojo:ValueNoise",
+      "packages/procgen/noise.mojo:WorleySample",
+      "packages/procgen/noise.mojo:worley_noise",
+      "packages/procgen/random.mojo:Pcg32",
+      "packages/procgen/random.mojo:hash_mix",
+      "packages/procgen/scatter.mojo:poisson_disk_capacity",
+      "packages/procgen/scatter.mojo:poisson_disk_scatter",
+      "packages/procgen/spline.mojo:Spline3D"
+    ]
+  },
+  "demo:sim-batch": {
+    "until": "0.4.0",
+    "reason": "Only examples/sim_batch uses vectorized batch physics and sphere helpers.",
+    "symbols": [
+      "packages/physics/batch.mojo:ActionKind",
+      "packages/physics/batch.mojo:VectorizedWorld",
+      "packages/physics/batch.mojo:physics_batch_destroy",
+      "packages/physics/batch.mojo:physics_batch_init",
+      "packages/physics/snapshot.mojo:physics_snapshot_load",
+      "packages/physics/snapshot.mojo:physics_snapshot_save",
+      "packages/physics/types.mojo:BodyDesc.dynamic_sphere"
+    ]
+  },
+  "methods:animation": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under animation on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/animation/state_machine.mojo:AnimStateMachine.add_transition",
+      "packages/animation/state_machine.mojo:AnimStateMachine.blend_alpha",
+      "packages/animation/state_machine.mojo:AnimStateMachine.sample_pose",
+      "packages/animation/types.mojo:BoneMask.weights_span",
+      "packages/animation/types.mojo:BoneTransform.to_mat3x4",
+      "packages/animation/types.mojo:PoseBuffer.bones_span"
+    ]
+  },
+  "methods:behavior": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/behavior/blackboard.mojo:Blackboard.get_f32",
+      "packages/behavior/blackboard.mojo:Blackboard.get_i32",
+      "packages/behavior/blackboard.mojo:Blackboard.get_vec3",
+      "packages/behavior/blackboard.mojo:Blackboard.scalar",
+      "packages/behavior/blackboard.mojo:Blackboard.set_f32",
+      "packages/behavior/blackboard.mojo:Blackboard.set_i32",
+      "packages/behavior/blackboard.mojo:Blackboard.set_vec3"
+    ]
+  },
+  "methods:ecs": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/ecs/access.mojo:ecs_schedule_add_typed",
+      "packages/ecs/api.mojo:EventReader",
+      "packages/ecs/api.mojo:Query.each_slab",
+      "packages/ecs/api.mojo:Query.each_slab_ctx",
+      "packages/ecs/api.mojo:Query.each_tiles",
+      "packages/ecs/api.mojo:Query.each_tiles_ctx",
+      "packages/ecs/api.mojo:Query.par_each_slab",
+      "packages/ecs/api.mojo:Query.read_iter",
+      "packages/ecs/api.mojo:Query.read_slabs",
+      "packages/ecs/api.mojo:Query.read_tiles",
+      "packages/ecs/api.mojo:Query.slabs",
+      "packages/ecs/api.mojo:Spawner",
+      "packages/ecs/api.mojo:World.add_relation",
+      "packages/ecs/api.mojo:World.add_tag",
+      "packages/ecs/api.mojo:World.commands",
+      "packages/ecs/api.mojo:World.destroy",
+      "packages/ecs/api.mojo:World.event_reader",
+      "packages/ecs/api.mojo:World.event_writer",
+      "packages/ecs/api.mojo:World.flush_commands",
+      "packages/ecs/api.mojo:World.get_inherited",
+      "packages/ecs/api.mojo:World.has_any_relation",
+      "packages/ecs/api.mojo:World.has_relation",
+      "packages/ecs/api.mojo:World.instantiate_prefab",
+      "packages/ecs/api.mojo:World.into_raw",
+      "packages/ecs/api.mojo:World.propagate_hierarchy",
+      "packages/ecs/api.mojo:World.register",
+      "packages/ecs/api.mojo:World.relation_sources",
+      "packages/ecs/api.mojo:World.relation_targets",
+      "packages/ecs/api.mojo:World.remove_relation",
+      "packages/ecs/api.mojo:World.reparent",
+      "packages/ecs/api.mojo:World.spawn_batch_into",
+      "packages/ecs/api.mojo:World.spawn_empty_batch",
+      "packages/ecs/api.mojo:World.spawner",
+      "packages/ecs/archetype.mojo:Archetype.mask128",
+      "packages/ecs/handle.mojo:ChildOf",
+      "packages/ecs/handle.mojo:Commands",
+      "packages/ecs/handle.mojo:Entity.from_parts",
+      "packages/ecs/handle.mojo:EventIter",
+      "packages/ecs/handle.mojo:EventWriter",
+      "packages/ecs/handle.mojo:OnDeletePolicy",
+      "packages/ecs/handle.mojo:SystemCtx",
+      "packages/ecs/planar_meta.mojo:GpuPlanarLayoutDesc",
+      "packages/ecs/planar_meta.mojo:PlanarSchema.abi_schema",
+      "packages/ecs/planar_meta.mojo:PlanarSchema.gpu_layout",
+      "packages/ecs/planar_meta.mojo:PlanarSchema.leaf_dtypes",
+      "packages/ecs/planar_scatter.mojo:_is_packed_f32_n",
+      "packages/ecs/planar_scatter.mojo:_resolve_planar_leaves",
+      "packages/ecs/planar_scatter.mojo:_scatter_planar_8_lanes",
+      "packages/ecs/planar_scatter.mojo:_scatter_planar_aos_row",
+      "packages/ecs/planar_scatter.mojo:_source_row",
+      "packages/ecs/planar_scatter.mojo:_store_lanes",
+      "packages/ecs/planar_typed.mojo:ecs_get_inherited",
+      "packages/ecs/planar_views.mojo:slab_scale_col_4x",
+      "packages/ecs/query.mojo:SlabDispatchCtx",
+      "packages/ecs/query.mojo:query_dispatch_arch_slabs",
+      "packages/ecs/query_iter.mojo:MutSlabIter",
+      "packages/ecs/query_iter.mojo:ReadRowIter",
+      "packages/ecs/query_iter.mojo:ReadSlabIter",
+      "packages/ecs/query_iter.mojo:ReadTileIter",
+      "packages/ecs/registry.mojo:CompMask128.is_zero",
+      "packages/ecs/registry.mojo:CompMask256.from_128",
+      "packages/ecs/registry.mojo:CompMask256.from_mask128",
+      "packages/ecs/registry.mojo:CompMask256.is_zero",
+      "packages/ecs/registry.mojo:CompMask256.to_mask128",
+      "packages/ecs/slab.mojo:ColumnDirtyMasks.clear_editor",
+      "packages/ecs/slab.mojo:ColumnDirtyMasks.clear_sim",
+      "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_all_tiles",
+      "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_row_written",
+      "packages/ecs/slab.mojo:ColumnDirtyMasks.mark_tile_written",
+      "packages/ecs/typed_views.mojo:StorageClass.from_u8",
+      "packages/ecs/views.mojo:MutPlanar.add_field",
+      "packages/ecs/views.mojo:MutPlanar.col",
+      "packages/ecs/views.mojo:MutPlanar.copy_field",
+      "packages/ecs/views.mojo:MutPlanar.fma_all",
+      "packages/ecs/views.mojo:MutPlanar.fma_field",
+      "packages/ecs/views.mojo:MutPlanar.full_tiles",
+      "packages/ecs/views.mojo:MutPlanar.load_tile",
+      "packages/ecs/views.mojo:MutPlanar.load_tile_idx",
+      "packages/ecs/views.mojo:MutPlanar.scale_field",
+      "packages/ecs/views.mojo:MutPlanar.store_tile",
+      "packages/ecs/views.mojo:MutPlanar.store_tile_idx",
+      "packages/ecs/views.mojo:MutPlanar.unsafe_load_tile_idx",
+      "packages/ecs/views.mojo:MutPlanar.unsafe_store_tile_idx",
+      "packages/ecs/views.mojo:MutSlab.add_field",
+      "packages/ecs/views.mojo:MutSlab.blob",
+      "packages/ecs/views.mojo:MutSlab.col",
+      "packages/ecs/views.mojo:MutSlab.copy_field",
+      "packages/ecs/views.mojo:MutSlab.fma_all",
+      "packages/ecs/views.mojo:MutSlab.fma_field",
+      "packages/ecs/views.mojo:MutSlab.full_tiles",
+      "packages/ecs/views.mojo:MutSlab.mut_blob",
+      "packages/ecs/views.mojo:MutSlab.mut_col",
+      "packages/ecs/views.mojo:MutSlab.opt_planar",
+      "packages/ecs/views.mojo:MutSlab.scale_field",
+      "packages/ecs/views.mojo:ReadPlanar.col",
+      "packages/ecs/views.mojo:ReadPlanar.full_tiles",
+      "packages/ecs/views.mojo:ReadPlanar.load_tile",
+      "packages/ecs/views.mojo:ReadPlanar.load_tile_idx",
+      "packages/ecs/views.mojo:ReadPlanar.unsafe_load_tile_idx",
+      "packages/ecs/views.mojo:ReadRow",
+      "packages/ecs/views.mojo:ReadSlab",
+      "packages/ecs/views.mojo:ReadTile",
+      "packages/ecs/world_core.mojo:EcsWorld.query_scratch",
+      "packages/ecs/world_hierarchy.mojo:ecs_propagate_planar_3f",
+      "packages/ecs/world_runtime.mojo:ecs_cmd_push_blob_worker",
+      "packages/ecs/world_runtime.mojo:ecs_cmd_push_event_worker",
+      "packages/ecs/world_runtime.mojo:ecs_cmd_push_relation_worker",
+      "packages/ecs/world_runtime.mojo:ecs_cmd_push_sparse_worker",
+      "packages/ecs/world_spawn.mojo:ecs_spawn_planar_arch_0",
+      "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_1",
+      "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_2",
+      "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_3",
+      "packages/ecs/world_storage.mojo:ecs_find_event_channel_by_hash",
+      "packages/ecs/world_storage.mojo:ecs_register_event_channel"
+    ]
+  },
+  "methods:foley": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under foley on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/foley/bank.mojo:FoleyBank.active_voices"
+    ]
+  },
+  "methods:gameplay": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under gameplay on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "modules/gameplay/triggers.mojo:TriggerContacts.stayed"
+    ]
+  },
+  "methods:hud": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under hud on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/hud/draw_list.mojo:HudDrawList.narrow_clip"
+    ]
+  },
+  "methods:input": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/input/input.mojo:InputActionMap.action_buffered",
+      "packages/input/input.mojo:InputActionMap.action_just_released",
+      "packages/input/input.mojo:InputActionMap.clear_action_bindings",
+      "packages/input/input.mojo:InputActionMap.consume_buffered",
+      "packages/input/input.mojo:InputActionMap.is_mouse_down",
+      "packages/input/input.mojo:InputActionMap.rebind_key_action",
+      "packages/input/input.mojo:InputActionMap.set_context_enabled"
+    ]
+  },
+  "methods:math": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/math/vec.mojo:clarberg_oct_decode",
+      "packages/math/vec.mojo:clarberg_oct_encode",
+      "packages/math/vec.mojo:pack_rgb9e5",
+      "packages/math/xform.mojo:Mat3x4.inverse_affine",
+      "packages/math/xform.mojo:Mat3x4.transform_dir",
+      "packages/math/xform.mojo:Mat3x4.transform_point",
+      "packages/math/xform.mojo:Quat.from_euler_xyz",
+      "packages/math/xform.mojo:Quat.to_mat3x4"
+    ]
+  },
+  "methods:nav": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under nav on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/nav/crowd.mojo:NavCrowd.needs_path",
+      "packages/nav/grid.mojo:NavGrid.height_at"
+    ]
+  },
+  "methods:physics": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under physics on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/physics/character.mojo:CharacterState.can_stand_up",
+      "packages/physics/types.mojo:BodyDesc.dynamic_capsule",
+      "packages/physics/types.mojo:BodyDesc.from_shape",
+      "packages/physics/types.mojo:BodyDesc.kinematic_box",
+      "packages/physics/types.mojo:BodyDesc.static_capsule",
+      "packages/physics/types.mojo:BodyDesc.static_sphere",
+      "packages/physics/types.mojo:BodyKind",
+      "packages/physics/types.mojo:body_kind_to_u32",
+      "packages/physics/types.mojo:collider_shape_to_raw",
+      "packages/physics/world.mojo:PhysicsWorld.body_shape",
+      "packages/physics/world.mojo:PhysicsWorld.contacts_span",
+      "packages/physics/world.mojo:PhysicsWorld.i32_col",
+      "packages/physics/world.mojo:PhysicsWorld.pos_x_span",
+      "packages/physics/world.mojo:PhysicsWorld.pos_y_span",
+      "packages/physics/world.mojo:PhysicsWorld.pos_z_span"
+    ]
+  },
+  "methods:scene": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under scene on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "modules/scene/scene_components.mojo:Joint.hinge",
+      "modules/scene/scene_components.mojo:Joint.slider",
+      "modules/scene/scene_components.mojo:SceneCamera.orthographic",
+      "modules/scene/scene_components.mojo:SceneEnvironment.outdoor_daylight"
+    ]
+  },
+  "methods:sirius": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/sirius/light_guide.mojo:LightGuideCell.accumulate_ema",
+      "packages/sirius/light_guide.mojo:LightGuideCell.apply_soft_invalidation",
+      "packages/sirius/light_guide.mojo:LightGuideCell.bin_weight",
+      "packages/sirius/light_guide.mojo:LightGuideCell.eval_defensive_mis_pdf",
+      "packages/sirius/light_guide.mojo:LightGuideCell.eval_pdf",
+      "packages/sirius/light_guide.mojo:LightGuideCell.is_valid_for_guiding",
+      "packages/sirius/light_guide.mojo:LightGuideCell.row_sums_and_total",
+      "packages/sirius/light_guide.mojo:LightGuideCell.row_word",
+      "packages/sirius/light_guide.mojo:LightGuideCell.sample_defensive_mis",
+      "packages/sirius/light_guide.mojo:LightGuideCell.sample_direction",
+      "packages/sirius/light_guide.mojo:SiriusGlobalsLayout.default_config",
+      "packages/sirius/light_guide.mojo:sirius_ema_alpha",
+      "packages/sirius/light_guide.mojo:unpack_rgb9e5"
+    ]
+  },
+  "methods:tween": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/tween/pool.mojo:TweenDesc.total_s",
+      "packages/tween/pool.mojo:TweenPool.resume"
+    ]
+  },
+  "methods:vfs": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "packages/vfs/archive.mojo:MpakReader.slice_span",
+      "packages/vfs/archive.mojo:MpakReader.slice_span_hash",
+      "packages/vfs/archive.mojo:mpak_find",
+      "packages/vfs/archive.mojo:mpak_find_hash",
+      "packages/vfs/archive.mojo:vfs_fnv1a_64",
+      "packages/vfs/handles.mojo:AssetKind.from_u8",
+      "packages/vfs/scene_fmt.mojo:MscenePrefabOverride.from_paths",
+      "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.from_name",
+      "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.name_equals",
+      "packages/vfs/scene_fmt.mojo:MsceneView.payload_span",
+      "packages/vfs/scene_fmt.mojo:MsceneView.schema_at"
+    ]
+  },
+  "methods:workbench": {
+    "until": "0.4.0",
+    "reason": "Public methods and helpers under workbench on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "symbols": [
+      "runtime/workbench/asset_catalog.mojo:AssetShelf.set_name",
+      "runtime/workbench/editor_ids.mojo:EditorIdTable.release_slot",
+      "runtime/workbench/editor_ids.mojo:EditorIdTable.resolve_entity",
+      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_slab_kib",
+      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_total_mib",
+      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.total_cpu_mib"
+    ]
+  },
+  "unowned:audio": {
+    "until": "0.3.1",
     "reason": "Both hosts mount the baked tables with audio_mount_default_acoustics. At most a suite loads these banks or starts a voice by frequency.",
     "symbols": [
       "modules/audio/audio.mojo:audio_spawn_voice_3d",
@@ -256,7 +733,7 @@
     ]
   },
   "unowned:ecs": {
-    "until": "0.4.0",
+    "until": "0.3.1",
     "reason": "Raw EcsWorld and slab functions that no package exports and at most a suite calls. Delete them with their tests, or name the task that needs them.",
     "symbols": [
       "packages/ecs/archetype.mojo:compute_archetype_hash",
@@ -295,7 +772,7 @@
     ]
   },
   "unowned:engine": {
-    "until": "0.4.0",
+    "until": "0.3.1",
     "reason": "Internal functions of the renderer, scene, physics and VFS that at most a suite calls. Delete them with their tests, or name the task that needs them.",
     "symbols": [
       "modules/renderer/planner.mojo:rhi_pack_dirty_xform_packets",
@@ -310,14 +787,14 @@
     ]
   },
   "unowned:jump-assist": {
-    "until": "0.4.0",
+    "until": "0.3.1",
     "reason": "docs/maturity.json records that it has no runtime consumer, and no open task claims it.",
     "symbols": [
       "modules/gameplay/triggers.mojo:JumpAssist"
     ]
   },
   "unowned:sanctum-arena": {
-    "until": "0.4.0",
+    "until": "0.3.1",
     "reason": "Only examples/sanctum_demo/systems/sanctum_arena.mojo calls them. The tick of that project never steps the arena; test_gameplay_sanctum.mojo does.",
     "symbols": [
       "modules/sim_runtime/gameplay.mojo:controller_emit_audio",
@@ -327,7 +804,7 @@
     ]
   },
   "unowned:workbench": {
-    "until": "0.4.0",
+    "until": "0.3.1",
     "reason": "No panel, shortcut or command calls them. Delete them with their tests, or bind them.",
     "symbols": [
       "runtime/workbench/gizmos.mojo:gizmo_focus_selected",

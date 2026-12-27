@@ -14,12 +14,46 @@ TARGETS = (
     "verify-win64-pal",
 )
 GUIDES = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", ".github/PULL_REQUEST_TEMPLATE.md"}
+# Closed allowlist of gate scripts, gate data, and gate tests verified directly by the `contributions` job.
+# Never use wildcards on scripts/, and keep check_ci.py outside this set so CI scope edits always run `full`.
+GATE_FILES = frozenset({
+    "CHANGELOG.md",
+    "README.md",
+    "docs/assets/repo_footprint.svg",
+    "docs/maturity.json",
+    "scripts/api_surface.py",
+    "scripts/check_docs.py",
+    "scripts/check_hygiene.py",
+    "scripts/check_invariants.py",
+    "scripts/check_pr_text.py",
+    "scripts/mutation_check.py",
+    "scripts/reach_exceptions.json",
+    "scripts/repo_footprint.py",
+    "scripts/symbol_reach.py",
+    "scripts/update_status_charts.py",
+    "tests/test_check_invariants.py",
+    "tests/test_contribution_archives.py",
+    "tests/test_contribution_benchmarks.py",
+    "tests/test_contribution_ci.py",
+    "tests/test_contribution_docs.py",
+    "tests/test_contribution_pr_text.py",
+    "tests/test_contribution_toolchain.py",
+    "tests/test_hygiene_metrics.py",
+    "tests/test_mutation_check.py",
+    "tests/test_repo_footprint.py",
+    "tests/test_status_charts.py",
+})
+
+
+def _is_guide(path: str) -> bool:
+    return path in GUIDES or (path.startswith(("docs/", "bench/")) and path.endswith(".md"))
 
 
 def scope(paths: list[str]) -> str:
-    # Both engine and SDK archives ship their respective README.
-    if paths and all(p in GUIDES or (p.startswith(("docs/", "bench/")) and p.endswith(".md")) for p in paths):
+    if paths and all(_is_guide(p) for p in paths):
         return "docs"
+    if paths and all(_is_guide(p) or p in GATE_FILES for p in paths):
+        return "gates"
     return "full"
 
 
@@ -49,10 +83,10 @@ def failures(kind: str, jobs: dict[str, str], expected: tuple, current: tuple) -
     errors = []
     if expected != current:
         errors.append("The PR head or base changed. Test the current merge before review.")
-    if kind not in {"docs", "full"}:
+    if kind not in {"docs", "gates", "full"}:
         errors.append("Missing or unknown verification scope")
     required = {"contributions": "success"}
-    required.update(dict.fromkeys(TARGETS, "skipped" if kind == "docs" else "success"))
+    required.update(dict.fromkeys(TARGETS, "skipped" if kind in {"docs", "gates"} else "success"))
     for job, result in required.items():
         actual = jobs.get(job, "missing")
         if actual != result:

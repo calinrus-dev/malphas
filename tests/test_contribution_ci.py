@@ -17,12 +17,17 @@ from check_ci import TARGETS, failures, scope
 class ContributionCI(unittest.TestCase):
     revision = ("head", "base", "main")
 
-    def test_only_standalone_guides_can_omit_builds(self):
+    def test_only_standalone_guides_and_closed_gates_can_omit_builds(self):
         docs = ["CONTRIBUTING.md", "docs/WORKBENCH.md", "bench/checks/test.md", ".github/PULL_REQUEST_TEMPLATE.md"]
         self.assertEqual(scope(docs), "docs")
         self.assertEqual(scope([]), "full")
-        for path in ["README.md", "sdk/README.md", ".github/workflows/ci.yml", "docs/code.py", "packages/main.mojo",
-                     "tests/test.py", "docs/guide.md\nother", "pixi.lock", "scripts/check_docs.py"]:
+        for path in ["README.md", "CHANGELOG.md", "docs/maturity.json", "scripts/check_docs.py",
+                     "scripts/symbol_reach.py", "scripts/reach_exceptions.json", "tests/test_check_invariants.py"]:
+            with self.subTest(gate_path=path):
+                self.assertEqual(scope([path, *docs]), "gates")
+        for path in ["sdk/README.md", ".github/workflows/ci.yml", "docs/code.py", "packages/main.mojo",
+                     "tests/test.py", "docs/guide.md\nother", "pixi.lock", "scripts/check_ci.py",
+                     "scripts/build_core.py"]:
             with self.subTest(path=path):
                 self.assertEqual(scope([path, *docs]), "full")
 
@@ -43,14 +48,16 @@ class ContributionCI(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             check_ci.main()
 
-    def test_docs_require_explicit_skips_and_successful_preflight(self):
-        docs = dict.fromkeys(TARGETS, "skipped")
-        docs["contributions"] = "success"
-        self.assertFalse(failures("docs", docs, self.revision, self.revision))
-        self.assertTrue(failures("full", docs, self.revision, self.revision))
-        self.assertTrue(failures("", docs, self.revision, self.revision))
-        docs["contributions"] = "failure"
-        self.assertTrue(failures("docs", docs, self.revision, self.revision))
+    def test_docs_and_gates_require_explicit_skips_and_successful_preflight(self):
+        skipped = dict.fromkeys(TARGETS, "skipped")
+        skipped["contributions"] = "success"
+        self.assertFalse(failures("docs", skipped, self.revision, self.revision))
+        self.assertFalse(failures("gates", skipped, self.revision, self.revision))
+        self.assertTrue(failures("full", skipped, self.revision, self.revision))
+        self.assertTrue(failures("", skipped, self.revision, self.revision))
+        skipped["contributions"] = "failure"
+        self.assertTrue(failures("docs", skipped, self.revision, self.revision))
+        self.assertTrue(failures("gates", skipped, self.revision, self.revision))
 
     def test_success_only_for_the_current_head_and_base(self):
         jobs = dict.fromkeys((*TARGETS, "contributions"), "success")
