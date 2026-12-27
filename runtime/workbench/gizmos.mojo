@@ -540,7 +540,7 @@ def gizmo_interact_and_draw(
                         if p_z.visible:
                             var dz = _dist_point_to_seg(mx, my, p_o.sx, p_o.sy, p_z.sx, p_z.sy)
                             if dz < best_d:
-                                best_d = dz; best_axis = GIZMO_AXIS_Z
+                                best_axis = GIZMO_AXIS_Z
                     if state.gizmo_mode == GIZMO_MODE_MOVE and best_axis == GIZMO_AXIS_NONE:
                         var pr = state.ui_ctx.theme.scaled(13.0)
                         var cxy_x = (p_xy0.sx + p_xy2.sx) * Float32(0.5); var cxy_y = (p_xy0.sy + p_xy2.sy) * Float32(0.5)
