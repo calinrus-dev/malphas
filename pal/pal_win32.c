@@ -12,7 +12,9 @@
 #include "pal_stream.h"
 #include "pal_file.h"
 #include "pal_bench.h"
+#include "pal_gamepad.h"
 #include "pal_import.h"
+#include "pal_jobs.h"
 #include "pal_asset_reload.h"
 #include "pal_win32_core.h"
 #include "pal_win32_host.h"
@@ -488,7 +490,7 @@ int main(int argc, char** argv) {
     host.platform_id     = MALPHAS_PLATFORM_WIN64;
     host.alloc_pages     = host_alloc_pages;
     host.free_pages      = host_free_pages;
-    host.dispatch_jobs   = host_dispatch_jobs;
+    host.dispatch_jobs   = malphas_job_pool_dispatch;
     host.register_schema = host_register_schema;
     host.log_msg         = host_log_msg;
     host.vk_caps         = &vk_caps;
@@ -542,6 +544,7 @@ int main(int argc, char** argv) {
         win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
         pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
+        malphas_job_pool_shutdown();
         malphas_vk_unload(&vk_rt);
         if (exit_code == 0) puts("PASS PLAYER | init tick shutdown");
         return exit_code;
@@ -656,13 +659,17 @@ int main(int argc, char** argv) {
     win32_frame_loop_init(&loop, max_frames);
 
     Win32FrameContext fctx = { vk_renderer, &vk_caps, &frame, &bench, last_w, last_h };
+    StolasGamepadHost* pad_host = use_headless ? NULL : stolas_gamepad_create();
+    uint32_t pads_connected = 0u;
 
     while (g_win32.running) {
         if (!use_headless && frame.request_idle_wait != 0u && frame.pick_drain_frames == 0u && loop.max_frames == 0u) {
-            /* 0.0% CPU & GPU idle block until an OS event, a watched file change or a watcher timer. */
+            /* 0.0% CPU & GPU idle block until an OS event, a watched file change, a watcher timer or the next pad poll. */
             void* changes[MALPHAS_WATCH_MAX_DIRS];
             const uint32_t n = malphas_watcher_wait_handles(asset_reloader.watcher, changes);
-            const int32_t tmo = malphas_reloader_idle_timeout_ms(&asset_reloader, -1, malphas_watcher_now_ms());
+            const int32_t tmo = malphas_reloader_idle_timeout_ms(
+                &asset_reloader, pads_connected ? MALPHAS_GAMEPAD_IDLE_POLL_MS : -1, malphas_watcher_now_ms()
+            );
             (void)MsgWaitForMultipleObjects(n, (const HANDLE*)changes, FALSE, tmo < 0 ? INFINITE : (DWORD)tmo, QS_ALLINPUT);
             QueryPerformanceCounter(&prev); prev.QuadPart -= freq.QuadPart / 60; /* The wait counts as one frame at 60 Hz. */
         }
@@ -679,6 +686,10 @@ int main(int argc, char** argv) {
                 DispatchMessageA(&msg);
             }
             if (!g_win32.running) break;
+            g_win32.ev_count += stolas_gamepad_poll(
+                pad_host, g_win32.events + g_win32.ev_count, WIN32_EVENT_CAP - g_win32.ev_count
+            );
+            pads_connected = malphas_gamepad_connected(pads_connected, g_win32.events, g_win32.ev_count);
         }
 
         uint32_t cur_w = last_w, cur_h = last_h;
@@ -758,6 +769,7 @@ int main(int argc, char** argv) {
         malphas_bench_stats_print(&bench_stats, &bench, last_w, last_h);
     }
     malphas_bench_stats_destroy(&bench_stats);
+    stolas_gamepad_destroy(pad_host);
     malphas_reloader_destroy(&asset_reloader);
     win32_project_unload(&project, &project_sys, &proj_ops, g_win32_systems_stem);
     if (ai_rt) pal_ai_destroy(ai_rt);
@@ -769,6 +781,7 @@ shutdown_core:
     pal_stream_detach(stream_host);
     pal_audio_detach(audio_host);
     win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
+    malphas_job_pool_shutdown();
     if (hwnd) DestroyWindow(hwnd);
     malphas_vk_unload(&vk_rt);
     return exit_code;

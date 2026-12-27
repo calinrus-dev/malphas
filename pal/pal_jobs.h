@@ -4,15 +4,20 @@
 /*
  * Thin forwarding adapter over deps/stolas/pal/stolas_jobs.h.
  * Clamps Malphas pool size to [1, 16] threads and honors MALPHAS_MAX_THREADS
- * (falling back to STOLAS_MAX_THREADS or affinity-aware CPU count).
+ * (falling back to STOLAS_MAX_THREADS or the CPU count, affinity-aware on Linux).
  */
 #include "malphas_abi.h"
 #include "stolas_jobs.h"
-#if !defined(_WIN32)
+#include <stdlib.h>
+#if defined(_WIN32)
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#else
   #if defined(__linux__)
     #include <sched.h>
   #endif
-  #include <stdlib.h>
   #include <unistd.h>
 #endif
 
@@ -59,7 +64,9 @@ static inline int64_t malphas_detect_cpu_count(void) {
         if (count > 0) return (int64_t)count;
     }
 #endif
-#ifdef _SC_NPROCESSORS_ONLN
+#if defined(_WIN32)
+    return (int64_t)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#elif defined(_SC_NPROCESSORS_ONLN)
     return (int64_t)sysconf(_SC_NPROCESSORS_ONLN);
 #else
     return 2;
@@ -67,13 +74,24 @@ static inline int64_t malphas_detect_cpu_count(void) {
 }
 
 static inline void malphas_job_pool_init(void) {
-    uint32_t desired = 0u;
-#if !defined(_WIN32)
+#if defined(_MSC_VER)
+    /* MSVC rejects getenv under /W4 /WX (C4996). */
+    char*  env = NULL;
+    size_t env_len = 0u;
+    (void)_dupenv_s(&env, &env_len, "MALPHAS_MAX_THREADS");
+    if (!env || env[0] == '\0') {
+        free(env);
+        (void)_dupenv_s(&env, &env_len, "STOLAS_MAX_THREADS");
+    }
+    uint32_t desired = malphas_parse_max_threads_env(env);
+    free(env);
+#else
     const char* env = getenv("MALPHAS_MAX_THREADS");
     if (!env || env[0] == '\0') {
         env = getenv("STOLAS_MAX_THREADS");
     }
-    desired = malphas_parse_max_threads_env(env);
+    uint32_t desired = malphas_parse_max_threads_env(env);
+#endif
     if (desired == 0u) {
         int64_t ncpu = malphas_detect_cpu_count();
         if (ncpu >= (int64_t)MALPHAS_JOB_POOL_MAX_THREADS) {
@@ -84,9 +102,6 @@ static inline void malphas_job_pool_init(void) {
             desired = 2u;
         }
     }
-#else
-    desired = 1u;
-#endif
     stolas_job_pool_init_with_threads(desired);
 }
 

@@ -18,6 +18,9 @@ comptime INPUT_EVENT_TEXT_CHAR: UInt32 = 5
 comptime INPUT_EVENT_POINTER_SCROLL: UInt32 = 6
 comptime INPUT_EVENT_KEY_UP: UInt32 = 7
 comptime INPUT_EVENT_FOCUS_LOST: UInt32 = 8
+comptime INPUT_EVENT_GAMEPAD_BTN: UInt32 = 9  # code = INPUT_PAD_BTN_*, x = 1 pressed or 0 released, y = pad
+comptime INPUT_EVENT_GAMEPAD_AXIS: UInt32 = 10  # code = INPUT_PAD_AXIS_*, x = normalized value, y = pad
+comptime INPUT_EVENT_GAMEPAD_CONN: UInt32 = 11  # code = pad, x = 1 connected or 0 disconnected
 
 # Cross-platform key codes (letters use ASCII 'A'..'Z', digits '0'..'9')
 comptime INPUT_KEY_NONE: UInt32 = 0
@@ -49,6 +52,32 @@ comptime INPUT_MOUSE_MIDDLE: UInt32 = 2
 comptime INPUT_MOUSE_RIGHT: UInt32 = 3
 comptime INPUT_MOUSE_RELEASE_BIT: UInt32 = 0x100
 
+# Gamepad button and axis codes. Sticks go from -1 to 1 and grow right and down, triggers go from 0 to 1.
+comptime INPUT_PAD_MAX_DEVICES: Int = 4
+comptime INPUT_PAD_BTN_A: UInt32 = 0
+comptime INPUT_PAD_BTN_B: UInt32 = 1
+comptime INPUT_PAD_BTN_X: UInt32 = 2
+comptime INPUT_PAD_BTN_Y: UInt32 = 3
+comptime INPUT_PAD_BTN_LB: UInt32 = 4
+comptime INPUT_PAD_BTN_RB: UInt32 = 5
+comptime INPUT_PAD_BTN_BACK: UInt32 = 6
+comptime INPUT_PAD_BTN_START: UInt32 = 7
+comptime INPUT_PAD_BTN_GUIDE: UInt32 = 8
+comptime INPUT_PAD_BTN_LS: UInt32 = 9
+comptime INPUT_PAD_BTN_RS: UInt32 = 10
+comptime INPUT_PAD_BTN_UP: UInt32 = 11
+comptime INPUT_PAD_BTN_DOWN: UInt32 = 12
+comptime INPUT_PAD_BTN_LEFT: UInt32 = 13
+comptime INPUT_PAD_BTN_RIGHT: UInt32 = 14
+comptime INPUT_PAD_BTN_COUNT: Int = 15
+comptime INPUT_PAD_AXIS_LX: UInt32 = 0
+comptime INPUT_PAD_AXIS_LY: UInt32 = 1
+comptime INPUT_PAD_AXIS_RX: UInt32 = 2
+comptime INPUT_PAD_AXIS_RY: UInt32 = 3
+comptime INPUT_PAD_AXIS_LT: UInt32 = 4
+comptime INPUT_PAD_AXIS_RT: UInt32 = 5
+comptime INPUT_PAD_AXIS_COUNT: Int = 6
+
 # Default priority context IDs (higher ID = higher priority when active)
 comptime INPUT_CTX_GAMEPLAY: UInt32 = 0
 comptime INPUT_CTX_UI: UInt32 = 1
@@ -69,6 +98,8 @@ enum InputDevice(TrivialRegisterPassable, Equatable):
     case mouse_dx
     case mouse_dy
     case scroll_y
+    case gamepad_btn
+    case gamepad_axis
 
 
 comptime INPUT_DEV_KEY = InputDevice.key
@@ -76,6 +107,8 @@ comptime INPUT_DEV_MOUSE_BTN = InputDevice.mouse_btn
 comptime INPUT_DEV_MOUSE_DX = InputDevice.mouse_dx
 comptime INPUT_DEV_MOUSE_DY = InputDevice.mouse_dy
 comptime INPUT_DEV_SCROLL_Y = InputDevice.scroll_y
+comptime INPUT_DEV_GAMEPAD_BTN = InputDevice.gamepad_btn
+comptime INPUT_DEV_GAMEPAD_AXIS = InputDevice.gamepad_axis
 
 
 @fieldwise_init
@@ -159,6 +192,9 @@ struct InputActionMap(Copyable, Movable):
     var mouse_dy: Float32
     var scroll_x: Float32
     var scroll_y: Float32
+    var gamepad_connected: UInt32  # One bit per pad
+    var gamepad_buttons: Array[UInt32, INPUT_PAD_MAX_DEVICES]
+    var gamepad_axes: Array[Float32, INPUT_PAD_MAX_DEVICES * INPUT_PAD_AXIS_COUNT]  # Each pad has its axes together
 
     var action_bindings: Array[ActionBinding, MAX_INPUT_ACTION_BINDINGS]
     var action_consumed_mask: UInt32
@@ -189,6 +225,9 @@ struct InputActionMap(Copyable, Movable):
         self.mouse_dy = 0.0
         self.scroll_x = 0.0
         self.scroll_y = 0.0
+        self.gamepad_connected = 0
+        self.gamepad_buttons = Array[UInt32, INPUT_PAD_MAX_DEVICES](fill=UInt32(0))
+        self.gamepad_axes = Array[Float32, INPUT_PAD_MAX_DEVICES * INPUT_PAD_AXIS_COUNT](fill=Float32(0.0))
         self.action_bindings = Array[ActionBinding, MAX_INPUT_ACTION_BINDINGS](fill=ActionBinding.empty())
         self.action_consumed_mask = 0
         self.action_binding_count = 0
@@ -278,6 +317,33 @@ struct InputActionMap(Copyable, Movable):
         self.action_binding_count += 1
         return True
 
+    def bind_gamepad_action(
+        mut self,
+        action_id: Int,
+        btn: UInt32,
+        ctx_id: UInt32 = INPUT_CTX_GAMEPLAY,
+        req_mods: UInt32 = 0,
+        forbid_mods: UInt32 = 0,
+        consume: Bool = True,
+    ) -> Bool:
+        """Bind an `INPUT_PAD_BTN_*` button. The action is down while any pad holds it."""
+        if action_id < 0 or action_id >= MAX_INPUT_ACTIONS or Int(btn) >= INPUT_PAD_BTN_COUNT:
+            return False
+        if Int(ctx_id) >= MAX_INPUT_CONTEXTS or self.action_binding_count >= MAX_INPUT_ACTION_BINDINGS:
+            return False
+        self.action_bindings[self.action_binding_count] = ActionBinding(
+            UInt16(action_id),
+            UInt8(ctx_id),
+            INPUT_DEV_GAMEPAD_BTN,
+            btn,
+            UInt8(req_mods & 0x7),
+            UInt8(forbid_mods & 0x7),
+            UInt8(1 if consume else 0),
+            1,
+        )
+        self.action_binding_count += 1
+        return True
+
     def clear_action_bindings(mut self, action_id: Int):
         var write_idx = 0
         for i in range(self.action_binding_count):
@@ -353,6 +419,34 @@ struct InputActionMap(Copyable, Movable):
         self.axis_binding_count += 1
         return True
 
+    def bind_gamepad_axis(
+        mut self,
+        axis_id: Int,
+        pad_axis: UInt32,
+        scale: Float32 = 1.0,
+        deadzone: Float32 = 0.15,
+        ctx_id: UInt32 = INPUT_CTX_GAMEPLAY,
+    ) -> Bool:
+        """Bind an `INPUT_PAD_AXIS_*` stick or trigger. Of several pads, the one pushed farthest counts."""
+        if axis_id < 0 or axis_id >= MAX_INPUT_AXES or Int(pad_axis) >= INPUT_PAD_AXIS_COUNT:
+            return False
+        if Int(ctx_id) >= MAX_INPUT_CONTEXTS or self.axis_binding_count >= MAX_INPUT_AXIS_BINDINGS:
+            return False
+        self.axis_bindings[self.axis_binding_count] = AxisBinding(
+            UInt16(axis_id),
+            UInt8(ctx_id),
+            INPUT_DEV_GAMEPAD_AXIS,
+            pad_axis,
+            0,
+            scale,
+            max(deadzone, Float32(0.0)),
+            1,
+            0,
+            0,
+        )
+        self.axis_binding_count += 1
+        return True
+
     def _set_key(mut self, code: UInt32, down: Bool):
         var norm = input_normalize_key_code(code)
         if norm >= 256:
@@ -368,10 +462,24 @@ struct InputActionMap(Copyable, Movable):
         self._resolve_actions()
 
     def release_all(mut self):
-        """Release held keys and buttons. The next pointer event starts a new delta."""
+        """Release held keys, buttons and sticks. The next pointer event starts a new delta."""
         self.keys_down = Array[UInt64, 4](fill=0)
         self.mouse_down = 0
         self.pointer_valid = 0
+        self.gamepad_buttons = Array[UInt32, INPUT_PAD_MAX_DEVICES](fill=0)
+        self.gamepad_axes = Array[Float32, INPUT_PAD_MAX_DEVICES * INPUT_PAD_AXIS_COUNT](fill=0.0)
+        self._resolve_actions()
+
+    def _set_gamepad_connected(mut self, pad: Int, connected: Bool):
+        """A pad starts and ends at rest. The host reports what it holds after it connects."""
+        var bit = UInt32(1) << UInt32(pad)
+        if connected:
+            self.gamepad_connected |= bit
+        else:
+            self.gamepad_connected &= ~bit
+        self.gamepad_buttons[pad] = 0
+        for a in range(INPUT_PAD_AXIS_COUNT):
+            self.gamepad_axes[pad * INPUT_PAD_AXIS_COUNT + a] = 0.0
         self._resolve_actions()
 
     def is_key_down(self, code: UInt32) -> Bool:
@@ -458,6 +566,26 @@ struct InputActionMap(Copyable, Movable):
             self.scroll_y += y
         elif kind == INPUT_EVENT_FOCUS_LOST:
             self.release_all()
+        elif kind == INPUT_EVENT_GAMEPAD_CONN:
+            if Int(code) < INPUT_PAD_MAX_DEVICES:
+                self._set_gamepad_connected(Int(code), x > 0.5)
+        elif kind == INPUT_EVENT_GAMEPAD_BTN or kind == INPUT_EVENT_GAMEPAD_AXIS:
+            if not (y >= 0.0 and y < Float32(INPUT_PAD_MAX_DEVICES)):
+                return
+            var pad = Int(y)
+            # Hosts announce a pad once, so a map made later learns about it from its input.
+            if x != 0.0:
+                self.gamepad_connected |= UInt32(1) << UInt32(pad)
+            if kind == INPUT_EVENT_GAMEPAD_AXIS:
+                if Int(code) < INPUT_PAD_AXIS_COUNT:
+                    self.gamepad_axes[pad * INPUT_PAD_AXIS_COUNT + Int(code)] = x
+            elif Int(code) < INPUT_PAD_BTN_COUNT:
+                var bit = UInt32(1) << code
+                if x > 0.5:
+                    self.gamepad_buttons[pad] |= bit
+                else:
+                    self.gamepad_buttons[pad] &= ~bit
+                self._resolve_actions()
 
     def ingest_events(
         mut self,
@@ -474,7 +602,11 @@ struct InputActionMap(Copyable, Movable):
         # Consuming bindings clear their input here, so lower contexts and later bindings do not see it.
         var keys = self.keys_down.copy()
         var mouse = self.mouse_down
-        var contexts = self.active_ctx_mask if (keys[0] | keys[1] | keys[2] | keys[3] | UInt64(mouse)) != 0 else UInt32(0)
+        var pads = UInt32(0)
+        for pad in range(INPUT_PAD_MAX_DEVICES):
+            pads |= self.gamepad_buttons[pad]
+        var held = keys[0] | keys[1] | keys[2] | keys[3] | UInt64(mouse | pads)
+        var contexts = self.active_ctx_mask if held != 0 else UInt32(0)
         while contexts != 0:
             var ctx = 31 - count_leading_zeros(contexts)
             contexts ^= UInt32(1) << ctx
@@ -495,6 +627,12 @@ struct InputActionMap(Copyable, Movable):
                         continue
                     if b.consume != 0:
                         mouse &= ~bit
+                elif b.device == INPUT_DEV_GAMEPAD_BTN:
+                    var bit = UInt32(1) << b.code
+                    if (pads & bit) == 0:
+                        continue
+                    if b.consume != 0:
+                        pads &= ~bit
                 else:
                     continue
                 next_down |= UInt32(1) << UInt32(b.action_id)
@@ -536,7 +674,14 @@ struct InputActionMap(Copyable, Movable):
                     raw = self.mouse_dy
                 case InputDevice.scroll_y:
                     raw = self.scroll_y
+                case InputDevice.gamepad_axis:
+                    for pad in range(INPUT_PAD_MAX_DEVICES):
+                        var value = self.gamepad_axes[pad * INPUT_PAD_AXIS_COUNT + Int(ab.pos_code)]
+                        if abs(value) > abs(raw):
+                            raw = value
                 case InputDevice.mouse_btn:
+                    pass
+                case InputDevice.gamepad_btn:
                     pass
 
             var mag = abs(raw)
