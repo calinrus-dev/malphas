@@ -5,21 +5,9 @@
     "plan": "wire|delete",
     "until": "0.3.0"
   },
-  "packages/animation/blend_tree.mojo": {
-    "issue": 0,
-    "lines": 411,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "packages/animation/cloth.mojo": {
     "issue": 0,
     "lines": 242,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "packages/animation/ragdoll.mojo": {
-    "issue": 0,
-    "lines": 122,
     "plan": "wire|delete",
     "until": "0.3.0"
   },
