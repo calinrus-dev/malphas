@@ -3,7 +3,7 @@
 
 #define PROJECT_UPDATES_FLAG 32u
 
-/* Suffix of the staged libraries, the same as in pal_project_build.h and host_core_ext() of scripts/build_core.py. */
+/* Suffix of the staged libraries, the same as host_core_ext() of scripts/build_core.py. */
 #if defined(__APPLE__)
   #define PAL_PROJECT_LIB_SUFFIX ".dylib"
 #else

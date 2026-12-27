@@ -22,9 +22,8 @@ from ecs.slab import (
     COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
 )
-from ecs.world import (
-    ecs_get_telemetry, ecs_get_typed, ecs_register_observer, ecs_register_world_hook, ecs_set_typed, ecs_spawn_archetype,
-)
+from ecs.world import ecs_get_telemetry, ecs_get_typed, ecs_register_world_hook, ecs_set_typed, ecs_spawn_archetype
+from ecs.world_core import ecs_register_observer_comp_id
 from input import (
     INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
     InputActionMap,
@@ -115,7 +114,7 @@ def _refuse(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C
 def _close_systems(mut world: World, mut service: ProjectIo) raises:
     """Publishes another build, as the host does once it has closed a library with an observer and a hook in the world."""
     var gone = UInt64(0x10)  # Holds no code, so a call faults.
-    assert_true(ecs_register_observer(world.raw_mut(), COMP_TRANSFORM, OBS_ON_SET, gone) >= 0)
+    assert_true(ecs_register_observer_comp_id(world.raw_mut(), 0, OBS_ON_SET, gone) >= 0)
     assert_true(ecs_register_world_hook(world.raw_mut(), gone, gone, gone, gone) >= 0)
     service.generation += 1
 

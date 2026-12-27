@@ -42,12 +42,10 @@ from ecs.registry import (
     FIELD_LEAF_SHIFT,
     MAX_COMPONENTS,
     MAX_FIELD_DESCS,
-    CompMask128,
     CompMask256,
     FieldDesc,
     CompPlanarLayout,
     CompNameEntry,
-    schedule_add_system,
     schedule_add_system_256,
     schedule_build,
 )
@@ -86,7 +84,6 @@ from ecs.world_core import (
     MAX_SLAB_SCRATCH,
     SLAB_ARENA_BLOCK_BYTES,
     MAX_ARENA_BLOCKS,
-    fnv1a_64,
     EntityTelemetry,
     EcsWorld,
     ecs_world_init,
@@ -94,24 +91,18 @@ from ecs.world_core import (
     ecs_register_world_hook,
     ecs_advance_epoch,
     ecs_is_alive,
-    ecs_make_query_cache,
     ecs_make_query_cache_256,
-    ecs_register_observer,
     verify_ecs_layouts,
 )
 from ecs.world_storage import (
     ecs_register_component,
     ecs_register_component_at_id,
-    ecs_attach_field_descs,
     ecs_get_component_field_range,
-    ecs_set_comp_name,
     ecs_get_comp_name,
     ecs_find_component_by_hash,
-    ecs_set_archetype_residency,
     ecs_register_resource,
     ecs_set_resource,
     ecs_get_resource,
-    ecs_resource_changed_since,
     ecs_register_event_channel,
     ecs_send_event,
     ecs_events_swap_frame,
@@ -131,28 +122,22 @@ from ecs.world_hierarchy import (
     ecs_propagate_waves,
 )
 from ecs.world_spawn import (
-    ecs_spawn_dynamic_archetype,
     ecs_spawn_dynamic_archetype_256,
     ecs_spawn_batch_dynamic_256,
     ecs_spawn_archetype,
-    ecs_spawn_batch_from_buffers,
 )
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_mutate import (
     ecs_set_dynamic_blob,
     ecs_get_dynamic_blob,
     ecs_get_planar_leaf_ptr,
-    ecs_set_cold_blob,
-    ecs_get_cold_blob,
     ecs_transition_comp_id,
     ecs_transition_component,
     ecs_set_local_pos,
     ecs_get_pos_checked,
-    ecs_get_local_x_fast,
 )
 from ecs.world_prefab import (
     ecs_instantiate_prefab,
-    ecs_get_inherited_blob,
 )
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION,

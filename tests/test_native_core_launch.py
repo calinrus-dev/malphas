@@ -122,10 +122,9 @@ class NativeCoreLaunchTests(unittest.TestCase):
 
     def test_darwin_project_launch(self) -> None:
         """The launcher and the host agree on the staged library, and the host gets no socket that macOS cannot create."""
-        for header in ("pal_project.h", "pal_project_build.h"):
-            text = (ROOT / "pal" / header).read_text(encoding="utf-8")
-            suffixes = re.findall(r'PAL_PROJECT_LIB_SUFFIX "(\.\w+)"', text)
-            self.assertEqual(suffixes[-2:], [build_core.host_core_ext("Darwin"), build_core.host_core_ext("Linux")], header)
+        text = (ROOT / "pal" / "pal_project.h").read_text(encoding="utf-8")
+        suffixes = re.findall(r'PAL_PROJECT_LIB_SUFFIX "(\.\w+)"', text)
+        self.assertEqual(suffixes, [build_core.host_core_ext("Darwin"), build_core.host_core_ext("Linux")])
 
         with tempfile.TemporaryDirectory(prefix="malphas_darwin_") as td:
             stage, capture = Path(td), Path(td) / "args.json"

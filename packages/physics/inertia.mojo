@@ -133,22 +133,6 @@ comptime SymMat3Tile = SymMat3Lanes[TILE_WIDTH]
 
 
 @always_inline
-def axis_inv_inertia(q: Quat, inv_i_local: Vec3f, axis_world: Vec3f) -> Float32:
-    """Exact scalar inverse moment of inertia (1 / (u^T * I_world * u)) for 1-DOF rotation about `axis_world`."""
-    if inv_i_local.x <= Float32(0.0) and inv_i_local.y <= Float32(0.0) and inv_i_local.z <= Float32(0.0):
-        return Float32(0.0)
-    var u_loc = axis_world if is_identity_quat(q) else q.conjugate().rotate_vec3(axis_world)
-    var iu = Float32(0.0)
-    if inv_i_local.x > Float32(0.0):
-        iu += (u_loc.x * u_loc.x) / inv_i_local.x
-    if inv_i_local.y > Float32(0.0):
-        iu += (u_loc.y * u_loc.y) / inv_i_local.y
-    if inv_i_local.z > Float32(0.0):
-        iu += (u_loc.z * u_loc.z) / inv_i_local.z
-    return Float32(1.0) / iu if iu > Float32(1e-8) else Float32(0.0)
-
-
-@always_inline
 def integrate_quat(q: Quat, w: Vec3f, dt: Float32) -> Quat:
     """Turns `q` by the constant world angular velocity `w` during `dt` (exact exponential map)."""
     var rate = w.length()

@@ -217,7 +217,7 @@ def test_pool_handles() raises:
     var second = pool.play(TweenDesc(0.0, 1.0, 1.0))
     assert_equal(pool.value(first).value(), 1.0)
     assert_true(pool.cancel(first))
-    assert_false(pool.cancel(first) or pool.pause(first) or pool.resume(first) or Bool(pool.value(first)))
+    assert_false(pool.cancel(first) or Bool(pool.value(first)))
     var reused = pool.play(TweenDesc(5.0, 6.0, 1.0))
     assert_equal(reused._slot, first._slot)
     assert_true(reused != first and pool.is_alive(reused) and not pool.is_alive(first))
@@ -251,18 +251,13 @@ def test_pool_reuses_a_low_slot_under_a_high_one() raises:
     assert_equal(pool.value(high).value(), 0.5)
 
 
-def test_pool_delay_pause_and_events() raises:
+def test_pool_delay_and_events() raises:
     var pool = TweenPool[8]()
     var door = pool.play(TweenDesc(2.0, 4.0, 1.0, delay_s=0.5, tag=7))
     pool.tick(0.25)
     assert_equal(pool.value(door).value(), 2.0)
     pool.tick(0.5)
     assert_equal(pool.value(door).value(), 2.5)
-    assert_true(pool.pause(door))
-    for dt in [Float32(10.0), NAN, -1.0]:
-        pool.tick(dt)
-    assert_equal(pool.value(door).value(), 2.5)
-    assert_true(pool.resume(door))
     for dt in [NAN, -1.0, 0.0]:
         pool.tick(dt)
     pool.tick(0.5)

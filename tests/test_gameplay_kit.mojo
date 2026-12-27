@@ -1,4 +1,4 @@
-"""Spring-arm camera against real colliders, trigger volumes, pickups, respawns and jump timing."""
+"""Spring-arm camera against real colliders, trigger volumes, pickups and respawns."""
 
 from std.ffi import external_call
 from std.math import isfinite, nan, sqrt
@@ -6,8 +6,7 @@ from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 
 from gameplay import (
-    MAX_TRIGGERS, CheckpointTracker, CollectibleSet, JumpAssist, RespawnPose, SpringArmCamera, TriggerContacts,
-    TriggerSystem,
+    MAX_TRIGGERS, CheckpointTracker, CollectibleSet, RespawnPose, SpringArmCamera, TriggerContacts, TriggerSystem,
 )
 from math import HALF_PI, Vec3f
 from physics import (
@@ -239,40 +238,6 @@ def test_pickups_and_checkpoints() raises:
     assert_equal(track.respawn().position.x, 0.0)
 
 
-def _jump_after(ticks_in_air: Int, rate: Int) -> Bool:
-    var jump = JumpAssist(0.1, 0.1)
-    var dt = Float32(1.0) / Float32(rate)
-    _ = jump.step(True, False, dt)
-    for _ in range(ticks_in_air - 1):
-        _ = jump.step(False, False, dt)
-    return jump.step(False, True, dt)
-
-
-def _jump_on_landing(ticks_early: Int, rate: Int) -> Bool:
-    var jump = JumpAssist(0.1, 0.1)
-    var dt = Float32(1.0) / Float32(rate)
-    var early = jump.step(False, True, dt)
-    for _ in range(ticks_early - 1):
-        early = jump.step(False, False, dt) or early
-    return jump.step(True, False, dt) and not early
-
-
-def test_jump_windows_close_at_the_same_time_at_any_rate() raises:
-    for rate in [30, 60, 120, 240, 1000]:
-        var window = rate // 10
-        assert_true(_jump_after(window - 1, rate) and _jump_on_landing(window - 1, rate))
-        assert_false(_jump_after(window, rate) or _jump_on_landing(window, rate))
-
-    var jump = JumpAssist(0.0, 0.0)
-    assert_true(jump.step(True, True, DT))
-    assert_false(jump.step(False, True, DT))
-    jump = JumpAssist()
-    assert_true(jump.step(True, True, DT))
-    assert_false(jump.step(False, True, DT))  # The jump also closed the coyote window.
-    assert_true(jump.step(True, False, DT))  # That second press is still in the buffer.
-    assert_false(jump.step(True, False, DT))
-
-
 def _mix(hash: UInt64, v: Vec3f) -> UInt64:
     var h = hash
     for value in [v.x, v.y, v.z]:
@@ -316,7 +281,6 @@ def _run() raises -> RunResult:
 
     var body = CharacterState.at(start.position)
     var contacts = TriggerContacts.none()
-    var jump = JumpAssist()
     var cam = SpringArmCamera(start.position)
     var result = RunResult(14695981039346656037, 0, 0, 0, 0, 0, cam.cfg.arm_length, -1)
     for tick in range(RUN_TICKS):
@@ -325,7 +289,7 @@ def _run() raises -> RunResult:
         var edge = Float32(6.0) if speed > 0.0 else Float32(8.0)
         var press = result.respawns > 0 and abs(body.position.x - edge) < 0.3
         var grounded = body.grounded != 0 and body.velocity.y <= 0.0
-        if jump.step(grounded, press, DT):
+        if grounded and press:
             body.velocity.y = 7.0
             result.jumps += 1
         elif grounded:

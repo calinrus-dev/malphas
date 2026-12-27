@@ -1,8 +1,8 @@
-"""Lazy unfragmented (IsA, Prefab) instantiation and O(1) inherited component resolution."""
+"""Lazy unfragmented (IsA, Prefab) instantiation."""
 
 from std.bit import count_trailing_zeros
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS, CompMask256
+from ecs.registry import CompMask256
 from ecs.sparse_rel import relation_store_ensure_edge_cap, relation_add_pair
 from ecs.slab import (
     align_up_64,
@@ -12,11 +12,10 @@ from ecs.slab import (
     slab_col_u32,
     slab_blob_col_addr,
 )
-from ecs.archetype import INVALID_ENTITY, REL_ISA, entity_index
+from ecs.archetype import REL_ISA, entity_index
 from ecs.world_core import EcsWorld, _alloc_raw, _round_page_4k, _copy_raw_bytes, ecs_is_alive, entity_buffer, free_pages
-from ecs.world_storage import _ensure_relations_init, _find_isa_target, ecs_get_sparse_component
+from ecs.world_storage import _ensure_relations_init
 from ecs.world_spawn import ecs_spawn_batch_dynamic_256
-from ecs.world_mutate import ecs_get_dynamic_blob
 
 
 def ecs_instantiate_prefab(
@@ -121,22 +120,3 @@ def ecs_instantiate_prefab(
 
     free_pages(free_fn, tmp_ptr, tmp_bytes)
     return got
-
-
-def ecs_get_inherited_blob(world: EcsWorld, entity_id: UInt64, comp_id: Int) -> UInt64:
-    """Checks instance first (hot/cold blob or SparsePool), then walks REL_ISA chain up to depth 8."""
-    if comp_id < 64 or comp_id >= MAX_COMPONENTS:
-        return 0
-    var is_sparse = world.comp_descs()[unsafe_offset=comp_id].storage_kind == STORAGE_SPARSE_SET
-    var cur = entity_id
-    for _ in range(9):
-        if not ecs_is_alive(world, cur):
-            return 0
-        var ptr = ecs_get_sparse_component(world, cur, comp_id) if is_sparse else ecs_get_dynamic_blob(world, cur, comp_id)
-        if ptr != 0:
-            return ptr
-        var nxt = _find_isa_target(world, cur)
-        if nxt == INVALID_ENTITY or nxt == cur:
-            return 0
-        cur = nxt
-    return 0

@@ -4,9 +4,7 @@ from vfs.vfs import MsceneCamera
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
-from ecs.world import (
-    ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_register_component_at_id, ecs_world_snapshot_load,
-)
+from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_register_component_at_id
 from ecs.world_memory import free_pages
 from scene.gpu_slots import scene_restore_draw_order
 from scene.scene_runtime import scene_world_init
@@ -45,21 +43,19 @@ def _find_restored_root(world: World) -> UInt64:
     return INVALID_ENTITY
 
 
-def restore_world_exact_snapshot(
-    mut world: World,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    buf_ptr: UInt64,
-    byte_len: UInt64,
-) -> Bool:
+def page_span(addr: UInt64, length: UInt64) -> Span[UInt8, ImmAnyOrigin]:
+    """The first `length` bytes of host pages that the state keeps as an address."""
+    return Span(unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(addr)), length=Int(length))
+
+
+def restore_world_exact_snapshot(mut world: World, buf_ptr: UInt64, byte_len: UInt64) -> Bool:
     """Losslessly resets the world and restores exact (index, generation) handles from binary snapshot."""
     if buf_ptr == 0 or byte_len < 64:
         return False
-    # The ECS validates schema, handles and bounds before replacing a live world.
-    var rc = ecs_world_snapshot_load(
-        world.raw_mut(), alloc_fn, free_fn, buf_ptr, byte_len, replace_existing=world.entity_count() != 0
-    )
-    if rc < 0:
+    try:
+        # The ECS validates schema, handles and bounds before replacing a live world.
+        _ = world.load_snapshot(page_span(buf_ptr, byte_len), replace_existing=world.entity_count() != 0)
+    except:
         return False
     scene_set_root(world, _find_restored_root(world))
     _ = ecs_propagate_waves(world.raw_mut(), True)
@@ -102,9 +98,7 @@ def stage_snapshot(
 ) -> Bool:
     if scene_world_init(incoming, alloc_fn, 0, Int(src.raw().max_entities), free_fn) != 0:
         return False
-    if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(
-        incoming, alloc_fn, free_fn, buf_ptr, byte_len
-    ):
+    if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(incoming, buf_ptr, byte_len):
         incoming.destroy_in_place()
         return False
     # A file or history entry owns its draw order. Only Play must also

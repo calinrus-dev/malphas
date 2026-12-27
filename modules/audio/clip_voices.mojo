@@ -35,7 +35,7 @@ struct ClipVoices(Copyable, Movable):
     var keys: Array[UInt64, AUDIO_MAX_CLIPS]
     var loaded: Array[ClipId, AUDIO_MAX_CLIPS]  # The clip of each key, or the error that refused it
     var count: Int
-    var synth_gain: GainRamp  # Of the tone, foley and modal voices, which the mixer never sees
+    var synth_gain: GainRamp  # Of the foley and modal voices, which the mixer never sees
 
     def __init__(out self):
         self.mixer = ClipMixer()

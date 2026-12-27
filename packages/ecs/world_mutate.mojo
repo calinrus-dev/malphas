@@ -170,21 +170,6 @@ def ecs_get_planar_leaf_ptr(world: EcsWorld, entity_id: UInt64, comp_id: Int, le
     return base + UInt64(Int(rec.row_in_slab) * Int(lay.leaf_sizes[leaf_idx]))
 
 
-@always_inline
-def ecs_set_cold_blob(
-    mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    entity_id: UInt64, comp_id: Int, data_addr: UInt64, size_bytes: Int,
-) -> Bool:
-    """Writes a Cold[T] sibling component, lazily allocating cold_slab_ptr on first write."""
-    return ecs_set_dynamic_blob(world, alloc_fn, free_fn, entity_id, comp_id, data_addr, size_bytes)
-
-
-@always_inline
-def ecs_get_cold_blob(world: EcsWorld, entity_id: UInt64, comp_id: Int) -> UInt64:
-    """Read-only pointer to an entity's Cold[T] sibling component (returns 0 if absent or cold chunk untouched)."""
-    return ecs_get_dynamic_blob(world, entity_id, comp_id)
-
-
 def _ecs_transition_comp_id_slow(
     mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     entity_id: UInt64, comp_id: Int, is_remove: UInt32, callbacks_fired: Bool = False,
@@ -524,13 +509,6 @@ def ecs_get_pos_checked(
     out_y = chunk.f32(COL_LOCAL_Y)[unsafe_offset=r]
     out_z = chunk.f32(COL_LOCAL_Z)[unsafe_offset=r]
     return True
-
-
-@always_inline
-def ecs_get_local_x_fast(world: EcsWorld, entity_id: UInt64) -> Float32:
-    """Checked O(1) generational lookup returning local_x (validates COMP_TRANSFORM)."""
-    var x: Float32 = 0.0; var y: Float32 = 0.0; var z: Float32 = 0.0
-    return x if ecs_get_pos_checked(world, entity_id, x, y, z) else Float32(0.0)
 
 
 @always_inline

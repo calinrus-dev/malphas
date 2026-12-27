@@ -134,8 +134,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "malphas_play_state",
-        "description": "Read the Play session: tick, systems generation and status, error count, and the position and velocity of "
-        "the entity bound to `role`, or of every bound role.",
+        "description": "Read the Play session: tick, systems generation and status, a hash of the world state, error count, and the "
+        "position and velocity of the entity bound to `role`, or of every bound role.",
         "inputSchema": {
             "type": "object",
             "properties": {"role": {"type": "string"}},

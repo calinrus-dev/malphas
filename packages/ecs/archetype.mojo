@@ -1,5 +1,5 @@
 from std.sys import size_of
-from ecs.registry import CompMask128, CompMask256
+from ecs.registry import CompMask256
 
 comptime ENTITY_PAIR_FLAG: UInt64 = UInt64(1) << 63
 comptime ENTITY_GEN_MASK: UInt32 = 0x7FFFFFFF
@@ -9,8 +9,6 @@ comptime REL_ISA: UInt32 = 1
 # Archetype flags (Archetype.arch_flags)
 comptime ARCH_FLAG_ADAPTIVE_PLANAR: UInt8 = 1 << 0  # Pure 4B/8B planar user archetype using adaptive 1K..16K SlabArena
 
-# ObserverEntry.comp_id sentinel for legacy 64-bit bitmask observers
-comptime OBS_COMP_ID_MASK: UInt16 = 0xFFFF
 # Sentinel bit in EcsWorld.comp_hook_mask_lo / observer_mask for zero-cost dynamic (cid >= 64) skip
 comptime HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 63
 # Archetype residency classes (reserved in Archetype.residency)
@@ -105,11 +103,6 @@ def compute_archetype_hash_256(
     h *= 0xFF51AFD7ED558CCD
     h ^= h >> 33
     return h | 1
-
-
-@always_inline
-def compute_archetype_hash(comp_mask_lo: UInt64, comp_mask_hi: UInt64, prefab_pair: UInt64) -> UInt64:
-    return compute_archetype_hash_256(comp_mask_lo, comp_mask_hi, 0, 0, prefab_pair)
 
 
 @fieldwise_init
@@ -263,10 +256,6 @@ struct Archetype(TrivialRegisterPassable):
         )
 
     @always_inline
-    def mask128(self) -> CompMask128:
-        return CompMask128(self.comp_mask, self.comp_mask_hi)
-
-    @always_inline
     def mask256(self) -> CompMask256:
         return CompMask256(self.comp_mask, self.comp_mask_hi, self.comp_mask_w2, self.comp_mask_w3)
 
@@ -373,7 +362,7 @@ struct ObserverEntry(TrivialRegisterPassable):
     var user_ctx: UInt64
     var hook_kind: UInt32
     var active: UInt16
-    var comp_id: UInt16  # OBS_COMP_ID_MASK (0xFFFF) for comp_mask mode, or 0..255 exact component ID
+    var comp_id: UInt16  # 0..255
 
 
 @fieldwise_init
@@ -437,11 +426,6 @@ struct QueryCache(TrivialRegisterPassable):
             matches_ptr, 0, 0,
         )
 
-    @always_inline
-    def matches(ref self) -> Pointer[UInt16, MutUntrackedOrigin]:
-        """Indices of the `match_count` archetypes that matched at the last refresh."""
-        return Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(self.matches_ptr))
-
 
 @always_inline
 def archetype_matches(arch: Archetype, qc: QueryCache) -> Bool:
@@ -472,25 +456,6 @@ def archetype_matches(arch: Archetype, qc: QueryCache) -> Bool:
         | (w2 & qc.any_w2)
         | (w3 & qc.any_w3)
     ) != 0
-
-
-def query_refresh_cache(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-):
-    """Refreshes composable 256-bit cached archetype match list ONLY when new archetypes are created."""
-    if qc.cached_gen == world_arch_gen:
-        return
-    var matches = qc.matches()
-    var cnt = 0
-    for a in range(arch_count):
-        if cnt < MAX_QUERY_CACHE_MATCHES and archetype_matches(archetypes[unsafe_offset=a], qc):
-            matches[unsafe_offset=cnt] = UInt16(a)
-            cnt += 1
-    qc.match_count = UInt32(cnt)
-    qc.cached_gen = world_arch_gen
 
 
 def verify_archetype_layouts():

@@ -6,13 +6,10 @@ from ecs.registry import (
     STORAGE_SPARSE_SET,
     STORAGE_TAG_ZERO,
     MAX_COMPONENTS,
-    MAX_FIELD_DESCS,
     MAX_RESOURCES,
     RESOURCE_ARENA_BYTES,
     MAX_EVENT_CHANNELS,
     EVENT_CHANNEL_CAP,
-    FieldDesc,
-    CompNameEntry,
     ComponentDesc,
     ResourceSlot,
     EventRecord,
@@ -185,31 +182,6 @@ def ecs_register_component(
     )
 
 
-def ecs_attach_field_descs(
-    mut world: EcsWorld,
-    comp_id: Int,
-    descs_ptr: Pointer[FieldDesc, MutUntrackedOrigin],
-    count: Int,
-) -> Bool:
-    """Appends FieldDesc metadata entries into the world's runtime Inspector table for comp_id."""
-    if comp_id < 0 or comp_id >= MAX_COMPONENTS or count <= 0:
-        return False
-    var start = Int(world.field_desc_count)
-    if start + count > MAX_FIELD_DESCS:
-        return False
-    var dst = world.field_descs()
-    for i in range(count):
-        var fd = descs_ptr[unsafe_offset=i]
-        fd.comp_id = UInt32(comp_id)
-        dst[unsafe_offset=start + i] = fd
-    var cd = world.comp_descs()[unsafe_offset=comp_id]
-    cd.field_desc_start = UInt16(start)
-    cd.field_desc_count = UInt16(count)
-    world.comp_descs()[unsafe_offset=comp_id] = cd
-    world.field_desc_count = UInt32(start + count)
-    return True
-
-
 @always_inline
 def ecs_get_component_field_range(
     world: EcsWorld,
@@ -226,14 +198,6 @@ def ecs_get_component_field_range(
     out_start = Int(cd.field_desc_start)
     out_count = Int(cd.field_desc_count)
     return out_count > 0
-
-
-def ecs_set_comp_name(mut world: EcsWorld, comp_id: Int, name: StringSpan) -> Bool:
-    """Stores an inline ASCII component name (up to 31 bytes) in the CompNameEntry table."""
-    if comp_id < 0 or comp_id >= MAX_COMPONENTS:
-        return False
-    world.comp_names()[unsafe_offset=comp_id] = CompNameEntry.from_slice(name)
-    return True
 
 
 def ecs_get_comp_name(
@@ -264,24 +228,6 @@ def ecs_find_component_by_hash(world: EcsWorld, schema_hash: UInt64) -> Int:
         if descs[unsafe_offset=cid].name_hash == schema_hash:
             return cid
     return -1
-
-
-def ecs_set_archetype_residency(
-    mut world: EcsWorld,
-    arch_idx: Int,
-    residency: UInt8,
-    gpu_swarm_pool_idx: Int32 = -1,
-) -> Bool:
-    """Sets Archetype residency (RESIDENCY_CPU_HOT vs RESIDENCY_GPU_SWARM) and invalidates query caches."""
-    if arch_idx < 0 or arch_idx >= Int(world.archetype_count):
-        return False
-    var archs = world.archetypes()
-    var a = archs[unsafe_offset=arch_idx]
-    a.residency = residency
-    a.gpu_swarm_pool_idx = gpu_swarm_pool_idx
-    archs[unsafe_offset=arch_idx] = a
-    world.archetype_generation += 1
-    return True
 
 
 # =========================================================================
@@ -324,13 +270,6 @@ def ecs_get_resource(world: EcsWorld, res_id: Int) -> UInt64:
     if slot.active == 0:
         return 0
     return world.resource_arena_addr() + UInt64(slot.arena_offset)
-
-
-@always_inline
-def ecs_resource_changed_since(world: EcsWorld, res_id: Int, last_epoch: UInt32) -> Bool:
-    if res_id < 0 or res_id >= Int(world.resource_count):
-        return False
-    return world.resources()[unsafe_offset=res_id].changed_epoch > last_epoch
 
 
 def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:

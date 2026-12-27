@@ -7,7 +7,7 @@ and the 64-byte `MalphasAudioTable` C11 ABI. Zero heap allocations after init.
 """
 from std.memory import OpaquePointer
 
-from std.math import ceil, cos, exp, sin
+from std.math import ceil, cos, sin
 from std.sys import size_of
 from abi.host import (
     AllocPagesFn,
@@ -38,21 +38,16 @@ from phx_audio.fdtd import Fdtd2DSolver, fdtd_min_stable_dx
 from phx_audio.limiter import TruePeakLimiter
 from .clip_voices import AUDIO_CLIP_BYTES, ClipVoices
 from .foley_bridge import FoleyVoices
-from .impact_material import AUDIO_MAT_STONE, ImpactMaterial
+from .impact_material import ImpactMaterial
 from .modal_voices import ModalVoices
-from .source_placement import distance_gain, encode_source
 
 comptime AUDIO_SAMPLE_RATE: Int = 48000
 comptime AUDIO_BLOCK_FRAMES: Int = 128
 comptime _AUDIO_RING_FRAMES: Int = 8192  # MALPHAS_AUDIO_RING_FRAMES in pal_audio.c
-comptime AUDIO_MAX_VOICES: Int = 64
 comptime FDTD_IR_MAX_LEN: Int = 2048
-comptime AUDIO_TWO_PI: Float32 = Float32(6.28318530717958647692)
 
 comptime AUDIO_BACKEND_AUTO: UInt32 = 0
 comptime AUDIO_BACKEND_NULL: UInt32 = 1
-
-comptime VOICE_FLAG_LOOPING: UInt32 = 1 << 0
 
 
 @always_inline
@@ -63,34 +58,8 @@ def arena_span[Owner: AnyType, //, T: AnyType = Float32](
     return Span(unsafe_ptr=Pointer[T, origin_of(owner)](unsafe_from_address=addr), length=count)
 
 
-@fieldwise_init
-struct AudioVoice3D(TrivialRegisterPassable):
-    """64-byte POD spatial audio emitter stored inside the PAL-backed AudioArena."""
-
-    var entity_id: UInt64
-    var pos_x: Float32
-    var pos_y: Float32
-    var pos_z: Float32
-    var freq_hz: Float32
-    var phase: Float32
-    var gain: Float32
-    var env: Float32
-    var decay_per_sec: Float32
-    var occlusion: Float32
-    var active: UInt32
-    var flags: UInt32
-    var material_id: Int32
-    var reserved0: UInt32
-    var reserved1: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0.0, 0.0, 0.0, 440.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0, 0, 0, 0, 0)
-
-
 struct MalphasAudioWorld(Movable):
-    """PAL-backed 64-voice spatial FOA/HRTF audio engine + physical modal synth + FDTD acoustics."""
+    """PAL-backed spatial FOA/HRTF audio engine: foley, modal impacts, clips and FDTD acoustics."""
 
     var arena_base: UInt64
     var arena_bytes: UInt64
@@ -100,7 +69,6 @@ struct MalphasAudioWorld(Movable):
     var enabled: UInt32
     var active_voice_count: UInt32
     var blocks_rendered: UInt64
-    var voices_addr: Int
     # In the arena, which outlives a core reload
     var foley: Optional[Pointer[FoleyVoices, MutUntrackedOrigin]]
     var modal: Optional[Pointer[ModalVoices, MutUntrackedOrigin]]
@@ -131,7 +99,6 @@ struct MalphasAudioWorld(Movable):
         self.enabled = 0
         self.active_voice_count = 0
         self.blocks_rendered = 0
-        self.voices_addr = 0
         self.foley = None
         self.modal = None
         self.clips = None
@@ -158,7 +125,6 @@ struct MalphasAudioWorld(Movable):
 
 
 def verify_audio_layouts():
-    comptime assert size_of[AudioVoice3D]() == 64, "AudioVoice3D must be 64 bytes"
     comptime assert size_of[AcousticEnvProbe]() == 64, "AcousticEnvProbe must be 64 bytes"
     comptime assert size_of[AudioTelemetry]() == 64, "AudioTelemetry must be 64 bytes"
     comptime assert size_of[FdtdBakeDesc]() == 64, "FdtdBakeDesc must be 64 bytes"
@@ -169,7 +135,6 @@ def _required_arena_bytes(sample_rate: Int, block_frames: Int) -> UInt64:
     total += ClipVoices.required_bytes(block_frames)
     total += ModalVoices.required_bytes()
     total += TruePeakLimiter.required_bytes(sample_rate, 2, 3.0)
-    total += align_up(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN)
     total += align_up(size_of[FoleyVoices](), AUDIO_ALIGN)
     total += align_up(FDTD_IR_MAX_LEN * 4, AUDIO_ALIGN)
     total += (4 + TILE_WIDTH) * align_up(block_frames * 4, AUDIO_ALIGN)
@@ -185,7 +150,7 @@ def audio_world_init(
     sample_rate: Int = AUDIO_SAMPLE_RATE,
     block_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Allocates a single PAL AudioArena for 64 voices, 64 foley voices, FOA/HRTF, FDN, 16 modal voices, 32 clip voices & TruePeakLimiter.
+    """Allocates a single PAL AudioArena for 64 foley voices, FOA/HRTF, FDN, 16 modal voices, 32 clip voices & TruePeakLimiter.
 
     `block_frames` must be a multiple of `FOLEY_CONTROL_FRAMES`, which is 32.
     """
@@ -216,7 +181,6 @@ def audio_world_init(
     if rc == PHX_AUD_OK:
         rc = world.limiter.init_in_arena(arena, sample_rate, 2, -1.0, 3.0, 50.0)
 
-    world.voices_addr = arena.alloc_bytes(AUDIO_MAX_VOICES * size_of[AudioVoice3D](), AUDIO_ALIGN, True)
     var foley_addr = arena.alloc_bytes(size_of[FoleyVoices](), AUDIO_ALIGN, False)
     var modal_addr = arena.alloc_bytes(size_of[ModalVoices](), AUDIO_ALIGN, False)
     var clips_addr = arena.alloc_bytes(size_of[ClipVoices](), AUDIO_ALIGN, False)
@@ -228,7 +192,7 @@ def audio_world_init(
     world.mix_r_addr = arena.alloc_f32(block_frames, True)
     world.interleaved_addr = arena.alloc_f32(block_frames * 2, True)
 
-    if rc != PHX_AUD_OK or world.interleaved_addr == 0 or world.voices_addr == 0:
+    if rc != PHX_AUD_OK or world.interleaved_addr == 0:
         audio_world_destroy(world, free_fn)
         return -3
 
@@ -269,54 +233,9 @@ def audio_reset_playback(mut world: MalphasAudioWorld):
     if rc == PHX_AUD_OK:
         rc = world.clips.value()[].init_in_arena(arena, Int(world.sample_rate), Int(world.block_frames))
     world.limiter.reset()
-    zero_bytes(world.voices_addr, AUDIO_MAX_VOICES * size_of[AudioVoice3D]())
     world.foley.value()[] = FoleyVoices(Int(world.sample_rate))
     world.telemetry = AudioTelemetry.empty()
     world.enabled = 1 if rc == PHX_AUD_OK else 0
-
-
-def _voice_level(v: AudioVoice3D) -> Float32:
-    """Gain at the source, behind what occludes it."""
-    return v.gain * (1.0 - 0.65 * v.occlusion)
-
-
-def audio_spawn_voice_3d(
-    mut world: MalphasAudioWorld,
-    entity_id: UInt64,
-    pos: Vec3f,
-    freq_hz: Float32,
-    gain: Float32 = Float32(0.25),
-    decay_per_sec: Float32 = Float32(1.8),
-    looping: Bool = False,
-) -> Int32:
-    """Allocates a voice slot (0..63), recycling the quietest slot if all 64 voices are busy."""
-    if world.voices_addr == 0:
-        return -1
-    var voices = arena_span[AudioVoice3D](world, world.voices_addr, AUDIO_MAX_VOICES)
-    var slot = -1
-    var quietest = 0
-    var min_level = Float64(1e9)
-    for i in range(AUDIO_MAX_VOICES):
-        var v = voices[i]
-        if v.active == 0:
-            slot = i
-            break
-        var level = Float64(v.env * _voice_level(v)) * distance_gain(Vec3f(v.pos_x, v.pos_y, v.pos_z), world.listener)
-        if level < min_level:
-            min_level = level
-            quietest = i
-    if slot < 0:
-        slot = quietest
-
-    var f = freq_hz if (freq_hz >= Float32(40.0) and freq_hz <= Float32(14000.0)) else Float32(440.0)
-    var g = gain if (gain >= Float32(0.0) and gain <= Float32(2.0)) else Float32(0.25)
-    var d = decay_per_sec if decay_per_sec >= Float32(0.0) else Float32(1.8)
-    var flg: UInt32 = VOICE_FLAG_LOOPING if looping else UInt32(0)
-    voices[slot] = AudioVoice3D(
-        entity_id, pos.x, pos.y, pos.z, f, Float32(0.0), g, Float32(1.0), d, Float32(0.0),
-        UInt32(1), flg, AUDIO_MAT_STONE, UInt32(0), UInt32(0),
-    )
-    return Int32(slot)
 
 
 def audio_play_foley(
@@ -510,42 +429,6 @@ def audio_bake_room_fdtd(
     return 0
 
 
-def _render_spatial_voices(
-    mut world: MalphasAudioWorld,
-    n: Int,
-    inv_sr: Float32,
-    listener_pos: Vec3f,
-) -> UInt32:
-    var voices = arena_span[AudioVoice3D](world, world.voices_addr, AUDIO_MAX_VOICES)
-    var sm = arena_span(world, world.scratch_mono_addr, n)
-    var active_cnt: UInt32 = 0
-    for vi in range(AUDIO_MAX_VOICES):
-        var v = voices[vi]
-        if v.active == 0:
-            continue
-        active_cnt += 1
-        var dphi = AUDIO_TWO_PI * v.freq_hz * inv_sr
-        var decay_step = Float32(exp(-Float64(v.decay_per_sec) * Float64(inv_sr))) if (v.flags & VOICE_FLAG_LOOPING) == 0 else Float32(1.0)
-        var ph = v.phase
-        var env = v.env
-        var g = _voice_level(v)
-        for i in range(n):
-            var s = (sin(ph) + Float32(0.25) * sin(ph * Float32(2.0))) * g * env
-            sm[i] = sanitize_f32_scalar(s)
-            ph += dphi
-            if ph >= AUDIO_TWO_PI:
-                ph -= AUDIO_TWO_PI
-            env *= decay_step
-        v.phase = ph
-        v.env = env
-        if (v.flags & VOICE_FLAG_LOOPING) == 0 and env < Float32(1e-4):
-            v.active = 0
-        voices[vi] = v
-        var pos = Vec3f(v.pos_x, v.pos_y, v.pos_z)
-        encode_source(world.spatial.foa, world.er_feed_addr, world.scratch_mono_addr, n, pos, listener_pos)
-    return active_cnt
-
-
 def _render_room_reflections_and_reverb(
     mut world: MalphasAudioWorld,
     n: Int,
@@ -633,14 +516,13 @@ def audio_render_block(
     out_interleaved_addr: Int,
     num_frames: Int = AUDIO_BLOCK_FRAMES,
 ) -> Int32:
-    """Renders up to 64 spatial voices + 64 foley voices + 16 modal voices -> FOA -> HRTF + FDN, + 32 clip voices -> buses -> -1.0 dBTP True-Peak Limiter.
+    """Renders up to 64 foley voices + 16 modal voices -> FOA -> HRTF + FDN, + 32 clip voices -> buses -> -1.0 dBTP True-Peak Limiter.
 
     Refuses a `num_frames` that is not a multiple of `FOLEY_CONTROL_FRAMES`.
     """
     if world.arena_base == 0 or out_interleaved_addr == 0 or num_frames <= 0 or num_frames % FOLEY_CONTROL_FRAMES != 0:
         return -1
     var n = min(num_frames, Int(world.block_frames))
-    var inv_sr = Float32(1.0) / Float32(world.sample_rate)
     world.listener = listener_pos
 
     world.spatial.foa.clear(n)
@@ -648,8 +530,7 @@ def audio_render_block(
     zero_bytes(world.mix_l_addr, n * 4)
     zero_bytes(world.mix_r_addr, n * 4)
 
-    var active_cnt = _render_spatial_voices(world, n, inv_sr, listener_pos)
-    active_cnt += world.foley.value()[].render(
+    var active_cnt = world.foley.value()[].render(
         world.spatial.foa, world.er_feed_addr, world.foley_signals_addr, n, listener_pos
     )
     active_cnt += world.modal.value()[].render(

@@ -154,9 +154,6 @@ def vfs_rd_u32_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt32:
 def vfs_rd_u64_le(base: Pointer[UInt8, ImmAnyOrigin], off: Int) -> UInt64:
     return bitcast[DType.uint64, 1](base.unsafe_load[width=8](off))
 @always_inline
-def vfs_wr_u16_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt16):
-    base.unsafe_store(off, bitcast[DType.uint8, 2](val))
-@always_inline
 def vfs_wr_u32_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt32):
     base.unsafe_store(off, bitcast[DType.uint8, 4](val))
 @always_inline

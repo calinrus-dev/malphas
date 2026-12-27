@@ -7,4 +7,4 @@ Project `systems.tick` entrypoints now receive `mut world: World` (`from ecs imp
 - `par_each_slab` and `Schedule.run` now use the threads of the host. They ran on one thread in project systems, so check kernels that write shared state.
 - `World.observe` keeps one entry when the same callback observes the same component and trigger again. Call it in every tick, because a reload drops the observers and hooks of the previous build. `docs/HOT_RELOAD.md` has the rules.
 - The functions of `scene`, `renderer`, `anim_runtime` and `sim_runtime` that took an `EcsWorld` now take the `World`. Pass `world`, not `world.raw()` or `world.raw_mut()`.
-- External project templates (`blank`, `third-person`, `voxel`), `examples/project`, `examples/sanctum_demo`, and `samples/playable_slice` have been updated to `tick(mut world: World, keys: InputActionMap, dt: Float32)`.
+- External project templates (`blank`, `third-person`), `examples/project`, `examples/sanctum_demo`, and `samples/playable_slice` have been updated to `tick(mut world: World, keys: InputActionMap, dt: Float32)`.

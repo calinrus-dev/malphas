@@ -13,11 +13,11 @@ from ecs import World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA, COMP_HIERARCHY
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
-from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner, world_from_hook
+from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count, world_from_hook
 from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM_SPHERE, PRIM_CAMERA, PRIM_SPOT_LIGHT, rhi_lookup_scene_comp_ids, rhi_register_scene_components
 from scene.scene_refs import ecs_get_authored_mesh
 from scene.scene_runtime import scene_step_simulation, scene_world_init
-from scene.scene_state import scene_root, scene_set_root, scene_sim_time, scene_state_get, scene_state_set
+from scene.scene_state import scene_root, scene_set_root, scene_state_get, scene_state_set
 from sim_runtime import sim_load_mscene
 from vfs.vfs import MsceneCamera
 from workbench.play_session import scene_load_default, scene_load_mscene_path, scene_save_mscene_path
@@ -889,7 +889,7 @@ def main() raises:
     v[] = old
     assert_equal(state.ecs.raw().entities_ptr, original)
     assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(38))
-    var first_owner = scene_gpu_slot_owner(state.ecs, 0)
+    var first_owner = _gpu_slots(state.ecs).value()[].owners()[0]
     var before_spawn = scene_gpu_slot_count(state.ecs)
     send(state, frame, EVENT_KEY, 78)
     assert_equal(scene_gpu_slot_count(state.ecs), before_spawn + 1)
@@ -897,7 +897,7 @@ def main() raises:
     # The command keeps unsaved edits. Exercise the restore itself.
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_equal(scene_gpu_slot_count(state.ecs), before_spawn)
-    assert_equal(scene_gpu_slot_owner(state.ecs, 0), first_owner)
+    assert_equal(_gpu_slots(state.ecs).value()[].owners()[0], first_owner)
     assert_true(not document_dirty(state))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
     assert_true(document_dirty(state))
@@ -910,13 +910,13 @@ def main() raises:
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     send(state, frame, EVENT_KEY, 32)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    var before = scene_sim_time(state.ecs)
+    var before = scene_state_get(state.ecs).sim_time
     send(state, frame, EVENT_KEY, 75, 0, 0, MOD_CTRL)
     for code in [115, 116, 101, 112]:
         send(state, frame, EVENT_TEXT_CHAR, UInt32(code))
     send(state, frame, EVENT_KEY, KEY_ENTER)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_true(scene_sim_time(state.ecs) > before)
+    assert_true(scene_state_get(state.ecs).sim_time > before)
     send(state, frame, EVENT_KEY, KEY_ESC)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     editor_world_destroy(state, _test_free_pages)

@@ -13,9 +13,9 @@ from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_spawn_archetype
 from math.vec import Vec3f
 from physics import SHAPE_HULL, body_handle_index
 from renderer.planner import DirtyXformPacket
-from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
+from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_components import COLLIDER_HULL, Joint
-from scene.scene_state import scene_root, scene_sim_time, scene_state_get, scene_state_set
+from scene.scene_state import scene_root, scene_state_get, scene_state_set
 from scene_fixtures import disk_io, use_project
 from sim_runtime import (
     ProjectIo, SystemsTick, sim_body_of, sim_register_level_hull, sim_restart_authored, sim_set_joint, sim_set_level_collider,
@@ -79,7 +79,7 @@ def check_play_motion() raises:
             assert_equal(state.mode, EDITOR_MODE_PLAY if tick < 3 else EDITOR_MODE_PAUSED)
             assert_almost_equal(pose.world_x, x, atol=1e-4)
             assert_almost_equal(pose.world_y, state.physics.f32_col(state.physics.off_py)[unsafe_offset=1], atol=1e-4)
-            assert_almost_equal(scene_sim_time(state.ecs), elapsed, atol=1e-6)
+            assert_almost_equal(scene_state_get(state.ecs).sim_time, elapsed, atol=1e-6)
             assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=2], free)
             var free_x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=2]
             assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), free).world_x, free_x, atol=1e-4)
@@ -143,7 +143,7 @@ def check_issue_211_and_218() raises:
     assert_equal(_run_tool(state, frame, String('{"tool":"play_step"}')), Int32(1))
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_almost_equal(scene_sim_time(state.ecs), Float32(1.0 / 60.0), atol=1e-6)
+    assert_almost_equal(scene_state_get(state.ecs).sim_time, Float32(1.0 / 60.0), atol=1e-6)
     assert_true(play_command(state, frame, CMD_PLAY_STOP))
 
     # #211.2: group, ungroup, reparent, align, distribute via command bus & AI bridge
@@ -353,8 +353,8 @@ def main() raises:
     var live_gpu_cnt = scene_gpu_slot_count(state.ecs)
     assert_equal(live_gpu_cnt, scene_gpu_slot_count(state.pie_authored))
     for i in range(Int(live_gpu_cnt)):
-        var eid = scene_gpu_slot_owner(state.ecs, i)
-        assert_equal(eid, scene_gpu_slot_owner(state.pie_authored, i))
+        var eid = _gpu_slots(state.ecs).value()[].owners()[i]
+        assert_equal(eid, _gpu_slots(state.pie_authored).value()[].owners()[i])
         var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         assert_equal(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT)[unsafe_offset=Int(rec.row_in_slab)], UInt32(i))
     for op in [CMD_SAVE_SCENE, CMD_LOAD_SCENE]:

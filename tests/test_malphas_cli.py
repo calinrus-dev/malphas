@@ -184,11 +184,10 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertEqual(by_id["abi_player"]["status"], "fail")
         self.assertIn("build-player", by_id["abi_player"]["hint"])
 
-    def test_new_templates_blank_third_person_voxel(self) -> None:
+    def test_new_templates_blank_third_person(self) -> None:
         for template, expected_token in (
             ("blank", "MoveWithInput"),
             ("third-person", "SpringArmCamera"),
-            ("voxel", "VoxelInstance"),
         ):
             with self.subTest(template=template):
                 dest = self.tmp / f"proj_{template}"
@@ -205,15 +204,12 @@ class TestMalphasCLI(unittest.TestCase):
                 gameplay = (dest / "systems" / "gameplay.mojo").read_text(encoding="utf-8")
                 self.assertIn(expected_token, gameplay)
                 self.assertIn("def tick(", gameplay)
-                if template == "voxel":
-                    self.assertIn("CHUNK_EDGE", gameplay)
-                    self.assertIn("pack_argb", gameplay)
-                elif template == "third-person":
+                if template == "third-person":
                     self.assertIn("sim_runtime", gameplay)
 
     def test_dev_and_play_discovery_and_arg_forwarding(self) -> None:
         proj = self.tmp / "my_game"
-        self.assertEqual(self._run_cli("new", str(proj), "--template", "voxel").returncode, 0)
+        self.assertEqual(self._run_cli("new", str(proj), "--template", "third-person").returncode, 0)
 
         # 1. Installed bundle discovery
         bundle = _make_fake_release_bundle(self.tmp)
@@ -379,8 +375,8 @@ class TestMalphasCLI(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("llvm-nm") or shutil.which("nm"), "the symbol gate needs llvm-nm or nm")
     def test_pack_delegation_debug_and_release(self) -> None:
-        proj = self.tmp / "voxel_pack_game"
-        res_new = self._run_cli("new", str(proj), "--template", "voxel")
+        proj = self.tmp / "pack_game"
+        res_new = self._run_cli("new", str(proj), "--template", "third-person")
         self.assertEqual(res_new.returncode, 0, res_new.stderr)
         (proj / "assets" / "palette.json").write_text('{"palette": [0, 255]}\n', encoding="utf-8")
         fake_build = _make_fake_build_dir(self.tmp)
@@ -450,7 +446,7 @@ class TestMalphasCLI(unittest.TestCase):
 
         installed_proj = self.tmp / "from_installed_cli"
         mk = subprocess.run(
-            [str(prefix / "bin" / "malphas"), "new", str(installed_proj), "--template", "voxel"],
+            [str(prefix / "bin" / "malphas"), "new", str(installed_proj), "--template", "third-person"],
             cwd=str(self.tmp),
             capture_output=True,
             text=True,

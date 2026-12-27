@@ -531,25 +531,6 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     return emitted
 
 
-def rhi_pack_dirty_xform_packets(
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    out_ring: Pointer[DirtyXformPacket, MutUntrackedOrigin],
-    ring_capacity: UInt32,
-    max_gpu_slots: UInt32,
-    basis_cid: Int = -1,
-) -> UInt32:
-    """
-    Packs all dirty renderable ECS tiles (COMP_WORLD | COMP_RENDER) sequentially and
-    write-only into out_ring[0..ring_capacity-1] as 80-byte DirtyXformPackets.
-    Returns exact emitted packet count. `basis_cid` is `ecs_basis_component(world)`.
-    """
-    var flushed_tiles: UInt32 = 0
-    return _pack_dirty_xform_packets_impl(
-        archetypes, arch_count, Span(unsafe_ptr=out_ring, length=Int(ring_capacity)), max_gpu_slots, basis_cid, flushed_tiles
-    )
-
-
 def system_flush_dirty_tiles_to_gpu_bda(
     archetypes: Pointer[Archetype, MutUntrackedOrigin],
     arch_count: Int,

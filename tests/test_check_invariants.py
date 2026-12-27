@@ -350,7 +350,7 @@ class InvariantTest(unittest.TestCase):
         ])
 
     def test_reachability_tracks_methods_pal_headers_unowned_and_why(self):
-        """Struct methods, test-only PAL headers, frozen unowned policy, RAW-001 budgets, and --why chains."""
+        """Struct methods, test-only PAL headers, exceptions without an owner, RAW-001 budgets, and --why chains."""
         import symbol_reach
         struct_mod = """trait Drawable:
     def render(self): pass
@@ -393,11 +393,11 @@ struct Box(Drawable):
                 "pal/orphan.h": "int y;\n",
                 "tests/test_orphan.c": '#include "orphan.h"\n',
             }, ["REACH-002 pal/orphan.h:1: PAL header is not included"]),
-            ("unowned exception cannot expire beyond 0.3.1 or add new group", {
+            ("exception without an owner", {
                 "scripts/reach_exceptions.json": json.dumps({
                     "unowned:new-bucket": {"until": "0.4.0", "reason": "none", "symbols": [f"{SHAPE}:area"]}
                 })
-            }, ["unowned:new-bucket: new unowned exception group is forbidden", "unowned:new-bucket: unowned exception expires at 0.4.0, beyond 0.3.1"]),
+            }, ["unowned:new-bucket: exceptions need an owner"]),
         ])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

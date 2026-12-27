@@ -1,10 +1,14 @@
-"""Deterministic 180-tick Sanctum third-person vertical-slice verification suite."""
+"""Third-person controller, camera and input map in a small arena, and the systems of the Sanctum project."""
 
 from std.benchmark import keep
 from std.ffi import external_call
 from std.math import cos, sin
 from std.memory import OpaquePointer
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true
+from ecs import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD, INVALID_ENTITY, World
+from ecs.archetype import entity_index
+from ecs.slab import COL_YAW, slab_col_f32
+from ecs.world import ecs_get_telemetry, ecs_spawn_archetype
 from gameplay import SpringArmCamera
 from input import (
     INPUT_EVENT_KEY,
@@ -15,20 +19,19 @@ from input import (
 from math.vec import HALF_PI, Vec3f
 from physics import BodyDesc, PhysicsWorld, physics_spawn_body, physics_world_destroy, physics_world_init
 from renderer.planner import build_orbit_camera_gpu, project_world_to_screen
+from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_set_root
 from sim_runtime import (
-    GameplayTriggerKind,
     LocomotionState,
     ProjectManifest,
     ThirdPersonController,
     ThirdPersonInput,
-    locomotion_state_to_u32,
     make_third_person_input_map,
     parse_project_manifest,
     third_person_input_from_map,
 )
-from systems.sanctum_arena import (
-    SanctumDemoArena, sanctum_demo_destroy, sanctum_demo_init, sanctum_demo_state_hash, sanctum_demo_step,
-)
+from systems import tick as sanctum_tick
 from workbench.project import ProjectSpec, parse_project
 
 # Allocation leak tracker backed by a C-allocated 4-word block [allocs, frees, alloc_bytes, free_bytes]
@@ -87,48 +90,36 @@ def _free_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi(
 
 
 @fieldwise_init
-struct SessionSummary(Copyable, Movable):
-    var final_hash: UInt64
-    var chain_hash: UInt64
-    var saw_idle: Bool
-    var saw_walk: Bool
-    var saw_run: Bool
-    var saw_step_up: Bool
-    var saw_jump: Bool
-    var saw_fall: Bool
-    var saw_land: Bool
-    var saw_checkpoint: Bool
-    var saw_goal: Bool
-    var saw_occluded: Bool
-    var min_occluded_dist: Float32
-    var recovered_dist: Float32
+struct Session(Copyable, Movable):
+    var hash: UInt64
+    var gaits: List[LocomotionState]  # Each one that the run went through
+    var stepped_up: Bool
     var peak_y: Float32
     var footsteps: UInt32
     var landings: UInt32
-    var triggers: UInt32
-    var audio_cues: UInt32
-    var final_pos: Vec3f
-    var final_cam_dist: Float32
+    var shortest_arm: Float32  # Behind the wall
+    var recovered_arm: Float32
+    var final_arm: Float32
 
 
 def _scripted_input(tick: Int) -> ThirdPersonInput:
-    """180-tick deterministic third-person script covering all Sanctum vertical-slice mechanics."""
+    """Walks up a step, jumps, turns the camera into a wall and back, and runs on, in 180 ticks."""
     if tick < 6:
         return ThirdPersonInput.idle()
     if tick < 36:
         # Walk forward along -Z
         return ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, False)
     if tick < 72:
-        # Sprint forward along -Z, auto-stepping up onto the 0.24m Sanctum dais & crossing checkpoint
+        # Sprint forward along -Z, up the 0.24 m step
         return ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, True)
     if tick == 72:
-        # Jump forward from the raised dais
+        # Jump forward from the step
         return ThirdPersonInput(0.0, 0.55, 0.0, 0.0, True, False)
     if tick < 116:
-        # Airborne arc (jump -> fall) and touchdown (land + landing audio cue)
+        # Airborne arc (jump -> fall) and touchdown
         return ThirdPersonInput(0.0, 0.55, 0.0, 0.0, False, False)
     if tick < 126:
-        # Orbit camera yaw toward HALF_PI so spring-arm sweeps into the +X colonnade wall
+        # Orbit camera yaw toward HALF_PI so spring-arm sweeps into the +X wall
         return ThirdPersonInput(0.0, 0.0, HALF_PI / Float32(10.0), 0.0, False, False)
     if tick < 136:
         # Hold occluded angle behind wall
@@ -139,101 +130,87 @@ def _scripted_input(tick: Int) -> ThirdPersonInput:
     if tick < 156:
         # Allow spring-arm to smoothly recover toward desired_dist
         return ThirdPersonInput.idle()
-    # Sprint forward into the Sanctum goal trigger volume
+    # Sprint forward again
     return ThirdPersonInput(0.0, 1.0, 0.0, 0.0, False, True)
 
 
-def _run_sanctum_session() raises -> SessionSummary:
-    var arena = SanctumDemoArena()
-    assert_equal(sanctum_demo_init(arena, _alloc_pages, _free_pages, True), Int32(0))
-    assert_true(arena.physics.storage_ptr != 0)
-    assert_true(arena.audio.arena_base != 0)
-
-    var dt = Float32(1.0 / 60.0)
-    var chain = UInt64(14695981039346656037)
-    var saw_idle = False
-    var saw_walk = False
-    var saw_run = False
-    var saw_step_up = False
-    var saw_jump = False
-    var saw_fall = False
-    var saw_land = False
-    var saw_checkpoint = False
-    var saw_goal = False
-    var saw_occluded = False
-    var min_occluded_dist = arena.camera.cfg.arm_length
-    var recovered_dist = Float32(0.0)
-    var peak_y = arena.controller.body.position.y
-
+def _run_session() raises -> Session:
+    var phys = PhysicsWorld.empty()
+    assert_equal(physics_world_init(phys, _alloc_pages, 16), Int32(0))
+    _ = physics_spawn_body(phys, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0), 0.1, 0.75))
+    _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(0.0, 0.12, -8.1), Vec3f(2.6, 0.12, 4.9)))  # The step
+    _ = physics_spawn_body(phys, BodyDesc.static_box(Vec3f(1.85, 2.0, -7.2), Vec3f(0.3, 2.0, 3.2)))  # The wall
+    var ctrl = ThirdPersonController.spawn(Vec3f(0.0, 0.915, 0.0), True)
+    var cam = SpringArmCamera(ctrl.body.position)
+    var run = Session(14695981039346656037, [], False, 0.0, 0, 0, cam.cfg.arm_length, 0.0, 0.0)
     for tick in range(180):
         var inp = _scripted_input(tick)
-        var rep = sanctum_demo_step(arena, inp, dt)
-        var step_h = sanctum_demo_state_hash(arena)
-        chain = (chain ^ step_h) * UInt64(1099511628211)
+        cam.orbit(inp.orbit_yaw, inp.orbit_pitch)
+        var s = sin(cam.yaw)
+        var c = cos(cam.yaw)
+        ctrl.step(phys, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, Float32(1.0 / 60.0))
+        cam.update(phys, ctrl.body.position, Float32(1.0 / 60.0))
 
-        if rep.locomotion == LocomotionState.idle:
-            saw_idle = True
-        elif rep.locomotion == LocomotionState.walk:
-            saw_walk = True
-        elif rep.locomotion == LocomotionState.run:
-            saw_run = True
-        elif rep.locomotion == LocomotionState.jump:
-            saw_jump = True
-        elif rep.locomotion == LocomotionState.fall:
-            saw_fall = True
-        elif rep.locomotion == LocomotionState.land:
-            saw_land = True
-
-        # Before jump (tick < 72), reaching dais height while grounded confirms auto-step
-        if tick < 72 and arena.controller.body.grounded != 0 and rep.player_pos.y > Float32(1.10):
-            saw_step_up = True
-        if rep.player_pos.y > peak_y:
-            peak_y = rep.player_pos.y
-
-        if rep.entered_trigger == GameplayTriggerKind.checkpoint:
-            saw_checkpoint = True
-        if rep.entered_trigger == GameplayTriggerKind.goal:
-            saw_goal = True
-
-        if tick >= 118 and tick < 142 and rep.camera_occluded:
-            saw_occluded = True
-            if rep.camera_dist < min_occluded_dist:
-                min_occluded_dist = rep.camera_dist
+        if ctrl.locomotion not in run.gaits:
+            run.gaits.append(ctrl.locomotion.copy())
+        run.stepped_up = run.stepped_up or (tick < 72 and ctrl.body.grounded != 0 and ctrl.body.position.y > 1.1)
+        run.peak_y = max(run.peak_y, ctrl.body.position.y)
+        if tick >= 118 and tick < 142 and cam.occluded:
+            run.shortest_arm = min(run.shortest_arm, cam.arm_length)
         if tick == 155:
-            assert_false(rep.camera_occluded)
-            recovered_dist = rep.camera_dist
+            assert_false(cam.occluded)
+            run.recovered_arm = cam.arm_length
+        for v in [ctrl.body.position, ctrl.body.velocity, cam.eye]:
+            for x in [v.x, v.y, v.z]:
+                run.hash = (run.hash ^ UInt64(x.to_bits())) * UInt64(1099511628211)
+    run.footsteps = ctrl.footstep_count
+    run.landings = ctrl.landing_count
+    run.final_arm = cam.arm_length
+    physics_world_destroy(phys, _free_pages)
+    return run^
 
-    assert_equal(arena.tick_count, UInt64(180))
-    assert_true(arena.audio.active_voice_count > 0)
 
-    var summary = SessionSummary(
-        sanctum_demo_state_hash(arena),
-        chain,
-        saw_idle,
-        saw_walk,
-        saw_run,
-        saw_step_up,
-        saw_jump,
-        saw_fall,
-        saw_land,
-        saw_checkpoint,
-        saw_goal,
-        saw_occluded,
-        min_occluded_dist,
-        recovered_dist,
-        peak_y,
-        arena.controller.footstep_count,
-        arena.controller.landing_count,
-        arena.controller.trigger_enter_count,
-        arena.audio_cues_emitted,
-        arena.controller.body.position,
-        arena.camera.arm_length,
-    )
+def _test_scripted_run() raises:
+    var run = _run_session()
+    for gait in [
+        LocomotionState.idle, LocomotionState.walk, LocomotionState.run, LocomotionState.jump, LocomotionState.fall,
+        LocomotionState.land,
+    ]:
+        assert_true(gait in run.gaits)
+    assert_true(run.stepped_up)
+    assert_true(run.peak_y > 2.0)
+    assert_true(run.footsteps >= 4 and run.landings >= 1)
+    # The arm pulls in before the wall and then comes back smoothly.
+    assert_true(run.shortest_arm < 2.0)
+    assert_true(run.recovered_arm > run.shortest_arm + 0.5 and run.final_arm > run.recovered_arm + 1.0)
+    assert_equal(run.hash, _run_session().hash)
+    print("scripted run: steps", run.footsteps, "landings", run.landings, "arm", run.shortest_arm, run.recovered_arm, run.final_arm)
 
-    sanctum_demo_destroy(arena, _free_pages)
-    assert_equal(arena.physics.storage_ptr, 0)
-    assert_equal(arena.audio.arena_base, UInt64(0))
-    return summary^
+
+def _test_sanctum_tick() raises:
+    """W walks the avatar at 3.5 m/s along the view, and the relic turns 0.85 rad/s."""
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _alloc_pages, 1, 64, _free_pages), Int32(0))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var root = ecs_spawn_archetype(world.raw_mut(), _alloc_pages, _free_pages, mask, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
+    scene_set_root(world, root)
+    var avatar = ecs_spawn_archetype(world.raw_mut(), _alloc_pages, _free_pages, mask, 0, root, 1.0, 0.5, 2.0)
+    var relic = ecs_spawn_archetype(world.raw_mut(), _alloc_pages, _free_pages, mask, 0, root, 0.0, 1.0, 0.0)
+    assert_true(ecs_bind_role(world, _alloc_pages, _free_pages, ROLE_MOVE, avatar))
+    assert_true(ecs_bind_role(world, _alloc_pages, _free_pages, ROLE_SPIN, relic))
+    var keys = make_third_person_input_map()
+    var dt = Float32(1.0 / 60.0)
+    for frame in range(60):
+        keys.begin_frame(dt, 0)
+        if frame == 0:
+            keys.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0.0, 0.0)
+        keys.evaluate(dt)
+        sanctum_tick(world, keys, dt)
+    var at = ecs_get_telemetry(world.raw(), avatar)
+    assert_almost_equal((Vec3f(at.local_x, at.local_y, at.local_z) - Vec3f(1.0, 0.5, 2.0)).length(), Float32(3.5), atol=1e-3)
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(relic))]
+    assert_almost_equal(slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)], Float32(0.85), atol=1e-3)
+    world^.destroy()
 
 
 def _test_coyote_time_and_input_map() raises:
@@ -271,7 +248,7 @@ def _test_coyote_time_and_input_map() raises:
     assert_true(ctrl.coyote_timer > Float32(0.0))
     ctrl.step(phys, fwd, right, ThirdPersonInput(0.0, 1.0, 0.0, 0.0, True, False), dt)
     assert_true(ctrl.body.velocity.y > Float32(5.0))
-    assert_equal(locomotion_state_to_u32(ctrl.locomotion), locomotion_state_to_u32(LocomotionState.jump))
+    assert_true(ctrl.locomotion == LocomotionState.jump)
     physics_world_destroy(phys, _free_pages)
     assert_equal(phys.storage_ptr, 0)
 
@@ -364,65 +341,12 @@ def main() raises:
     _test_coyote_time_and_input_map()
     _test_rest_height_and_jump_at_any_frame_rate()
     _test_controller_moves_along_the_drawn_view()
-
-    var run_a = _run_sanctum_session()
-    var run_b = _run_sanctum_session()
-
-    # Exact locomotion state transitions
-    assert_true(run_a.saw_idle)
-    assert_true(run_a.saw_walk)
-    assert_true(run_a.saw_run)
-    assert_true(run_a.saw_step_up)
-    assert_true(run_a.saw_jump)
-    assert_true(run_a.saw_fall)
-    assert_true(run_a.saw_land)
-    assert_true(run_a.peak_y > Float32(2.0))
-
-    # Spring-arm camera occlusion pull-in + smooth recovery
-    assert_true(run_a.saw_occluded)
-    assert_true(run_a.min_occluded_dist < Float32(2.0))
-    assert_true(run_a.recovered_dist > run_a.min_occluded_dist + Float32(0.5))
-    assert_true(run_a.final_cam_dist > run_a.recovered_dist + Float32(1.0))
-
-    # Footsteps, landing cues, and trigger volumes (checkpoint + goal)
-    assert_true(run_a.footsteps >= UInt32(4))
-    assert_true(run_a.landings >= UInt32(1))
-    assert_true(run_a.saw_checkpoint)
-    assert_true(run_a.saw_goal)
-    assert_true(run_a.triggers >= UInt32(2))
-    assert_true(run_a.audio_cues >= run_a.footsteps + run_a.landings + run_a.triggers)
-
-    # Bit-identical determinism across two independent 180-tick runs
-    assert_equal(run_a.final_hash, run_b.final_hash)
-    assert_equal(run_a.chain_hash, run_b.chain_hash)
-    assert_equal(run_a.footsteps, run_b.footsteps)
-    assert_equal(run_a.landings, run_b.landings)
-    assert_equal(run_a.triggers, run_b.triggers)
-    assert_equal(run_a.audio_cues, run_b.audio_cues)
-    assert_equal(run_a.final_pos.x, run_b.final_pos.x)
-    assert_equal(run_a.final_pos.y, run_b.final_pos.y)
-    assert_equal(run_a.final_pos.z, run_b.final_pos.z)
-    assert_equal(run_a.final_cam_dist, run_b.final_cam_dist)
+    _test_scripted_run()
+    _test_sanctum_tick()
 
     # Zero heap / PAL page leaks
     assert_true(trk[unsafe_offset=0] >= UInt64(5))
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
     assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
-    var allocs = trk[unsafe_offset=0]
+    print("PASS THIRD-PERSON CONTROLLER AND SANCTUM SYSTEMS | allocs", trk[unsafe_offset=0])
     _trk_end(trk)
-    print(
-        "PASS SANCTUM GAMEPLAY VERTICAL SLICE | 180 ticks, steps="
-        + String(run_a.footsteps)
-        + " landings="
-        + String(run_a.landings)
-        + " triggers="
-        + String(run_a.triggers)
-        + " cam_min="
-        + String(run_a.min_occluded_dist)
-        + " cam_rec="
-        + String(run_a.recovered_dist)
-        + " allocs="
-        + String(allocs)
-        + " hash="
-        + String(run_a.final_hash)
-    )

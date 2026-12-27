@@ -89,6 +89,8 @@ from ecs.archetype import (
     RESIDENCY_GPU_SWARM,
     Archetype,
     ObserverFn,
+    QueryCache,
+    archetype_matches,
     entity_index,
     entity_generation,
 )
@@ -99,8 +101,6 @@ from ecs.sparse_rel import (
 )
 from ecs.query import (
     IntegrateJobCtx,
-    query_integrate_pos_vel_simd,
-    query_refresh_cache,
     sincos_tile,
     system_integrate_velocity_parallel,
 )
@@ -156,13 +156,11 @@ from ecs.world import (
     ecs_arch_planar_view,
     ecs_get_comp_name,
     ecs_get_component_field_range,
-    ecs_set_archetype_residency,
     ecs_make_query_cache_256,
     ecs_make_schedule,
     ecs_schedule_run,
     ecs_propagate_waves,
     ecs_register_relation,
-    ecs_register_observer,
     ecs_reparent,
     ecs_set_sparse_component,
     ecs_get_sparse_component,
@@ -170,7 +168,6 @@ from ecs.world import (
     ecs_has_relation,
     ecs_instantiate_prefab,
     ecs_get_inherited,
-    ecs_get_inherited_blob,
     ecs_register_component,
     ecs_register_component_at_id,
     ecs_find_component_by_hash,
@@ -291,6 +288,15 @@ def _comp_name_str(world: EcsWorld, cid: Int) -> String:
     for i in range(n):
         out += chr(Int(buf[i]))
     return out
+
+
+def _matches(world: EcsWorld, query: QueryCache) -> List[Int]:
+    """Archetypes that a query with these masks visits."""
+    var found = List[Int]()
+    for i in range(Int(world.archetype_count)):
+        if archetype_matches(world.archetypes()[unsafe_offset=i], query):
+            found.append(i)
+    return found^
 
 
 # =========================================================================
@@ -603,12 +609,8 @@ def test_standalone_access_spec_auto_dag() raises:
     # Unregistered required component matches nothing (never silently matches all)
     for _ in range(5):
         _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
-    var q_ok = ecs_make_query_typed[Read[CoreTransform]](w, 0)
-    query_refresh_cache(q_ok, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
-    assert_true(q_ok.match_count > 0)
-    var q_unreg = ecs_make_query_typed[Read[CoreTransform], Read[UnregComp]](w, 1)
-    query_refresh_cache(q_unreg, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
-    assert_equal(q_unreg.match_count, UInt32(0))
+    assert_true(len(_matches(w, ecs_make_query_typed[Read[CoreTransform]](w, 0))) > 0)
+    assert_equal(len(_matches(w, ecs_make_query_typed[Read[CoreTransform], Read[UnregComp]](w, 1))), 0)
     _ = trace[0]
     ecs_world_destroy(w, _standalone_free)
 
@@ -694,17 +696,11 @@ def test_standalone_unfragmented_prefabs() raises:
     var st_deep = PrefabStats(0.0, 0, 0)
     assert_true(ecs_get_inherited[PrefabStats](w, deep_inst, cid_stats, st_deep))
     assert_equal(st_deep.xp_reward, UInt32(50))
-    assert_true(ecs_get_inherited_blob(w, deep_inst, cid_stats) != 0)
 
     # Default query excludes COMP_PREFAB entities (sees only 129 instances, not the 7 prefabs!)
-    var qm = CompMask256.zero()
-    qm.w0 = COMP_TRANSFORM
-    var qc = ecs_make_query_cache_256(w, 0, qm)
-    query_refresh_cache(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
-    assert_equal(qc.match_count, UInt32(2))
-    var m_arr = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
-    for k in range(Int(qc.match_count)):
-        var aidx = Int(m_arr[unsafe_offset=k])
+    var visited = _matches(w, ecs_make_query_cache_256(w, 0, CompMask256.from_lo(COMP_TRANSFORM)))
+    assert_equal(len(visited), 2)
+    for aidx in visited:
         assert_equal(w.archetypes()[unsafe_offset=aidx].comp_mask & COMP_PREFAB, UInt64(0))
 
     ecs_world_destroy(w, _standalone_free)
@@ -780,16 +776,11 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
     var r_gpu = w.entities()[unsafe_offset=Int(entity_index(e_gpu))]
     slab_col_f32(r_cpu.slab_ptr, 3)[unsafe_offset=Int(r_cpu.row_in_slab)] = 10.0
     slab_col_f32(r_gpu.slab_ptr, 3)[unsafe_offset=Int(r_gpu.row_in_slab)] = 10.0
-    assert_true(ecs_set_archetype_residency(w, Int(r_gpu.archetype_idx), RESIDENCY_GPU_SWARM))
-    assert_equal(w.archetypes()[unsafe_offset=Int(r_gpu.archetype_idx)].residency, RESIDENCY_GPU_SWARM)
+    w.archetypes()[unsafe_offset=Int(r_gpu.archetype_idx)].residency = RESIDENCY_GPU_SWARM
 
-    var qm = CompMask256.zero()
-    qm.w0 = COMP_TRANSFORM | COMP_VELOCITY
-    var qc = ecs_make_query_cache_256(w, 0, qm)
-    query_refresh_cache(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation)
-    assert_equal(qc.match_count, UInt32(1))
-    var m_arr = Pointer[UInt16, MutUntrackedOrigin](unsafe_from_address=Int(qc.matches_ptr))
-    assert_equal(Int(m_arr[unsafe_offset=0]), Int(r_cpu.archetype_idx))
+    var visited = _matches(w, ecs_make_query_cache_256(w, 0, CompMask256.from_lo(COMP_TRANSFORM | COMP_VELOCITY)))
+    assert_equal(len(visited), 1)
+    assert_equal(visited[0], Int(r_cpu.archetype_idx))
 
     var jctx = IntegrateJobCtx(0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var scratch = List[UInt64](capacity=8)
@@ -1200,10 +1191,11 @@ def _react_to_remove(world_addr: UInt64, ctx: UInt64, entity: UInt64, cid_kind: 
         keep(value)
 
 
-def _world_reacting_to(mask: UInt64, ctx: UInt64) raises -> EcsWorld:
+def _world_reacting_to(comp_id: Int, ctx: UInt64) raises -> EcsWorld:
+    """No component has the id -1."""
     var w = EcsWorld.empty()
     assert_equal(ecs_world_init(w, _standalone_alloc, 4096, _standalone_free), Int32(0))
-    _ = ecs_register_observer(w, mask, OBS_ON_REMOVE, _react_addr(), ctx)
+    _ = ecs_register_observer_comp_id(w, comp_id, OBS_ON_REMOVE, _react_addr(), ctx)
     return w^
 
 
@@ -1217,14 +1209,14 @@ def _spawn_at_origin(mut w: EcsWorld, mask: UInt64) -> UInt64:
 
 
 def test_despawn_from_its_own_callback_is_ignored() raises:
-    var w = _world_reacting_to(COMP_TRANSFORM, 0)      # no relation store
+    var w = _world_reacting_to(0, 0)      # no relation store
     assert_true(ecs_despawn(w, _spawn_at_origin(w, COMP_TRANSFORM)))
     assert_equal(w.alive_entity_count, UInt32(0))
     ecs_world_destroy(w, _standalone_free)
 
 
 def test_despawn_clears_sparse_components_that_callbacks_set() raises:
-    var w = _world_reacting_to(0, 0)
+    var w = _world_reacting_to(-1, 0)
     var cids = Array[Int, 2](fill=0)
     for i in range(2):
         cids[i] = ecs_register_component(w, _standalone_alloc, 0xA1 + UInt64(i), 8, 8, STORAGE_SPARSE_SET, 0, 0, 0, 0, 0, _standalone_free)
@@ -1242,7 +1234,7 @@ def test_despawn_clears_sparse_components_that_callbacks_set() raises:
 
 def test_despawn_reaches_more_victims_than_the_world_holds() raises:
     comptime HEIR = UInt64(1) << 9
-    var w = _world_reacting_to(HEIR, 1)
+    var w = _world_reacting_to(9, 1)
     var owns = ecs_register_relation(w, _standalone_alloc, _standalone_free, 0xA3, REL_FLAG_ON_DELETE_CASCADE)
     var line = Array[UInt64, 4](fill=_spawn_at_origin(w, COMP_TRANSFORM))      # root > hub > middle > leaf
     for i in range(1, 4):
@@ -1496,9 +1488,11 @@ def test_synced_rows_keep_their_flag_when_they_move() raises:
     ecs_mark_position_synced(w, rows[2])
     assert_true(ecs_despawn(w, first))
 
-    var qc = ecs_make_query_cache_256(w, 0, CompMask256.from_lo(M))
     for step in range(2):
-        query_integrate_pos_vel_simd(qc, w.archetypes(), Int(w.archetype_count), w.archetype_generation, 1.0, ecs_advance_epoch(w), w.entities_ptr)
+        _ = system_integrate_velocity_parallel(
+            w.archetypes(), Int(w.archetype_count), w.job_ctx(), w.slab_scratch(), MAX_SLAB_SCRATCH, 1.0, ecs_advance_epoch(w), None,
+            False, w.entities_ptr,
+        )
         for i in range(3):
             assert_equal(ecs_get_telemetry(w, rows[i]).local_x, Float32(step))
     ecs_world_destroy(w, _standalone_free)

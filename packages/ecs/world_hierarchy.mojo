@@ -266,50 +266,6 @@ def _ensure_root_in_wave0(
         world.wave_slots()[unsafe_offset=idx] = UInt32(ws + 1) if ws >= 0 else UInt32(0)
 
 
-def ecs_attach_hierarchy_node(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    child_entity: UInt64,
-    parent_entity: UInt64 = INVALID_ENTITY,
-) -> Bool:
-    """Fast O(1) spawn-time hierarchy attachment for user ChildOf entities (core or planar components)."""
-    if not ecs_is_alive(world, child_entity) or child_entity == parent_entity:
-        return False
-    var ents = world.entities()
-    var cidx = Int(entity_index(child_entity))
-    var crec = ents[unsafe_offset=cidx]
-    var depth = 0
-    var p_slab: UInt64 = 0
-    var p_row: UInt16 = 0
-    var valid_p = parent_entity != INVALID_ENTITY and ecs_is_alive(world, parent_entity)
-    if valid_p:
-        var pidx = Int(entity_index(parent_entity))
-        if world.wave_slot_of(pidx) == 0:
-            _ensure_root_in_wave0(world, alloc_fn, free_fn, parent_entity)
-        var prec = ents[unsafe_offset=pidx]
-        depth = prec.depth() + 1
-        if depth >= MAX_DEPTH_LEVELS:
-            return False
-        p_slab = prec.slab_ptr
-        p_row = prec.row_in_slab
-    var ws = _depth_bucket_add(
-        world, alloc_fn, free_fn, child_entity, parent_entity if valid_p else INVALID_ENTITY,
-        crec.slab_ptr, crec.row_in_slab, p_slab, p_row, depth,
-    )
-    if ws < 0:
-        return False
-    if world.wave_slots_ptr != 0:
-        world.wave_slots()[unsafe_offset=cidx] = UInt32(ws + 1)
-    crec.set_depth(depth)
-    ents[unsafe_offset=cidx] = crec
-    if valid_p and _ensure_relations_init(world, alloc_fn, free_fn):
-        if world.relations.free_edge_head < 0 and world.relations.edge_used >= world.relations.edge_cap:
-            _ = relation_store_ensure_edge_cap(world.relations, alloc_fn, free_fn)
-        _ = relation_add_pair(world.relations, child_entity, world.childof_rel_id, parent_entity)
-    return True
-
-
 def ecs_reparent(
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,

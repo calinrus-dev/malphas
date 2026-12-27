@@ -9,7 +9,7 @@ from abi.host import (
 from ecs import Entity
 from ecs.archetype import INVALID_ENTITY
 from ecs.world import ecs_get_telemetry, ecs_propagate_waves, ecs_set_local_pos
-from scene.gpu_slots import scene_gpu_slot_owner
+from scene.gpu_slots import _gpu_slots
 from scene.scene_components import PRIM_CUBE, PRIM_POINT_LIGHT, PRIM_SPHERE
 from scene.scene_state import scene_root
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
@@ -173,7 +173,7 @@ def main() raises:
     spawn.arg0 = PRIM_SPHERE
     assert_true(editor_dispatch_command(state, frame, spawn, _test_alloc_pages, _test_free_pages).ok)
     var sphere = state.selected_entity_id
-    var cube_slot = scene_gpu_slot_owner(state.ecs, 4)
+    var cube_slot = _gpu_slots(state.ecs).value()[].owners()[4]
     click(state, frame, 254, MOD_CTRL)
     assert_equal(count(state), 2)
     assert_equal(state.selected_entity_id, cube)
@@ -181,7 +181,7 @@ def main() raises:
     group = state.selected_entity_id
     assert_equal(tree_parent(state.ecs, cube), group)
     assert_equal(tree_parent(state.ecs, sphere), group)
-    assert_equal(scene_gpu_slot_owner(state.ecs, 4), cube_slot)
+    assert_equal(_gpu_slots(state.ecs).value()[].owners()[4], cube_slot)
     # Move the container just before Play, without first propagating an editor frame.
     ecs_set_local_pos(state.ecs.raw_mut(), group, 10, 4, -3)
     ecs_set_local_pos(state.ecs.raw_mut(), cube, 0, 3, 0)

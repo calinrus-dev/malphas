@@ -19,24 +19,14 @@ from ecs.slab import (
     COMP_DISABLED,
     COMP_DATA,
     COL_LOCAL_X,
-    COL_LOCAL_Y,
-    COL_LOCAL_Z,
     COL_VEL_X,
-    COL_VEL_Y,
-    COL_VEL_Z,
-    COL_WORLD_X,
-    COL_WORLD_Y,
-    COL_WORLD_Z,
     COL_YAW,
-    COL_DATA_0,
     slab_header,
     slab_has_col,
-    slab_get_tile_epoch,
     slab_col_entity_ids,
     slab_mark_row_epoch,
     slab_col_f32,
     slab_mark_all_epochs,
-    pop_next_dirty_tile,
 )
 from ecs.archetype import (
     RESIDENCY_CPU_HOT,
@@ -44,8 +34,6 @@ from ecs.archetype import (
     EntityRecord,
     entity_index,
     Archetype,
-    QueryCache,
-    query_refresh_cache,
     slab_table,
 )
 
@@ -244,35 +232,6 @@ def _dispatch_slab_slice[track_workers: Bool = True](
     return c.w0 + c.w1 + c.w2 + c.w3 + c.w4 + c.w5 + c.w6 + c.w7 + c.w8 + c.w9 + c.w10 + c.w11 + c.w12 + c.w13 + c.w14 + c.w15
 
 
-@always_inline
-def query_integrate_pos_vel_simd(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-    dt: Float32,
-    epoch: UInt32 = 1,
-    entities_ptr: UInt64 = 0,
-):
-    """Cached single-threaded W=8 column-major AVX2 integration + O(1) uniform_epoch over contiguous slab_ptrs."""
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = qc.matches()
-    var vdt = TileF32(dt)
-    for m in range(Int(qc.match_count)):
-        var arch_p = archetypes.unsafe_offset(Int(matches[unsafe_offset=m]))
-        if arch_p[].slab_ptrs_ptr != 0:
-            var s_arr = arch_p[].slab_ptrs()
-            var n_s = Int(arch_p[].slab_count)
-            for s_i in range(n_s):
-                var nxt: UInt64 = s_arr[unsafe_offset=s_i + 1] if (s_i + 1 < n_s) else 0
-                _integrate_slab_pure_avx2(s_arr[unsafe_offset=s_i], vdt, epoch, entities_ptr, nxt)
-        else:
-            var cur = arch_p[].head_slab_ptr
-            while cur != 0:
-                _integrate_slab_pure_avx2(cur, vdt, epoch, entities_ptr)
-                cur = slab_header(cur)[].next_slab_ptr
-
-
 def system_integrate_velocity_parallel[track_workers: Bool = True](
     archetypes: Pointer[Archetype, MutUntrackedOrigin],
     arch_count: Int,
@@ -353,253 +312,6 @@ def system_integrate_velocity_parallel[track_workers: Bool = True](
         if w > max_workers_seen:
             max_workers_seen = w
     return max_workers_seen
-
-
-def query_frag_data_scale[accumulate: Bool = True](
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-    scale: Float32,
-    epoch: UInt32 = 1,
-) -> Float64:
-    """Cached multi-archetype W=8 SIMD sweep over COMP_DATA + O(1) uniform_epoch."""
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = qc.matches()
-    var vscale = TileF32(scale)
-    var acc_f64: Float64 = 0.0
-    for m in range(Int(qc.match_count)):
-        var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
-        var n_s = Int(arch.slab_count)
-        var use_arr = arch.slab_ptrs_ptr != 0
-        var cur = arch.head_slab_ptr
-        var s_i = 0
-        while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
-            var h = slab_header(s_addr)[]
-            var n_ent = Int(h.entity_count)
-            if n_ent > 0:
-                var dp = slab_col_f32(s_addr, COL_DATA_0)
-                var full_tiles = n_ent >> 3
-                comptime if accumulate:
-                    var tile_acc = TileF32(0.0)
-                    for t in range(full_tiles):
-                        var o = t * TILE_WIDTH
-                        var v = dp.unsafe_load[width=TILE_WIDTH](o) * vscale
-                        dp.unsafe_store(o, v)
-                        tile_acc += v
-                    acc_f64 += Float64(tile_acc.reduce_add())
-                    for r in range(full_tiles * TILE_WIDTH, n_ent):
-                        var s_v = dp[unsafe_offset=r] * scale
-                        dp[unsafe_offset=r] = s_v
-                        acc_f64 += Float64(s_v)
-                else:
-                    var t = 0
-                    while t + 4 <= full_tiles:
-                        var o0 = t * TILE_WIDTH; var o1 = o0 + TILE_WIDTH; var o2 = o0 + 2 * TILE_WIDTH; var o3 = o0 + 3 * TILE_WIDTH
-                        dp.unsafe_store(o0, dp.unsafe_load[width=TILE_WIDTH](o0) * vscale)
-                        dp.unsafe_store(o1, dp.unsafe_load[width=TILE_WIDTH](o1) * vscale)
-                        dp.unsafe_store(o2, dp.unsafe_load[width=TILE_WIDTH](o2) * vscale)
-                        dp.unsafe_store(o3, dp.unsafe_load[width=TILE_WIDTH](o3) * vscale)
-                        t += 4
-                    while t < full_tiles:
-                        var o = t * TILE_WIDTH
-                        dp.unsafe_store(o, dp.unsafe_load[width=TILE_WIDTH](o) * vscale)
-                        t += 1
-                    for r in range(full_tiles * TILE_WIDTH, n_ent):
-                        dp[unsafe_offset=r] *= scale
-                slab_mark_all_epochs(s_addr, n_ent, epoch)
-            if use_arr:
-                s_i += 1
-            else:
-                cur = h.next_slab_ptr
-    return acc_f64
-
-
-@always_inline
-def _heavy_transform_tile(
-    lx: Pointer[Float32, MutUntrackedOrigin],
-    ly: Pointer[Float32, MutUntrackedOrigin],
-    lz: Pointer[Float32, MutUntrackedOrigin],
-    vx: Pointer[Float32, MutUntrackedOrigin],
-    vy: Pointer[Float32, MutUntrackedOrigin],
-    vz: Pointer[Float32, MutUntrackedOrigin],
-    wx: Pointer[Float32, MutUntrackedOrigin],
-    wy: Pointer[Float32, MutUntrackedOrigin],
-    wz: Pointer[Float32, MutUntrackedOrigin],
-    o: Int,
-    vdt: TileF32,
-    c01: TileF32,
-    c005: TileF32,
-) -> TileF32:
-    var px = vx.unsafe_load[width=TILE_WIDTH](o).fma(vdt, lx.unsafe_load[width=TILE_WIDTH](o))
-    var py = vy.unsafe_load[width=TILE_WIDTH](o).fma(vdt, ly.unsafe_load[width=TILE_WIDTH](o))
-    var pz = vz.unsafe_load[width=TILE_WIDTH](o).fma(vdt, lz.unsafe_load[width=TILE_WIDTH](o))
-    lx.unsafe_store(o, px); ly.unsafe_store(o, py); lz.unsafe_store(o, pz)
-    var sc = sincos_tile(px.fma(c01, py * c005))
-    var rx = px.fma(sc[1], -(pz * sc[0]))
-    wx.unsafe_store(o, rx); wy.unsafe_store(o, py); wz.unsafe_store(o, px.fma(sc[0], pz * sc[1]))
-    return rx
-
-
-def query_heavy_transform_simd(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-    dt: Float32,
-    epoch: UInt32 = 1,
-) -> Float64:
-    """General SIMD W=8 heavy transform workload (pos integration + 3D Y-rotation into world_pos)."""
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = qc.matches()
-    var vdt = TileF32(dt)
-    var c01 = TileF32(0.1)
-    var c005 = TileF32(0.05)
-    var total_f64: Float64 = 0.0
-    for m in range(Int(qc.match_count)):
-        var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
-        var n_s = Int(arch.slab_count)
-        var use_arr = arch.slab_ptrs_ptr != 0
-        var cur = arch.head_slab_ptr
-        var s_i = 0
-        while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
-            var hdr = slab_header(s_addr)
-            var n_ent = Int(hdr[].entity_count)
-            var full_tiles = n_ent >> 3
-            if n_ent > 0:
-                var lx = slab_col_f32(s_addr, COL_LOCAL_X); var ly = slab_col_f32(s_addr, COL_LOCAL_Y); var lz = slab_col_f32(s_addr, COL_LOCAL_Z)
-                var vx = slab_col_f32(s_addr, COL_VEL_X); var vy = slab_col_f32(s_addr, COL_VEL_Y); var vz = slab_col_f32(s_addr, COL_VEL_Z)
-                var wx = slab_col_f32(s_addr, COL_WORLD_X); var wy = slab_col_f32(s_addr, COL_WORLD_Y); var wz = slab_col_f32(s_addr, COL_WORLD_Z)
-                var slab_acc = TileF32(0.0)
-                for t in range(full_tiles):
-                    slab_acc += _heavy_transform_tile(lx, ly, lz, vx, vy, vz, wx, wy, wz, t * TILE_WIDTH, vdt, c01, c005)
-                total_f64 += Float64(slab_acc.reduce_add())
-                var rem_base = full_tiles * TILE_WIDTH
-                if rem_base < n_ent:
-                    var rx = _heavy_transform_tile(lx, ly, lz, vx, vy, vz, wx, wy, wz, rem_base, vdt, c01, c005)
-                    for r in range(n_ent - rem_base):
-                        total_f64 += Float64(rx[r])
-                slab_mark_all_epochs(s_addr, n_ent, epoch, DIRTY_CH_XFORM | DIRTY_CH_KINEMATICS | DIRTY_CH_EDITOR)
-            if use_arr:
-                s_i += 1
-            else:
-                cur = hdr[].next_slab_ptr
-    return total_f64
-
-
-@always_inline
-def _copy_local_to_world_tile(
-    lx: Pointer[Float32, MutUntrackedOrigin],
-    ly: Pointer[Float32, MutUntrackedOrigin],
-    lz: Pointer[Float32, MutUntrackedOrigin],
-    wx: Pointer[Float32, MutUntrackedOrigin],
-    wy: Pointer[Float32, MutUntrackedOrigin],
-    wz: Pointer[Float32, MutUntrackedOrigin],
-    o: Int,
-    n_ent: Int,
-    mut slab_acc: TileF32,
-    mut total_f64: Float64,
-):
-    var px = lx.unsafe_load[width=TILE_WIDTH](o)
-    wx.unsafe_store(o, px)
-    wy.unsafe_store(o, ly.unsafe_load[width=TILE_WIDTH](o))
-    wz.unsafe_store(o, lz.unsafe_load[width=TILE_WIDTH](o))
-    var rem = n_ent - o
-    if rem >= TILE_WIDTH:
-        slab_acc += px
-    else:
-        for r in range(rem):
-            total_f64 += Float64(px[r])
-
-
-def query_changed_since_epoch(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-    mut reader_last_epoch: UInt32,
-    current_epoch: UInt32,
-) -> Float64:
-    """
-    Non-Destructive Multi-Consumer Tile-Epoch Change Detection:
-    O(1) clean chunk skip via slab_max_epoch, O(1) full-chunk stream via uniform_epoch,
-    and exact per-tile granularity via max(uniform_epoch, tile_epochs[t]).
-    """
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = qc.matches()
-    var last_ep = reader_last_epoch
-    var total_f64: Float64 = 0.0
-    for m in range(Int(qc.match_count)):
-        var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
-        var n_s = Int(arch.slab_count)
-        var use_arr = arch.slab_ptrs_ptr != 0
-        var cur = arch.head_slab_ptr
-        var s_i = 0
-        while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
-            var h = slab_header(s_addr)[]
-            if h.slab_max_epoch > last_ep:
-                var n_ent = Int(h.entity_count)
-                var n_tiles = (n_ent + TILE_WIDTH - 1) >> 3
-                var lx = slab_col_f32(s_addr, COL_LOCAL_X); var ly = slab_col_f32(s_addr, COL_LOCAL_Y); var lz = slab_col_f32(s_addr, COL_LOCAL_Z)
-                var wx = slab_col_f32(s_addr, COL_WORLD_X); var wy = slab_col_f32(s_addr, COL_WORLD_Y); var wz = slab_col_f32(s_addr, COL_WORLD_Z)
-                var slab_acc = TileF32(0.0)
-                if h.uniform_epoch > last_ep:
-                    for t in range(n_tiles):
-                        _copy_local_to_world_tile(lx, ly, lz, wx, wy, wz, t * TILE_WIDTH, n_ent, slab_acc, total_f64)
-                else:
-                    for t in range(n_tiles):
-                        if slab_get_tile_epoch(s_addr, h, t) > last_ep:
-                            _copy_local_to_world_tile(lx, ly, lz, wx, wy, wz, t * TILE_WIDTH, n_ent, slab_acc, total_f64)
-                total_f64 += Float64(slab_acc.reduce_add())
-            if use_arr:
-                s_i += 1
-            else:
-                cur = h.next_slab_ptr
-    reader_last_epoch = current_epoch
-    return total_f64
-
-
-def query_sparse_changed_sweep(
-    mut qc: QueryCache,
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    world_arch_gen: UInt32,
-) -> Float64:
-    """Single-consumer hardware CTZ sparse sweep over changed_sim_mask (GPU/render consumer)."""
-    query_refresh_cache(qc, archetypes, arch_count, world_arch_gen)
-    var matches = qc.matches()
-    var total_f64: Float64 = 0.0
-    for m in range(Int(qc.match_count)):
-        var arch = archetypes[unsafe_offset=Int(matches[unsafe_offset=m])]
-        var n_s = Int(arch.slab_count)
-        var use_arr = arch.slab_ptrs_ptr != 0
-        var cur = arch.head_slab_ptr
-        var s_i = 0
-        while (s_i < n_s) if use_arr else (cur != 0):
-            var s_addr = arch.slab_ptrs()[unsafe_offset=s_i] if use_arr else cur
-            var hdr = slab_header(s_addr)
-            var mask = hdr[].dirty_pos.changed_sim_mask
-            if mask != 0:
-                var n_ent = Int(hdr[].entity_count)
-                var lx = slab_col_f32(s_addr, COL_LOCAL_X); var ly = slab_col_f32(s_addr, COL_LOCAL_Y); var lz = slab_col_f32(s_addr, COL_LOCAL_Z)
-                var wx = slab_col_f32(s_addr, COL_WORLD_X); var wy = slab_col_f32(s_addr, COL_WORLD_Y); var wz = slab_col_f32(s_addr, COL_WORLD_Z)
-                var slab_acc = TileF32(0.0)
-                while mask != 0:
-                    var tile = pop_next_dirty_tile(mask)
-                    _copy_local_to_world_tile(lx, ly, lz, wx, wy, wz, tile * TILE_WIDTH, n_ent, slab_acc, total_f64)
-                total_f64 += Float64(slab_acc.reduce_add())
-                hdr[].dirty_pos.clear_sim()
-            if use_arr:
-                s_i += 1
-            else:
-                cur = hdr[].next_slab_ptr
-    return total_f64
-
-
-from ecs.query_blobs import query_dynamic_blobs_update
 
 
 # =========================================================================

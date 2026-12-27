@@ -107,7 +107,7 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
-from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slot_owner
+from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_role_bindings_cid, ecs_set_authored_mesh
 from scene.scene_runtime import scene_world_init
 from scene.scene_components import (
@@ -153,7 +153,7 @@ from scene.scene_components import (
     rhi_sync_world_lights_and_env,
     verify_scene_component_layouts,
 )
-from renderer.planner import DirtyXformPacket, build_camera_from_component, rhi_pack_dirty_xform_packets
+from renderer.planner import DirtyXformPacket, _pack_dirty_xform_packets_impl, build_camera_from_component
 from audio import AUDIO_MAT_GLASS, AUDIO_MAT_WOOD, MalphasAudioWorld, audio_world_destroy, audio_world_init
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from scene.acoustic_material import AcousticMaterial, ecs_set_acoustic_material
@@ -1417,15 +1417,13 @@ def test_planner_empties_the_gpu_slots_of_prefabs() raises:
     var left_behind = DirtyXformPacket(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0)
     var instances = List[DirtyXformPacket](length=4, fill=left_behind)
     var ring = List[DirtyXformPacket](length=4, fill=left_behind)
-    var sent = rhi_pack_dirty_xform_packets(
-        w.raw().archetypes(), w.archetype_count(), ring.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 4, 4
-    )
-    keep(ring)
+    var flushed: UInt32 = 0
+    var sent = _pack_dirty_xform_packets_impl(w.raw().archetypes(), w.archetype_count(), Span(ring), 4, -1, flushed)
     for i in range(Int(sent)):
         instances[Int(ring[i].gpu_slot)] = ring[i]
     assert_equal(scene_gpu_slot_count(w), UInt32(4))
     for slot in range(4):
-        var shown = scene_gpu_slot_owner(w, slot) != prefab
+        var shown = _gpu_slots(w).value()[].owners()[slot] != prefab
         assert_equal(instances[slot].sphere_r > 0.0, shown)
         assert_equal(instances[slot].c0x, Float32(1.0) if shown else Float32(0.0))
     w^.destroy()

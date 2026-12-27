@@ -3,7 +3,7 @@
 from std.benchmark import keep
 from std.ffi import external_call
 from std.memory import OpaquePointer
-from std.testing import assert_almost_equal, assert_equal, assert_raises, assert_true
+from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import HostIoTable
 from audio import (
     AUDIO_BLOCK_FRAMES,
@@ -12,23 +12,12 @@ from audio import (
     AUDIO_MAT_STONE,
     AUDIO_MAT_WOOD,
     AUDIO_SAMPLE_RATE,
-    EarlyReflectionBank,
     GEOM_BAR_BEAM,
-    GEOM_HOLLOW_CYLINDER,
-    MAT_BRONZE_BELL,
-    MAT_OAK_WOOD,
-    MAT_STEEL,
     MalphasAudioWorld,
-    ModalBank,
-    ModalImpactVoice,
-    ROOM_GOTHIC_CATHEDRAL,
     ROOM_SANCTUM_CHAMBER,
-    ROOM_SMALL_BEDROOM,
     ZONE_CENTER,
-    ZONE_CORNER,
     ZONE_EDGE,
-    audio_apply_fdtd_room_reflections,
-    audio_apply_fem_modal_bank,
+    audio_apply_fdtd_room_bytes,
     audio_apply_fem_modal_bytes,
     audio_mount_default_acoustics,
     audio_play_foley,
@@ -38,8 +27,7 @@ from audio import (
     audio_world_destroy,
     audio_world_init,
 )
-from audio.audio import audio_spawn_voice_3d
-from audio.modal_synth import FEM_GAIN_SUM, MODAL_MODES
+from audio.modal_synth import FEM_GAIN_SUM, MODAL_MODES, ROOM_COUNT
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from foley import FoleyKind
 from math.vec import Vec3f
@@ -81,6 +69,13 @@ def _host_write_file_noop(
     return -1
 
 
+comptime FEM_BANK = StaticString("assets/acoustics/phoenix_fem_modal_72.bin")
+
+
+def _bytes_ptr(data: List[UInt8]) -> Pointer[UInt8, ImmAnyOrigin]:
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
+
+
 def _read_file_bytes(path: String) raises -> List[UInt8]:
     with open(path, "r") as f:
         var s = f.read_bytes()
@@ -117,7 +112,7 @@ def _assert_same_audio(a: List[Float32], b: List[Float32]) raises:
 
 
 def _check_voices(
-    world: MalphasAudioWorld, material: Int32, freqs: List[Float32], decays: List[Float32], edge: List[Int]
+    world: MalphasAudioWorld, material: Int32, freqs: List[Float32], decays: List[Float32], gains: List[Int]
 ) raises:
     for i in range(MODAL_VOICES_PER_MATERIAL):
         ref synth = world.modal.value()[].synths[Int(material) * MODAL_VOICES_PER_MATERIAL + i]
@@ -131,7 +126,7 @@ def _check_voices(
         for k in range(len(freqs)):
             assert_almost_equal(f[unsafe_offset=k], freqs[k], atol=0.006)
             assert_almost_equal(tau[unsafe_offset=k], 1.0 / decays[k], rtol=0.001)
-            assert_almost_equal(amp[unsafe_offset=k] / amp[], Float32(edge[k]) / Float32(edge[0]), atol=1e-6)
+            assert_almost_equal(amp[unsafe_offset=k] / amp[], Float32(gains[k]) / Float32(gains[0]), atol=1e-6)
 
 
 def _test_startup_banks() raises:
@@ -142,6 +137,11 @@ def _test_startup_banks() raises:
     _check_voices(world, AUDIO_MAT_STONE, [275.18, 420.51], [6.289, 10.679], [255, 252])
     _check_voices(world, AUDIO_MAT_WOOD, [236.98, 368.17], [14.205, 24.392], [255, 252])
     _check_voices(world, AUDIO_MAT_GLASS, [324.2, 492.82], [1.072, 1.888], [255, 252])
+    # The third and the fourth mode of a bar do not move at its center.
+    var bank = _read_file_bytes(FEM_BANK)
+    assert_equal(audio_apply_fem_modal_bytes(world, _bytes_ptr(bank), len(bank), GEOM_BAR_BEAM, ZONE_CENTER), Int32(0))
+    _check_voices(world, AUDIO_MAT_METAL, [303.42, 467.0, 824.91, 1038.02], [1.236, 2.107, 5.301, 8.044], [156, 155, 0, 0])
+    keep(bank)
     audio_world_destroy(world, _test_free)
 
 
@@ -150,7 +150,6 @@ def _test_reset_keeps_banks() raises:
     var fresh = _mounted_world()
     for mat in range(4):
         _ = audio_trigger_modal_impact(used, Int32(mat), Vec3f(1.0, 0.0, 0.0), 1.8, 1.0)
-    _ = audio_spawn_voice_3d(used, 1, Vec3f(0.0, 1.0, 0.0), 440.0, 0.5, 0.0, True)
     _ = audio_play_foley(used, FoleyKind.pickup_chime, Vec3f(0.0, 1.0, 0.0))
     _ = _render(used, 4096, AUDIO_BLOCK_FRAMES)
     audio_reset_playback(used)
@@ -219,146 +218,36 @@ def _test_hostile_modal_bytes(valid: List[UInt8]) raises:
             data[offsets[i] + j] = patches[i][j]
         if len(patches[i]) == 0:
             _ = data.pop()
-        with assert_raises():
-            _ = ModalBank.load_bytes(data)
-        var ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(data.unsafe_ptr()))
-        # Only the mounted objects are decoded in place, so a bad value must sit in one of them.
-        assert_equal(audio_apply_fem_modal_bytes(world, ptr, len(data), GEOM_BAR_BEAM, ZONE_EDGE), Int32(-2))
-        _ = len(data)
+        # Only the mounted objects are decoded, so a bad value must sit in one of them.
+        assert_equal(audio_apply_fem_modal_bytes(world, _bytes_ptr(data), len(data), GEOM_BAR_BEAM, ZONE_EDGE), Int32(-2))
+        keep(data)
     audio_world_destroy(world, _test_free)
 
 
-def _test_room_reverb_time() raises:
+def _test_every_room_of_the_bank() raises:
+    """Each room takes its reverb time from the manifest, and its first four reflections in the order in which they arrive."""
     var manifest = open("assets/acoustics/phoenix_acoustics_manifest.json", "r").read()
     var world = _mounted_world()
     assert_almost_equal(world.env_probe.rt60_mid, Float32(2.3), atol=1e-4)
-    var bank = EarlyReflectionBank.load_bytes(_read_file_bytes("assets/acoustics/phoenix_early_reflections.bin"))
+    var bank = _read_file_bytes("assets/acoustics/phoenix_early_reflections.bin")
     var rooms = manifest[byte=manifest.find("\"fdtd_rooms\""):].split("\"rt60_s\": ")
-    for room in range(bank.count):
-        assert_equal(audio_apply_fdtd_room_reflections(world, bank, room), Int32(0))
+    for room in range(ROOM_COUNT):
+        assert_equal(audio_apply_fdtd_room_bytes(world, _bytes_ptr(bank), len(bank), room), Int32(0))
         var baked = rooms[room + 1]
         assert_almost_equal(Float64(world.env_probe.rt60_mid), atof(baked[byte=: baked.find(",")]), atol=1e-4)
-    audio_world_destroy(world, _test_free)
-
-
-def _test_a_full_mixer_drops_the_least_audible_voice() raises:
-    var world = _mounted_world()
-    _ = _render(world, AUDIO_BLOCK_FRAMES, AUDIO_BLOCK_FRAMES)
-    # Slot 0 is loud and near, slot 1 quiet and near, slot 2 loud and 400 m away.
-    for i in range(64):
-        var gain = Float32(0.05) if i == 1 else Float32(1.0)
-        var z = Float32(-400.0) if i == 2 else Float32(-1.0)
-        assert_equal(audio_spawn_voice_3d(world, UInt64(i + 1), Vec3f(0, 0, z), 440.0, gain, 0.0, True), Int32(i))
-    assert_equal(audio_spawn_voice_3d(world, 65, Vec3f(0, 0, -1), 440.0, 1.0, 0.0, True), Int32(2))
-    assert_equal(audio_spawn_voice_3d(world, 66, Vec3f(0, 0, -1), 440.0, 1.0, 0.0, True), Int32(1))
+        ref probe = world.env_probe
+        assert_true(probe.er_delay_ms_0 >= 1.0 and probe.er_delay_ms_1 > probe.er_delay_ms_0)
+        assert_true(probe.er_delay_ms_2 > probe.er_delay_ms_1 and probe.er_delay_ms_3 > probe.er_delay_ms_2)
+    assert_equal(audio_apply_fdtd_room_bytes(world, _bytes_ptr(bank), len(bank), ROOM_COUNT), Int32(-2))
+    keep(bank)
     audio_world_destroy(world, _test_free)
 
 
 def main() raises:
     _test_startup_banks()
-    _test_room_reverb_time()
-    _test_a_full_mixer_drops_the_least_audible_voice()
+    _test_every_room_of_the_bank()
     _test_reset_keeps_banks()
     _test_ring_out()
     _test_four_strikes_at_once_leave_headroom()
-    _test_hostile_modal_bytes(_read_file_bytes("assets/acoustics/phoenix_fem_modal_72.bin"))
-
-    var raw = _read_file_bytes("assets/acoustics/phoenix_fem_modal_72.bin")
-    var bank = ModalBank.load_bytes(raw)
-    assert_equal(bank.count, 72)
-
-    var idx_steel = bank.preset_index(GEOM_BAR_BEAM, MAT_STEEL)
-    var idx_wood = bank.preset_index(GEOM_BAR_BEAM, MAT_OAK_WOOD)
-    var idx_bell = bank.preset_index(GEOM_HOLLOW_CYLINDER, MAT_BRONZE_BELL)
-
-    # Verify real physical eigenvalue separation: steel rings longer than oak wood (decay ratio > 5x)
-    var d_steel = bank.presets[idx_steel].decays_s[0]
-    var d_wood = bank.presets[idx_wood].decays_s[0]
-    assert_true(d_wood > d_steel * Float32(5.0))
-
-    # Synthesize 4800 samples (100 ms @ 48 kHz) for center vs edge strikes and verify distinct waveforms
-    var v_center = ModalImpactVoice()
-    var v_edge = ModalImpactVoice()
-    v_center.strike(bank.presets[idx_bell], Float32(6.0), Float32(1.0), ZONE_CENTER)
-    v_edge.strike(bank.presets[idx_bell], Float32(6.0), Float32(1.0), ZONE_EDGE)
-
-    var e_center = Float32(0.0)
-    var e_edge = Float32(0.0)
-    var diff_e = Float32(0.0)
-    for _ in range(4800):
-        var sc = v_center.step_sample()
-        var se = v_edge.step_sample()
-        e_center += sc * sc
-        e_edge += se * se
-        var d = sc - se
-        diff_e += d * d
-    assert_true(e_center > Float32(0.01) and e_edge > Float32(0.01))
-    assert_true(diff_e > Float32(0.001))
-
-    # Verify steel tail retains much more energy after 200 ms than damped oak wood
-    var v_st = ModalImpactVoice()
-    var v_wd = ModalImpactVoice()
-    v_st.strike(bank.presets[idx_steel], Float32(8.0), Float32(1.0), ZONE_CORNER)
-    v_wd.strike(bank.presets[idx_wood], Float32(8.0), Float32(1.0), ZONE_CORNER)
-    var tail_st = Float32(0.0)
-    var tail_wd = Float32(0.0)
-    for n in range(9600):
-        var a = v_st.step_sample()
-        var b = v_wd.step_sample()
-        if n >= 7200:
-            tail_st += a * a
-            tail_wd += b * b
-    assert_true(tail_st > tail_wd * Float32(10.0))
-
-    # Live MalphasAudioWorld integration: load 72-object FEM bank + 18-room FDTD reflection bank and render stereo blocks
-    var er_raw = _read_file_bytes("assets/acoustics/phoenix_early_reflections.bin")
-    var er_bank = EarlyReflectionBank.load_bytes(er_raw)
-    assert_equal(er_bank.count, 18)
-
-    var world = MalphasAudioWorld.empty()
-    assert_equal(audio_world_init(world, _test_alloc, _test_free, AUDIO_SAMPLE_RATE, AUDIO_BLOCK_FRAMES), Int32(0))
-    assert_equal(audio_apply_fem_modal_bank(world, bank, GEOM_BAR_BEAM, ZONE_EDGE), Int32(0))
-    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_GOTHIC_CATHEDRAL), Int32(0))
-    assert_true(world.env_probe.er_delay_ms_0 > Float32(1.0) and world.env_probe.er_delay_ms_3 > world.env_probe.er_delay_ms_0)
-
-    # Verify live stereo render of FEM-loaded steel vs wood impact through FOA/HRTF + FDN pipeline
-    assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_METAL, Vec3f(1.5, 0.0, -2.0), Float32(1.0), Float32(1.0)), AUDIO_MAT_METAL)
-    var out_lr = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=Float32(0.0))
-    var world_rms = Float32(0.0)
-    for _ in range(16):
-        var rendered = audio_render_block(
-            world,
-            Vec3f(0.0, 0.0, 0.0),
-            Float32(0.0),
-            Float32(0.0),
-            Int(out_lr.unsafe_ptr()),
-            AUDIO_BLOCK_FRAMES,
-        )
-        assert_equal(rendered, Int32(AUDIO_BLOCK_FRAMES))
-        for i in range(AUDIO_BLOCK_FRAMES * 2):
-            world_rms += out_lr[i] * out_lr[i]
-    assert_true(world_rms > Float32(1e-4))
-
-    assert_equal(audio_apply_fdtd_room_reflections(world, er_bank, ROOM_SMALL_BEDROOM), Int32(0))
-    assert_equal(audio_trigger_modal_impact(world, AUDIO_MAT_WOOD, Vec3f(-1.0, 0.0, -1.5), Float32(0.9), Float32(1.0)), AUDIO_MAT_WOOD)
-
-    # Verify freestanding HostIoTable startup mount loads both FEM modal & FDTD early-reflection banks cleanly
-    var io = HostIoTable(_host_read_file_c, _host_write_file_noop, 0, 0, 0)
-    var mounted_mask = audio_mount_default_acoustics(
-        world, UInt64(Int(Pointer(to=io))), _test_alloc, _test_free, ROOM_SANCTUM_CHAMBER
-    )
-    keep(io)
-    assert_equal(mounted_mask, Int32(3))
-    assert_true(world.env_probe.er_delay_ms_0 > Float32(1.0))
-
-    audio_world_destroy(world, _test_free)
-    print(
-        "PASS FEM MODAL SYNTH | objects=72 rooms=18 | steel_d0=",
-        d_steel,
-        "wood_d0=",
-        d_wood,
-        "tail_ratio=",
-        tail_st / max(tail_wd, Float32(1e-9)),
-        "live_rms=",
-        world_rms,
-    )
+    _test_hostile_modal_bytes(_read_file_bytes(FEM_BANK))
+    print("PASS FEM MODAL SYNTH | objects=72 rooms=", ROOM_COUNT)

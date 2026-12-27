@@ -16,7 +16,7 @@ from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import (
     CloseChoice, recovery_due, recovery_open, recovery_save_if_due, recovery_tick, resolve_close,
 )
-from workbench.state import EditorWorldState, RecoverySession, editor_cycle_accent, editor_set_custom_accent
+from workbench.state import EditorWorldState, RecoverySession, editor_set_custom_accent
 from workbench.state_fmt import text_ptr
 from workbench.undo import undo_push
 from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project
@@ -213,7 +213,7 @@ def main() raises:
     state.left_collapsed = 1
     state.ai.open = 1
     workbench_layout_flush(state, frame)
-    editor_cycle_accent(state)
+    editor_set_custom_accent(state, 0)
     state.left_w = 248.0
     state.right_w = 308.0
     state.ai.panel_w = 320.0

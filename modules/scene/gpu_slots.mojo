@@ -283,13 +283,6 @@ def scene_gpu_slots_allocated(world: World) -> Bool:
     return Bool(table) and table.value()[].owners_ptr != 0
 
 
-def scene_gpu_slot_owner(world: World, slot: Int) -> UInt64:
-    var table = _gpu_slots(world)
-    if not table or slot < 0 or slot >= Int(table.value()[].active_count):
-        return INVALID_ENTITY
-    return table.value()[].owners()[slot]
-
-
 def scene_restore_draw_order(src: World, mut dst: World) -> Bool:
     """Restores exact per-slot mesh bindings from src world onto staged dst world."""
     var src_table = _gpu_slots(src)

@@ -1,8 +1,3 @@
-"""Third-person gameplay systems for the Sanctum vertical slice."""
+"""Systems of the Sanctum project."""
 
-from .sanctum_systems import (
-    SanctumRuntimeState,
-    sanctum_sync_camera_and_avatar,
-    sanctum_tick_with_arena,
-    tick,
-)
+from .sanctum_systems import tick

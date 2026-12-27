@@ -18,8 +18,8 @@
 #include "../pal/vk_skin.h"
 #include "../pal/pal_gamepad.h"
 #include "../pal/pal_jobs.h"
-#include "../pal/pal_keys.h"
 #include "../pal/vk_internal.h"
+#include "stolas_keys.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -294,13 +294,13 @@ static int test_keys_and_io_table(void) {
         { 12u,  MALPHAS_KEY_NONE,      (uint32_t)'-', (uint32_t)'_'},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        CHECK(malphas_evdev_to_key(cases[i].ev) == cases[i].key, "evdev key mismatch");
-        CHECK(malphas_evdev_to_ascii(cases[i].ev, 0u) == cases[i].ch_lo, "evdev ascii lo mismatch");
-        CHECK(malphas_evdev_to_ascii(cases[i].ev, 1u) == cases[i].ch_hi, "evdev ascii hi mismatch");
+        CHECK(stolas_evdev_to_key(cases[i].ev) == cases[i].key, "evdev key mismatch");
+        CHECK(stolas_evdev_to_ascii(cases[i].ev, 0u) == cases[i].ch_lo, "evdev ascii lo mismatch");
+        CHECK(stolas_evdev_to_ascii(cases[i].ev, 1u) == cases[i].ch_hi, "evdev ascii hi mismatch");
     }
-    CHECK(malphas_evdev_mod_bit(42u) == MALPHAS_MOD_SHIFT, "left shift mod");
-    CHECK(malphas_evdev_mod_bit(29u) == MALPHAS_MOD_CTRL,  "left ctrl mod");
-    CHECK(malphas_evdev_mod_bit(56u) == MALPHAS_MOD_ALT,   "left alt mod");
+    CHECK(stolas_evdev_mod_bit(42u) == MALPHAS_MOD_SHIFT, "left shift mod");
+    CHECK(stolas_evdev_mod_bit(29u) == MALPHAS_MOD_CTRL,  "left ctrl mod");
+    CHECK(stolas_evdev_mod_bit(56u) == MALPHAS_MOD_ALT,   "left alt mod");
 
     MalphasHostIoTable io = { test_posix_read_file, test_posix_write_file, 0ULL, 0ULL, 0ULL };
     char tmp_path[128];

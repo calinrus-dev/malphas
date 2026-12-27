@@ -20,7 +20,6 @@ from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
 from sim_runtime import HudBuffer, make_third_person_input_map
 from ui.ui import (
-    ACCENT_COUNT,
     UiColorPickerState,
     UiContext,
     UiRect,
@@ -37,7 +36,6 @@ from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
 from workbench.anim_cues import AnimCueBank
 from workbench.editor_ids import EditorIdTable
-from workbench.play_scrub import PlayScrubTimeline
 from workbench.state_types import (
     AI_CHAT_CAP,
     AI_MSG_CAP,
@@ -79,7 +77,6 @@ from workbench.state_types import (
 from workbench.ux_state import WorkbenchUxState
 from workbench.state_fmt import (
     fmt_str,
-    fmt_string,
     fmt_bytes,
     fmt_u64,
     fmt_i32,
@@ -87,11 +84,10 @@ from workbench.state_fmt import (
     ascii_contains_ci,
     ui_label_bytes,
     prefab_display_name,
-    slab_tier_name,
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x7A97C0DD14D2E25A
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x1B147421790BB129
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -292,8 +288,6 @@ struct EditorWorldState(Movable):
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
     var pie_tick: UInt64
-    var pie_sim_time_s: Float64
-    var pie_scrub: Optional[PlayScrubTimeline]
     var hud_buffer: HudBuffer
     var physics: PhysicsWorld
     var audio: MalphasAudioWorld
@@ -474,8 +468,6 @@ struct EditorWorldState(Movable):
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
         self.pie_tick = 0
-        self.pie_sim_time_s = 0.0
-        self.pie_scrub = None
         self.physics = PhysicsWorld.empty()
         self.audio = MalphasAudioWorld.empty()
         self.status_buf = StaticTuple[UInt8, 96](fill=0)
@@ -652,34 +644,10 @@ def editor_set_status(mut state: EditorWorldState, msg: StringSpan, level: UInt8
     editor_log(state, level, msg)
 
 
-def editor_toggle_theme(mut state: EditorWorldState):
-    var light = not state.ui_ctx.theme.is_light
-    ui_set_theme(state.ui_ctx, light, state.ui_ctx.theme.accent_id, state.custom_accent_rgba)
-    state.layout_dirty = 1
-    editor_set_status(state, "Theme: Light" if light else "Theme: Dark")
-
-
 def editor_set_custom_accent(mut state: EditorWorldState, rgba: UInt32):
     state.custom_accent_rgba = rgba
     ui_set_theme(state.ui_ctx, state.ui_ctx.theme.is_light, state.ui_ctx.theme.accent_id, rgba)
     state.layout_dirty = 1
-
-
-def editor_cycle_accent(mut state: EditorWorldState):
-    var nxt = (state.ui_ctx.theme.accent_id + 1) % ACCENT_COUNT
-    state.custom_accent_rgba = 0
-    ui_set_theme(state.ui_ctx, state.ui_ctx.theme.is_light, nxt, 0)
-    state.layout_dirty = 1
-    if nxt == 0:
-        editor_set_status(state, "Accent: Cobalt")
-    elif nxt == 1:
-        editor_set_status(state, "Accent: Steel")
-    elif nxt == 2:
-        editor_set_status(state, "Accent: Amber")
-    elif nxt == 3:
-        editor_set_status(state, "Accent: Sage")
-    else:
-        editor_set_status(state, "Accent: Crimson")
 
 
 def ai_chat_append_bytes(
@@ -717,16 +685,6 @@ def ai_chat_count(state: EditorWorldState) -> Int:
 def ai_chat_at(state: EditorWorldState, i: Int) -> AiChatMessage:
     var first = Int(state.ai.msg_total) - ai_chat_count(state)
     return state.ai.messages[(first + i) % AI_CHAT_CAP]
-
-
-def editor_overrides_set(
-    mut state: EditorWorldState,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    section: Span[UInt8, ImmAnyOrigin],
-) -> Bool:
-    """Validates and retains an encoded MSCNOVR1 override section for subsequent saves."""
-    return state.prefab_overrides.set(alloc_fn, free_fn, section)
 
 
 def editor_overrides_clear(mut state: EditorWorldState):

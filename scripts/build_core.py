@@ -90,7 +90,7 @@ def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
 def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:
     """Compiles the systems folder that `<stage>/game_systems` links to into the library that the hosts load.
 
-    Every tool calls this, so a project that runs in Workbench also packs. pal/pal_project_build.h passes the same flags.
+    Every tool calls this, so a project that runs in Workbench also packs.
     """
     job = run_mojo("build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
                    "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib))

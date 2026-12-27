@@ -172,12 +172,14 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 | --- | --- |
 | `{"tool":"play_toggle","paused":true}` | Starts Play paused at tick 0, or pauses a running session. Without `paused` it starts, pauses or resumes. `play_stop` ends the session. |
 | `{"tool":"play_step","ticks":60,"keys":["D","SPACE"]}` | Advances 1 to 600 ticks of 1/60 s with up to eight keys held. The default is one tick without keys. Play stays paused or running, and pausing cancels the remaining ticks. |
-| `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
+| `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `state_hash`, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
 | `{"tool":"read_log","offset":16,"limit":8}` | Returns Console lines from line 16. Without `offset` it returns the newest. `limit` defaults to 16, with a maximum of 64. Pass `next_offset` as `offset` to continue. |
 
 `play_step` replies at once and the editor runs one tick per frame, so poll `play_state` until `pending_ticks` is 0. The project reads the keys from the same input map as keyboard input: letters, digits, `SPACE`, `ENTER`, `TAB`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `SHIFT`, `CTRL` and `ALT`. A key named in consecutive steps stays held between them, and the first tick without it sees the release.
 
 Without `role`, `play_state` lists every bound role. Scenes store role hashes, so only `move` and `spin` carry a name there. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
+
+`state_hash` covers the position, velocity, scale, yaw, mesh and material of every entity. Compare it between two sessions that took the same steps from the same scene: a different value means that they diverged, even if no bound role shows it. It leaves out project components, relations and free rotations.
 
 ### Connect an MCP client or the assistant
 

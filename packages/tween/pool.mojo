@@ -167,7 +167,7 @@ struct TweenPool[capacity: Int](Movable, Sized):
 
     @always_inline
     def is_alive(self, handle: TweenHandle) -> Bool:
-        """Whether the tween is running, delayed or paused."""
+        """Whether the tween is running or delayed."""
         var slot = Int(handle._slot)
         return slot < Self.capacity and handle._generation % 2 == 1 and self._generation[slot] == handle._generation
 
@@ -177,12 +177,6 @@ struct TweenPool[capacity: Int](Movable, Sized):
             return None
         var slot = Int(handle._slot)
         return self._tiles[slot // TILE_WIDTH].value[slot % TILE_WIDTH]
-
-    def pause(mut self, handle: TweenHandle) -> Bool:
-        return self._set_running(handle, False)
-
-    def resume(mut self, handle: TweenHandle) -> Bool:
-        return self._set_running(handle, True)
 
     def cancel(mut self, handle: TweenHandle) -> Bool:
         """Frees the tween without a completion event. Returns False for a stale handle."""
@@ -227,13 +221,6 @@ struct TweenPool[capacity: Int](Movable, Sized):
         self._event_head = (self._event_head + 1) % Self.capacity
         self._event_count -= 1
         return event
-
-    def _set_running(mut self, handle: TweenHandle, running: Bool) -> Bool:
-        if not self.is_alive(handle):
-            return False
-        var slot = Int(handle._slot)
-        self._tiles[slot // TILE_WIDTH].running[slot % TILE_WIDTH] = running
-        return True
 
     def _finish(mut self, slot: Int):
         if self._event_count == Self.capacity:

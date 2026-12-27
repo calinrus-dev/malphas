@@ -1,4 +1,4 @@
-"""Sanctum vertical-slice project systems entrypoint wired to the Sanctum arena."""
+"""Sanctum project systems: the avatar walks, the camera orbits it and the relic turns."""
 
 from std.math import cos, sin
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -17,66 +17,7 @@ from ecs.world import ecs_get_pos_checked, ecs_set_local_pos
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
-from sim_runtime import ThirdPersonController, third_person_input_from_map
-
-from .sanctum_arena import GameplayStepReport, SanctumDemoArena, sanctum_demo_step
-
-
-struct SanctumRuntimeState(Copyable, Movable):
-    """Lightweight ECS-side handle binding Sanctum camera & avatar state."""
-
-    var camera: SpringArmCamera
-    var controller: ThirdPersonController
-
-    def __init__(out self):
-        self.controller = ThirdPersonController.spawn(Vec3f(0.0, Float32(0.915), 0.0), True)
-        self.camera = SpringArmCamera(self.controller.body.position)
-
-
-def sanctum_sync_camera_and_avatar(
-    mut world: World,
-    controller: ThirdPersonController,
-    camera: SpringArmCamera,
-):
-    """Applies controller position/facing and spring-arm camera state to the ECS world."""
-    var avatar = ecs_resolve_role(world, ROLE_MOVE)
-    if avatar != INVALID_ENTITY and world.is_alive(Entity.from_raw(avatar)):
-        var p = controller.body.position
-        ecs_set_local_pos(world.raw_mut(), avatar, p.x, p.y, p.z)
-        var rec = world.raw().entities()[unsafe_offset=Int(entity_index(avatar))]
-        if rec.slab_ptr != 0:
-            var row = Int(rec.row_in_slab)
-            slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=row] = controller.facing_yaw
-            slab_mark_row_epoch(
-                rec.slab_ptr, row, world.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-            )
-    var focus, distance = camera.orbit_view()
-    scene_set_camera(world, camera.view_yaw, camera.view_pitch, distance, focus.x, focus.y, focus.z)
-
-
-def sanctum_tick_with_arena(
-    mut world: World,
-    mut arena: SanctumDemoArena,
-    keys: InputActionMap,
-    dt: Float32,
-) -> GameplayStepReport:
-    """Runs one deterministic Sanctum gameplay tick and syncs ECS avatar, relic, and camera."""
-    var inp = third_person_input_from_map(keys)
-    var report = sanctum_demo_step(arena, inp, dt)
-    sanctum_sync_camera_and_avatar(world, arena.controller, arena.camera)
-    var relic = ecs_resolve_role(world, ROLE_SPIN)
-    if dt > Float32(0.0) and relic != INVALID_ENTITY and world.is_alive(Entity.from_raw(relic)):
-        var rec = world.raw().entities()[unsafe_offset=Int(entity_index(relic))]
-        if rec.slab_ptr != 0:
-            var row = Int(rec.row_in_slab)
-            var angles = slab_col_f32(rec.slab_ptr, COL_YAW)
-            var yaw = angles[unsafe_offset=row] + dt * Float32(0.85)
-            comptime turn = Float32(6.28318530718)
-            angles[unsafe_offset=row] = yaw - turn if yaw >= turn else yaw
-            slab_mark_row_epoch(
-                rec.slab_ptr, row, world.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-            )
-    return report^
+from sim_runtime import third_person_input_from_map
 
 
 def tick(mut world: World, keys: InputActionMap, dt: Float32):
