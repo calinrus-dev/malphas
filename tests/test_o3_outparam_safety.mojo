@@ -7,9 +7,10 @@ from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 
 from abi.host import AiBridgeTable, AiStatus, FrameState, GlbImport, HostIoTable
+from ecs import World
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
-from ecs.world import EcsWorld, ecs_query_relation_targets, ecs_spawn_archetype, ecs_world_destroy, ecs_world_init
+from ecs.world import EcsWorld, ecs_query_relation_targets, ecs_spawn_archetype, ecs_world_init
 from malphas_ecs_handle import has_children, parent_of
 from sim_runtime.project_runtime import _sim_parent
 from ui.ui import UIPrimitive, UiRect, ui_begin_frame
@@ -43,19 +44,19 @@ def _stored_parent(world: EcsWorld, eid: UInt64) -> UInt64:
 
 def test_relations(mut state: EditorWorldState) raises:
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER
-    var root = ecs_spawn_archetype(state.ecs, _alloc, _free, mask, 0, INVALID_ENTITY, 1, 2, 3)
-    var child = ecs_spawn_archetype(state.ecs, _alloc, _free, mask, 0, root, 4, 5, 6)
+    var root = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, INVALID_ENTITY, 1, 2, 3)
+    var child = ecs_spawn_archetype(state.ecs.raw_mut(), _alloc, _free, mask, 0, root, 4, 5, 6)
 
-    assert_equal(_sim_parent(state.ecs, child), root, "_sim_parent of a child")
-    assert_equal(_sim_parent(state.ecs, root), INVALID_ENTITY, "_sim_parent of a root")
-    assert_equal(parent_of(state.ecs, child), root, "parent_of a child")
-    assert_equal(parent_of(state.ecs, root), 0, "parent_of a root")
-    assert_true(has_children(state.ecs, root) and not has_children(state.ecs, child), "has_children")
+    assert_equal(_sim_parent(state.ecs.raw(), child), root, "_sim_parent of a child")
+    assert_equal(_sim_parent(state.ecs.raw(), root), INVALID_ENTITY, "_sim_parent of a root")
+    assert_equal(parent_of(state.ecs.raw(), child), root, "parent_of a child")
+    assert_equal(parent_of(state.ecs.raw(), root), 0, "parent_of a root")
+    assert_true(has_children(state.ecs.raw(), root) and not has_children(state.ecs.raw(), child), "has_children")
     assert_true(turns_alone(state.ecs, child) and not turns_alone(state.ecs, root), "turns_alone")
     var copy = _cmd_duplicate_entity(state, child, _alloc, _free)
-    assert_equal(_stored_parent(state.ecs, copy), root, "parent of a duplicated child")
+    assert_equal(_stored_parent(state.ecs.raw(), copy), root, "parent of a duplicated child")
     copy = _cmd_duplicate_entity(state, root, _alloc, _free)
-    assert_equal(_stored_parent(state.ecs, copy), INVALID_ENTITY, "parent of a duplicated root")
+    assert_equal(_stored_parent(state.ecs.raw(), copy), INVALID_ENTITY, "parent of a duplicated root")
 
 
 def test_dialog_text(mut state: EditorWorldState) raises:
@@ -167,10 +168,12 @@ def test_inline_text() raises:
 
 def main() raises:
     var state = EditorWorldState()
-    assert_equal(ecs_world_init(state.ecs, _alloc, 1024, _free), 0)
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _alloc, 1024, _free), 0)
+    state.ecs = World.from_raw(raw^)
     test_relations(state)
     test_dialog_text(state)
     test_host_accessors()
     test_inline_text()
-    ecs_world_destroy(state.ecs, _free)
+    state.ecs.destroy_in_place()
     print("PASS O3 OUT-PARAMETERS")

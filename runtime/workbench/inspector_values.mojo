@@ -2,6 +2,7 @@
 
 from std.math import acos, cos
 from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import entity_index
 from ecs.registry import (
     DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
@@ -11,8 +12,8 @@ from ecs.slab import (
     DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header, slab_mark_row_epoch,
 )
 from ecs.world import (
-    EcsWorld, ecs_set_typed, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
-    ecs_get_sparse_component, ecs_get_telemetry, ecs_is_alive, ecs_set_local_pos,
+    ecs_set_typed, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
+    ecs_get_sparse_component, ecs_get_telemetry, ecs_set_local_pos,
 )
 from scene.scene_components import (
     Collider, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
@@ -24,7 +25,7 @@ from workbench.property_names import field_named
 from workbench.rotation import DEGREES, ROTATION_ID, object_angles, write_angle
 
 
-def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
+def attachment_id(world: World, eid: UInt64, ids: SceneCompIds, kind: UInt32) -> Int:
     if kind == 1: return ids.light_cid
     if kind == 2: return ids.material_cid if object_mesh(world, eid) >= 0 else -1
     if kind == 3: return ids.camera_cid
@@ -36,28 +37,29 @@ def attachment_id(world: EcsWorld, eid: UInt64, ids: SceneCompIds, kind: UInt32)
 
 
 def attach_scene_component(
-    mut world: EcsWorld, eid: UInt64, kind: UInt32, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    mut world: World, eid: UInt64, kind: UInt32, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
     # Typed writes are upserts. Add must never act like Reset.
-    var ids = rhi_register_scene_components(world, alloc_fn, free_fn)
+    var ids = rhi_register_scene_components(world.raw_mut(), alloc_fn, free_fn)
     var cid = attachment_id(world, eid, ids, kind)
-    if cid < 0 or ecs_get_planar_leaf_ptr(world, eid, cid, 0) != 0:
+    ref raw = world.raw_mut()
+    if cid < 0 or ecs_get_planar_leaf_ptr(raw, eid, cid, 0) != 0:
         return False
     if kind == 1:
-        return ecs_set_typed[SceneLight](world, alloc_fn, free_fn, eid, cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
+        return ecs_set_typed[SceneLight](raw, alloc_fn, free_fn, eid, cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
     if kind == 2:
-        return ecs_set_typed[PbrMaterial](world, alloc_fn, free_fn, eid, cid, PbrMaterial.default_dielectric())
+        return ecs_set_typed[PbrMaterial](raw, alloc_fn, free_fn, eid, cid, PbrMaterial.default_dielectric())
     if kind == 3:
-        return ecs_set_typed[SceneCamera](world, alloc_fn, free_fn, eid, cid, SceneCamera.perspective())
+        return ecs_set_typed[SceneCamera](raw, alloc_fn, free_fn, eid, cid, SceneCamera.perspective())
     if kind == 4:
-        return ecs_set_typed[SceneEnvironment](world, alloc_fn, free_fn, eid, cid, SceneEnvironment.studio_default())
+        return ecs_set_typed[SceneEnvironment](raw, alloc_fn, free_fn, eid, cid, SceneEnvironment.studio_default())
     if kind == 5:
-        return ecs_set_typed[SceneAnimator](world, alloc_fn, free_fn, eid, cid, SceneAnimator.default(0))
+        return ecs_set_typed[SceneAnimator](raw, alloc_fn, free_fn, eid, cid, SceneAnimator.default(0))
     if kind == 7:
-        return ecs_set_typed[Collider](world, alloc_fn, free_fn, eid, cid, Collider.of_mesh())
-    if ids.material_cid < 0 or ecs_get_planar_leaf_ptr(world, eid, ids.material_cid, 0) == 0:
+        return ecs_set_typed[Collider](raw, alloc_fn, free_fn, eid, cid, Collider.of_mesh())
+    if ids.material_cid < 0 or ecs_get_planar_leaf_ptr(raw, eid, ids.material_cid, 0) == 0:
         return False
-    return ecs_set_typed[MaterialCoverage](world, alloc_fn, free_fn, eid, cid, MaterialCoverage.opaque())
+    return ecs_set_typed[MaterialCoverage](raw, alloc_fn, free_fn, eid, cid, MaterialCoverage.opaque())
 
 
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
@@ -81,26 +83,26 @@ def choice_default(cid: Int, ids: SceneCompIds) -> UInt32:
 
 
 def component_leaf[T: DType](
-    world: EcsWorld, eid: UInt64, cid: Int, leaf: Int
+    world: World, eid: UInt64, cid: Int, leaf: Int
 ) -> Optional[Pointer[Scalar[T], MutUntrackedOrigin]]:
     """A leaf that the caller knows to hold `T`. None when the entity does not have the component."""
-    var addr = ecs_get_planar_leaf_ptr(world, eid, cid, leaf)
+    var addr = ecs_get_planar_leaf_ptr(world.raw(), eid, cid, leaf)
     if addr == 0:
         return None
     return Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=Int(addr))
 
 
-def write_choice(mut world: EcsWorld, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
+def write_choice(mut world: World, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
     var leaf = component_leaf[DType.uint32](world, eid, cid, i)
     if not leaf or leaf.value()[] == value:
         return False
     leaf.value()[] = value
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
-    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.epoch(), DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
     return True
 
 
-def write_light_flag(mut world: EcsWorld, eid: UInt64, cid: Int, bit: UInt32, enabled: UInt32) -> Bool:
+def write_light_flag(mut world: World, eid: UInt64, cid: Int, bit: UInt32, enabled: UInt32) -> Bool:
     if cid < 0 or (bit != LIGHT_FLAG_ENABLED and bit != LIGHT_FLAG_CAST_SHADOWS) or enabled > 1:
         return False
     var leaf = component_leaf[DType.uint32](world, eid, cid, 11)
@@ -207,11 +209,12 @@ def finite_value(v: Float32) -> Bool:
     return v == v and v > Float32(-1e20) and v < Float32(1e20)
 
 
-def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
+def field_address(world: World, eid: UInt64, comp_id: Int, fd: FieldDesc) -> UInt64:
     """Resolves the exact raw memory address of a FieldDesc on entity `eid` across all storage kinds."""
-    if not ecs_is_alive(world, eid) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
+    if not world.is_alive(Entity.from_raw(eid)) or comp_id < 0 or comp_id >= MAX_COMPONENTS:
         return 0
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    ref raw = world.raw()
+    var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
     var row = Int(rec.row_in_slab)
     if comp_id < 8:
         var col = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
@@ -220,19 +223,19 @@ def field_address(world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> 
             return 0
         return UInt64(Int(slab_col_f32(rec.slab_ptr, col)) + row * 4)
 
-    var cd = world.comp_descs()[unsafe_offset=comp_id]
+    var cd = raw.comp_descs()[unsafe_offset=comp_id]
     if cd.storage_kind == STORAGE_TABLE_PLANAR_SOA:
         var leaf_idx = Int((fd.flags >> FIELD_LEAF_SHIFT) & 0xFF)
-        return ecs_get_planar_leaf_ptr(world, eid, comp_id, leaf_idx)
+        return ecs_get_planar_leaf_ptr(raw, eid, comp_id, leaf_idx)
     if cd.storage_kind == STORAGE_SPARSE_SET:
-        var sp = ecs_get_sparse_component(world, eid, comp_id)
+        var sp = ecs_get_sparse_component(raw, eid, comp_id)
         return sp + UInt64(fd.byte_offset) if sp != 0 else 0
-    var base = ecs_get_dynamic_blob(world, eid, comp_id)
+    var base = ecs_get_dynamic_blob(raw, eid, comp_id)
     return base + UInt64(fd.byte_offset) if base != 0 else 0
 
 
 def field_slot[T: DType](
-    world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc
+    world: World, eid: UInt64, comp_id: Int, fd: FieldDesc
 ) -> Optional[Pointer[Scalar[T], MutUntrackedOrigin]]:
     """Where an entity stores a field whose `dtype_code` the caller has matched to `T`."""
     var addr = field_address(world, eid, comp_id, fd)
@@ -241,7 +244,7 @@ def field_slot[T: DType](
     return Pointer[Scalar[T], MutUntrackedOrigin](unsafe_from_address=Int(addr))
 
 
-def field_value[T: DType](world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Optional[Scalar[T]]:
+def field_value[T: DType](world: World, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Optional[Scalar[T]]:
     var slot = field_slot[T](world, eid, comp_id, fd)
     if not slot:
         return None
@@ -249,20 +252,20 @@ def field_value[T: DType](world: EcsWorld, eid: UInt64, comp_id: Int, fd: FieldD
 
 
 def inspector_read_field_f32(
-    world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, mut out_val: Float32
+    world: World, eid: UInt64, comp_id: Int, field_idx: Int, mut out_val: Float32
 ) -> Bool:
     """Public FieldDesc-driven f32 reader (supports core cid 0..7 and registered user PlanarSchema[T])."""
     if comp_id == ROTATION_ID:
-        if not ecs_is_alive(world, eid) or field_idx < 0 or field_idx > 2:
+        if not world.is_alive(Entity.from_raw(eid)) or field_idx < 0 or field_idx > 2:
             return False
         var a = object_angles(world, eid) * DEGREES
         out_val = a.x if field_idx == 0 else (a.y if field_idx == 1 else a.z)
         return True
     var start = 0
     var count = 0
-    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+    if not ecs_get_component_field_range(world.raw(), comp_id, start, count) or field_idx < 0 or field_idx >= count:
         return False
-    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    var fd = world.raw().field_descs()[unsafe_offset=start + field_idx]
     if fd.dtype_code != DTYPE_F32:
         return False
     var value = field_value[DType.float32](world, eid, comp_id, fd)
@@ -271,18 +274,18 @@ def inspector_read_field_f32(
     return Bool(value)
 
 
-def mark_field_dirty(mut world: EcsWorld, eid: UInt64, comp_id: Int):
-    if not ecs_is_alive(world, eid):
+def mark_field_dirty(mut world: World, eid: UInt64, comp_id: Int):
+    if not world.is_alive(Entity.from_raw(eid)):
         return
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var ch = DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
-    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, ch)
+    slab_mark_row_epoch(rec.slab_ptr, Int(rec.row_in_slab), world.epoch(), ch)
     if comp_id == 0 or comp_id == 3:
-        world.waves_dirty = 1
+        world.raw_mut().waves_dirty = 1
 
 
 def inspector_write_field_f32(
-    mut world: EcsWorld, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32,
+    mut world: World, eid: UInt64, comp_id: Int, field_idx: Int, new_val: Float32,
     resetting_section: Bool = False, restoring_preview: Bool = False,
 ) -> Bool:
     """Only Escape may restore an exact pre-drag value from a legacy scene."""
@@ -294,26 +297,26 @@ def inspector_write_field_f32(
         return write_angle(world, eid, 1, new_val)
     var start = 0
     var count = 0
-    if not ecs_get_component_field_range(world, comp_id, start, count) or field_idx < 0 or field_idx >= count:
+    if not ecs_get_component_field_range(world.raw(), comp_id, start, count) or field_idx < 0 or field_idx >= count:
         return False
-    var fd = world.field_descs()[unsafe_offset=start + field_idx]
+    var fd = world.raw().field_descs()[unsafe_offset=start + field_idx]
     if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
         return False
     if comp_id == 0 and field_idx < 3:
-        var tel = ecs_get_telemetry(world, eid)
+        var tel = ecs_get_telemetry(world.raw(), eid)
         if tel.alive == 0:
             return False
         var nx = new_val if field_idx == 0 else tel.local_x
         var ny = new_val if field_idx == 1 else tel.local_y
         var nz = new_val if field_idx == 2 else tel.local_z
-        ecs_set_local_pos(world, eid, nx, ny, nz)
-        world.waves_dirty = 1
+        ecs_set_local_pos(world.raw_mut(), eid, nx, ny, nz)
+        world.raw_mut().waves_dirty = 1
         return True
     var slot = field_slot[DType.float32](world, eid, comp_id, fd)
     if not slot:
         return False
     if comp_id >= 8:
-        var scene = rhi_lookup_scene_comp_ids(world)
+        var scene = rhi_lookup_scene_comp_ids(world.raw())
         if not restoring_preview and (
             comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
             or comp_id == scene.camera_cid or comp_id == scene.env_cid or comp_id == scene.collider_cid

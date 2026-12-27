@@ -584,9 +584,9 @@ def draw_status_bar(
     x += draw_document_name(state, frame, UiRect(x, rect.y, title_w, rect.h))
 
     var stats = LabelText[128]()
-    stats.text("ENT "); stats.u64(UInt64(state.ecs.alive_entity_count))
-    stats.text("   ARCH "); stats.u64(UInt64(state.ecs.archetype_count))
-    stats.text("   GPU "); stats.u64(UInt64(scene_gpu_slot_count(state.ecs)))
+    stats.text("ENT "); stats.u64(UInt64(state.ecs.entity_count()))
+    stats.text("   ARCH "); stats.u64(UInt64(state.ecs.archetype_count()))
+    stats.text("   GPU "); stats.u64(UInt64(scene_gpu_slot_count(state.ecs.raw())))
     stats.text("   PKTS "); stats.u64(UInt64(frame.dirty_packet_count))
     stats.text("   ")
     if (caps.transfer_caps & VK_CAP_UMA_COHERENT) != 0:
@@ -621,7 +621,7 @@ def draw_status_bar(
     # Drop whole counters before a narrow window can slice a value in half.
     if ui_measure_bytes_ctx(state.ui_ctx, stats.ptr(), stats.length, th.font_sm) > stat_w:
         stats.length = 0
-        stats.text("Objects "); stats.u64(UInt64(state.ecs.alive_entity_count))
+        stats.text("Objects "); stats.u64(UInt64(state.ecs.entity_count()))
         stats.text("    UI "); stats.u64(UInt64(state.ui_ctx.prim_count))
         stats.text(" / "); stats.u64(UInt64(state.ui_ctx.out_cap))
     if ui_measure_bytes_ctx(state.ui_ctx, stats.ptr(), stats.length, th.font_sm) <= stat_w:

@@ -55,8 +55,8 @@ def ai_serialize_scene_json(
     fmt_str(out_buf, pos, cap, ",\"selected\":")
     fmt_u64(out_buf, pos, cap, UInt64(entity_index(state.selected_entity_id)))
     fmt_str(out_buf, pos, cap, ",\"alive\":")
-    fmt_u64(out_buf, pos, cap, UInt64(state.ecs.alive_entity_count))
-    var cam_st = scene_state_get(state.ecs)
+    fmt_u64(out_buf, pos, cap, UInt64(state.ecs.entity_count()))
+    var cam_st = scene_state_get(state.ecs.raw())
     fmt_str(out_buf, pos, cap, ",\"cam\":[")
     _number(out_buf, pos, cap, cam_st.cam_yaw); fmt_str(out_buf, pos, cap, ",")
     _number(out_buf, pos, cap, cam_st.cam_pitch); fmt_str(out_buf, pos, cap, ",")
@@ -72,10 +72,11 @@ def ai_serialize_scene_json(
         fmt_str(out_buf, pos, cap, "\"")
         first_kind = False
     fmt_str(out_buf, pos, cap, "],\"entities\":[")
-    var cids = rhi_lookup_scene_comp_ids(state.ecs)
-    var ents = state.ecs.entities()
-    var archs = state.ecs.archetypes()
-    var lim = min(Int(state.ecs.next_entity_index), Int(state.ecs.max_entities))
+    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    ref raw = state.ecs.raw()
+    var ents = raw.entities()
+    var archs = raw.archetypes()
+    var lim = min(Int(raw.next_entity_index), Int(raw.max_entities))
     var emitted = 0
     var last = 0
     var more = False
@@ -91,8 +92,8 @@ def ai_serialize_scene_json(
             more = True
             break
         var start = pos
-        var eid = make_entity_id(UInt32(idx), state.ecs.generation_of(idx))
-        var tel = ecs_get_telemetry(state.ecs, eid)
+        var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+        var tel = ecs_get_telemetry(raw, eid)
         if emitted > 0:
             fmt_str(out_buf, pos, cap, ",")
         fmt_str(out_buf, pos, cap, "{\"id\":"); fmt_u64(out_buf, pos, cap, UInt64(idx))

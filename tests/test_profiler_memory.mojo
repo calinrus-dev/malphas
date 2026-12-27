@@ -3,16 +3,14 @@
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import GpuTelemetry, VkCaps
 from ecs.archetype import INVALID_ENTITY
-from ecs.world import ecs_world_destroy
 from physics import physics_world_destroy, physics_world_init
 from scene.scene_prefabs import PREFAB_AMBER, PREFAB_MONOLITH, scene_spawn_from_prefab
-from scene.scene_runtime import scene_world_init
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from ui.ui import UIPrimitive, UI_FLAG_CLIP_ACTIVE, UiRect, ui_begin_frame, ui_end_frame
 from workbench.profiler_history import SubsystemMemoryStats
 from workbench.profiler_overlay import capture_subsystem_memory, draw_profiler_overlay
 from workbench.state import EditorWorldState
-from workbench.undo import undo_capture_baseline, undo_destroy
+from workbench.undo import create_scene_world, undo_capture_baseline, undo_destroy
 
 
 def main() raises:
@@ -43,9 +41,9 @@ def main() raises:
     assert_equal(empty_mem.total_cpu_bytes, UInt64(0))
 
     # 2. Live ECS world, Undo snapshot ring, Physics arena, Audio/Skin/UI budgets + mock GpuTelemetry
-    assert_equal(scene_world_init(state.ecs, _test_alloc_pages, 0, 1024, _test_free_pages), Int32(0))
-    var e0 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, INVALID_ENTITY, 0.0, 1.0, 0.0)
-    var e1 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, INVALID_ENTITY, 2.0, 1.0, 0.0)
+    assert_true(create_scene_world(state.ecs, _test_alloc_pages, _test_free_pages, 1024))
+    var e0 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, INVALID_ENTITY, 0.0, 1.0, 0.0)
+    var e1 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, INVALID_ENTITY, 2.0, 1.0, 0.0)
     assert_true(e0 != INVALID_ENTITY and e1 != INVALID_ENTITY)
     assert_true(undo_capture_baseline(state.undo, state.ecs, e0, _test_alloc_pages, _test_free_pages))
     assert_equal(physics_world_init(state.physics, _test_alloc_pages, 256), Int32(0))
@@ -145,7 +143,7 @@ def main() raises:
     state.skin.block_bytes = 0
     physics_world_destroy(state.physics, _test_free_pages)
     undo_destroy(state.undo, _test_free_pages)
-    ecs_world_destroy(state.ecs, _test_free_pages)
+    state.ecs.destroy_in_place()
     _test_free_pages(mem, 4096 * 64)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)

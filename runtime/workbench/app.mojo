@@ -25,19 +25,12 @@ from audio import (
     ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_orbit_listener_pos,
     audio_tick_host, audio_world_destroy, audio_world_init,
 )
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
 from ecs.world_memory import free_pages
-from ecs.world import (
-    ECS_WORLD_SCHEMA_HASH,
-    EcsWorld,
-    ecs_any_dirty_channel,
-    ecs_clear_dirty_channel,
-    ecs_is_alive,
-    ecs_world_destroy,
-)
+from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_any_dirty_channel, ecs_clear_dirty_channel
 from scene.scene_prefabs import scene_populate_default_scene
-from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running, scene_state_get
 from renderer.planner import (
     CameraDataGPU,
@@ -151,6 +144,7 @@ from workbench.state import (
 )
 from workbench.undo import (
     checkpoint_bank_destroy,
+    create_scene_world,
     undo_capture_baseline,
     undo_destroy,
     record_edit,
@@ -160,7 +154,7 @@ from workbench.undo import (
 def build_editor_schemas() -> Array[ComponentSchema, 3]:
     return [
         ComponentSchema(WORKBENCH_SCHEMA_HASH, 1, UInt32(size_of[EditorWorldState]()), 64, 1, 0),
-        ComponentSchema(ECS_WORLD_SCHEMA_HASH, 2, UInt32(size_of[EcsWorld]()), 64, 1, 0),
+        ComponentSchema(ECS_WORLD_SCHEMA_HASH, 2, UInt32(size_of[World]()), 64, 1, 0),
         ComponentSchema(HIERARCHY_SCHEMA_HASH, 3, UInt32(size_of[HierarchyNode]()), 8, 1, 0),
     ]
 
@@ -171,28 +165,28 @@ def editor_world_init(
     free_fn: FreePagesFn,
     extra_ring_count: Int = 0,
 ) -> Int32:
-    """Initializes EditorWorldState, EcsWorld, UiContext, 256x128 SDF atlas, and Undo baseline (0 leaks on fail)."""
+    """Initializes EditorWorldState, World, UiContext, 256x128 SDF atlas, and Undo baseline (0 leaks on fail)."""
     state = EditorWorldState()
-    if scene_world_init(state.ecs, alloc_fn, 0, 4096, free_fn) != 0:
+    if not create_scene_world(state.ecs, alloc_fn, free_fn, 4096):
         return -4
 
-    var e1 = scene_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)
+    var e1 = scene_populate_default_scene(state.ecs.raw_mut(), alloc_fn, free_fn, extra_ring_count)
     state.selected_entity_id = e1
     state.document.animate_demo = True
     verify_scene_component_layouts()
-    var scene_cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+    var scene_cids = rhi_register_scene_components(state.ecs.raw_mut(), alloc_fn, free_fn)
     if extra_ring_count > 0:
-        rhi_seed_sanctum_lighting(state.ecs, scene_cids, alloc_fn, free_fn)
+        rhi_seed_sanctum_lighting(state.ecs.raw_mut(), scene_cids, alloc_fn, free_fn)
 
     if ui_ctx_init(state.ui_ctx, alloc_fn, 2048) != 0:
-        ecs_world_destroy(state.ecs, free_fn)
+        state.ecs.destroy_in_place()
         return -5
 
     var atlas_bytes = UInt64((UI_ATLAS_BYTES + 4095) & ~4095)
     var atlas_mem = alloc_fn(atlas_bytes, 64)
     if not atlas_mem:
         ui_ctx_destroy(state.ui_ctx, free_fn)
-        ecs_world_destroy(state.ecs, free_fn)
+        state.ecs.destroy_in_place()
         return -6
     _ = ui_build_embedded_sdf_atlas(atlas_mem.value().unsafe_bitcast[UInt8](), UI_ATLAS_W, UI_ATLAS_H)
     state.ui_atlas_ptr = UInt64(Int(atlas_mem.value()))
@@ -204,7 +198,7 @@ def editor_world_init(
         state.ui_atlas_ptr = 0
         state.ui_atlas_bytes = 0
         ui_ctx_destroy(state.ui_ctx, free_fn)
-        ecs_world_destroy(state.ecs, free_fn)
+        state.ecs.destroy_in_place()
         return -7
 
     state.document.saved_camera = build_mscene_camera(state)
@@ -232,7 +226,7 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
     state.ui_atlas_ptr = 0
     state.ui_atlas_bytes = 0
-    ecs_world_destroy(state.ecs, free_fn)
+    state.ecs.destroy_in_place()
 
 
 def _fly_key_bit(code: UInt32) -> UInt32:
@@ -468,8 +462,8 @@ def step_workbench_world(
         state.last_fb_height = frame.fb_height
         state.layout_dirty = 1
 
-    if state.selected_entity_id != INVALID_ENTITY and not ecs_is_alive(state.ecs, state.selected_entity_id):
-        state.selected_entity_id = scene_root(state.ecs)
+    if state.selected_entity_id != INVALID_ENTITY and not state.ecs.is_alive(Entity.from_raw(state.selected_entity_id)):
+        state.selected_entity_id = scene_root(state.ecs.raw())
 
     # Publish geometry before either input path can create a primitive, even on the first tick.
     if state.meshes.sync_builtin_pool(frame.gpu_telemetry_ptr):
@@ -517,13 +511,13 @@ def step_workbench_world(
     _ = skin_runtime_sync(state.skin, frame, alloc_fn, free_fn)
     var skin_animated = 0
     if state.mode != EDITOR_MODE_PAUSED:
-        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
+        _ = skin_runtime_sync_ecs(state.ecs.raw_mut(), state.skin)
         skin_animated = anim_cues_tick_with_skin(
             state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, state.mode == EDITOR_MODE_PLAY,
         )
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
-        and scene_sim_running(state.ecs) == 0
+        and scene_sim_running(state.ecs.raw()) == 0
         and skin_animated == 0
         and not state.pie_step_once
         and not ai_active
@@ -536,16 +530,16 @@ def step_workbench_world(
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
         and state.vp_drag_mode == ViewportDrag.none
         and state.asset_drag_active == 0
-        and not ecs_any_dirty_channel(state.ecs, 3)
+        and not ecs_any_dirty_channel(state.ecs.raw(), 3)
         and frame.frame_index > 1
     )
     var slice = Int(frame.frame_index & 1)
     frame.request_idle_wait = 0
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
-        rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch)
+        rhi_step_and_sync(state.ecs.raw_mut(), frame, vp.w, vp.h, dispatch_fn, has_dispatch)
         _write_ortho_camera(state, frame, vp.w / max(vp.h, Float32(1.0)))
-        rhi_sync_frame_inputs(state.ecs, frame)
+        rhi_sync_frame_inputs(state.ecs.raw(), frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
         if state.document.lobes != 0:
             frame.frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -646,7 +640,7 @@ def step_workbench_world(
     if state.view_mode != VIEW_MODE_3D:
         state.last_cam = build_ortho_2d_camera_gpu(aspect, state.ortho_zoom, state.ortho_pan_x, state.ortho_pan_y)
     else:
-        var cam_st = scene_state_get(state.ecs)
+        var cam_st = scene_state_get(state.ecs.raw())
         state.last_cam = build_orbit_camera_gpu(
             aspect, cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
             cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z,
@@ -685,9 +679,9 @@ def step_workbench_world(
     state.pie_step_once = False
     if single_step:
         frame.dt_seconds = 1.0 / 60.0
-        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
+        _ = skin_runtime_sync_ecs(state.ecs.raw_mut(), state.skin)
         _ = anim_cues_tick_with_skin(state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, True)
-        scene_set_sim_running(state.ecs, 1)
+        scene_set_sim_running(state.ecs.raw_mut(), 1)
         state.mode = EDITOR_MODE_PLAY
     if state.mode == EDITOR_MODE_PLAY:
         pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
@@ -699,7 +693,7 @@ def step_workbench_world(
         draw_project_hud(state, vp)
     var audio_active = state.mode == EDITOR_MODE_PLAY or state.audio.active_voice_count > 0
     if audio_active or state.audio.stream_opened != 0:
-        var aud_st = scene_state_get(state.ecs)
+        var aud_st = scene_state_get(state.ecs.raw())
         var lpos = audio_orbit_listener_pos(
             aud_st.cam_yaw, aud_st.cam_pitch, aud_st.cam_dist,
             Vec3f(aud_st.cam_target_x, aud_st.cam_target_y, aud_st.cam_target_z),
@@ -712,13 +706,13 @@ def step_workbench_world(
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
+    rhi_step_and_sync(state.ecs.raw_mut(), frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo)
     if single_step:
-        scene_set_sim_running(state.ecs, 0)
+        scene_set_sim_running(state.ecs.raw_mut(), 0)
         state.mode = EDITOR_MODE_PAUSED
         frame.dt_seconds = saved_dt
     _write_ortho_camera(state, frame, aspect)
-    rhi_sync_frame_inputs(state.ecs, frame)
+    rhi_sync_frame_inputs(state.ecs.raw(), frame)
 
     # 5. Bottom Status/Profiler Bar (reflects live post-step dirty_packet_count & prim count)
     draw_status_bar(state, frame, caps, layout.bottom_bar)
@@ -735,7 +729,7 @@ def step_workbench_world(
         state.ui_ctx.input.mouse_released(UI_BTN_LEFT) or state.ui_ctx.input.keys_pressed_count != 0
         or _theme_key(state) != theme_key or _console_h(state) != console_before
     ) else 0
-    ecs_clear_dirty_channel(state.ecs, 3)
+    ecs_clear_dirty_channel(state.ecs.raw_mut(), 3)
     handle_close(state, frame, close_choice, alloc_fn, free_fn)
     var count = ui_end_frame(state.ui_ctx)
     state.ui_counts[slice] = count if frame.request_idle_wait != 0 else 0

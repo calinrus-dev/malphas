@@ -11,6 +11,15 @@ def _alloc_raw(alloc_fn: AllocPagesFn, size_bytes: UInt64) -> UInt64:
     return UInt64(Int(p.value()))
 
 
+def _no_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """The allocator of a world that has no host yet."""
+    return None
+
+
+def _no_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    pass
+
+
 @always_inline
 def free_pages(free_fn: FreePagesFn, addr: UInt64, size_bytes: UInt64):
     """Gives an allocation back to the host. Address 0 holds none."""

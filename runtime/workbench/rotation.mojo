@@ -1,6 +1,6 @@
 """Rotation of an object for the gizmo, the inspector and the agent tools."""
 
-from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import entity_index
 from ecs.registry import MAX_COMPONENTS
 from ecs.slab import (
@@ -8,8 +8,7 @@ from ecs.slab import (
     slab_mark_row_epoch,
 )
 from ecs.world import (
-    EcsWorld, ecs_basis_component, ecs_frame, ecs_get_rotation, ecs_has_component, ecs_is_alive, ecs_parent_frame,
-    ecs_place_entity,
+    ecs_basis_component, ecs_frame, ecs_get_rotation, ecs_has_component, ecs_parent_frame, ecs_place_entity,
 )
 from ecs.world_rotation import _first_child
 from math.vec import Vec3f
@@ -22,53 +21,52 @@ comptime ROTATION_ID: Int = MAX_COMPONENTS
 comptime DEGREES: Float32 = 57.2957795
 
 
-def object_yaw(world: EcsWorld, eid: UInt64) -> Float32:
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+def object_yaw(world: World, eid: UInt64) -> Float32:
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     if not slab_has_col(slab_header(rec.slab_ptr)[], COL_YAW):
         return 0
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
 
 
-def turns_alone(world: EcsWorld, eid: UInt64) -> Bool:
+def turns_alone(world: World, eid: UInt64) -> Bool:
     """Whether a yaw is all the rotation of an object, and turns nothing else."""
-    var basis = ecs_basis_component(world)
-    if ecs_has_component(world, eid, basis) or ecs_has_component(world, tree_parent(world, eid), basis):
+    ref raw = world.raw()
+    var basis = ecs_basis_component(raw)
+    if ecs_has_component(raw, eid, basis) or ecs_has_component(raw, tree_parent(world, eid), basis):
         return False
-    if _first_child(world, eid) >= 0:
+    if _first_child(raw, eid) >= 0:
         return False
-    return slab_has_col(slab_header(world.entities()[unsafe_offset=Int(entity_index(eid))].slab_ptr)[], COL_YAW)
+    return slab_has_col(slab_header(raw.entities()[unsafe_offset=Int(entity_index(eid))].slab_ptr)[], COL_YAW)
 
 
-def object_angles(world: EcsWorld, eid: UInt64) -> Vec3f:
+def object_angles(world: World, eid: UInt64) -> Vec3f:
     """Pitch, yaw and roll of a live object in its parent, in radians."""
-    var turn = ecs_get_rotation(world, eid)
+    var turn = ecs_get_rotation(world.raw(), eid)
     return turn.value().normalized().angles() if turn else Vec3f(0.0, object_yaw(world, eid), 0.0)
 
 
-def turn_object(mut world: EcsWorld, eid: UInt64, turn: Quat) -> Bool:
+def turn_object(mut world: World, eid: UInt64, turn: Quat) -> Bool:
     """Gives an object a rotation in the world. What hangs from it turns with it."""
-    if not ecs_is_alive(world, eid) or eid == scene_root(world) or world.free_fn_addr == 0:
+    if not world.is_alive(Entity.from_raw(eid)) or eid == scene_root(world.raw()):
         return False
-    var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-    var free_fn = Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
-    world.waves_dirty = 1
-    return ecs_place_entity(world, alloc_fn, free_fn, eid, ecs_frame(world, eid).at, turn)
+    world.raw_mut().waves_dirty = 1
+    return ecs_place_entity(world.raw_mut(), world._alloc, world._free, eid, ecs_frame(world.raw(), eid).at, turn)
 
 
-def write_angle(mut world: EcsWorld, eid: UInt64, axis: Int, radians: Float32) -> Bool:
+def write_angle(mut world: World, eid: UInt64, axis: Int, radians: Float32) -> Bool:
     """Sets the pitch (0), the yaw (1) or the roll (2) of an object in its parent."""
-    if not ecs_is_alive(world, eid) or axis < 0 or axis > 2:
+    if not world.is_alive(Entity.from_raw(eid)) or axis < 0 or axis > 2:
         return False
     if axis == 1 and turns_alone(world, eid):
-        var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+        var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)] = radians
         slab_mark_row_epoch(
-            rec.slab_ptr, Int(rec.row_in_slab), world.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
+            rec.slab_ptr, Int(rec.row_in_slab), world.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR
         )
-        world.waves_dirty = 1
+        world.raw_mut().waves_dirty = 1
         return True
     var a = object_angles(world, eid)
     if axis == 0: a.x = radians
     elif axis == 1: a.y = radians
     else: a.z = radians
-    return turn_object(world, eid, ecs_parent_frame(world, eid).turn.mul(Quat.from_angles(a.x, a.y, a.z)))
+    return turn_object(world, eid, ecs_parent_frame(world.raw(), eid).turn.mul(Quat.from_angles(a.x, a.y, a.z)))

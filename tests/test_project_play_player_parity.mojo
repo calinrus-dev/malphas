@@ -14,6 +14,7 @@ from audio import (
     AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
 )
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
+from ecs import World
 from ecs.archetype import entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
 from scene.scene_state import scene_root
@@ -21,7 +22,7 @@ from ecs.slab import (
     COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
 )
-from ecs.world import EcsWorld, ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
+from ecs.world import ecs_get_telemetry, ecs_get_typed, ecs_set_typed, ecs_spawn_archetype
 from input import INPUT_KEY_SPACE
 from math.vec import Vec3f
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
@@ -126,8 +127,8 @@ def _hud(prims: Pointer[UIPrimitive, MutUntrackedOrigin], count: UInt32) -> List
     return found^
 
 
-def _yaw(world: EcsWorld, eid: UInt64) -> Float32:
-    var rec = world.entities()[unsafe_offset=Int(entity_index(eid))]
+def _yaw(world: World, eid: UInt64) -> Float32:
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
 
 
@@ -184,20 +185,20 @@ def main() raises:
     var af = _make_empty_frame()
     af.io_table_ptr = UInt64(Int(Pointer(to=io_base)))
     assert_true(editor_dispatch_command(author, af, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
-    var root = scene_root(author.ecs)
+    var root = scene_root(author.ecs.raw())
     var static_mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
     var dyn_mask = static_mask | COMP_VELOCITY
-    var cube = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)
-    var sphere = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, static_mask, 0, root, 1.5, 0.6, 0.0, mesh_asset_id=1)
-    var dropper = ecs_spawn_archetype(author.ecs, _test_alloc_pages, _test_free_pages, dyn_mask, 0, root, 0.0, 0.72, 0.0, 0.0, -2.5, 0.0, mesh_asset_id=0)
-    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
-    assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
-    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
-    assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_MOVE, sphere))
-    var sc_cids = rhi_register_scene_components(author.ecs, _test_alloc_pages, _test_free_pages)
+    var cube = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)
+    var sphere = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, 1.5, 0.6, 0.0, mesh_asset_id=1)
+    var dropper = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, dyn_mask, 0, root, 0.0, 0.72, 0.0, 0.0, -2.5, 0.0, mesh_asset_id=0)
+    assert_true(ecs_set_authored_mesh(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
+    assert_true(ecs_set_authored_mesh(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
+    assert_true(ecs_bind_role(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
+    assert_true(ecs_bind_role(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, ROLE_MOVE, sphere))
+    var sc_cids = rhi_register_scene_components(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages)
     var anim = SceneAnimator.default()
     anim.clip_index = 2
-    assert_true(ecs_set_typed[SceneAnimator](author.ecs, _test_alloc_pages, _test_free_pages, sphere, sc_cids.animator_cid, anim))
+    assert_true(ecs_set_typed[SceneAnimator](author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, sphere, sc_cids.animator_cid, anim))
     assert_equal(
         scene_save_mscene_path(
             author, af, _test_alloc_pages, _test_free_pages,
@@ -252,14 +253,14 @@ def main() raises:
             wb_had_impact = True
         if step == 10 or step == 20 or step == 29:
             wb_yaw.append(_yaw(wb.ecs, cube))
-            var sp = ecs_get_telemetry(wb.ecs, sphere)
+            var sp = ecs_get_telemetry(wb.ecs.raw(), sphere)
             wb_sx.append(sp.world_x); wb_sz.append(sp.world_z)
-            wb_dy.append(ecs_get_telemetry(wb.ecs, dropper).world_y)
+            wb_dy.append(ecs_get_telemetry(wb.ecs.raw(), dropper).world_y)
             wb_contacts.append(wb.physics.stats.contact_count)
             wb_modal.append(_tail_frames(wb.audio, AUDIO_MAT_METAL) + _tail_frames(wb.audio, AUDIO_MAT_STONE))
             var a_out = SceneAnimator.default()
-            var a_cid = rhi_register_scene_components(wb.ecs, _test_alloc_pages, _test_free_pages).animator_cid
-            assert_true(ecs_get_typed[SceneAnimator](wb.ecs, sphere, a_cid, a_out))
+            var a_cid = rhi_register_scene_components(wb.ecs.raw_mut(), _test_alloc_pages, _test_free_pages).animator_cid
+            assert_true(ecs_get_typed[SceneAnimator](wb.ecs.raw(), sphere, a_cid, a_out))
             wb_clip.append(a_out.clip_index)
 
     assert_true(wb_had_impact)
@@ -281,8 +282,8 @@ def main() raises:
     assert_true(editor_dispatch_command(wb, wf, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
     assert_equal(wb.mode, EDITOR_MODE_EDIT)
     assert_almost_equal(_yaw(wb.ecs, cube), Float32(0.0), atol=1e-6)
-    assert_almost_equal(ecs_get_telemetry(wb.ecs, sphere).local_x, Float32(1.5), atol=1e-6)
-    assert_almost_equal(ecs_get_telemetry(wb.ecs, dropper).local_y, Float32(0.72), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wb.ecs.raw(), sphere).local_x, Float32(1.5), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wb.ecs.raw(), dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wb.audio)
     shown = step_workbench_world(wb, wf, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     assert_equal(len(_hud(prims, shown)), 0)
@@ -305,8 +306,8 @@ def main() raises:
     assert_equal(malphas_init(hptr), Int32(0))
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
     assert_equal(wp[].project_mode, UInt32(1))
-    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_SPIN), cube)
-    assert_equal(ecs_resolve_role(wp[].ecs, ROLE_MOVE), sphere)
+    assert_equal(ecs_resolve_role(wp[].ecs.raw(), ROLE_SPIN), cube)
+    assert_equal(ecs_resolve_role(wp[].ecs.raw(), ROLE_MOVE), sphere)
 
     var sample_idx = 0
     for step in range(30):
@@ -326,16 +327,16 @@ def main() raises:
         pf.frame_index += 1
         if step == 10 or step == 20 or step == 29:
             assert_almost_equal(_yaw(wp[].ecs, cube), wb_yaw[sample_idx], atol=1e-5)
-            var sp = ecs_get_telemetry(wp[].ecs, sphere)
+            var sp = ecs_get_telemetry(wp[].ecs.raw(), sphere)
             assert_almost_equal(sp.world_x, wb_sx[sample_idx], atol=1e-5)
             assert_almost_equal(sp.world_z, wb_sz[sample_idx], atol=1e-5)
-            assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).world_y, wb_dy[sample_idx], atol=1e-5)
+            assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).world_y, wb_dy[sample_idx], atol=1e-5)
             assert_equal(wp[].physics.stats.contact_count, wb_contacts[sample_idx])
             var tails = _tail_frames(wp[].audio, AUDIO_MAT_METAL) + _tail_frames(wp[].audio, AUDIO_MAT_STONE)
             assert_equal(tails, wb_modal[sample_idx])
             var a_out = SceneAnimator.default()
-            var a_cid = rhi_register_scene_components(wp[].ecs, _test_alloc_pages, _test_free_pages).animator_cid
-            assert_true(ecs_get_typed[SceneAnimator](wp[].ecs, sphere, a_cid, a_out))
+            var a_cid = rhi_register_scene_components(wp[].ecs.raw_mut(), _test_alloc_pages, _test_free_pages).animator_cid
+            assert_true(ecs_get_typed[SceneAnimator](wp[].ecs.raw(), sphere, a_cid, a_out))
             assert_equal(a_out.clip_index, wb_clip[sample_idx])
             sample_idx += 1
 
@@ -361,8 +362,8 @@ def main() raises:
     assert_equal(malphas_tick(hptr), Int32(0))
     keep(rev)
     assert_almost_equal(_yaw(wp[].ecs, cube), Float32(0.0), atol=1e-6)
-    assert_almost_equal(ecs_get_telemetry(wp[].ecs, sphere).local_x, Float32(1.5), atol=1e-6)
-    assert_almost_equal(ecs_get_telemetry(wp[].ecs, dropper).local_y, Float32(0.72), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), sphere).local_x, Float32(1.5), atol=1e-6)
+    assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).local_y, Float32(0.72), atol=1e-6)
     _assert_zero_pcm(wp[].audio)
     assert_equal(pf.ui_primitive_count, UInt32(0))
 

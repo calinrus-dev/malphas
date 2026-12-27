@@ -1588,6 +1588,22 @@ def test_a_query_loop_refuses_changes_that_escape_its_borrow() raises:
     assert_equal(restored, 20)
 
 
+def test_a_world_destroyed_in_place_can_be_replaced() raises:
+    """State in host pages holds an empty world until a live one replaces it."""
+    var world = World.empty()
+    for _ in range(2):
+        world.destroy_in_place()  # The world is empty here.
+        assert_equal(world.entity_count(), 0)
+        try:
+            world = World.create(_standalone_alloc, _poison_free, max_entities=1024)
+        except err:
+            raise Error("World.create failed")
+        var e = world.spawn(LoopPos(1.0))
+        assert_true(world.is_alive(e))
+        world.destroy_in_place()
+        assert_false(world.is_alive(e))
+
+
 @fieldwise_init
 struct LoopDoor(TrivialRegisterPassable):
     """Leads back to the world that stores it, and counts the changes that the world refused."""

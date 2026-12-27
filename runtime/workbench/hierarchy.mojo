@@ -3,9 +3,9 @@
 from std.sys import size_of
 from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.slab import COMP_PREFAB, COMP_RENDER, COMP_VELOCITY
-from ecs.world import EcsWorld, ecs_is_alive
 from ecs.world_memory import free_pages
 from workbench.mesh_sources import MeshSources
 from workbench.scene_icons import scene_symbol, symbol_glyph, symbol_name
@@ -42,10 +42,11 @@ struct TreeRow(TrivialRegisterPassable):
         return Self(INVALID_ENTITY, 0, 0, 0)
 
 
-def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
+def _entity_matches_comp_chip(world: World, cids: SceneCompIds, eid: UInt64, chip: UInt32) -> Bool:
     if chip == TREE_FILTER_ALL:
         return True
-    ref arch = world.archetypes()[unsafe_offset=Int(world.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx)]
+    ref raw = world.raw()
+    ref arch = raw.archetypes()[unsafe_offset=Int(raw.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx)]
     if chip == TREE_FILTER_MESH:
         return (arch.comp_mask & COMP_RENDER) != 0
     if chip == TREE_FILTER_LIGHT:
@@ -57,7 +58,7 @@ def _entity_matches_comp_chip(world: EcsWorld, cids: SceneCompIds, eid: UInt64, 
     return True
 
 
-def editor_entity_icon_and_name(world: EcsWorld, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources) -> Tuple[UInt32, StaticString]:
+def editor_entity_icon_and_name(world: World, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources) -> Tuple[UInt32, StaticString]:
     var kind = scene_symbol(world, cids, eid, meshes)
     return (symbol_glyph(kind), prefab_display_name(prefab_id) if prefab_id != 0 else symbol_name(kind))
 
@@ -80,19 +81,19 @@ struct _NameFilter:
         self.text = Array[UInt8, Self.SLOTS * Self.CAP](uninitialized=True)
 
     def matches(
-        mut self, world: EcsWorld, cids: SceneCompIds, eid: UInt64,
+        mut self, world: World, cids: SceneCompIds, eid: UInt64,
         needle: Pointer[UInt8, ImmAnyOrigin], needle_len: Int, meshes: MeshSources,
     ) -> Bool:
         if needle_len <= 0:
             return True
-        var arch_idx = world.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx
+        var arch_idx = world.raw().entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx
         var kind = scene_symbol(world, cids, eid, meshes)
         var key = (UInt64(arch_idx) << 32 | UInt64(kind)) + 1
         var slot = Int((UInt32(arch_idx) * 7 + kind) % UInt32(Self.SLOTS))
         var line = self.text.unsafe_ptr().unsafe_offset(slot * Self.CAP).unsafe_origin_cast[MutUntrackedOrigin]()
         var chars = line.as_imm()
         if self.keys[slot] != key:
-            ref arch = world.archetypes()[unsafe_offset=Int(arch_idx)]
+            ref arch = world.raw().archetypes()[unsafe_offset=Int(arch_idx)]
             var prefab = pair_target_id(arch.prefab_pair)
             var n = Self.LEAD
             if prefab != 0:
@@ -122,7 +123,7 @@ struct _NameFilter:
 
 def reveal_tree_ancestors(mut state: EditorWorldState):
     var cur = state.selected_entity_id
-    for _ in range(Int(state.ecs.alive_entity_count)):
+    for _ in range(state.ecs.entity_count()):
         cur = tree_parent(state.ecs, cur)
         if cur == INVALID_ENTITY:
             break
@@ -130,7 +131,7 @@ def reveal_tree_ancestors(mut state: EditorWorldState):
 
 
 def build_scene_tree_dfs(
-    world: EcsWorld,
+    world: World,
     collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS],
     search_ptr: Pointer[UInt8, ImmAnyOrigin],
     search_len: Int,
@@ -140,23 +141,24 @@ def build_scene_tree_dfs(
     meshes: MeshSources = MeshSources(),
 ) -> Int:
     """Emit ordered pre-order rows without fixed branch widths or a depth stack."""
-    if max_rows <= 0 or world.entities_ptr == 0:
+    ref raw = world.raw()
+    if max_rows <= 0 or raw.entities_ptr == 0:
         return 0
-    var ents = world.entities()
-    var archs = world.archetypes()
-    var lim = min(Int(world.next_entity_index), Int(world.max_entities))
-    var cids = rhi_lookup_scene_comp_ids(world)
+    var ents = raw.entities()
+    var archs = raw.archetypes()
+    var lim = min(Int(raw.next_entity_index), Int(raw.max_entities))
+    var cids = rhi_lookup_scene_comp_ids(world.raw())
     var filtering = search_len > 0 or chip != TREE_FILTER_ALL
     var names = _NameFilter()
     var out_n = 0
 
     # Without a relation store all live non-prefabs are roots.
-    if world.childof_rel_id == 0 or world.relations.worklist_ptr == 0:
+    if raw.childof_rel_id == 0 or raw.relations.worklist_ptr == 0:
         for i in range(1, lim):
             var rec = ents[unsafe_offset=i]
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
-            var eid = make_entity_id(UInt32(i), world.generation_of(i))
+            var eid = make_entity_id(UInt32(i), raw.generation_of(i))
             if _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
@@ -166,7 +168,7 @@ def build_scene_tree_dfs(
 
     # Borrow the RelationStore traversal worklist (one UInt64 per entity)
     # only until this synchronous walk ends. No commands run during traversal.
-    var first = world.relations.worklist().unsafe_bitcast[UInt32]()
+    var first = raw.relations.worklist().unsafe_bitcast[UInt32]()
     var sibling = first.unsafe_offset(lim)
     # Whole tiles may run into sibling slots, all written before they are read.
     for i in range(0, lim, 8):
@@ -186,7 +188,7 @@ def build_scene_tree_dfs(
     var idx = Int(first[])
     var depth = 0
     while idx != 0 and out_n < max_rows:
-        var eid = make_entity_id(UInt32(idx), world.generation_of(idx))
+        var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
         var child = Int(first[unsafe_offset=idx])
         var word = idx >> 6
         var expanded = word >= EXPANDED_WORDS or ((collapsed[unsafe_offset=word] >> UInt64(idx & 63)) & 1) == 0
@@ -305,7 +307,7 @@ def select_tree_row(
                 entries[unsafe_offset=i - lo] = rows[unsafe_offset=i].entity_id
             state.tree_selection.count = hi - lo + 1
         else:
-            if state.tree_selection.count == 0 and ecs_is_alive(state.ecs, current):
+            if state.tree_selection.count == 0 and state.ecs.is_alive(Entity.from_raw(current)):
                 entries[] = current
                 state.tree_selection.count = 1
             var slot = state.tree_selection.find(target)

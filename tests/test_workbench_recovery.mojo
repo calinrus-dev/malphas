@@ -36,7 +36,7 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
 
     assert_true(request(state, frame))
     var eid = state.selected_entity_id
-    ecs_set_local_pos(state.ecs, eid, 24, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), eid, 24, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     state.ui_ctx.input.active_id = 1
     assert_true(not request(state, frame))
@@ -46,18 +46,18 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     assert_equal(state.file_mode, FILE_CLOSE)
     assert_true(not request(state, frame, CloseChoice.cancel))
     assert_true(document_dirty(state))
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(24))
 
     assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
-    ecs_set_local_pos(state.ecs, eid, 117, 0, 0)
-    var authored = state.pie_authored.entities_ptr
-    state.pie_authored.entities_ptr = 0
+    ecs_set_local_pos(state.ecs.raw_mut(), eid, 117, 0, 0)
+    var authored = state.pie_authored.raw().entities_ptr
+    state.pie_authored.raw_mut().entities_ptr = 0
     assert_true(not request(state, frame))
     assert_equal(state.file_mode, UInt8(0))
-    state.pie_authored.entities_ptr = authored
+    state.pie_authored.raw_mut().entities_ptr = authored
     assert_true(not request(state, frame))
     assert_equal(state.file_mode, FILE_CLOSE)
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(24))
     var writer = frame.io_table_ptr
     frame.io_table_ptr = 0
     assert_true(not request(state, frame, CloseChoice.save))
@@ -67,17 +67,17 @@ def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raise
     assert_true(request(state, frame, CloseChoice.save))
     assert_true(document_can_close(state))
 
-    ecs_set_local_pos(state.ecs, eid, 42, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), eid, 42, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     assert_true(not request(state, frame))
     assert_true(request(state, frame, CloseChoice.discard))
     assert_equal(scene_load_default(state, frame, _test_alloc_pages, _test_free_pages), Int32(0))
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(24))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(24))
 
     state.document.untitled = True
-    var st_cam = scene_state_get(state.ecs)
+    var st_cam = scene_state_get(state.ecs.raw())
     st_cam.cam_dist += 1
-    scene_state_set(state.ecs, st_cam)
+    scene_state_set(state.ecs.raw_mut(), st_cam)
     for save in [False, True]:
         assert_true(not request(state, frame))
         assert_true(not request(state, frame, CloseChoice.save))
@@ -144,7 +144,7 @@ def check_crash_copy() raises:
     var offer = next.recovery.copy()
     assert_true(recovery_open(offer, next, frame, io, text_ptr(offer.path), _test_alloc_pages, _test_free_pages))
     next.recovery = offer^
-    assert_equal(ecs_get_telemetry(next.ecs, moved).local_x, Float32(32))
+    assert_equal(ecs_get_telemetry(next.ecs.raw(), moved).local_x, Float32(32))
     assert_true(document_dirty(next))
     assert_true(run(next, frame, CMD_SAVE_SCENE))
     tick(next, frame, 101)
@@ -176,7 +176,7 @@ def main() raises:
     var session = RecoverySession()
     assert_true(not recovery_due(session, state, 1))
     var eid = state.selected_entity_id
-    ecs_set_local_pos(state.ecs, eid, -8, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), eid, -8, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     state.ui_ctx.input.active_id = 1
     assert_true(not recovery_due(session, state, 1))
@@ -184,7 +184,7 @@ def main() raises:
     assert_true(recovery_save_if_due(session, state, frame, 1, io, ptr, _test_alloc_pages, _test_free_pages))
     assert_true(document_dirty(state))
     assert_true(not recovery_due(session, state, 80))
-    ecs_set_local_pos(state.ecs, eid, 2, 0, 0)
+    ecs_set_local_pos(state.ecs.raw_mut(), eid, 2, 0, 0)
     assert_true(undo_push(state.undo, state.ecs, eid, _test_alloc_pages, _test_free_pages))
     assert_true(not recovery_due(session, state, 30))
     tracker[unsafe_offset=5] = 1
@@ -193,7 +193,7 @@ def main() raises:
     assert_true(not recovery_due(session, state, 81))
     assert_true(recovery_due(session, state, 85))
     assert_true(recovery_open(session, state, frame, io, ptr, _test_alloc_pages, _test_free_pages))
-    assert_equal(ecs_get_telemetry(state.ecs, eid).local_x, Float32(-8))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(-8))
     assert_true(document_dirty(state))
     assert_true(not resolve_close(state, frame, CloseChoice.cancel, _test_alloc_pages, _test_free_pages))
     assert_true(not resolve_close(state, frame, CloseChoice.save, _test_alloc_pages, _test_free_pages))

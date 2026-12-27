@@ -1,6 +1,7 @@
 """Scene entity, transform, hierarchy, material, and property command handlers."""
 
 from abi.host import AllocPagesFn, FreePagesFn
+from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.registry import DTYPE_F32, FIELD_FLAG_UI_READONLY
 from ecs.slab import (
@@ -24,12 +25,9 @@ from ecs.slab import (
     unpack_material_id,
 )
 from ecs.world import (
-    EcsWorld,
-    ecs_despawn_recursive,
     ecs_frame,
     ecs_get_component_field_range,
     ecs_get_telemetry,
-    ecs_is_alive,
     ecs_parent_frame,
     ecs_propagate_waves,
     ecs_set_local_pos,
@@ -119,14 +117,15 @@ from workbench.tree_selection import selection_count
 from workbench.undo import record_edit, undo_push
 
 
-def _environment_owner(world: EcsWorld, cid: Int) -> Int:
+def _environment_owner(world: World, cid: Int) -> Int:
     """Index of the first object with an Environment, or 0."""
-    var ents = world.entities()
-    for idx in range(1, min(Int(world.next_entity_index), Int(world.max_entities))):
+    ref raw = world.raw()
+    var ents = raw.entities()
+    for idx in range(1, min(Int(raw.next_entity_index), Int(raw.max_entities))):
         var rec = ents[unsafe_offset=idx]
         if not rec.is_alive():
             continue
-        var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
+        var arch = raw.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & COMP_PREFAB) == 0 and arch.mask256().has(cid):
             return idx
     return 0
@@ -143,9 +142,9 @@ def _workbench_spawn_next_entity(
     var lx = Float32(-2.1 + Float32(col) * 1.05)
     var lz = Float32(-1.35 + Float32(row) * 0.90)
     var ly = Float32(0.52 + Float32((c // 20) % 3) * 0.72)
-    var eid = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, scene_root(state.ecs), lx, ly, lz, Float32(c) * 0.42)
-    if ecs_is_alive(state.ecs, eid):
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+    var eid = scene_spawn_from_prefab(state.ecs.raw_mut(), alloc_fn, free_fn, pf_id, scene_root(state.ecs.raw()), lx, ly, lz, Float32(c) * 0.42)
+    if state.ecs.is_alive(Entity.from_raw(eid)):
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         var r = Int(rec.row_in_slab)
         slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.56
         slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.56
@@ -164,14 +163,14 @@ def _cmd_spawn(
     var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(0.72)
     var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
     var yaw = cmd.f4 if (cmd.flags & CMD_FLAG_HAS_YAW) != 0 else Float32(0.0)
-    var sp = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, scene_root(state.ecs), px, py, pz, yaw) if pf_id != 0 else _workbench_spawn_next_entity(state, alloc_fn, free_fn)
+    var sp = scene_spawn_from_prefab(state.ecs.raw_mut(), alloc_fn, free_fn, pf_id, scene_root(state.ecs.raw()), px, py, pz, yaw) if pf_id != 0 else _workbench_spawn_next_entity(state, alloc_fn, free_fn)
     guard sp != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_FAILED)
     if has_pos and pf_id == 0:
-        ecs_set_local_pos(state.ecs, sp, px, py, pz)
-        state.ecs.waves_dirty = 1
+        ecs_set_local_pos(state.ecs.raw_mut(), sp, px, py, pz)
+        state.ecs.raw_mut().waves_dirty = 1
     if (cmd.flags & CMD_FLAG_HAS_SCALE) != 0:
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(sp))]
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(sp))]
         var hdr = slab_header(rec.slab_ptr)[]
         if (hdr.comp_mask & COMP_RENDER) != 0 and slab_has_col(hdr, COL_SCALE_X):
             var r = Int(rec.row_in_slab)
@@ -179,7 +178,7 @@ def _cmd_spawn(
             slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = sv
             slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = sv
             slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = sv
-            slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+            slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
     state.selected_entity_id = sp
     if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
         guard record_edit(state, sp, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
@@ -194,17 +193,17 @@ def _cmd_set_transform(
 ) -> CommandResult:
     guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4) and finite_value(cmd.f5) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
-    var tel = ecs_get_telemetry(state.ecs, eid)
+    var tel = ecs_get_telemetry(state.ecs.raw(), eid)
     guard tel.alive != 0 else:
         return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
     if (cmd.flags & (CMD_FLAG_HAS_X | CMD_FLAG_HAS_Y | CMD_FLAG_HAS_Z)) != 0:
         var nx = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else tel.local_x
         var ny = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else tel.local_y
         var nz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else tel.local_z
-        ecs_set_local_pos(state.ecs, eid, nx, ny, nz)
-        state.ecs.waves_dirty = 1
+        ecs_set_local_pos(state.ecs.raw_mut(), eid, nx, ny, nz)
+        state.ecs.raw_mut().waves_dirty = 1
     if (cmd.flags & (CMD_FLAG_HAS_SCALE | CMD_FLAG_HAS_YAW | CMD_FLAG_NON_UNIFORM_SCALE)) != 0:
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         var hdr = slab_header(rec.slab_ptr)[]
         if (hdr.comp_mask & COMP_RENDER) != 0 and slab_has_col(hdr, COL_SCALE_X):
             var r = Int(rec.row_in_slab)
@@ -217,8 +216,8 @@ def _cmd_set_transform(
                 slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = sv
                 slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = sv
                 slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = sv
-            slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
-            state.ecs.waves_dirty = 1
+            slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+            state.ecs.raw_mut().waves_dirty = 1
     if (cmd.flags & CMD_FLAG_HAS_YAW) != 0:
         _ = write_angle(state.ecs, eid, 1, cmd.f4)
     if state.mode == EDITOR_MODE_EDIT:
@@ -241,11 +240,11 @@ def _cmd_set_rotation(
     guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
     var turn = Quat(cmd.f0, cmd.f1, cmd.f2, cmd.f3)
-    guard ecs_is_alive(state.ecs, eid) and turn.dot(turn) > 1e-12 else:
+    guard state.ecs.is_alive(Entity.from_raw(eid)) and turn.dot(turn) > 1e-12 else:
         return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
     turn = turn.normalized()
     if cmd.arg0 == 1:
-        turn = ecs_parent_frame(state.ecs, eid).turn.mul(turn)
+        turn = ecs_parent_frame(state.ecs.raw(), eid).turn.mul(turn)
     guard turn_object(state.ecs, eid, turn) else:
         return CommandResult.fail()
     if state.mode == EDITOR_MODE_EDIT:
@@ -259,14 +258,14 @@ def _cmd_scene_choice_or_reset(
     mut state: EditorWorldState, eid: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> CommandResult:
     var cid = Int(cmd.arg0)
-    var ids = rhi_lookup_scene_comp_ids(state.ecs)
+    var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
     var first = 0
     var count = 0
-    guard has_numeric_defaults(cid, ids) and ecs_get_component_field_range(state.ecs, cid, first, count) else:
+    guard has_numeric_defaults(cid, ids) and ecs_get_component_field_range(state.ecs.raw(), cid, first, count) else:
         return CommandResult.fail()
     var changed = False
     for i in range(count):
-        var fd = state.ecs.field_descs()[unsafe_offset=first + i]
+        var fd = state.ecs.raw().field_descs()[unsafe_offset=first + i]
         var options = choice_count(cid, ids, fd)
         if cmd.kind == CMD_SET_SCENE_CHOICE:
             if i == Int(cmd.arg1) and Int(cmd.flags) < options:
@@ -304,23 +303,23 @@ def _cmd_spawn_primitive(
         return CommandResult.fail()
     guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
-    var cids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+    var cids = rhi_register_scene_components(state.ecs.raw_mut(), alloc_fn, free_fn)
     var px = cmd.f0 if (cmd.flags & CMD_FLAG_HAS_X) != 0 else Float32(0.0)
     var py = cmd.f1 if (cmd.flags & CMD_FLAG_HAS_Y) != 0 else Float32(1.25)
     var pz = cmd.f2 if (cmd.flags & CMD_FLAG_HAS_Z) != 0 else Float32(0.0)
-    var root = scene_root(state.ecs)
+    var root = scene_root(state.ecs.raw())
     var sp = ecs_spawn_primitive(
-        state.ecs, cids, cmd.arg0, px, py, pz, alloc_fn, free_fn, root
+        state.ecs.raw_mut(), cids, cmd.arg0, px, py, pz, alloc_fn, free_fn, root
     )
     guard sp != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_FAILED)
     if state.meshes.published and cmd.arg0 <= 6:
         _ = change_mesh(state.ecs, sp, Int(state.meshes.slots[Int(cmd.arg0) - 1]))
-        _ = ecs_set_authored_mesh(state.ecs, alloc_fn, free_fn, sp, cmd.arg0)
-    if tree_parent(state.ecs, sp) != root or state.ecs.wave_slot_of(Int(entity_index(sp))) == 0:
-        _ = ecs_despawn_recursive(state.ecs, sp)
+        _ = ecs_set_authored_mesh(state.ecs.raw_mut(), alloc_fn, free_fn, sp, cmd.arg0)
+    if tree_parent(state.ecs, sp) != root or state.ecs.raw().wave_slot_of(Int(entity_index(sp))) == 0:
+        _ = state.ecs.despawn_recursive(Entity.from_raw(sp))
         return CommandResult.fail()
-    _ = ecs_propagate_waves(state.ecs, True)
+    _ = ecs_propagate_waves(state.ecs.raw_mut(), True)
     editor_set_expanded(state, root, True)
     state.selected_entity_id = sp
     if state.mode == EDITOR_MODE_EDIT and cmd.arg1 == 0:
@@ -342,19 +341,19 @@ def dispatch_scene_command(
     if cmd.kind == CMD_SPAWN:
         return _cmd_spawn(state, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_SPAWN_CHILD:
-        var parent = eid if ecs_is_alive(state.ecs, eid) else scene_root(state.ecs)
+        var parent = eid if state.ecs.is_alive(Entity.from_raw(eid)) else scene_root(state.ecs.raw())
         var pf_id = UInt32((Int(state.spawn_cursor) % 3) + 1)
         state.spawn_cursor += 1
-        var child = scene_spawn_from_prefab(state.ecs, alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
+        var child = scene_spawn_from_prefab(state.ecs.raw_mut(), alloc_fn, free_fn, pf_id, parent, 0.85, 0.45, 0.0, 0.35)
         guard child != INVALID_ENTITY else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(child))]
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(child))]
         var r = Int(rec.row_in_slab)
         slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=r] = 0.55
         slab_col_f32(rec.slab_ptr, COL_SCALE_Y)[unsafe_offset=r] = 0.55
         slab_col_f32(rec.slab_ptr, COL_SCALE_Z)[unsafe_offset=r] = 0.55
         # In place, so that it turns with its parent if that is turned.
-        _ = turn_object(state.ecs, child, ecs_frame(state.ecs, child).turn)
+        _ = turn_object(state.ecs, child, ecs_frame(state.ecs.raw(), child).turn)
         editor_set_expanded(state, parent, True)
         state.selected_entity_id = child
         if state.mode == EDITOR_MODE_EDIT:
@@ -396,12 +395,12 @@ def dispatch_scene_command(
         editor_set_status(state, "Duplicated entity" if picked == 1 else "Duplicated selection")
         return CommandResult.success(clone, entity_index(clone))
     if cmd.kind == CMD_DELETE:
-        var root = scene_root(state.ecs)
+        var root = scene_root(state.ecs.raw())
         var deleted = False
         for i in range(picked):
             var victim = eid if picked == 1 else state.tree_selection.ids()[unsafe_offset=i]
             # A row that already went with its parent deletes nothing
-            if victim != root and ecs_despawn_recursive(state.ecs, victim) != 0:
+            if victim != root and state.ecs.despawn_recursive(Entity.from_raw(victim)) != 0:
                 deleted = True
         guard deleted else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
@@ -430,7 +429,7 @@ def dispatch_scene_command(
             return CommandResult.success(eid)
         return CommandResult.fail()
     if cmd.kind == CMD_SET_LIGHT_FLAG:
-        var cid = rhi_lookup_scene_comp_ids(state.ecs).light_cid
+        var cid = rhi_lookup_scene_comp_ids(state.ecs.raw()).light_cid
         guard write_light_flag(state.ecs, eid, cid, cmd.arg0, cmd.arg1) else:
             return CommandResult.fail()
         if state.mode == EDITOR_MODE_EDIT:
@@ -443,7 +442,7 @@ def dispatch_scene_command(
     if cmd.kind == CMD_SET_FIELD_F32 or cmd.kind == CMD_SET_COLOR:
         var key = cmd.merge_key
         if cmd.kind == CMD_SET_COLOR:
-            var ids = rhi_lookup_scene_comp_ids(state.ecs)
+            var ids = rhi_lookup_scene_comp_ids(state.ecs.raw())
             guard write_scene_color(state.ecs, eid, ids, cmd.arg0, cmd.arg1) else:
                 return CommandResult.fail(CMD_ERR_FAILED)
             key = 0
@@ -454,20 +453,20 @@ def dispatch_scene_command(
                 return CommandResult.fail(CMD_ERR_HISTORY)
         if eid == state.inspector_entity and state.inspector_input.error_id != 0:
             if cmd.kind == CMD_SET_COLOR:
-                var channels = _rgb_location(rhi_lookup_scene_comp_ids(state.ecs), cmd.arg0)
+                var channels = _rgb_location(rhi_lookup_scene_comp_ids(state.ecs.raw()), cmd.arg0)
                 state.inspector_input.accept_numeric(channels[0], channels[1], 3)
             else:
                 state.inspector_input.accept_numeric(Int(cmd.arg0), Int(cmd.arg1))
         state.layout_dirty = 1
         return CommandResult.success(eid)
     if cmd.kind == CMD_TOGGLE_VELOCITY or cmd.kind == CMD_TOGGLE_DATA:
-        guard ecs_is_alive(state.ecs, eid) else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-        var mask = state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+        var mask = state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask
         var comp_bit = COMP_VELOCITY if cmd.kind == CMD_TOGGLE_VELOCITY else COMP_DATA
         var remove_flag: UInt32 = 1 if (mask & comp_bit) != 0 else 0
-        guard ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, comp_bit, remove_flag) else:
+        guard ecs_transition_component(state.ecs.raw_mut(), alloc_fn, free_fn, eid, comp_bit, remove_flag) else:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:
@@ -475,9 +474,9 @@ def dispatch_scene_command(
         state.layout_dirty = 1
         return CommandResult.success(eid)
     if cmd.kind == CMD_CYCLE_MATERIAL:
-        guard ecs_is_alive(state.ecs, eid) else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
         var hdr = slab_header(rec.slab_ptr)[]
         guard slab_has_col(hdr, COL_PACKED_META) else:
             return CommandResult.fail(CMD_ERR_FAILED)
@@ -495,7 +494,7 @@ def dispatch_scene_command(
             if not undo_push(state.undo, state.ecs, eid, alloc_fn, free_fn, 0, cmd.kind):
                 meta[unsafe_offset=r] = cur_meta
                 return CommandResult.fail()
-        slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
+        slab_mark_row_epoch(rec.slab_ptr, r, state.ecs.epoch(), DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
         state.layout_dirty = 1
         return CommandResult.success(eid, nxt_m)
     if cmd.kind == CMD_SET_SELECTION:
@@ -504,20 +503,20 @@ def dispatch_scene_command(
             state.selected_entity_id = INVALID_ENTITY
             state.layout_dirty = 1
             return CommandResult.success(INVALID_ENTITY, 0)
-        guard ecs_is_alive(state.ecs, eid) else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = eid
         state.layout_dirty = 1
         return CommandResult.success(eid, entity_index(eid))
     if cmd.kind == CMD_SET_VISIBILITY:
-        guard ecs_is_alive(state.ecs, eid) else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        var rec = state.ecs.entities()[unsafe_offset=Int(entity_index(eid))]
-        var hidden = (state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
+        var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+        var hidden = (state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_DISABLED) != 0
         var want = cmd.arg0  # 0=hide, 1=show, 2=toggle
         var need = (want == 2) or (want == 1 and hidden) or (want == 0 and not hidden)
         if need:
-            guard ecs_transition_component(state.ecs, alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)) else:
+            guard ecs_transition_component(state.ecs.raw_mut(), alloc_fn, free_fn, eid, COMP_DISABLED, UInt32(1) if hidden else UInt32(0)) else:
                 return CommandResult.fail(CMD_ERR_FAILED)
             if state.mode == EDITOR_MODE_EDIT:
                 guard record_edit(state, state.selected_entity_id, alloc_fn, free_fn, 0, cmd.kind) else:
@@ -532,16 +531,16 @@ def dispatch_scene_command(
     if cmd.kind == CMD_SPAWN_PRIMITIVE:
         return _cmd_spawn_primitive(state, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_ATTACH_SCENE_COMP:
-        guard ecs_is_alive(state.ecs, eid) else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         if cmd.arg0 == 4:
             # The renderer reads one Environment per scene.
-            var ids = rhi_register_scene_components(state.ecs, alloc_fn, free_fn)
+            var ids = rhi_register_scene_components(state.ecs.raw_mut(), alloc_fn, free_fn)
             var owner = _environment_owner(state.ecs, ids.env_cid)
             if owner != 0 and owner != Int(entity_index(eid)):
-                var rec = state.ecs.entities()[unsafe_offset=owner]
-                var prefab = pair_target_id(state.ecs.archetypes()[unsafe_offset=Int(rec.archetype_idx)].prefab_pair)
-                var owner_id = make_entity_id(UInt32(owner), state.ecs.generation_of(owner))
+                var rec = state.ecs.raw().entities()[unsafe_offset=owner]
+                var prefab = pair_target_id(state.ecs.raw().archetypes()[unsafe_offset=Int(rec.archetype_idx)].prefab_pair)
+                var owner_id = make_entity_id(UInt32(owner), state.ecs.raw().generation_of(owner))
                 var name = prefab_display_name(prefab) if prefab != 0 else symbol_name(scene_symbol(state.ecs, ids, owner_id, state.meshes))
                 # Fixed buffer: the freestanding Win64 core does not link the String allocator.
                 var text = LabelText[96]()
@@ -561,9 +560,9 @@ def dispatch_scene_command(
         return CommandResult.success(eid, cmd.arg0)
     if cmd.kind == CMD_BIND_ROLE:
         var role = (UInt64(cmd.arg1) << 32) | UInt64(cmd.arg0)
-        guard ecs_is_alive(state.ecs, eid) and role != 0 else:
+        guard state.ecs.is_alive(Entity.from_raw(eid)) and role != 0 else:
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
-        guard ecs_bind_role(state.ecs, alloc_fn, free_fn, role, eid) else:
+        guard ecs_bind_role(state.ecs.raw_mut(), alloc_fn, free_fn, role, eid) else:
             return CommandResult.fail(CMD_ERR_FAILED)
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:

@@ -64,7 +64,7 @@ def send(mut s: EditorWorldState, mut f: FrameState, kind: UInt32, code: UInt32,
 
 
 def check_frame(s: EditorWorldState, eid: UInt64, at: Vec3f, turn: Quat) raises:
-    var f = ecs_frame(s.ecs, eid)
+    var f = ecs_frame(s.ecs.raw(), eid)
     assert_true((f.at - at).length() < 1e-4)
     assert_true(abs(f.turn.dot(turn)) > 0.99999)
 
@@ -82,7 +82,7 @@ def main() raises:
 
     # The ring about X, picked where no other one crosses it. Escape leaves no trace.
     s.gizmo_mode = GIZMO_MODE_ROTATE
-    var eye = scene_state_get(s.ecs)
+    var eye = scene_state_get(s.ecs.raw())
     for cancel in range(2):
         send(s, f, EVENT_POINTER_MOV, 0)
         var vx = Float32(f.vp_x); var vy = Float32(f.vp_y); var vw = Float32(f.vp_w); var vh = Float32(f.vp_h)
@@ -104,10 +104,10 @@ def main() raises:
         assert_equal(s.gizmo_drag_axis, GIZMO_AXIS_NONE)
         if cancel == 0:
             check_frame(s, table, Vec3f(0, 1, 0), Quat.identity())
-            assert_true(not ecs_has_component(s.ecs, table, ecs_basis_component(s.ecs)))
+            assert_true(not ecs_has_component(s.ecs.raw(), table, ecs_basis_component(s.ecs.raw())))
             assert_equal(s.undo.cursor, plain)
     assert_equal(s.undo.cursor, plain + 1)
-    var tilted = ecs_frame(s.ecs, table).turn
+    var tilted = ecs_frame(s.ecs.raw(), table).turn
     run(s, f, CMD_UNDO)
     check_frame(s, table, Vec3f(0, 1, 0), Quat.identity())
     run(s, f, CMD_REDO)
@@ -127,7 +127,7 @@ def main() raises:
     check_frame(s, table, Vec3f(0, 1, 0), Quat.from_angles(0.5235988, 1.5707963, 0.2617994))
     assert_true(not tool(s, f, String('{"tool":"set_rotation"}')))
     assert_true(not tool(s, f, String('{"tool":"set_field","comp_id":256,"field_idx":3,"value":15}')))
-    s.selected_entity_id = scene_root(s.ecs)
+    s.selected_entity_id = scene_root(s.ecs.raw())
     assert_true(not tool(s, f, String('{"tool":"set_rotation","yaw":10}')))
 
     # A lamp moves under the table in place. Then the table turns, and the lamp with it, with its own size.
@@ -140,10 +140,10 @@ def main() raises:
     var back = Quat.from_angles(0.5235988, 1.5707963, 0.2617994).conjugate()
     var at = Vec3f(0, 1, 0) + back.rotate_vec3(Vec3f(2, 0.5, 0))
     check_frame(s, lamp, at, back)
-    assert_true(abs(ecs_frame(s.ecs, lamp).x.length() - 1) < 1e-4)
+    assert_true(abs(ecs_frame(s.ecs.raw(), lamp).x.length() - 1) < 1e-4)
     # What is seen agrees with the frames, and dragging the lamp follows the world.
     send(s, f, EVENT_POINTER_MOV, 0)
-    var seen = ecs_get_telemetry(s.ecs, lamp)
+    var seen = ecs_get_telemetry(s.ecs.raw(), lamp)
     assert_true((Vec3f(seen.world_x, seen.world_y, seen.world_z) - at).length() < 1e-4)
 
     # A turned group lets its content go in place.

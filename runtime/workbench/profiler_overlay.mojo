@@ -88,22 +88,23 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
         s.vram_active_allocs = gt.vram_active_allocs
 
     # 2. ECS Slabs & Archetypes
-    s.ecs_entity_count = state.ecs.alive_entity_count
-    s.ecs_archetype_count = state.ecs.archetype_count
-    var core_bytes: UInt64 = state.ecs.entities_bytes + state.ecs.aux_bytes
-    if state.ecs.wave_slots_ptr != 0:
-        core_bytes += (UInt64(state.ecs.max_entities) * 4 + 4095) & ~UInt64(4095)
-    if scene_gpu_slots_allocated(state.ecs):
-        core_bytes += (UInt64(state.ecs.max_entities) * 8 + 4095) & ~UInt64(4095)
-    if state.ecs.wave_plan_ptr != 0:
-        core_bytes += state.ecs.wave_plan_bytes
-    if state.ecs.archetypes_ptr != 0:
+    ref raw = state.ecs.raw()
+    s.ecs_entity_count = raw.alive_entity_count
+    s.ecs_archetype_count = raw.archetype_count
+    var core_bytes: UInt64 = raw.entities_bytes + raw.aux_bytes
+    if raw.wave_slots_ptr != 0:
+        core_bytes += (UInt64(raw.max_entities) * 4 + 4095) & ~UInt64(4095)
+    if scene_gpu_slots_allocated(state.ecs.raw()):
+        core_bytes += (UInt64(raw.max_entities) * 8 + 4095) & ~UInt64(4095)
+    if raw.wave_plan_ptr != 0:
+        core_bytes += raw.wave_plan_bytes
+    if raw.archetypes_ptr != 0:
         core_bytes += POOL_ARCHETYPES_BYTES
-    if state.ecs.cmds_ptr != 0:
+    if raw.cmds_ptr != 0:
         core_bytes += POOL_CMDS_BYTES
-    if state.ecs.cmd_payload_ptr != 0:
+    if raw.cmd_payload_ptr != 0:
         core_bytes += POOL_CMD_PAYLOAD_BYTES
-    if state.ecs.events_ptr != 0:
+    if raw.events_ptr != 0:
         core_bytes += POOL_EVENTS_BYTES
     s.ecs_core_bytes = core_bytes
 
@@ -111,9 +112,9 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
     var slab_bytes: UInt64 = 0
     var direct_slab_bytes: UInt64 = 0
     var slab_ptrs_bytes: UInt64 = 0
-    if state.ecs.archetypes_ptr != 0 and state.ecs.archetype_count > 0:
-        var archs = state.ecs.archetypes()
-        var n_arch = min(Int(state.ecs.archetype_count), MAX_ARCHETYPES)
+    if raw.archetypes_ptr != 0 and raw.archetype_count > 0:
+        var archs = raw.archetypes()
+        var n_arch = min(Int(raw.archetype_count), MAX_ARCHETYPES)
         for a in range(n_arch):
             ref arch = archs[unsafe_offset=a]
             active_slabs += arch.slab_count
@@ -138,7 +139,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
                 slab_bytes += UInt64(arch.slab_count) * UInt64(tier_kib) * UInt64(1024)
     s.ecs_active_slabs = active_slabs
     s.ecs_slab_bytes = slab_bytes
-    var arena_bytes = UInt64(state.ecs.arena_block_count) * SLAB_ARENA_BLOCK_BYTES + direct_slab_bytes + slab_ptrs_bytes
+    var arena_bytes = UInt64(raw.arena_block_count) * SLAB_ARENA_BLOCK_BYTES + direct_slab_bytes + slab_ptrs_bytes
     s.ecs_arena_bytes = arena_bytes
     s.ecs_total_bytes = core_bytes + max(arena_bytes, slab_bytes)
 
@@ -255,9 +256,9 @@ def _draw_pass_bar_row(
 
 def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
     """Build the reference system dependency graph once for the schedule view."""
-    if state.ecs_dag_built != 0 or state.ecs.archetypes_ptr == 0:
+    if state.ecs_dag_built != 0 or state.ecs.raw().archetypes_ptr == 0:
         return
-    var sched = ecs_make_schedule(state.ecs)
+    var sched = ecs_make_schedule(state.ecs.raw())
     var m_none = CompMask256(0, 0, 0, 0)
     var m_xf = CompMask256.bit(0)
     var m_vel = CompMask256.bit(1)
@@ -545,16 +546,16 @@ def _draw_scene_stats(
 
     # Planar ECS telemetry
     var totals = LabelText[96]()
-    totals.text("ECS "); totals.u64(UInt64(state.ecs.alive_entity_count)); totals.text(" ent | ")
-    totals.u64(UInt64(state.ecs.archetype_count)); totals.text(" arch | ")
-    totals.u64(UInt64(scene_gpu_slot_count(state.ecs))); totals.text(" gpu | ep ")
-    totals.u64(UInt64(state.ecs.change_epoch))
+    totals.text("ECS "); totals.u64(UInt64(state.ecs.entity_count())); totals.text(" ent | ")
+    totals.u64(UInt64(state.ecs.archetype_count())); totals.text(" arch | ")
+    totals.u64(UInt64(scene_gpu_slot_count(state.ecs.raw()))); totals.text(" gpu | ep ")
+    totals.u64(UInt64(state.ecs.epoch()))
     ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), totals.span(), th.text_primary, f_xs)
     y += th.scaled(16.0)
 
     var flushed = LabelText[96]()
     flushed.text("Last flush ")
-    flushed.u64(UInt64(state.ecs.last_flushed_tiles))
+    flushed.u64(UInt64(state.ecs.raw().last_flushed_tiles))
     flushed.text(" tiles | Undo ")
     flushed.u64(UInt64(max(Int(state.undo.cursor), 0))); flushed.text("/")
     flushed.u64(UInt64(max(Int(state.undo.count) - 1, 0)))

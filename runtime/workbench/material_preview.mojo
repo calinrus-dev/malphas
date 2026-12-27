@@ -30,7 +30,7 @@ def draw_material_preview(
     if object_mesh(state.ecs, eid) < 0:
         return
     var entity = entity_index(eid)
-    var rec = state.ecs.entities()[unsafe_offset=Int(entity)]
+    var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity)]
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
     var material = unpack_material_id(meta)
     var th = state.ui_ctx.theme

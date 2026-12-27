@@ -7,12 +7,13 @@ from abi.host import (
     AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT,
     AiStatus, AllocPagesFn, FrameState, FreePagesFn,
 )
+from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COMP_DISABLED, COMP_PREFAB, COMP_RENDER,
     slab_col_f32, slab_has_col, slab_header,
 )
-from ecs.world import ecs_get_telemetry, ecs_is_alive
+from ecs.world import ecs_get_telemetry
 from math.xform import Quat
 from scene.scene_prefabs import (
     PREFAB_AMBER, PREFAB_CHROME_ORB, PREFAB_COLUMN, PREFAB_EMERALD, PREFAB_GOLD_ORB,
@@ -70,11 +71,11 @@ def _resolve_entity_arg(
         return state.selected_entity_id if key == "entity_id" else INVALID_ENTITY
     var index = read_uint32(ptr, length, offset)
     if index == 0 and key == "parent_id":
-        return scene_root(state.ecs)
-    if index <= 0 or index >= Int(state.ecs.max_entities):
+        return scene_root(state.ecs.raw())
+    if index <= 0 or index >= Int(state.ecs.raw().max_entities):
         return INVALID_ENTITY
-    var rec = state.ecs.entities()[unsafe_offset=index]
-    return make_entity_id(UInt32(index), state.ecs.generation_of(index)) if rec.is_alive() else INVALID_ENTITY
+    var rec = state.ecs.raw().entities()[unsafe_offset=index]
+    return make_entity_id(UInt32(index), state.ecs.raw().generation_of(index)) if rec.is_alive() else INVALID_ENTITY
 
 
 def _err_str(code: UInt32) -> StaticString:
@@ -115,10 +116,11 @@ def ai_serialize_spatial_view_json(
     fmt_u64(out_buf, pos, cap, UInt64(frame.vp_h))
     fmt_str(out_buf, pos, cap, "],\"objects\":[")
 
-    var cids = rhi_lookup_scene_comp_ids(state.ecs)
-    var ents = state.ecs.entities()
-    var archs = state.ecs.archetypes()
-    var lim = min(Int(state.ecs.next_entity_index), Int(state.ecs.max_entities))
+    var cids = rhi_lookup_scene_comp_ids(state.ecs.raw())
+    ref raw = state.ecs.raw()
+    var ents = raw.entities()
+    var archs = raw.archetypes()
+    var lim = min(Int(raw.next_entity_index), Int(raw.max_entities))
     var emitted = 0
     var truncated = 0
 
@@ -131,8 +133,8 @@ def ai_serialize_spatial_view_json(
         var arch = archs[unsafe_offset=Int(rec.archetype_idx)]
         if (arch.comp_mask & (COMP_PREFAB | COMP_DISABLED)) != 0:
             continue
-        var eid = make_entity_id(UInt32(idx), state.ecs.generation_of(idx))
-        var tel = ecs_get_telemetry(state.ecs, eid)
+        var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+        var tel = ecs_get_telemetry(raw, eid)
         var hx: Float32 = 0.5; var hy: Float32 = 0.5; var hz: Float32 = 0.5
         var hdr = slab_header(rec.slab_ptr)[]
         if (hdr.comp_mask & COMP_RENDER) != 0 and slab_has_col(hdr, COL_SCALE_X):
@@ -360,7 +362,7 @@ def ai_execute_tool_json(
         known = cmd.flags != 0
     elif tool == "set_rotation":
         # Degrees in the parent. An angle that the request leaves out keeps its value.
-        known = ecs_is_alive(state.ecs, target)
+        known = state.ecs.is_alive(Entity.from_raw(target))
         if known:
             var a = object_angles(state.ecs, target) * DEGREES
             known = _json_get_f32(req_ptr, req_len, "pitch", a.x)
@@ -390,7 +392,7 @@ def ai_execute_tool_json(
         known &= scene_choice_command(state.ecs, field.ptr(), field.length, value, cmd)
     elif tool == "set_coverage":
         cmd.entity_id = target
-        var cid = rhi_lookup_scene_comp_ids(state.ecs).coverage_cid
+        var cid = rhi_lookup_scene_comp_ids(state.ecs.raw()).coverage_cid
         known = cmd.entity_id != INVALID_ENTITY and cid >= 0
         cmd.arg0 = UInt32(max(cid, 0))
         var field = json_text[24](req_ptr, req_len, "field")
@@ -444,7 +446,7 @@ def ai_execute_tool_json(
         var ty_ok = _json_get_f32(req_ptr, req_len, "target_y", cmd.f4)
         var tz_ok = _json_get_f32(req_ptr, req_len, "target_z", cmd.f5)
         if tx_ok or ty_ok or tz_ok:
-            var cam_st = scene_state_get(state.ecs)
+            var cam_st = scene_state_get(state.ecs.raw())
             if not tx_ok: cmd.f3 = cam_st.cam_target_x
             if not ty_ok: cmd.f4 = cam_st.cam_target_y
             if not tz_ok: cmd.f5 = cam_st.cam_target_z

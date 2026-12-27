@@ -12,8 +12,9 @@ from anim_runtime.skin_runtime import (
 from animation.cues import AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
 from animation.curves import WRAP_CLAMP, WRAP_LOOP, CurveWrap
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
+from ecs import World
 from ecs.archetype import INVALID_ENTITY
-from ecs.world import EcsWorld, ecs_get_telemetry
+from ecs.world import ecs_get_telemetry
 from math.vec import Vec3f
 from ui.ui import UiContext, UiRect, ui_button, ui_id, ui_id_u64
 from workbench.command_types import CMD_ANIM_CUE, CMD_SRC_HUMAN, EditorCommand
@@ -147,12 +148,12 @@ struct AnimCueBank(Copyable, Movable):
         return fired
 
 
-def _cue_place(world: EcsWorld, slot: Int, listener: Vec3f) -> Vec3f:
+def _cue_place(world: World, slot: Int, listener: Vec3f) -> Vec3f:
     """Where the entity that drives `slot` stands. The effects of a skin without one go to the listener."""
-    var owner = skin_runtime_owner(world, slot)
+    var owner = skin_runtime_owner(world.raw(), slot)
     if owner == INVALID_ENTITY:
         return listener
-    var pose = ecs_get_telemetry(world, owner)
+    var pose = ecs_get_telemetry(world.raw(), owner)
     return Vec3f(pose.world_x, pose.world_y, pose.world_z)
 
 
@@ -183,7 +184,7 @@ def anim_cues_tick_with_skin(
     mut bank: AnimCueBank,
     mut skin: SkinRuntime,
     mut audio: MalphasAudioWorld,
-    world: EcsWorld,
+    world: World,
     frame: FrameState,
     dt: Float32,
     in_play: Bool,

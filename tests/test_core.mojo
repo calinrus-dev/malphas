@@ -25,6 +25,7 @@ from abi.host import (
     verify_abi_sizes,
 )
 from math.vec import Vec2f, Vec3f, TileF32, clarberg_oct_encode, clarberg_oct_decode, pack_rgb9e5
+from ecs import Entity, World
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_SPARSE_SET,
@@ -622,7 +623,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages, 0), Int32(0))
     assert_true(state.ui_atlas_ptr != 0)
-    assert_equal(state.ecs.alive_entity_count, UInt32(4))
+    assert_equal(state.ecs.entity_count(), 4)
 
     var prims = List[UIPrimitive](capacity=16384)
     for _ in range(16384):
@@ -646,96 +647,96 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     # 2. Exact-handle binary snapshot Undo/Redo + merge-key coalescing during continuous drags
     var orig_sel = state.selected_entity_id
     var spawned = editor_dispatch_command(state, frame, EditorCommand.make(ED_CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
-    assert_true(ecs_is_alive(state.ecs, spawned))
+    assert_true(state.ecs.is_alive(Entity.from_raw(spawned)))
     var sp_idx = entity_index(spawned)
     var sp_gen = entity_generation(spawned)
-    var sp_x0 = ecs_get_telemetry(state.ecs, spawned).local_x
+    var sp_x0 = ecs_get_telemetry(state.ecs.raw(), spawned).local_x
 
     # Coalesced 2-step continuous drag collapses into 1 Undo entry
-    ecs_set_local_pos(state.ecs, spawned, sp_x0 + 1.0, 0.5, 0.0)
+    ecs_set_local_pos(state.ecs.raw_mut(), spawned, sp_x0 + 1.0, 0.5, 0.0)
     assert_true(undo_push(state.undo, state.ecs, spawned, _test_alloc_pages, _test_free_pages, 0xCAFE))
-    ecs_set_local_pos(state.ecs, spawned, sp_x0 + 3.25, 0.5, 0.0)
+    ecs_set_local_pos(state.ecs.raw_mut(), spawned, sp_x0 + 3.25, 0.5, 0.0)
     assert_true(undo_push(state.undo, state.ecs, spawned, _test_alloc_pages, _test_free_pages, 0xCAFE))
     undo_seal_coalesce(state.undo)
 
     # Delete entity, then Undo restores EXACT (index, generation) & dragged position
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_DELETE), _test_alloc_pages, _test_free_pages).ok)
-    assert_true(not ecs_is_alive(state.ecs, spawned))
+    assert_true(not state.ecs.is_alive(Entity.from_raw(spawned)))
     assert_true(undo_can_undo(state.undo))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
-    assert_true(ecs_is_alive(state.ecs, spawned))
+    assert_true(state.ecs.is_alive(Entity.from_raw(spawned)))
     assert_equal(entity_index(state.selected_entity_id), sp_idx)
     assert_equal(entity_generation(state.selected_entity_id), sp_gen)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, spawned).local_x, sp_x0 + 3.25, atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), spawned).local_x, sp_x0 + 3.25, atol=1e-4)
 
     # Second Undo undoes BOTH coalesced drag steps back to sp_x0 in ONE step!
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, spawned).local_x, sp_x0, atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), spawned).local_x, sp_x0, atol=1e-4)
     assert_true(undo_can_redo(state.undo))
     assert_true(undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, spawned).local_x, sp_x0 + 3.25, atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), spawned).local_x, sp_x0 + 3.25, atol=1e-4)
 
     # Undo back to baseline (removes spawned)
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
     assert_true(undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, _test_alloc_pages, _test_free_pages))
-    assert_equal(state.ecs.alive_entity_count, UInt32(4))
+    assert_equal(state.ecs.entity_count(), 4)
     assert_equal(state.selected_entity_id, orig_sel)
 
     # 3. Play-in-Editor (PIE) Sandbox: enter -> step SoA physics -> mutate -> pause -> stop restores exact authored world
-    var authored_x = ecs_get_telemetry(state.ecs, orig_sel).local_x
+    var authored_x = ecs_get_telemetry(state.ecs.raw(), orig_sel).local_x
     assert_true(pie_enter(state, _test_alloc_pages, _test_free_pages))
     assert_equal(state.mode, EDITOR_MODE_PLAY)
-    assert_equal(scene_sim_running(state.ecs), UInt32(1))
+    assert_equal(scene_sim_running(state.ecs.raw()), UInt32(1))
     assert_true(state.physics.body_count >= 2)
     pie_step_physics(state, Float32(1.0 / 60.0))
-    ecs_set_local_pos(state.ecs, orig_sel, 99.5, 4.0, -3.0)
+    ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, 99.5, 4.0, -3.0)
     var temp_play = editor_dispatch_command(state, frame, EditorCommand.make(ED_CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
-    assert_true(ecs_is_alive(state.ecs, temp_play))
+    assert_true(state.ecs.is_alive(Entity.from_raw(temp_play)))
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
-    assert_equal(scene_sim_running(state.ecs), UInt32(0))
+    assert_equal(scene_sim_running(state.ecs.raw()), UInt32(0))
     assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
     assert_equal(state.physics.storage_ptr, 0)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
-    assert_equal(state.ecs.alive_entity_count, UInt32(4))
-    assert_true(not ecs_is_alive(state.ecs, temp_play))
-    assert_true(ecs_is_alive(state.ecs, orig_sel))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, orig_sel).local_x, authored_x, atol=1e-5)
+    assert_equal(state.ecs.entity_count(), 4)
+    assert_true(not state.ecs.is_alive(Entity.from_raw(temp_play)))
+    assert_true(state.ecs.is_alive(Entity.from_raw(orig_sel)))
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), orig_sel).local_x, authored_x, atol=1e-5)
 
     # 4. .mscene Save/Load via mock HostIoTable (exact handles + camera + Sirius flags)
     var io_tbl = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
     frame.io_table_ptr = UInt64(Int(Pointer(to=io_tbl)))
-    ecs_set_local_pos(state.ecs, orig_sel, 7.25, 2.5, -1.5)
-    var st_save = scene_state_get(state.ecs)
+    ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, 7.25, 2.5, -1.5)
+    var st_save = scene_state_get(state.ecs.raw())
     st_save.cam_yaw = 1.25
     st_save.cam_target_x = 3.5
-    scene_state_set(state.ecs, st_save)
+    scene_state_set(state.ecs.raw_mut(), st_save)
     frame.sirius_guiding_enabled = 0
     var path_str = String("/tmp/malphas_test_workbench.mscene\0")
     var path_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path_str.as_bytes().unsafe_ptr()))
     assert_equal(scene_save_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
 
     # Scramble scene & camera, then Load .mscene back
-    ecs_set_local_pos(state.ecs, orig_sel, -10.0, 0.0, 0.0)
-    var st_scr = scene_state_get(state.ecs)
+    ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, -10.0, 0.0, 0.0)
+    var st_scr = scene_state_get(state.ecs.raw())
     st_scr.cam_yaw = 0.0
     st_scr.cam_target_x = 0.0
-    scene_state_set(state.ecs, st_scr)
+    scene_state_set(state.ecs.raw_mut(), st_scr)
     frame.sirius_guiding_enabled = 1
     assert_equal(scene_load_mscene_path(state, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, orig_sel).local_x, Float32(7.25), atol=1e-5)
-    var st_loaded = scene_state_get(state.ecs)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), orig_sel).local_x, Float32(7.25), atol=1e-5)
+    var st_loaded = scene_state_get(state.ecs.raw())
     assert_almost_equal(st_loaded.cam_yaw, Float32(1.25), atol=1e-5)
     assert_almost_equal(st_loaded.cam_target_x, Float32(3.5), atol=1e-5)
     assert_equal(frame.sirius_guiding_enabled, UInt32(0))
     keep(path_str)
 
     # 5. DFS Pre-Order Scene Tree across multi-branch hierarchy (root -> A -> {A1, A2}, root -> B -> {B1})
-    var br_a = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, scene_root(state.ecs), 1.0, 0.0, 0.0)
-    var br_b = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, scene_root(state.ecs), 2.0, 0.0, 0.0)
-    var a1 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 0.5, 0.0, 0.0)
-    var b1 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_b, 0.5, 0.0, 0.0)
-    var a2 = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 1.0, 0.0, 0.0)
+    var br_a = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_MONOLITH, scene_root(state.ecs.raw()), 1.0, 0.0, 0.0)
+    var br_b = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, scene_root(state.ecs.raw()), 2.0, 0.0, 0.0)
+    var a1 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 0.5, 0.0, 0.0)
+    var b1 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_b, 0.5, 0.0, 0.0)
+    var a2 = scene_spawn_from_prefab(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, PREFAB_AMBER, br_a, 1.0, 0.0, 0.0)
 
     var rows_arr = Array[TreeRow, 64](fill=TreeRow.empty())
     var rows_p = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows_arr.unsafe_ptr()))
@@ -761,10 +762,10 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     keep(rows_arr)
 
     # 6. Dynamic FieldDesc Inspector on core cid=0 AND custom registered PlanarSchema[T]
-    var cid_light = ecs_register_typed[CustomPointLight](state.ecs, _test_alloc_pages, _test_free_pages)
+    var cid_light = ecs_register_typed[CustomPointLight](state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages)
     assert_true(cid_light >= 64)
-    assert_true(ecs_transition_comp_id(state.ecs, _test_alloc_pages, _test_free_pages, br_a, cid_light, 0))
-    assert_true(ecs_set_typed[CustomPointLight](state.ecs, _test_alloc_pages, _test_free_pages, br_a, cid_light, CustomPointLight(12.5, 4.0)))
+    assert_true(ecs_transition_comp_id(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, br_a, cid_light, 0))
+    assert_true(ecs_set_typed[CustomPointLight](state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, br_a, cid_light, CustomPointLight(12.5, 4.0)))
     var rd_int: Float32 = 0.0
     assert_true(inspector_read_field_f32(state.ecs, br_a, cid_light, 0, rd_int))
     assert_almost_equal(rd_int, Float32(12.5), atol=1e-5)
@@ -772,7 +773,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_true(inspector_read_field_f32(state.ecs, br_a, cid_light, 0, rd_int))
     assert_almost_equal(rd_int, Float32(42.0), atol=1e-5)
     assert_true(inspector_write_field_f32(state.ecs, br_a, 0, 1, 5.75))
-    assert_almost_equal(ecs_get_telemetry(state.ecs, br_a).local_y, Float32(5.75), atol=1e-5)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), br_a).local_y, Float32(5.75), atol=1e-5)
 
     # 7. 3D Gizmo projection + bit 31/30 pick filtering + pick_drain_frames=2 idle gate
     var cam = build_orbit_camera_gpu(16.0 / 9.0, 0.0, 0.0, 6.0, 1.0, 2.0, 3.0)
@@ -901,10 +902,11 @@ def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
     var trk = _trk_begin()
     var live_op = external_call["calloc", OpaquePointer[MutUntrackedOrigin]](UInt64(TRK_LIVE_CAP), UInt64(8))
     trk[unsafe_offset=6] = UInt64(Int(live_op))
-    var ecs = EcsWorld.empty()
-    assert_equal(ecs_world_init(ecs, _test_alloc_pages, 8192, _test_free_pages), Int32(0))
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _test_alloc_pages, 8192, _test_free_pages), Int32(0))
+    var ecs = World.from_raw(raw^)
     var first: UInt64 = 0
-    _ = _spawn_spread(ecs, 16, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(1.0, 0.0, 0.0), first)
+    _ = _spawn_spread(ecs.raw_mut(), 16, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(1.0, 0.0, 0.0), first)
     var stack = UndoStack()
 
     # Baseline OOM: nothing leaks, stack stays empty
@@ -919,7 +921,7 @@ def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
 
     # Grow world past the 64 KiB slot, then fail the 128 KiB coalesce resize
     var more: UInt64 = 0
-    _ = _spawn_spread(ecs, 4000, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(2.0, 0.0, 0.0), more)
+    _ = _spawn_spread(ecs.raw_mut(), 4000, COMP_TRANSFORM | COMP_VELOCITY, Vec3f(2.0, 0.0, 0.0), more)
     trk[unsafe_offset=5] = 131072
     assert_true(not undo_push(stack, ecs, more, _test_alloc_pages, _test_free_pages, 0xD1))
     var e1b = stack.entries[1]
@@ -929,10 +931,10 @@ def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
     assert_true(undo_push(stack, ecs, more, _test_alloc_pages, _test_free_pages, 0xD1))
     assert_true(stack.entries[1].buf_cap > UInt64(65536))
     assert_true(undo_apply_undo(stack, ecs, more, _test_alloc_pages, _test_free_pages))
-    assert_equal(ecs.alive_entity_count, UInt32(16))
+    assert_equal(ecs.entity_count(), 16)
 
     undo_destroy(stack, _test_free_pages)
-    ecs_world_destroy(ecs, _test_free_pages)
+    ecs^.destroy()
     assert_true(trk[unsafe_offset=0] > 0)
     assert_equal(trk[unsafe_offset=0], trk[unsafe_offset=1])
     assert_equal(trk[unsafe_offset=2], trk[unsafe_offset=3])
@@ -1167,14 +1169,14 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
     # 2. Live AI tools: spawn_entity, set_transform, set_view_mode(2d), set_theme(#FF8822), undo
     var res_buf = Array[UInt8, 1024](fill=0)
     var rp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(res_buf.unsafe_ptr()))
-    var before_alive = state.ecs.alive_entity_count
+    var before_alive = state.ecs.entity_count()
 
     var q_spawn = String('{"tool":"spawn_entity","prefab":"amber","x":2.5,"y":1.25,"z":-1.0,"scale":1.5}')
     var sb = q_spawn.as_bytes()
     assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sb.unsafe_ptr())), len(sb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     keep(q_spawn)
-    assert_equal(state.ecs.alive_entity_count, before_alive + 1)
-    var tel_s = ecs_get_telemetry(state.ecs, state.selected_entity_id)
+    assert_equal(state.ecs.entity_count(), before_alive + 1)
+    var tel_s = ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id)
     assert_almost_equal(tel_s.local_x, Float32(2.5), atol=1e-4)
     assert_almost_equal(tel_s.local_y, Float32(1.25), atol=1e-4)
 
@@ -1182,7 +1184,7 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
     var mb = q_mv.as_bytes()
     assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mb.unsafe_ptr())), len(mb), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     keep(q_mv)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id).local_x, Float32(-4.0), atol=1e-4)
 
     var q_2d = String('{"tool":"set_view_mode","mode":"2d"}')
     var b2 = q_2d.as_bytes()
@@ -1209,7 +1211,7 @@ def test_ai_scene_tools_panel_maximize_2d_ortho_and_custom_hex() raises:
     var bu = q_un.as_bytes()
     assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bu.unsafe_ptr())), len(bu), rp, 1023, _test_alloc_pages, _test_free_pages), Int32(1))
     keep(q_un)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), state.selected_entity_id).local_x, Float32(2.5), atol=1e-4)
 
     keep(ai_ev)
     keep(max_ev)
@@ -1271,12 +1273,12 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     var hres = editor_dispatch_command(state, frame, hc, _test_alloc_pages, _test_free_pages)
     assert_true(hres.ok)
     var anchor_eid = hres.entity_id
-    var pre_agent_alive = state.ecs.alive_entity_count
-    var st_base = scene_state_get(state.ecs)
+    var pre_agent_alive = state.ecs.entity_count()
+    var st_base = scene_state_get(state.ecs.raw())
     st_base.cam_yaw = 0.42
     st_base.cam_pitch = 0.28
     st_base.cam_dist = 7.5
-    scene_state_set(state.ecs, st_base)
+    scene_state_set(state.ecs.raw_mut(), st_base)
     assert_equal(state.checkpoints.slots[0].occupied, UInt8(0))
 
     # 2. NaN / Inf sanitization via single command chokepoint
@@ -1287,7 +1289,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     var r_nan = editor_dispatch_command(state, frame, bad_nan, _test_alloc_pages, _test_free_pages)
     assert_true(not r_nan.ok)
     assert_equal(r_nan.err_code, CMD_ERR_NON_FINITE)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(1.5), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), anchor_eid).local_x, Float32(1.5), atol=1e-4)
 
     var bad_inf = EditorCommand.make(CMD_SET_TRANSFORM, CMD_SRC_AGENT)
     bad_inf.entity_id = anchor_eid
@@ -1302,7 +1304,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     var q_blk = StaticString('{"tool":"spawn_entity","prefab":"amber","x":3.0}').as_bytes()
     assert_equal(ai_execute_tool_json(state, frame, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(q_blk.unsafe_ptr())), len(q_blk), op, 4095, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_true(_buf_contains(oim, "writes_locked"))
-    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
+    assert_equal(state.ecs.entity_count(), pre_agent_alive)
 
     # Read-only spatial_view still succeeds while writes_locked == 1
     var q_sp = StaticString('{"tool":"spatial_view"}').as_bytes()
@@ -1318,7 +1320,7 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     hm.flags = CMD_FLAG_HAS_X
     hm.f0 = 2.25
     assert_true(editor_dispatch_command(state, frame, hm, _test_alloc_pages, _test_free_pages).ok)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(2.25), atol=1e-4)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), anchor_eid).local_x, Float32(2.25), atol=1e-4)
     state.ai.writes_locked = 0
 
     # 4. PIE guard blocks agent scene mutation while Play-in-Editor is active
@@ -1338,19 +1340,19 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
         ac.f0 = Float32(step_i) * 0.25
         ac.f1 = Float32(0.5)
         assert_true(editor_dispatch_command(state, frame, ac, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, pre_agent_alive + 36)
+    assert_equal(state.ecs.entity_count(), pre_agent_alive + 36)
     assert_equal(state.checkpoints.slots[0].occupied, UInt8(1))
-    var st_mut = scene_state_get(state.ecs)
+    var st_mut = scene_state_get(state.ecs.raw())
     st_mut.cam_yaw = 2.9  # Mutate camera too
-    scene_state_set(state.ecs, st_mut)
+    scene_state_set(state.ecs.raw_mut(), st_mut)
 
     # Revert Slot 0 ("auto:pre-agent") -> bit-exact ECS + camera restoration!
     var rev0 = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
     rev0.arg0 = 0
     assert_true(editor_dispatch_command(state, frame, rev0, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
-    assert_almost_equal(ecs_get_telemetry(state.ecs, anchor_eid).local_x, Float32(2.25), atol=1e-4)
-    var st_rev = scene_state_get(state.ecs)
+    assert_equal(state.ecs.entity_count(), pre_agent_alive)
+    assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), anchor_eid).local_x, Float32(2.25), atol=1e-4)
+    var st_rev = scene_state_get(state.ecs.raw())
     assert_almost_equal(st_rev.cam_yaw, Float32(0.42), atol=1e-4)
     assert_almost_equal(st_rev.cam_dist, Float32(7.5), atol=1e-4)
 
@@ -1378,14 +1380,14 @@ def test_bilingual_command_bus_checkpoints_and_spatial_vision() raises:
     var go_a = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
     go_a.arg0 = ra.val_u32
     assert_true(editor_dispatch_command(state, frame, go_a, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, pre_agent_alive)
+    assert_equal(state.ecs.entity_count(), pre_agent_alive)
     assert_equal(state.view_mode, VIEW_MODE_3D)
 
     # Travel forward to beta (non-destructive!)
     var go_b = EditorCommand.make(CMD_CHECKPOINT_RESTORE, CMD_SRC_HUMAN)
     go_b.arg0 = rb.val_u32
     assert_true(editor_dispatch_command(state, frame, go_b, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, pre_agent_alive + 1)
+    assert_equal(state.ecs.entity_count(), pre_agent_alive + 1)
     assert_equal(state.view_mode, VIEW_MODE_2D)
 
     # checkpoint_list JSON reports auto:pre-agent, alpha, beta
@@ -1491,7 +1493,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     assert_true(n_ab > n_prof + 30)
 
     # Verify Asset Browser -> Viewport drag-and-drop 3D ghost preview + bilingual CMD_SPAWN drop
-    var alive_before_drop = state.ecs.alive_entity_count
+    var alive_before_drop = state.ecs.entity_count()
     state.asset_drag_active = 1
     state.asset_drag_idx = 1
     var ev_drag_mv = InputEvent(1, 0, 960.0, 420.0)  # EVENT_POINTER_MOVE inside viewport
@@ -1505,9 +1507,9 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     _ = step_workbench_world(state, frame, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     keep(ev_drop)
     assert_equal(state.asset_drag_active, UInt32(0))
-    assert_equal(state.ecs.alive_entity_count, alive_before_drop + 1)
+    assert_equal(state.ecs.entity_count(), alive_before_drop + 1)
     assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.ecs.alive_entity_count, alive_before_drop)
+    assert_equal(state.ecs.entity_count(), alive_before_drop)
 
     # Verify bilingual CMD_AUDIO_IMPACT and CMD_AUDIO_BAKE_FDTD commands (Phoenix spatial audio + FDTD)
     var acmd = EditorCommand.make(CMD_AUDIO_IMPACT, CMD_SRC_AGENT)
@@ -1552,7 +1554,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     assert_equal(state.cmd_palette_open, UInt32(0))
 
     # Bilingual CMD_SPAWN_PRIMITIVE (Point Light + Camera + Sphere) + CMD_ATTACH_SCENE_COMP + filter chips
-    var alive_pre_m11 = state.ecs.alive_entity_count
+    var alive_pre_m11 = state.ecs.entity_count()
     var pcmd = EditorCommand.make(CMD_SPAWN_PRIMITIVE, CMD_SRC_HUMAN); pcmd.arg0 = PRIM_POINT_LIGHT
     assert_true(editor_dispatch_command(state, frame, pcmd, _test_alloc_pages, _test_free_pages).ok)
     pcmd.arg0 = PRIM_CAMERA
@@ -1560,7 +1562,7 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     pcmd.arg0 = PRIM_SPHERE
     var sph_res = editor_dispatch_command(state, frame, pcmd, _test_alloc_pages, _test_free_pages)
     assert_true(sph_res.ok)
-    assert_equal(state.ecs.alive_entity_count, alive_pre_m11 + 3)
+    assert_equal(state.ecs.entity_count(), alive_pre_m11 + 3)
     var ac_cmd = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN); ac_cmd.entity_id = sph_res.entity_id; ac_cmd.arg0 = 1
     assert_true(editor_dispatch_command(state, frame, ac_cmd, _test_alloc_pages, _test_free_pages).ok)
 
@@ -1574,9 +1576,9 @@ def test_workbench_gizmos_assets_and_profiler() raises:
     state.tree_filter_chip = TREE_FILTER_ALL; state.layout_dirty = 1
 
     # Human CMD_FOCUS_SELECTED triggers smooth ease-out transition and cleanly settles to idle=1
-    var st_foc = scene_state_get(state.ecs)
+    var st_foc = scene_state_get(state.ecs.raw())
     st_foc.cam_target_x = 10.0
-    scene_state_set(state.ecs, st_foc)
+    scene_state_set(state.ecs.raw_mut(), st_foc)
     var foc = EditorCommand.make(CMD_FOCUS_SELECTED, CMD_SRC_HUMAN)
     foc.entity_id = sph_res.entity_id
     assert_true(editor_dispatch_command(state, frame, foc, _test_alloc_pages, _test_free_pages).ok)

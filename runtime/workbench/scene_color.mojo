@@ -1,7 +1,7 @@
 """sRGB color controls for linear RGB triplets in the scene."""
 
 from std.math import exp2, log2
-from ecs.world import EcsWorld
+from ecs import World
 from scene.scene_components import SceneCompIds
 from workbench.inspector_values import component_leaf, finite_value, mark_field_dirty
 
@@ -37,7 +37,7 @@ def color_byte(color: UInt32, i: Int) -> UInt8:
 
 
 def preview_linear(
-    world: EcsWorld, eid: UInt64, ids: SceneCompIds, target: UInt32,
+    world: World, eid: UInt64, ids: SceneCompIds, target: UInt32,
     previous: UInt32, draft: UInt32, i: Int,
 ) -> Float32:
     """A no-op keeps the original linear component, including any HDR value."""
@@ -50,7 +50,7 @@ def preview_linear(
 
 
 def scene_color(
-    world: EcsWorld, eid: UInt64, ids: SceneCompIds, target: UInt32,
+    world: World, eid: UInt64, ids: SceneCompIds, target: UInt32,
 ) -> UInt32:
     """Zero means unavailable. A valid color always has opaque alpha."""
     if target > COLOR_LIGHT:
@@ -66,7 +66,7 @@ def scene_color(
 
 
 def write_scene_color(
-    mut world: EcsWorld, eid: UInt64, ids: SceneCompIds, target: UInt32, color: UInt32,
+    mut world: World, eid: UInt64, ids: SceneCompIds, target: UInt32, color: UInt32,
 ) -> Bool:
     """Validate all leaves before writing. Preserve sub-byte precision on a no-op."""
     var current = scene_color(world, eid, ids, target)

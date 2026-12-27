@@ -36,6 +36,7 @@ from ecs.views import MutSlab, MutTile, _query_has_changed, _query_has_mut, _que
 from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init, world_at
 from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_reparent
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
+from ecs.world_memory import _no_alloc, _no_free
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
 from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_restart_epochs, ecs_schedule_run
@@ -419,6 +420,13 @@ struct World(Movable):
         self._id = _next_world_id(self._raw.archetypes_ptr, self._raw.entities_ptr, UInt64(Int(Pointer(to=self._raw))))
 
     @staticmethod
+    def empty() -> Self:
+        """A world without pages, for a field that a live world replaces later. Destroying it calls no host function."""
+        var world = Self(EcsWorld.empty(), _no_alloc, _no_free)
+        world._alive = False
+        return world^
+
+    @staticmethod
     def create(alloc_fn: AllocPagesFn, free_fn: FreePagesFn, max_entities: Int = DEFAULT_MAX_ENTITIES, dispatch_jobs: Optional[DispatchJobsFn] = None) raises EcsError -> Self:
         var raw = EcsWorld.empty()
         if ecs_world_init(raw, alloc_fn, max_entities=max_entities, free_fn=free_fn) != 0:
@@ -443,6 +451,12 @@ struct World(Movable):
     def destroy(deinit self):
         if self._alive:
             ecs_world_destroy(self._raw, self._free)
+
+    def destroy_in_place(mut self):
+        """Frees the pages and leaves an empty world. State in host pages needs it, because no destructor runs there."""
+        if self._alive:
+            ecs_world_destroy(self._raw, self._free)
+            self._alive = False
 
     @always_inline
     def raw(self) -> ref [origin_of(self._raw)] EcsWorld: return self._raw

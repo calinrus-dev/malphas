@@ -91,10 +91,10 @@ def tick_project(mut state: EditorWorldState, frame: FrameState):
         if len(events) > 0:
             state.play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     state.play_keys.evaluate(dt)
-    sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
-    sim_bind_physics_resource(state.ecs, state.physics)
-    sim_bind_hud_resource(state.ecs, state.hud_buffer, frame.vp_w, frame.vp_h)
-    var rc = sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick)
+    sim_bind_host_swarm_resource(state.ecs.raw_mut(), frame.gpu_telemetry_ptr)
+    sim_bind_physics_resource(state.ecs.raw_mut(), state.physics)
+    sim_bind_hud_resource(state.ecs.raw_mut(), state.hud_buffer, frame.vp_w, frame.vp_h)
+    var rc = sim_tick_project_systems(state.ecs.raw_mut(), state.audio, state.play_keys, dt, service.tick)
     # It refuses every tick. One line per tick would push all others out of the console.
     if rc != 0 and not state.systems_refused:
         state.systems_refused = True
