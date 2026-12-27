@@ -158,7 +158,7 @@ In 3D Edit mode, click a light or camera icon in the viewport to select the obje
 
 ### Inspect the hierarchy from an agent
 
-With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The JSON examples in this guide are requests to the editor bridge. Send one with `pixi run ctl cmd '{"tool":"play_step"}'`. Agents can step a paused Play session with `{"tool":"play_step"}` and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
+With Workbench running, open a second terminal at the repository root and run `pixi run ctl status` to check the connection. For a custom socket, set `MALPHAS_AI_IPC` to the same path for the client. The JSON examples in this guide are requests to the editor bridge. Send one with `pixi run ctl cmd '{"tool":"play_state"}'`. Agents can [play the game](#play-from-an-agent) and edit sibling hierarchy or layout with `group`, `ungroup`, `reparent` (`{"tool":"reparent","entity_id":4,"parent_id":2,"keep_world":true}`), `align` (`{"tool":"align","axis":"x"}`) and `distribute` (`{"tool":"distribute","axis":"x"}`). Use the command palette for **Restart from Authored Scene**.
 
 End each request with a newline. The client connects only to a socket owned by its user, and a second editor leaves a live socket alone. Assistant and IPC `write_file` requests return `protected_path` for `.env*`, `.mcp.json` and anything under `.github/` or `.claude/`, and `read_file` does for `.env*`.
 
@@ -166,9 +166,22 @@ End each request with a newline. The client connects only to a socket owned by i
 
 Each entity has a `parent_id` from the scene tree. A zero means no visible parent. For a parent of 7, send `{"tool":"set_selection","entity_id":7}` or run `pixi run ctl select 7`. Hidden objects are included. Prefab definitions are skipped.
 
+### Play from an agent
+
+| Request | Effect |
+| --- | --- |
+| `{"tool":"play_toggle","paused":true}` | Starts Play paused at tick 0, or pauses a running session. Without `paused` it starts, pauses or resumes. `play_stop` ends the session. |
+| `{"tool":"play_step","ticks":60,"keys":["D","SPACE"]}` | Advances 1 to 600 ticks of 1/60 s with up to eight keys held. The default is one tick without keys. Play stays paused or running, and pausing cancels the remaining ticks. |
+| `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
+| `{"tool":"read_log","offset":16,"limit":8}` | Returns Console lines from line 16. Without `offset` it returns the newest. `limit` defaults to 16, with a maximum of 64. Pass `next_offset` as `offset` to continue. |
+
+`play_step` replies at once and the editor runs one tick per frame, so poll `play_state` until `pending_ticks` is 0. The project reads the keys from the same input map as keyboard input: letters, digits, `SPACE`, `ENTER`, `TAB`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `SHIFT`, `CTRL` and `ALT`. A key named in consecutive steps stays held between them, and the first tick without it sees the release.
+
+Without `role`, `play_state` lists every bound role. Scenes store role hashes, so only `move` and `spin` carry a name there. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
+
 ### Connect an MCP client or the assistant
 
-`python3 scripts/malphas_mcp.py` is an MCP server on standard input and output. It forwards each call to the running editor through the same socket. [`.mcp.json`](../.mcp.json) is the entry that this repository uses.
+`python3 scripts/malphas_mcp.py` is an MCP server on standard input and output. It forwards each call to the running editor through the same socket. `malphas_play_step` waits for its ticks and returns the final play state. [`.mcp.json`](../.mcp.json) is the entry that this repository uses.
 
 The **AI Assistant** panel (Ctrl+I) starts with OpenRouter and reads the key from `OPENROUTER_API_KEY`.
 
@@ -245,7 +258,7 @@ Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","fiel
 | Open by name | Ctrl+Shift+O | Enter a basename. Escape dismisses the dialog. |
 | Reload current file | Ctrl+O | Save changes first. Load into a temporary world. A successful load selects the root and adds a history entry. Undo and Redo follow the scene name, saved revision, camera and lighting across Open. |
 | Play or pause | Space, or **Pause** while project systems run | Start an isolated simulation or toggle pause. Editing files is disabled during simulation. |
-| Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. Also available via the agent bridge as `play_step`. |
+| Step | Ctrl+K, Step One Frame | Advance a paused simulation by 1/60 second. Agents send [`play_step`](#play-from-an-agent), which also takes a tick count and held keys. |
 | Restart | Ctrl+K, Restart from Authored Scene | Stop the simulation and create a fresh copy. |
 | Stop | Stop or Escape after closing menus, help and the enlarged view | Discard the simulation and return to the original world and selection. |
 
@@ -271,6 +284,33 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 - A collider takes the rotation of its entity. An object with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The overlay checks at most the first 96 body slots.
 - With a skinned mesh in the asset pack, **+Cue** in the **Animation & Morphs** card of the Inspector marks the current time of the clip. During Play the mark sounds as a footstep at the animated object each time the clip crosses it. The preview in Edit stays silent. Cues last until the editor closes: a scene does not store them, and the Player has none.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map clears held keys, buttons and sticks. Release the drag or finish the edit, then press the key or move the stick again.
+
+### Test a project with a script
+
+`malphas playtest walk.json` builds the project in the current folder and runs the script in a headless Workbench. It exits with 0 if every step passes and with 1 otherwise. A second argument selects another project folder, and `--json` prints the result as JSON. It needs Linux and a checkout with the PAL, the shaders and the editor core built.
+
+```json
+{"scene": "main", "steps": [
+  {"tool": "bind_role", "entity_id": 3, "role": "move"},
+  {"play": true},
+  {"ticks": 60, "keys": ["D"]},
+  {"expect": {"role": "move", "axis": "x", "delta": 2.0, "tolerance": 0.05}},
+  {"capture": "walk.png"},
+  {"restart": 20},
+  {"expect": {"errors": 0}}
+]}
+```
+
+| Step | Effect |
+| --- | --- |
+| `play` | `true` starts Play paused at tick 0. `false` stops it. |
+| `ticks` | Advances that many ticks of 1/60 s with `keys` held, as [`play_step`](#play-from-an-agent) does. |
+| `expect` | Checks the displacement of `role` along `axis` since Play or the last restart began, within `tolerance` (0.01 by default). `errors` checks the number of errors logged by the editor. |
+| `restart` | Stops and starts Play that many times. |
+| `capture` | Writes the viewport to a PNG file, relative to the current folder. |
+| `tool` | Sends any other request to the editor. The starter scene binds no roles, so the example binds one. |
+
+The first failed step ends the run and prints the newest Console lines. A run also fails if the game crashes or the editor leaks memory pages. `scene` is optional and defaults to the first scene of the project. The editor opens the project through symlinks and refuses to save through them, so its scenes stay unchanged.
 
 ### Closing the Linux window
 

@@ -81,6 +81,21 @@ def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[P
     return service
 
 
+def systems_status(state: EditorWorldState, frame: FrameState) -> Tuple[StaticString, Int]:
+    """Status of the project systems, shared by the title bar and `play_state`, and its severity: 0 none loaded, 1 current
+    build, 2 last good build, 3 failed."""
+    var io = current_project_io(state, frame)
+    if not io or (io.value().tick == 0 and io.value().status == 0):
+        return (StaticString("Data only"), 0)
+    if io.value().status == 1:
+        return (StaticString("Compiling systems"), 0)
+    if io.value().tick == 0 or state.systems_refused:
+        return (StaticString("Systems failed"), 3)
+    if io.value().status != 0:
+        return (StaticString("Last good build"), 2)
+    return (StaticString("Systems active") if state.mode == EDITOR_MODE_PLAY else StaticString("Systems ready"), 1)
+
+
 def project_has_keys(state: EditorWorldState, frame: FrameState) -> Bool:
     """Whether project systems are playing. The editor then keeps only F1, F5, F11, Escape and its Ctrl shortcuts."""
     var matched = current_project_io(state, frame)
@@ -99,8 +114,14 @@ def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: 
     if not matched or matched.value().tick == 0: return
     var service = matched.value()
     var dt = frame.dt_seconds
-    state.play_keys.begin_frame(dt, frame.key_modifiers)
-    if state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
+    var stepping = state.pie_steps != 0
+    state.play_keys.begin_frame(dt, state.pie_step_mods if stepping else frame.key_modifiers)
+    if stepping != state.pie_step_has_keys:  # Input switches between the user and a step: release the held keys.
+        state.pie_step_has_keys = stepping
+        state.play_keys.release_all()
+    if stepping:
+        state.play_keys.keys_down = state.pie_step_keys.copy()
+    elif state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
         state.play_keys.release_all()
     else:
         var events = frame.input_events()

@@ -1,7 +1,7 @@
 from std.utils import StaticTuple
 from workbench.tool_args import (
     _json_get_f32, _json_get_str, _json_get_u32, find_argument as _json_find_val_start, json_text, parse_axis_arg,
-    parse_opt_bool_arg, read_uint32,
+    parse_held_keys, parse_opt_bool_arg, read_uint32,
 )
 from abi.host import (
     AI_STATE_STREAMING, AI_STATE_THINKING, AI_STATE_TOOL_WAIT,
@@ -23,19 +23,21 @@ from scene.scene_prefabs import (
 from scene.scene_refs import ecs_role_hash_bytes
 from scene.scene_state import scene_root, scene_state_get
 from renderer.planner import project_world_to_screen
-from workbench.state_fmt import LabelText, fmt_bytes, fmt_f32, fmt_str, fmt_u64, text_ptr, text_span
+from workbench.state_fmt import LabelText, fmt_bytes, fmt_f32, fmt_json_text, fmt_str, fmt_u64, text_ptr, text_span
 from workbench.light_properties import light_property_command
 from workbench.rotation import DEGREES, object_angles
 from ui.ui import ui_parse_hex_color
 from workbench.documents import agent_file_action
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from workbench.play_query import LOG_NEWEST, LOG_PAGE_LINES, ai_serialize_log_json, ai_serialize_play_state_json
 from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_scene_json
 from workbench.scene_tools import scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
+from workbench.command_types import MAX_STEP_TICKS
 from workbench.commands import (
     CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
     CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE,
-    CMD_ERR_PIE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
+    CMD_ERR_NOT_PLAYING, CMD_ERR_PIE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
     CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_CYCLE_MATERIAL, CMD_DELETE, CMD_DUPLICATE,
     CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
@@ -81,6 +83,7 @@ def _resolve_entity_arg(
 def _err_str(code: UInt32) -> StaticString:
     if code == CMD_ERR_WRITES_LOCKED: return "writes_locked"
     if code == CMD_ERR_PIE_ACTIVE: return "pie_active"
+    if code == CMD_ERR_NOT_PLAYING: return "not_playing"
     if code == CMD_ERR_INVALID_ENTITY: return "invalid_entity"
     if code == CMD_ERR_UNSAVED: return "unsaved_changes"
     if code == CMD_ERR_SCENE_NAME: return "invalid_scene_name"
@@ -237,15 +240,7 @@ def ai_serialize_checkpoints_json(
         fmt_str(out_buf, pos, cap, ",\"alive\":"); fmt_u64(out_buf, pos, cap, UInt64(cp.alive_count))
         fmt_str(out_buf, pos, cap, ",\"time_s\":"); fmt_f32(out_buf, pos, cap, cp.time_s, 1)
         fmt_str(out_buf, pos, cap, ",\"label\":\"")
-        var lp = text_ptr(cp.label)
-        for k in range(Int(cp.label_len)):
-            var ch = lp[unsafe_offset=k]
-            if ch == 34 or ch == 92:
-                fmt_str(out_buf, pos, cap, "\\")
-            if ch < 32:
-                fmt_str(out_buf, pos, cap, " ")
-            else:
-                fmt_bytes(out_buf, pos, cap, lp.unsafe_offset(k), 1)
+        fmt_json_text(out_buf, pos, cap, text_ptr(cp.label), Int(cp.label_len))
         fmt_str(out_buf, pos, cap, "\"}")
         emitted += 1
     fmt_str(out_buf, pos, cap, "]}")
@@ -285,6 +280,15 @@ def ai_execute_tool_json(
     if tool == "checkpoint_list":
         _ = ai_serialize_checkpoints_json(state, out_res, out_cap)
         return 1
+    if tool == "play_state":
+        ai_serialize_play_state_json(state, frame, json_text[32](req_ptr, req_len, "role", unique=True), out_res, out_cap)
+        return 1
+    if tool == "read_log":
+        var offset = LOG_NEWEST
+        var lines = LOG_PAGE_LINES
+        if not _json_get_u32(req_ptr, req_len, "offset", offset, True) or not _json_get_u32(req_ptr, req_len, "limit", lines, True):
+            lines = 0
+        return Int32(ai_serialize_log_json(state, out_res, out_cap, offset, lines) > 0)
 
     # Mutating / stateful tools -> construct EditorCommand(CMD_SRC_AGENT) & dispatch!
     var cmd = EditorCommand.make(0, CMD_SRC_AGENT)
@@ -505,10 +509,15 @@ def ai_execute_tool_json(
         known = _json_get_u32(req_ptr, req_len, "id", cmd.arg0, True)
     elif tool == "play_toggle":
         cmd.kind = CMD_PLAY_TOGGLE
+        var paused = parse_opt_bool_arg(req_ptr, req_len, "paused")
+        known = paused >= 0; cmd.arg0 = UInt32(max(paused, 0))
     elif tool == "play_stop":
         cmd.kind = CMD_PLAY_STOP
     elif tool == "play_step":
         cmd.kind = CMD_PLAY_STEP
+        cmd.arg0 = 1
+        known = _json_get_u32(req_ptr, req_len, "ticks", cmd.arg0, True) and 1 <= cmd.arg0 <= MAX_STEP_TICKS
+        known &= parse_held_keys(req_ptr, req_len, cmd)
     elif tool == "group" or tool == "ungroup":
         cmd.kind = CMD_GROUP if tool == "group" else CMD_UNGROUP
     elif tool == "align" or tool == "distribute":
@@ -590,7 +599,10 @@ def ai_execute_tool_json(
     ai_chat_append_bytes(state, AI_ROLE_TOOL, entry.ptr(), entry.length)
     if not res.ok:
         editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
-    elif cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION:
+    elif (
+        cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION
+        and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP and cmd.kind != CMD_PLAY_STEP
+    ):
         editor_set_status(state, "Ready", LOG_INFO)
     return 1 if res.ok else 0
 

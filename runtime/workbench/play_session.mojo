@@ -25,8 +25,8 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    match_scene_components, sim_build_physics, sim_joints_refused, sim_mark_synced_positions, sim_step_physics_with_audio,
-    sim_world_destroy,
+    make_third_person_input_map, match_scene_components, sim_build_physics, sim_joints_refused, sim_mark_synced_positions,
+    sim_step_physics_with_audio, sim_world_destroy,
 )
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -278,7 +278,9 @@ def pie_enter(
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs^
     state.ecs = sandbox^
-    state.pie_step_once = False
+    state.pie_steps = 0
+    state.pie_step_has_keys = False
+    state.play_keys = make_third_person_input_map()  # As in a new Player: no jump buffered by the last session.
     state.systems_refused = False
     state.mode = EDITOR_MODE_PLAY
     state.pie_tick = 0
@@ -292,6 +294,7 @@ def pie_enter(
 
 
 def pie_toggle_pause(mut state: EditorWorldState):
+    state.pie_steps = 0
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
         if state.pie_scrub:
@@ -327,7 +330,7 @@ def pie_stop(
     sim_world_destroy(state.ecs, free_fn)
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
-    state.pie_step_once = False
+    state.pie_steps = 0
     state.mode = EDITOR_MODE_EDIT
     scene_set_sim_running(state.ecs, 0)
     state.cam_anim_active = 0

@@ -25,10 +25,10 @@ def _error(buf: Pointer[UInt8, MutUntrackedOrigin], cap: Int, message: StaticStr
     return 0
 
 
-def _number(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, value: Float32):
+def _number(buf: Pointer[UInt8, MutUntrackedOrigin], mut pos: Int, cap: Int, value: Float32, decimals: Int = 2):
     # A nonfinite transform from a live simulation must not invalidate the page.
     if abs(value) <= Float32(3.4028234663852886e38):
-        fmt_f32(buf, pos, cap, value, 2)
+        fmt_f32(buf, pos, cap, value, decimals)
     else:
         fmt_str(buf, pos, cap, "null")
 

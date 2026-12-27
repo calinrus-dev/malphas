@@ -1,7 +1,11 @@
 """Top-level JSON argument lookup for Workbench commands."""
 
+from abi.host import (
+    KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_NONE, KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP, MOD_ALT, MOD_CTRL, MOD_SHIFT,
+)
 from ui.ui import ui_parse_f32_bytes
-from workbench.state_fmt import LabelText
+from workbench.command_types import EditorCommand
+from workbench.state_fmt import LabelText, bytes_eq
 
 
 @always_inline
@@ -124,6 +128,59 @@ def parse_opt_bool_arg(
         return 0
     var n = read_uint32(ptr, length, off)
     return n if n == 0 or n == 1 else -1
+
+
+def _key_code(name: Pointer[UInt8, ImmAnyOrigin], n: Int) -> UInt32:
+    """Key code of a letter, a digit or a named key, or `KEY_NONE`."""
+    if n == 1:
+        var c = UInt32(name[])
+        if c >= 97 and c <= 122:
+            c -= 32
+        return c if (c >= 65 and c <= 90) or (c >= 48 and c <= 57) else KEY_NONE
+    if bytes_eq(name, n, "SPACE"): return KEY_SPACE
+    if bytes_eq(name, n, "ENTER"): return KEY_ENTER
+    if bytes_eq(name, n, "TAB"): return KEY_TAB
+    if bytes_eq(name, n, "LEFT"): return KEY_LEFT
+    if bytes_eq(name, n, "RIGHT"): return KEY_RIGHT
+    if bytes_eq(name, n, "UP"): return KEY_UP
+    if bytes_eq(name, n, "DOWN"): return KEY_DOWN
+    return KEY_NONE
+
+
+def parse_held_keys(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, mut cmd: EditorCommand) -> Bool:
+    """Parse the optional `keys` array: up to eight key codes into `cmd.tag`, and SHIFT, CTRL and ALT into `cmd.flags`."""
+    var at = find_argument(ptr, length, "keys", True)
+    if at == -1:
+        return True
+    guard at >= 0 and at < length and ptr[unsafe_offset=at] == 91 else:
+        return False
+    at += 1
+    while at < length and ptr[unsafe_offset=at] != 93:
+        var c = ptr[unsafe_offset=at]
+        at += 1
+        if c == 44 or _is_ws(c):
+            continue
+        var start = at
+        while at < length and ptr[unsafe_offset=at] != 34:
+            at += 1
+        var name = ptr.unsafe_offset(start)
+        var n = at - start
+        at += 1
+        if c != 34:
+            return False
+        if bytes_eq(name, n, "SHIFT"):
+            cmd.flags |= UInt8(MOD_SHIFT)
+        elif bytes_eq(name, n, "CTRL"):
+            cmd.flags |= UInt8(MOD_CTRL)
+        elif bytes_eq(name, n, "ALT"):
+            cmd.flags |= UInt8(MOD_ALT)
+        else:
+            var code = _key_code(name, n)
+            if code == KEY_NONE or cmd.tag_len == 8:
+                return False
+            cmd.tag[Int(cmd.tag_len)] = UInt8(code)
+            cmd.tag_len += 1
+    return at < length
 
 
 def _json_hex4(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int, at: Int) -> Int:

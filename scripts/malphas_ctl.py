@@ -25,11 +25,13 @@ import sys
 import tempfile
 import time
 import zlib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 
 ARENA_SOCKET = "malphas-arena"
+STALL_S = 5.0
 
 
 def _discover_ipc(explicit: str | None) -> str:
@@ -84,6 +86,26 @@ def _ipc_request(sock_path: str, payload: dict[str, Any], timeout_s: float = 5.0
     except (ValueError, RecursionError):
         reply = None
     return reply if isinstance(reply, dict) else {"ok": False, "error": "invalid_json_reply", "raw": text}
+
+
+def advance_play(ask: Callable[[dict[str, Any]], dict[str, Any]], ticks: int, keys: Iterable[str] = ()) -> dict[str, Any]:
+    """Hold `keys` for `ticks` Play ticks. Return the final play state, or the error reply.
+
+    The editor replies at once and runs one tick per frame, so this polls and fails after STALL_S without progress.
+    """
+    reply = ask({"tool": "play_step", "ticks": ticks, "keys": [key.upper() for key in keys]})
+    left, deadline = ticks, time.monotonic() + STALL_S
+    while reply.get("ok"):
+        reply = ask({"tool": "play_state"})
+        pending = reply.get("pending_ticks", 0)
+        if not pending:
+            break
+        if pending < left:
+            left, deadline = pending, time.monotonic() + STALL_S
+        elif time.monotonic() > deadline:
+            return {"ok": False, "tool": "play_step", "error": "play_stalled", "pending_ticks": pending}
+        time.sleep(0.01)
+    return reply
 
 
 def _capture_path(reported: object) -> Path:

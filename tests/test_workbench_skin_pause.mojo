@@ -129,9 +129,13 @@ def main() raises:
     assert_true(agent_command(s, f, '{"tool":"add_animation"}'))
     check_commands(s, f)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
-    assert_true(not agent_command(s, f, '{"tool":"play_step"}'))
+    # Steps during a running Play also advance 1/60 s per frame. The next frame uses the host frame time again.
+    assert_true(agent_command(s, f, '{"tool":"play_step","ticks":2}'))
+    var stepped = draw(s, f)
+    assert_true(stepped > 0)
+    assert_almost_equal(draw(s, f), stepped + Float32(1.0 / 60.0), atol=1e-5)
     var time = draw(s, f)
-    assert_true(time > 0)
+    assert_almost_equal(time, stepped + Float32(1.0 / 60.0) + Float32(0.04), atol=1e-5)
     var calls = _u32p(mock, OFF_CALLS)[]
     assert_true(calls > 0)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))

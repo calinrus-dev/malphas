@@ -541,6 +541,8 @@ int main(int argc, char** argv) {
         }
         core.shutdown_fn(&host);
         if (exit_code == 0 && frame.world_state_ptr != 0ULL) exit_code = 4;
+        const int32_t leak_rc = host_check_page_leaks(getenv("MALPHAS_STRICT"));
+        if (exit_code == 0) exit_code = leak_rc;
         win32_core_unload(&core, &g_win32_core_ops, g_win32_core_stem);
         pal_stream_detach(stream_host);
         pal_audio_detach(audio_host);
@@ -777,6 +779,8 @@ shutdown_core:
     if (core.shutdown_fn) core.shutdown_fn(&host);
     /* The world that the core just destroyed can hold hooks of the project. */
     win32_project_unload(&project, &project_sys, &proj_ops, g_win32_systems_stem);
+    const int32_t leak_rc = host_check_page_leaks(getenv("MALPHAS_STRICT"));
+    if (exit_code == 0) exit_code = leak_rc;
     io_table.render_table_ptr = 0ULL;
     if (vk_renderer) malphas_vk_renderer_destroy(vk_renderer);
     pal_stream_detach(stream_host);

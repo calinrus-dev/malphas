@@ -1,14 +1,24 @@
-/* Workspace write sandbox, approval diff marks, staged libraries and project library reload (POSIX).
-   Built with -shared -DFIXTURE_VERSION=N, this file is the project library that the gate reloads and a core that does nothing. */
+/* Workspace write sandbox, approval diff marks, staged libraries, project library reload and page leaks (POSIX).
+   Built with -shared -DFIXTURE_VERSION=N, this file is the project library that the gate reloads and a core that allocates
+   one page. Version 2 leaks it. */
 #ifdef FIXTURE_VERSION
-#include <stdint.h>
-int32_t malphas_reload(void* host, uint64_t world) { (void)host; (void)world; return 0; }
+#include "malphas_abi.h"
+int32_t malphas_reload(MalphasHostTable* host, uint64_t world) { (void)host; (void)world; return 0; }
 int32_t malphas_system_tick(uint64_t a, uint64_t b, uint32_t c, uint64_t d) {
     (void)a; (void)b; (void)c; (void)d; return FIXTURE_VERSION;
 }
-int32_t malphas_init(void* host) { (void)host; return 0; }
-int32_t malphas_tick(void* host) { (void)host; return 0; }
-void malphas_shutdown(void) {}
+int32_t malphas_init(MalphasHostTable* host) {
+    host->frame_state->world_state_ptr = (uint64_t)(uintptr_t)host->alloc_pages(4096u, 64u);
+    return 0;
+}
+int32_t malphas_tick(MalphasHostTable* host) {
+    if (host->frame_state->frame_flags & MALPHAS_FRAME_FLAG_CLOSE_REQUEST) host->frame_state->frame_flags = MALPHAS_FRAME_FLAG_CLOSE_APPROVED;
+    return 0;
+}
+void malphas_shutdown(MalphasHostTable* host) {
+    if (FIXTURE_VERSION == 1) host->free_pages((void*)(uintptr_t)host->frame_state->world_state_ptr, 4096u);
+    host->frame_state->world_state_ptr = 0u;
+}
 #else
 #define _DEFAULT_SOURCE
 #include <stdio.h>
@@ -170,6 +180,17 @@ int main(int argc, char** argv) {
     }
     if (project.systems) dlclose(project.systems);
     unlink("ready"); unlink("systems-1" PAL_PROJECT_LIB_SUFFIX); unlink("systems-2" PAL_PROJECT_LIB_SUFFIX);
+
+    /* A live page is reported, and changes the exit code only under MALPHAS_STRICT=1. */
+    void* kept_page = host_alloc_pages(8192u, 64u);
+    host_free_pages(host_alloc_pages(4096u, 64u), 4096u);
+    host_free_pages(NULL, 4096u);
+    CHECK(kept_page && g_total_page_allocs == 2 && g_total_page_frees == 1, "pages are counted");
+    CHECK(g_live_page_allocs == 1 && g_live_page_bytes == 8192, "the unfreed page is live");
+    CHECK(host_check_page_leaks("1") == 6, "a leak fails a strict host");
+    CHECK(host_check_page_leaks(NULL) == 0 && host_check_page_leaks("0") == 0, "a leak is only reported by default");
+    host_free_pages(kept_page, 8192u);
+    CHECK(host_check_page_leaks("1") == 0, "balanced pages report no leak");
 
     unlink(rel); unlink("core"); unlink("victim"); unlink("hk"); unlink("meta"); unlink("ctl.txt"); unlink(".git/config");
     rmdir(".git/hooks"); rmdir(".git");

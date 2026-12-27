@@ -292,20 +292,46 @@ class TestMalphasCLI(unittest.TestCase):
                 self.assertIn(f"--project {proj.resolve()}", here.stdout)
                 self.assertIn("only a source checkout compiles the systems", here.stderr)
 
+    def _stub_checkout(self, host: str, compiler: str) -> tuple[Path, dict[str, str]]:
+        """A checkout with shell stubs for the host and the compiler, and an environment with that compiler on PATH."""
+        repo = self.tmp / "engine"
+        shutil.copytree(SCRIPTS_DIR, repo / "scripts")
+        (repo / "pixi.toml").touch()
+        for stub, body in ((_make_fake_build_dir(repo) / "verify" / "pal_posix", host), (repo / "mojo", compiler)):
+            stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            stub.chmod(0o755)
+        return repo, {**os.environ, "MALPHAS_OFFLINE": "1", "PATH": f"{repo}:{os.environ['PATH']}"}
+
+    @unittest.skipUnless(sys.platform == "linux", "only the Linux host has an IPC socket")
+    def test_playtest_runs_a_script_against_the_host(self) -> None:
+        """The mock host of tests/test_playtest_runner.py moves the role `move` two units per second."""
+        host = Path(__file__).resolve().with_name("test_playtest_runner.py")
+        repo, env = self._stub_checkout(f'exec "{sys.executable}" "{host}" "$@"', '[ "$1" = --version ] && exit; for out; do :; done; : > "$out"')
+        proj, script = self.tmp / "my game", self.tmp / "walk.json"
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        steps = [{"tool": "bind_role", "entity_id": 3, "role": "move"}, {"play": True}, {"ticks": 60, "keys": ["D"]}]
+        for delta, code, passed in ((2.0, 0, 4), (1.0, 1, 3)):
+            expect = {"expect": {"role": "move", "axis": "x", "delta": delta, "tolerance": 0.05}}
+            script.write_text(json.dumps({"scene": "main", "steps": [*steps, expect]}), encoding="utf-8")
+            res = self._run_cli("--engine-root", str(repo), "playtest", str(script), str(proj), "--json", env=env)
+            self.assertEqual(res.returncode, code, res.stderr)
+            result = json.loads(res.stdout)
+            self.assertEqual((result["ok"], result["passed"], result["ticks"]), (code == 0, passed, 60), result)
+        self.assertIn("error: step 4: `move` moved 2.0000 along x, expected 1.0000", res.stderr)
+        lost = self._run_cli("--engine-root", str(repo), "playtest", str(script), env=env)
+        self.assertEqual((lost.returncode, lost.stdout), (1, ""))
+        self.assertIn("malphas.project", lost.stderr)
+
     @unittest.skipIf(os.name == "nt", "shell stubs need a POSIX host")
     def test_dev_opens_the_host_while_the_systems_compile(self) -> None:
         """The launcher of a checkout with shell stubs. The compiler fails unless the host opens within 20 s."""
-        repo, proj, opened = self.tmp / "engine", self.tmp / "my game", self.tmp / "opened"
-        shutil.copytree(SCRIPTS_DIR, repo / "scripts")
-        (repo / "pixi.toml").touch()
-        for stub, body in (
-            (_make_fake_build_dir(repo) / "verify" / "pal_posix", 'echo "PAL_ARGS:$*"; echo Incompatible project module; : > "$OPENED"'),
-            (repo / "mojo", '[ "$1" = --version ] && exit; for i in $(seq 200); do [ -e "$OPENED" ] || sleep 0.1; done\n'
-                            '[ -e "$OPENED" ] || exit 1; for out; do :; done; : > "$out"'),
-        ):
-            stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-            stub.chmod(0o755)
-        env = {**os.environ, "MALPHAS_OFFLINE": "1", "OPENED": str(opened), "PATH": f"{repo}:{os.environ['PATH']}"}
+        proj, opened = self.tmp / "my game", self.tmp / "opened"
+        repo, env = self._stub_checkout(
+            'echo "PAL_ARGS:$*"; echo Incompatible project module; : > "$OPENED"',
+            '[ "$1" = --version ] && exit; for i in $(seq 200); do [ -e "$OPENED" ] || sleep 0.1; done\n'
+            '[ -e "$OPENED" ] || exit 1; for out; do :; done; : > "$out"',
+        )
+        env["OPENED"] = str(opened)
         self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
         dev = self._run_cli("--engine-root", str(repo), "dev", str(proj), "--width", "9", "--screenshot", "a.ppm", env=env)
         self.assertEqual(dev.returncode, 0, dev.stderr)

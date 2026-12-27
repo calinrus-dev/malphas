@@ -876,6 +876,18 @@ static int test_win32_reads_from_the_resource_folder(void) {
     CHECK(found == 0 && size == 4u && memcmp(buf, "bank", 4u) == 0, "bank from the resource folder");
     return 0;
 }
+
+/* Mirrors the POSIX leak check of tests/test_pal_sandbox.c. */
+static int test_win32_page_leaks(void) {
+    void* kept = host_alloc_pages(8192u, 64u);
+    host_free_pages(host_alloc_pages(4096u, 64u), 4096u);
+    CHECK(kept && g_total_page_allocs == 2 && g_total_page_frees == 1, "pages are counted");
+    CHECK(g_live_page_allocs == 1 && g_live_page_bytes == 8192, "the unfreed page is live");
+    CHECK(host_check_page_leaks("1") == 6 && host_check_page_leaks(NULL) == 0, "a leak fails only a strict host");
+    host_free_pages(kept, 8192u);
+    CHECK(host_check_page_leaks("1") == 0, "balanced pages report no leak");
+    return 0;
+}
 #endif
 
 int main(void) {
@@ -889,6 +901,7 @@ int main(void) {
     if (test_resource_candidates() != 0) return 1;
 #if defined(_WIN32)
     if (test_win32_reads_from_the_resource_folder() != 0) return 1;
+    if (test_win32_page_leaks() != 0) return 1;
 #endif
     puts("PASS WIN32 PAL GATES | #226 validate-before-replace/errors, #227 2-frame-lag bench/retry, ProjectIo reload/stage, asset reload dispatch, host arguments & #328 resource lookup OK");
     return 0;

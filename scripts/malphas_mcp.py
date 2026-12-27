@@ -4,7 +4,8 @@ malphas_mcp.py — Native zero-dependency stdio MCP (Model Context Protocol) ser
 
 Bridges MCP JSON-RPC 2.0 clients directly to the running Malphas Workbench IPC socket
 (`$MALPHAS_AI_IPC`) with per-client session IDs, reduced-res PNG viewport capture,
-bilingual scene commands, RAM checkpoints, and locked-by-default diff-gated workspace writes.
+bilingual scene commands, Play ticks with held keys, Play state, Console pages, RAM checkpoints,
+and locked-by-default diff-gated workspace writes.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from malphas_ctl import _capture_path, _discover_ipc, _ipc_request, _parse_ppm_p6, _write_png_rgb  # noqa: E402
+from malphas_ctl import _capture_path, _discover_ipc, _ipc_request, _parse_ppm_p6, _write_png_rgb, advance_play  # noqa: E402
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "malphas-mcp", "version": "0.3.0"}
@@ -39,8 +40,8 @@ MAX_FRAME_BYTES = 1 << 20
 # Top-level arguments read by the Workbench command parser and the PAL read tools.
 SCENE_ARG_KEYS = frozenset(
     """accent_hex action after axis blend bone comp_id confirm dist enabled entity_id field field_idx hex id keep_world
-    kind label light limit max_w mode name ortho_zoom parent_id path pitch prefab role roll scale scope section slot target
-    target_x target_y target_z value visible weight x y yaw z""".split()
+    keys kind label light limit max_w mode name offset ortho_zoom parent_id path paused pitch prefab role roll scale scope
+    section slot target target_x target_y target_z ticks value visible weight x y yaw z""".split()
 )
 # Writes and their approval stay with the editor's user.
 BLOCKED_SCENE_TOOLS = ("write_file", "approve_write", "reject_write", "file_rollback", "capture_viewport")
@@ -53,9 +54,9 @@ HISTORY_TOOLS = frozenset(
 )
 # These never add one. Any other tool may or may not, so it ends the known history.
 VIEW_TOOLS = frozenset(
-    """checkpoint_list file_history focus_selected inspect_scene list_files play_step play_stop play_toggle read_file
-    save_scene set_camera set_inspector_section set_material_preview set_scene_icons set_selection set_sirius_gi
-    set_theme set_view_mode spatial_view""".split()
+    """checkpoint_list file_history focus_selected inspect_scene list_files play_state play_step play_stop play_toggle
+    read_file read_log save_scene set_camera set_inspector_section set_material_preview set_scene_icons set_selection
+    set_sirius_gi set_theme set_view_mode spatial_view""".split()
 )
 # The editor may still run a request that ended with one of these.
 UNCERTAIN_ERRORS = ("ipc_error", "editor_tool_timeout", "cancelled", "empty_ipc_reply", "invalid_json_reply")
@@ -67,7 +68,7 @@ SECRET_NAMES = (
     "*.pfx",
 )
 READ_ONLY_NAMES = (".github", ".claude", ".mcp.json")
-_JSON_TYPES = {"integer": int, "string": str, "object": dict}
+_JSON_TYPES = {"integer": int, "string": str, "object": dict, "array": list}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -114,6 +115,43 @@ TOOLS: list[dict[str, Any]] = [
                 "args": {"type": "object", "default": {}},
             },
             "required": ["tool"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "malphas_play_step",
+        "description": "Advance Play by 1 to 600 ticks of 1/60 s with keys held, and return the final play state. Keys: letters, "
+        "digits, SPACE, ENTER, TAB, LEFT, RIGHT, UP, DOWN, SHIFT, CTRL, ALT. A key named in consecutive calls stays held. "
+        'Start Play with malphas_scene_command play_toggle, with {"paused": true} to begin at tick 0.',
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ticks": {"type": "integer", "minimum": 1, "maximum": 600, "default": 1},
+                "keys": {"type": "array", "items": {"type": "string"}, "default": []},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "malphas_play_state",
+        "description": "Read the Play session: tick, systems generation and status, error count, and the position and velocity of "
+        "the entity bound to `role`, or of every bound role.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"role": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "malphas_read_log",
+        "description": "Read Console lines: build errors, warnings and status messages. Returns the newest 16 by default, or up to "
+        "`limit` lines from line `offset`. Pass next_offset as offset to continue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 64},
+            },
             "additionalProperties": False,
         },
     },
@@ -176,13 +214,15 @@ def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
         kind = properties[key]["type"]
         if not isinstance(value, _JSON_TYPES[kind]) or isinstance(value, bool):
             return f"argument {key} must be of type {kind}"
+        if kind == "array" and not all(isinstance(item, str) for item in value):
+            return f"argument {key} must list strings"
         if value not in properties[key].get("enum", (value,)):
             return f"argument {key} is not an allowed value"
         if kind == "integer" and not properties[key].get("minimum", value) <= value <= properties[key].get("maximum", value):
             return f"argument {key} is out of range"
     if name == "malphas_scene_command":
         for key, value in arguments.get("args", {}).items():
-            if key not in SCENE_ARG_KEYS or isinstance(value, (dict, list)):
+            if key not in SCENE_ARG_KEYS or isinstance(value, dict) or (isinstance(value, list) and key != "keys"):
                 return f"unsupported scene argument: {key}"
         # `action` is the animation verb, a number; a string is an IPC control request.
         if isinstance(arguments.get("args", {}).get("action"), str):
@@ -374,6 +414,10 @@ class MalphasMcpSession:
                 return self._text_result({"ok": False, "error": "path_not_allowed"})
             # `tool` goes first so that no argument can push it out of the PAL request buffer.
             return self._text_result(self._scene_request({"tool": tool, **args}))
+        if name == "malphas_play_step":
+            return self._text_result(advance_play(self._call_ipc, arguments.get("ticks", 1), arguments.get("keys", ())))
+        if name in ("malphas_play_state", "malphas_read_log"):
+            return self._text_result(self._call_ipc({"tool": name.removeprefix("malphas_"), **arguments}))
         if name == "malphas_checkpoint_save":
             label = str(arguments.get("label", "mcp"))
             return self._text_result(self._scene_request({"tool": "checkpoint_save", "label": label}))

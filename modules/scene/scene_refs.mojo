@@ -200,19 +200,21 @@ def ecs_bind_role(
     return ecs_set_typed[SceneRoleBindings](world.raw_mut(), alloc_fn, free_fn, root, cid, tbl)
 
 
+def ecs_role_bindings(world: World) -> SceneRoleBindings:
+    """Returns the role table of the scene root, empty if it has none."""
+    var tbl = SceneRoleBindings.empty()
+    _ = _typed_component(world, _scene_root(world), tbl)
+    return tbl
+
+
 def ecs_has_role_binding(world: World, role: UInt64) -> Bool:
     """Returns True if the scene root records an entry for `role` (even if its target was deleted)."""
-    var tbl = SceneRoleBindings.empty()
-    guard _typed_component(world, _scene_root(world), tbl) else:
-        return False
-    return tbl.find_slot(role) >= 0
+    return ecs_role_bindings(world).find_slot(role) >= 0
 
 
 def ecs_resolve_role(world: World, role: UInt64) -> UInt64:
     """Resolves a scene role to its live generation-exact entity, or INVALID_ENTITY if absent/stale."""
-    var tbl = SceneRoleBindings.empty()
-    guard _typed_component(world, _scene_root(world), tbl) else:
-        return INVALID_ENTITY
+    var tbl = ecs_role_bindings(world)
     var slot = tbl.find_slot(role)
     guard slot >= 0 else:
         return INVALID_ENTITY

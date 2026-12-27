@@ -5,6 +5,7 @@
 #define PAL_WIN32_HOST_H
 
 #include <windows.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include "malphas_abi.h"
@@ -17,14 +18,36 @@ static uint32_t g_win32_schema_count = 0u;
 static int32_t  g_win32_schema_validating_reload = 0;
 static MalphasResourceRoots g_resources = { NULL, NULL };
 
+/* Pages held by the core and the project systems, which allocate from any thread. */
+static volatile LONG64 g_live_page_allocs;
+static volatile LONG64 g_live_page_bytes;
+static volatile LONG64 g_total_page_allocs;
+static volatile LONG64 g_total_page_frees;
+
 static inline void* host_alloc_pages(uint64_t size_bytes, uint32_t align_bytes) {
     (void)align_bytes;
-    return VirtualAlloc(NULL, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    void* p = VirtualAlloc(NULL, (SIZE_T)size_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return NULL;
+    (void)InterlockedIncrement64(&g_total_page_allocs);
+    (void)InterlockedIncrement64(&g_live_page_allocs);
+    (void)InterlockedExchangeAdd64(&g_live_page_bytes, (LONG64)size_bytes);
+    return p;
 }
 
 static inline void host_free_pages(void* ptr, uint64_t size_bytes) {
-    (void)size_bytes;
-    if (ptr) VirtualFree(ptr, 0, MEM_RELEASE);
+    if (!ptr || !VirtualFree(ptr, 0, MEM_RELEASE)) return;
+    (void)InterlockedIncrement64(&g_total_page_frees);
+    (void)InterlockedDecrement64(&g_live_page_allocs);
+    (void)InterlockedExchangeAdd64(&g_live_page_bytes, -(LONG64)size_bytes);
+}
+
+/* Same check and exit code as in pal_posix_host.h. */
+static inline int32_t host_check_page_leaks(const char* strict) {
+    const int64_t allocs = g_live_page_allocs, bytes = g_live_page_bytes;
+    if (allocs == 0 && bytes == 0) return 0;
+    fprintf(stderr, "LEAK PAL PAGES | live_allocs=%" PRId64 " live_bytes=%" PRId64 " allocs=%" PRId64 " frees=%" PRId64 "\n",
+            allocs, bytes, (int64_t)g_total_page_allocs, (int64_t)g_total_page_frees);
+    return strict && strcmp(strict, "1") == 0 ? 6 : 0;
 }
 
 static inline int32_t host_register_schema(const void* schema_ptr, uint32_t count) {
