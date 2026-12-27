@@ -19,7 +19,7 @@ from ecs.archetype import OBS_ON_SET, entity_index
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
 from scene.scene_state import scene_root, scene_sim_running
 from ecs.slab import (
-    COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
+    COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
     slab_col_f32,
 )
 from ecs.world import (
@@ -183,6 +183,11 @@ def _yaw(world: World, eid: UInt64) -> Float32:
     return slab_col_f32(rec.slab_ptr, COL_YAW)[unsafe_offset=Int(rec.row_in_slab)]
 
 
+def _speed_z(world: World, eid: UInt64) -> Float32:
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    return slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=Int(rec.row_in_slab)]
+
+
 def _tail_frames(audio: MalphasAudioWorld, material: Int32) -> Int:
     """What the voices of `material` still have to play."""
     var frames = 0
@@ -242,6 +247,7 @@ def main() raises:
     var cube = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, -1.5, 0.6, 0.0, mesh_asset_id=0)
     var sphere = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, static_mask, 0, root, 1.5, 0.6, 0.0, mesh_asset_id=1)
     var dropper = ecs_spawn_archetype(author.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, dyn_mask, 0, root, 0.0, 0.72, 0.0, 0.0, -2.5, 0.0, mesh_asset_id=0)
+    assert_equal(dropper, UInt64(4))  # `FALLING_BOX`, which the project pushes toward -Z in each tick
     assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, cube, PRIM_CUBE))
     assert_true(ecs_set_authored_mesh(author.ecs, _test_alloc_pages, _test_free_pages, sphere, PRIM_SPHERE))
     assert_true(ecs_bind_role(author.ecs, _test_alloc_pages, _test_free_pages, ROLE_SPIN, cube))
@@ -280,6 +286,7 @@ def main() raises:
     var wb_sx = List[Float32]()
     var wb_sz = List[Float32]()
     var wb_dy = List[Float32]()
+    var wb_dvz = List[Float32]()
     var wb_contacts = List[UInt32]()
     var wb_modal = List[Int]()
     var wb_clip = List[UInt32]()
@@ -309,6 +316,7 @@ def main() raises:
             var sp = ecs_get_telemetry(wb.ecs.raw(), sphere)
             wb_sx.append(sp.world_x); wb_sz.append(sp.world_z)
             wb_dy.append(ecs_get_telemetry(wb.ecs.raw(), dropper).world_y)
+            wb_dvz.append(_speed_z(wb.ecs, dropper))
             wb_contacts.append(wb.physics.stats.contact_count)
             wb_modal.append(_tail_frames(wb.audio, AUDIO_MAT_METAL) + _tail_frames(wb.audio, AUDIO_MAT_STONE))
             var a_out = SceneAnimator.default()
@@ -317,6 +325,7 @@ def main() raises:
             wb_clip.append(a_out.clip_index)
 
     assert_true(wb_had_impact)
+    assert_true(wb_dvz[len(wb_dvz) - 1] < -1.0)  # 29 impulses of 0.2 N s on 1 kg, less the friction of the floor
     assert_true(wb_modal[len(wb_modal) - 1] > 0)
     # Nothing renders sound here, so each one-shot of the project still plays.
     assert_equal(wb.audio.foley.value()[].bank.active_voices(), 30)
@@ -417,6 +426,7 @@ def main() raises:
             assert_almost_equal(sp.world_x, wb_sx[sample_idx], atol=1e-5)
             assert_almost_equal(sp.world_z, wb_sz[sample_idx], atol=1e-5)
             assert_almost_equal(ecs_get_telemetry(wp[].ecs.raw(), dropper).world_y, wb_dy[sample_idx], atol=1e-5)
+            assert_almost_equal(_speed_z(wp[].ecs, dropper), wb_dvz[sample_idx], atol=1e-5)
             assert_equal(wp[].physics.stats.contact_count, wb_contacts[sample_idx])
             var tails = _tail_frames(wp[].audio, AUDIO_MAT_METAL) + _tail_frames(wp[].audio, AUDIO_MAT_STONE)
             assert_equal(tails, wb_modal[sample_idx])

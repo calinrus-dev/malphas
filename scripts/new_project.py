@@ -42,10 +42,13 @@ from ecs.world import ecs_get_pos_checked, ecs_register_resource, ecs_set_local_
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
+from physics import PhysicsWorld, body_handle_index, physics_get_velocity, physics_sweep_capsule
 from scene.gpu_slots import scene_resource
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_has_role_binding, ecs_resolve_role
 from scene.scene_state import scene_set_camera
-from sim_runtime import ThirdPersonController, sim_body_of, sim_physics, third_person_input_from_map
+from sim_runtime import (
+    ThirdPersonController, sim_apply_impulse, sim_body_of, sim_physics, sim_set_velocity, third_person_input_from_map,
+)
 
 # Used while the scene binds no `spin` or `move` role. main.mscene ships without bindings.
 comptime STARTER_RELIC: UInt64 = 2
@@ -54,6 +57,8 @@ comptime STARTER_AVATAR: UInt64 = 3
 comptime AVATAR_RADIUS: Float32 = 0.65
 comptime AVATAR_HALF_HEIGHT: Float32 = 0.0
 comptime RELIC_TURN_RATE: Float32 = 0.85  # rad/s
+comptime TOUCH: Float32 = 0.05  # Largest gap in meters to an object that the avatar pushes.
+comptime KICK_MASS: Float32 = 1.5  # kg. A lighter object leaves faster than the avatar runs.
 comptime PLAYER_RESOURCE_HASH: UInt64 = 0x5448495244504552  # "THIRDPER"
 
 
@@ -89,6 +94,28 @@ def _set_yaw(mut world: World, entity: UInt64, yaw: Float32):
     slab_mark_row_epoch(rec.slab_ptr, row, raw.change_epoch, DIRTY_CH_XFORM | DIRTY_CH_RENDER | DIRTY_CH_EDITOR)
 
 
+def _push(mut world: World, physics: PhysicsWorld, avatar: ThirdPersonController, own: UInt64, running: Bool):
+    """Slides the object that the avatar walks into, or kicks it away at a run. One without Velocity stays where it is."""
+    var way = Vec3f(avatar.body.velocity.x, 0.0, avatar.body.velocity.z)
+    var speed = way.length()
+    if speed < 0.1:
+        return
+    var at = avatar.body.position
+    var hit = physics_sweep_capsule(physics, at, at + way * (TOUCH / speed), AVATAR_RADIUS, AVATAR_HALF_HEIGHT, own)
+    if hit.hit == 0:
+        return
+    var into = Vec3f(-hit.normal.x, 0.0, -hit.normal.z)
+    var velocity = physics_get_velocity(physics, hit.body)
+    var closing = (way - velocity).dot(into)
+    if closing <= 0.0:
+        return
+    var entity = physics.u64_col(physics.off_entity)[unsafe_offset=body_handle_index(hit.body)]
+    if running:
+        _ = sim_apply_impulse(world, entity, into * (KICK_MASS * closing))
+    else:
+        _ = sim_set_velocity(world, entity, velocity + into * closing)
+
+
 def tick(mut world: World, keys: InputActionMap, dt: Float32):
     """Runs after the physics step of each frame, in Workbench Play and in the Player."""
     if dt <= 0.0:
@@ -114,9 +141,10 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
     var s = sin(player.camera.yaw)
     var c = cos(player.camera.yaw)
-    # The host spawns a body for the avatar too, and both sweeps start inside it.
+    # The host spawns a body for the avatar too, and every sweep starts inside it.
     var own = sim_body_of(physics.value()[], avatar)
     player.controller.step(physics.value()[], Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt, own)
+    _push(world, physics.value()[], player.controller, own, inp.sprint)
     var at = player.controller.body.position
     player.camera.update(physics.value()[], at, dt, own)
 
@@ -133,6 +161,8 @@ THIRD_PERSON_README = """# Malphas Third-Person Project
 Scaffolded with the `third-person` template: a kinematic character controller and a spring-arm camera, both swept against the physics world. The [playable slice](https://github.com/calinrus-dev/malphas/tree/main/samples/playable_slice) builds a small game on the same controller and camera.
 
 WASD, the left stick or the D-pad moves. Space, J or gamepad A jumps, Shift sprints and the mouse orbits the camera. In the Player, R restarts from the authored scene.
+
+The avatar slides an object that it walks into, and kicks it away at a sprint. Only objects with Velocity move: select one in Workbench and press V.
 
 ## Quick Commands
 

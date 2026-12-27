@@ -12,6 +12,7 @@ from physics.mesh import MeshNode, MeshTriangle
 from .cue_resource import CueQueue
 from .hud_resource import HudOverlay
 from .level_colliders import LevelColliderBank
+from .motion_resource import BodyMotion, MotionQueue
 
 
 def _fold[T: AnyType](seed: UInt64) -> UInt64:
@@ -34,6 +35,8 @@ def _shared_types() -> UInt64:
     hash = _fold[CueQueue](hash)
     hash = _fold[HudOverlay](hash)
     hash = _fold[HudQuad](hash)
+    hash = _fold[MotionQueue](hash)
+    hash = _fold[BodyMotion](hash)
     hash = _fold[LevelColliderBank](hash)
     hash = _fold[PhysicsHull](hash)
     hash = _fold[PhysicsMesh](hash)

@@ -15,6 +15,8 @@ SHARED_FIELDS = (
     ("packages/physics/hull.mojo", "var nx: Array", "var ny: Array"),
     ("packages/physics/mesh.mojo", "var triangle_count: Int", "var node_count: Int"),
     ("modules/sim_runtime/level_colliders.mojo", "var hull_count: UInt32", "var mesh_count: UInt32"),
+    ("modules/sim_runtime/motion_resource.mojo", "var count: Int", "var dropped: Int"),
+    ("modules/sim_runtime/motion_resource.mojo", "var x: Float32", "var y: Float32"),
 )
 PRINT_LAYOUT = """from sim_runtime.project_layout import project_layout_hash
 

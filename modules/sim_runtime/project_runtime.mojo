@@ -51,6 +51,7 @@ from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import sim_level_colliders_destroy, sim_level_hull_ptr, sim_level_mesh_ptr
+from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_motions, sim_motions
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.scene_ids import match_scene_components
@@ -307,6 +308,9 @@ def sim_build_physics(
 ) -> Bool:
     """Populates the authoritative SoA PhysicsWorld from live renderable/velocity ECS entities."""
     sim_joints_destroy(world, free_fn)
+    var pending = sim_motions(world)
+    if pending:
+        pending.value()[].count = 0  # They were for the old bodies.
     physics_world_destroy(physics, free_fn)
     if physics_world_init(physics, alloc_fn, max(world.entity_count() + 64, 256)) != 0:
         return False
@@ -449,14 +453,19 @@ def _sim_strike_new_contacts(
     return triggered
 
 
-def _sim_write_pose(mut ecs: World, eid: UInt64, pos: Vec3f, q: Quat, ids: _BodyIds):
-    """Moves an entity to a world position and rotation. Without a `LocalRotation` it only takes the turn about +Y."""
+def _sim_write_pose(mut ecs: World, eid: UInt64, pos: Vec3f, q: Quat, vel: Vec3f, ids: _BodyIds):
+    """Gives an entity the position, rotation and linear velocity of its body, all three in the world. Without a
+    `LocalRotation` it only takes the turn about +Y."""
     ref raw = ecs.raw_mut()
     var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
     if rec.slab_ptr == 0:
         return
     var hdr = slab_header(rec.slab_ptr)[]
     var row = Int(rec.row_in_slab)
+    if slab_has_col(hdr, COL_VEL_X):
+        slab_col_f32(rec.slab_ptr, COL_VEL_X)[unsafe_offset=row] = vel.x
+        slab_col_f32(rec.slab_ptr, COL_VEL_Y)[unsafe_offset=row] = vel.y
+        slab_col_f32(rec.slab_ptr, COL_VEL_Z)[unsafe_offset=row] = vel.z
     if slab_has_col(hdr, COL_WORLD_X):
         slab_col_f32(rec.slab_ptr, COL_WORLD_X)[unsafe_offset=row] = pos.x
         slab_col_f32(rec.slab_ptr, COL_WORLD_Y)[unsafe_offset=row] = pos.y
@@ -492,12 +501,14 @@ def sim_step_physics_with_audio(
     builtin_pool: Bool = True,
     dispatch_jobs: Optional[DispatchJobsFn] = None,
 ) -> UInt32:
-    """Steps physics, plays an impact per new contact, and writes the poses of the awake bodies to the
-    ECS. A body that falls asleep is written once more. See `_sim_sync_bodies` for the scratch buffer."""
+    """Applies the queued motions, steps physics, plays an impact per new contact, and writes the poses and velocities of
+    the awake bodies to the ECS. A body that falls asleep is written once more, at rest. See `_sim_sync_bodies` for the
+    scratch buffer."""
     guard physics.storage_ptr != 0 else:
         return 0
     var scratch = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(scratch_ptr))
     _sim_sync_bodies(ecs, physics, Span(unsafe_ptr=scratch, length=Int(scratch_cap)))
+    sim_drain_motions(ecs, physics)  # After the sync, which gives a body to what the project has just spawned.
     var jbank = sim_sync_joints(ecs, physics)
     # `physics_step` cuts longer steps, so a slow frame takes several. Time beyond the last one is dropped.
     var elapsed = min(dt_sec, Float32(MAX_FRAME_STEPS) * MAX_STEP)
@@ -526,7 +537,8 @@ def sim_step_physics_with_audio(
                 ref hull = body_hull(physics, idx)[]
                 q = q.mul(hull.turn.conjugate())
                 pos = pos - q.rotate_vec3(hull.center)
-            _sim_write_pose(ecs, eid, pos, q, ids)
+            var vel = load_vec3(physics, physics.off_vx, physics.off_vy, physics.off_vz, idx)
+            _sim_write_pose(ecs, eid, pos, q, vel, ids)
         flags[unsafe_offset=idx] = flg & ~BODY_FLAG_DIRTY_OUT
     return triggered
 
@@ -595,12 +607,14 @@ def sim_tick_project_systems(
     """Runs tick(world, keys, dt) of the project's systems library and plays the sounds it queued.
 
     The library works on `ecs` itself, so a query with `Changed[T]` knows what it read in earlier ticks, and parallel
-    ones run on `dispatch_jobs`. An event can be read until the end of the tick after the one that sent it.
+    ones run on `dispatch_jobs`. An event can be read until the end of the tick after the one that sent it. Impulses and
+    velocities wait for the next physics step.
     Returns -1 when the library was built from engine sources with other shared types. It then does nothing.
     """
     guard tick_fn_addr != 0 else:
         return 0
     sim_bind_cue_resource(ecs)
+    sim_bind_motion_resource(ecs)
     ecs.set_dispatch_jobs(dispatch_jobs)
     var fn_addr = tick_fn_addr
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]

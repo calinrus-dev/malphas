@@ -32,6 +32,17 @@ from .level_colliders import (
     sim_register_level_mesh,
     sim_set_level_collider,
 )
+from .motion_resource import (
+    MOTION_CAPACITY,
+    BodyMotion,
+    MotionKind,
+    MotionQueue,
+    sim_apply_impulse,
+    sim_bind_motion_resource,
+    sim_motions,
+    sim_motions_overflowed,
+    sim_set_velocity,
+)
 from .physics_resource import sim_bind_physics_resource, sim_body_of, sim_physics
 from .project_layout import project_layout_hash
 from .project_manifest import (

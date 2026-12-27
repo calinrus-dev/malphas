@@ -6,7 +6,7 @@ from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
 from sim_runtime import (
     ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
-    sim_drop_closed_systems, sim_hud, sim_tick_project_systems,
+    sim_drop_closed_systems, sim_hud, sim_motions_overflowed, sim_tick_project_systems,
 )
 from ui.ui import UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -114,6 +114,8 @@ def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: 
     if rc != 0 and not state.systems_refused:
         state.systems_refused = True
         editor_set_status(state, "Incompatible project module", LOG_ERR)
+    if sim_motions_overflowed(state.ecs):
+        editor_set_status(state, "Too many body motions in one tick. The rest were dropped", LOG_ERR)
 
 
 def draw_project_hud(mut state: EditorWorldState, vp: UiRect):
