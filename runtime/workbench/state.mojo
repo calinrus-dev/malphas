@@ -36,6 +36,7 @@ from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
 from workbench.anim_cues import AnimCueBank
 from workbench.editor_ids import EditorIdTable
+from workbench.play_scrub import PlayScrubTimeline
 from workbench.state_types import (
     AI_CHAT_CAP,
     AI_MSG_CAP,
@@ -89,7 +90,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x1F5B2D630C18E6AF
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x61B655691031F9FE
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime EDITOR_MODE_EDIT: UInt32 = 0
@@ -289,6 +290,9 @@ struct EditorWorldState(Movable):
     var pie_authored: EcsWorld
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
+    var pie_tick: UInt64
+    var pie_sim_time_s: Float64
+    var pie_scrub: Optional[PlayScrubTimeline]
     var hud_buffer: HudBuffer
     var physics: PhysicsWorld
     var audio: MalphasAudioWorld
@@ -463,6 +467,9 @@ struct EditorWorldState(Movable):
         self.hud_buffer = HudBuffer()
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
+        self.pie_tick = 0
+        self.pie_sim_time_s = 0.0
+        self.pie_scrub = None
         self.physics = PhysicsWorld.empty()
         self.audio = MalphasAudioWorld.empty()
         self.status_buf = StaticTuple[UInt8, 96](fill=0)

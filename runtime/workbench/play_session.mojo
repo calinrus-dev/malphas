@@ -1,6 +1,7 @@
 from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable
 from audio import audio_reset_playback
+from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
 from ecs.registry import STORAGE_SPARSE_SET, MAX_COMPONENTS
@@ -67,6 +68,7 @@ from workbench.state import (
     editor_set_status,
 )
 from workbench.hierarchy_move import tree_parent
+from workbench.play_scrub import PlayScrubTimeline, ScrubStatus
 from workbench.undo import copy_scene_types, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import LabelText, text_ptr, text_span
 
@@ -96,7 +98,65 @@ def scene_path(state: EditorWorldState) -> Array[UInt8, 40]:
     return scene_file(state).bytes.copy()
 
 
+comptime PIE_SCRUB_MAX_BYTES: Int = 512 * 1024
+comptime PIE_SCRUB_MAX_FRAMES: Int = 128
+
+
+def _pie_scrub_record(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    if not state.pie_scrub or state.ecs.entities_ptr == 0:
+        return
+    var raw = EcsWorld.empty()
+    swap(raw, state.ecs)
+    var w = World(raw^, alloc_fn, free_fn)
+    _ = state.pie_scrub.value().record_world(w, state.pie_tick, state.pie_sim_time_s)
+    w._alive = False
+    swap(state.ecs, w._raw)
+
+
+def pie_scrub_seek(
+    mut state: EditorWorldState,
+    index: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> Bool:
+    """Seeks the paused Play sandbox to recorded frame `index` and rebuilds physics."""
+    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub or state.ecs.entities_ptr == 0:
+        return False
+    var raw = EcsWorld.empty()
+    swap(raw, state.ecs)
+    var w = World(raw^, alloc_fn, free_fn)
+    var st = state.pie_scrub.value().seek_index(index, w)
+    w._alive = False
+    swap(state.ecs, w._raw)
+    if st != ScrubStatus.ok:
+        return False
+    var f = state.pie_scrub.value().frame(state.pie_scrub.value().cursor())
+    if f:
+        state.pie_tick = f.value().tick
+        state.pie_sim_time_s = f.value().sim_time_s
+    if state.pie_physics_enabled != 0:
+        _ = sim_build_physics(state.physics, state.ecs, alloc_fn, free_fn)
+    else:
+        physics_world_destroy(state.physics, free_fn)
+    ecs_mark_all_sim_dirty(state.ecs)
+    state.layout_dirty = 1
+    return True
+
+
+def pie_scrub_step(
+    mut state: EditorWorldState,
+    delta: Int,
+    alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> Bool:
+    """Steps the paused Play sandbox cursor by `delta` frames (-1 = step back, +1 = step forward)."""
+    if state.mode != EDITOR_MODE_PAUSED or not state.pie_scrub:
+        return False
+    return pie_scrub_seek(state, state.pie_scrub.value().cursor() + delta, alloc_fn, free_fn)
+
+
 def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
+    state.pie_scrub = None
     physics_world_destroy(state.physics, free_fn)
     free_pages(free_fn, state.pie_snapshot_ptr, state.pie_snapshot_cap)
     state.pie_snapshot_ptr = 0
@@ -122,6 +182,16 @@ def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs
         state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
         dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
     )
+    state.pie_tick += 1
+    state.pie_sim_time_s += Float64(dt_sec)
+    if state.pie_scrub and state.ecs.alloc_fn_addr != 0 and state.ecs.free_fn_addr != 0:
+        var aa = state.ecs.alloc_fn_addr
+        var fa = state.ecs.free_fn_addr
+        _pie_scrub_record(
+            state,
+            Pointer(to=aa).unsafe_bitcast[AllocPagesFn]()[],
+            Pointer(to=fa).unsafe_bitcast[FreePagesFn]()[],
+        )
 
 
 def pie_mark_synced_positions(mut state: EditorWorldState):
@@ -229,6 +299,10 @@ def pie_enter(
     state.pie_step_once = False
     state.systems_refused = False
     state.mode = EDITOR_MODE_PLAY
+    state.pie_tick = 0
+    state.pie_sim_time_s = 0.0
+    state.pie_scrub = PlayScrubTimeline.create(alloc_fn, free_fn, PIE_SCRUB_MAX_BYTES, PIE_SCRUB_MAX_FRAMES)
+    _pie_scrub_record(state, alloc_fn, free_fn)
     scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1
     editor_set_status(state, "Playing")
@@ -238,11 +312,15 @@ def pie_enter(
 def pie_toggle_pause(mut state: EditorWorldState):
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
+        if state.pie_scrub:
+            state.pie_scrub.value().pause()
         scene_set_sim_running(state.ecs, 0)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Paused")
     elif state.mode == EDITOR_MODE_PAUSED:
         state.mode = EDITOR_MODE_PLAY
+        if state.pie_scrub:
+            state.pie_scrub.value().resume_from_cursor()
         scene_set_sim_running(state.ecs, 1)
         state.layout_dirty = 1
         editor_set_status(state, "PIE: Resumed")
@@ -261,6 +339,7 @@ def pie_stop(
         scene_set_sim_running(state.ecs, 0)
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
+    state.pie_scrub = None
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     ecs_world_destroy(state.ecs, free_fn)

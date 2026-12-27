@@ -1,10 +1,4 @@
 {
-  "modules/sim_runtime/replay.mojo": {
-    "issue": 0,
-    "lines": 343,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
   "packages/animation/cloth.mojo": {
     "issue": 0,
     "lines": 242,
@@ -44,12 +38,6 @@
   "runtime/workbench/export_profiles.mojo": {
     "issue": 0,
     "lines": 475,
-    "plan": "wire|delete",
-    "until": "0.3.0"
-  },
-  "runtime/workbench/play_scrub.mojo": {
-    "issue": 0,
-    "lines": 330,
     "plan": "wire|delete",
     "until": "0.3.0"
   }

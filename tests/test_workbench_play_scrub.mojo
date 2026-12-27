@@ -7,9 +7,15 @@ from ecs import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, Entity, World, ecs_ge
 from ecs.world import ecs_set_local_pos
 from sim_runtime.replay import ecs_world_state_hash_fnv64
 from vfs.scene_fmt import MsceneCamera
+from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
+from ecs.world import ecs_get_telemetry, ecs_spawn_archetype
+from scene.scene_state import scene_root
+from workbench.app import editor_world_destroy, editor_world_init
 from workbench.play_scrub import (
     MAX_PREVIEW_CLIENTS, MultiClientPreviewTable, PlayScrubTimeline, ScrubMode, ScrubStatus,
 )
+from workbench.play_session import pie_enter, pie_scrub_step, pie_step_physics, pie_stop, pie_toggle_pause
+from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EditorWorldState
 
 comptime BODIES = 12
 comptime DT = Float32(1.0 / 60.0)
@@ -253,6 +259,31 @@ def test_preview_clients_sync_and_desync() raises:
     t.resume_from_cursor()
     assert_equal(table.detect_desync(t), 1)
     assert_false(table.report_tick(999, 1, 0))
+
+
+def test_workbench_pie_scrub_session() raises:
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _alloc, _free), Int32(0))
+    var mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER | COMP_VELOCITY
+    var box = ecs_spawn_archetype(state.ecs, _alloc, _free, mask, 0, scene_root(state.ecs), 0.0, 5.0, 0.0)
+    assert_true(pie_enter(state, _alloc, _free))
+    assert_true(Bool(state.pie_scrub))
+    assert_equal(state.pie_scrub.value().frame_count(), 1)
+    for _ in range(12):
+        pie_step_physics(state, Float32(1.0 / 60.0))
+    var low_y = ecs_get_telemetry(state.ecs, box).world_y
+    assert_true(low_y < Float32(4.9))
+    pie_toggle_pause(state)
+    assert_equal(state.mode, EDITOR_MODE_PAUSED)
+    assert_true(state.pie_scrub.value().mode() == ScrubMode.paused_inspect)
+    assert_true(pie_scrub_step(state, -6, _alloc, _free))
+    assert_true(state.pie_scrub.value().mode() == ScrubMode.scrubbing)
+    var mid_y = ecs_get_telemetry(state.ecs, box).world_y
+    assert_true(mid_y > low_y)
+    assert_true(pie_stop(state, _alloc, _free))
+    assert_equal(state.mode, EDITOR_MODE_EDIT)
+    assert_false(Bool(state.pie_scrub))
+    editor_world_destroy(state, _free)
 
 
 def main() raises:
