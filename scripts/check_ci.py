@@ -29,6 +29,7 @@ GATE_FILES = frozenset({
     "scripts/check_invariants.py",
     "scripts/check_pr_text.py",
     "scripts/mutation_check.py",
+    "scripts/preflight.py",
     "scripts/reach_exceptions.json",
     "scripts/repo_footprint.py",
     "scripts/symbol_reach.py",
@@ -43,6 +44,7 @@ GATE_FILES = frozenset({
     "tests/test_contribution_toolchain.py",
     "tests/test_hygiene_metrics.py",
     "tests/test_mutation_check.py",
+    "tests/test_preflight.py",
     "tests/test_repo_footprint.py",
     "tests/test_status_charts.py",
 })

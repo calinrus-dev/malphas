@@ -26,6 +26,7 @@ python3 scripts/repo_footprint.py --check
 python3 -m unittest discover -s tests -p test_repo_footprint.py
 python3 scripts/audit_engine.py --check
 python3 -m unittest discover -s tests -p test_audit_engine.py
+python3 -m unittest discover -s tests -p test_preflight.py
 ```
 
 Hygiene checks source budgets, import direction, freestanding code, names and documentation, and prints non-blocking code line and density metrics by module/area (`[6/6]`; pass `--metrics-json <path>` for machine-readable JSON). Run `python3 scripts/check_docs.py` to isolate a documentation failure. Fix the file and line in the diagnostic and rerun. In a configured checkout `pixi run test-contributions` runs the contribution tests alone.

@@ -57,6 +57,29 @@ jobs:
           python3 -m unittest discover -s tests -p test_repo_footprint.py
           python3 scripts/audit_engine.py --check --base HEAD^1
           python3 -m unittest discover -s tests -p test_audit_engine.py
+          python3 -m unittest discover -s tests -p test_preflight.py
+      - name: Run declared PR oracle on base vs HEAD (Python gates and unit tests)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          sys.path.insert(0, "scripts")
+          import preflight
+          cmd = preflight.extract_oracle_command(os.environ.get("PR_BODY", ""))
+          if not cmd:
+              print("SKIP ORACLE | no single-line Oracle: command declared")
+              raise SystemExit(0)
+          if cmd.startswith("pixi "):
+              print(f"SKIP ORACLE in contributions | pixi task `{cmd}` runs on build shards")
+              raise SystemExit(0)
+          res = subprocess.run(
+              [sys.executable, "scripts/preflight.py", "--oracle-only", "--base", "HEAD^1", "--oracle", cmd],
+              check=False,
+          )
+          raise SystemExit(res.returncode)
+          PY
 
   verify-abi-and-gates:
     name: Linux C11 PAL, Android NDK ARM64 PAL & ASan/UBSan Gates
