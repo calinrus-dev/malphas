@@ -109,6 +109,13 @@ struct SceneRoleBindings(Copyable, Movable, TrivialRegisterPassable):
                 return True
         return False
 
+    def unbind(mut self, role: UInt64) -> Bool:
+        var slot = self.find_slot(role)
+        guard slot >= 0 else:
+            return False
+        self.set_slot(slot, 0, 0)
+        return True
+
 
 def ecs_role_hash_bytes(ptr: Pointer[UInt8, ImmAnyOrigin], length: Int) -> UInt64:
     """Deterministic FNV-1a 64-bit hash for role names ('spin' -> ROLE_SPIN, 'move' -> ROLE_MOVE)."""
@@ -198,6 +205,15 @@ def ecs_bind_role(
     guard tbl.bind(role, target) else:
         return False
     return ecs_set_typed[SceneRoleBindings](world.raw_mut(), alloc_fn, free_fn, root, cid, tbl)
+
+
+def ecs_unbind_role(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn, role: UInt64) -> Bool:
+    """Frees the entry of a role, as if the scene had never bound it. False if it has none."""
+    var tbl = ecs_role_bindings(world)
+    guard tbl.unbind(role) else:
+        return False
+    var cid = ecs_ensure_role_bindings_cid(world, alloc_fn, free_fn)
+    return ecs_set_typed[SceneRoleBindings](world.raw_mut(), alloc_fn, free_fn, _scene_root(world), cid, tbl)
 
 
 def ecs_role_bindings(world: World) -> SceneRoleBindings:

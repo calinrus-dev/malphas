@@ -4,22 +4,27 @@ from std.math import acos, cos
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import Entity, World
 from ecs.archetype import entity_index
+from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
-    DTYPE_F32, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
-    MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA,
+    DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_I64, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
+    MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_BLOB, STORAGE_TABLE_PLANAR_SOA,
 )
 from ecs.slab import (
     DIRTY_CH_EDITOR, DIRTY_CH_RENDER, DIRTY_CH_XFORM, slab_col_f32, slab_has_col, slab_header, slab_mark_row_epoch,
 )
 from ecs.world import (
-    ecs_set_typed, ecs_get_component_field_range, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr,
-    ecs_get_sparse_component, ecs_get_telemetry, ecs_set_local_pos,
+    LocalRotation, ecs_basis_component, ecs_set_typed, ecs_get_component_field_range, ecs_get_dynamic_blob,
+    ecs_get_planar_leaf_ptr, ecs_get_sparse_component, ecs_get_telemetry, ecs_has_component, ecs_set_dynamic_blob,
+    ecs_set_local_pos, ecs_transition_comp_id,
 )
+from math.vec import Vec3f
+from scene.acoustic_material import AcousticMaterial
 from scene.scene_components import (
-    Collider, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
+    Collider, Joint, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
+from workbench.joints import JOINT_TARGET, hold_joint, joint_of, write_joint_target
 from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
 from workbench.rotation import DEGREES, ROTATION_ID, object_angles, write_angle
@@ -33,18 +38,68 @@ def attachment_id(world: World, eid: UInt64, ids: SceneCompIds, kind: UInt32) ->
     if kind == 5: return ids.animator_cid
     if kind == 6: return ids.coverage_cid
     if kind == 7: return ids.collider_cid
-    return -1
+    if kind == 8: return ids.joint_cid
+    if kind == 9: return ids.acoustic_cid
+    return Int(kind) if project_component(world, ids, Int(kind)) else -1
+
+
+def of_project(ids: SceneCompIds, cid: Int) -> Bool:
+    """Whether a component comes after those of the scene, which take the first ids."""
+    return ids.acoustic_cid >= 0 and cid > ids.acoustic_cid
+
+
+def project_component(world: World, ids: SceneCompIds, cid: Int) -> Bool:
+    """Whether a project registered a component that + Components can add. The ECS keeps two for rotations. A scene stores
+    a tag without its type, and only the project adds a sparse or a cold component."""
+    ref raw = world.raw()
+    if not of_project(ids, cid) or cid >= Int(raw.comp_count):
+        return False
+    ref desc = raw.comp_descs()[unsafe_offset=cid]
+    if desc.storage_kind != STORAGE_TABLE_PLANAR_SOA and desc.storage_kind != STORAGE_TABLE_BLOB:
+        return False
+    if cid == ecs_basis_component(raw) or desc.name_hash == schema_hash_of[LocalRotation]():
+        return False
+    return raw.comp_names()[unsafe_offset=cid].name_len() != 0
+
+
+def superseded(world: World, ids: SceneCompIds, cid: Int) -> Bool:
+    """Whether a type of the project was registered again, with other fields. Objects can still hold the old one."""
+    var names = world.raw().comp_names()
+    for later in range(cid + 1, Int(world.raw().comp_count)):
+        if of_project(ids, cid) and names[unsafe_offset=later] == names[unsafe_offset=cid]:
+            return True
+    return False
+
+
+def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
+    """`ecs_has_component` for sparse components too."""
+    return ecs_has_component(world.raw(), eid, cid) or ecs_get_sparse_component(world.raw(), eid, cid) != 0
+
+
+def attachable(world: World, eid: UInt64, ids: SceneCompIds, cid: Int) -> Bool:
+    """Whether + Components adds a component to this object, so that the Inspector can also remove it."""
+    for kind in range(1, 10):
+        if cid >= 0 and attachment_id(world, eid, ids, UInt32(kind)) == cid:
+            return True
+    return project_component(world, ids, cid)
 
 
 def attach_scene_component(
     mut world: World, eid: UInt64, kind: UInt32, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
+    """Adds the component of a kind, or the one of the project whose id is `kind`, with its fields at zero."""
     # Typed writes are upserts. Add must never act like Reset.
     var ids = rhi_register_scene_components(world, alloc_fn, free_fn)
     var cid = attachment_id(world, eid, ids, kind)
-    ref raw = world.raw_mut()
-    if cid < 0 or ecs_get_planar_leaf_ptr(raw, eid, cid, 0) != 0:
+    if cid < 0 or ecs_has_component(world.raw(), eid, cid):
         return False
+    if kind == 8:
+        return hold_joint(world, eid, Joint.hinge(0, Vec3f(0, 0, 0), Vec3f(0, 0, 0), Vec3f(0, 1, 0)), 0)
+    ref raw = world.raw_mut()
+    if kind == 9:
+        return ecs_set_typed[AcousticMaterial](raw, alloc_fn, free_fn, eid, cid, AcousticMaterial.metal())
+    if kind > 9:
+        return ecs_set_dynamic_blob(raw, alloc_fn, free_fn, eid, cid, 0, 0)
     if kind == 1:
         return ecs_set_typed[SceneLight](raw, alloc_fn, free_fn, eid, cid, SceneLight.point(1.0, 0.92, 0.80, 12.0, 14.0))
     if kind == 2:
@@ -62,6 +117,18 @@ def attach_scene_component(
     return ecs_set_typed[MaterialCoverage](raw, alloc_fn, free_fn, eid, cid, MaterialCoverage.opaque())
 
 
+def remove_component(
+    mut world: World, eid: UInt64, cid: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    var ids = rhi_lookup_scene_comp_ids(world)
+    if not attachable(world, eid, ids, cid) or not ecs_has_component(world.raw(), eid, cid):
+        return False
+    ref raw = world.raw_mut()
+    if cid == ids.material_cid and ecs_has_component(raw, eid, ids.coverage_cid):  # It overrides the alpha of that material.
+        _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, ids.coverage_cid, 1)
+    return ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, cid, 1)
+
+
 def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
     if fd.dtype_code != DTYPE_U32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
         return 0
@@ -69,6 +136,10 @@ def choice_count(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Int:
         return 3
     if cid == ids.collider_cid:
         return 5
+    if cid == ids.joint_cid and field_named(fd, "kind"):
+        return 4
+    if cid == ids.acoustic_cid and field_named(fd, "material"):
+        return 4
     if cid == ids.light_cid and field_named(fd, "kind"):
         return 4
     if cid == ids.camera_cid and field_named(fd, "proj_kind"):
@@ -93,7 +164,8 @@ def component_leaf[T: DType](
 
 
 def write_choice(mut world: World, eid: UInt64, cid: Int, i: Int, value: UInt32) -> Bool:
-    var leaf = component_leaf[DType.uint32](world, eid, cid, i)
+    var first = Int(world.raw().comp_descs()[unsafe_offset=cid].field_desc_start)
+    var leaf = field_slot[DType.uint32](world, eid, cid, world.raw().field_descs()[unsafe_offset=first + i])
     if not leaf or leaf.value()[] == value:
         return False
     leaf.value()[] = value
@@ -124,7 +196,7 @@ def cone_cosine(degrees: Float32) -> Float32:
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
     return cid == 0 or cid == 1 or cid == 3 or cid == 7 or (
         cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid or cid == ids.coverage_cid
-        or cid == ids.collider_cid
+        or cid == ids.collider_cid or cid == ids.acoustic_cid
     )
 
 
@@ -147,6 +219,8 @@ def numeric_default(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> Float32:
     if cid == ids.collider_cid:
         var collider = Collider.of_mesh()
         return Pointer(to=collider).unsafe_bitcast[Float32]()[unsafe_offset=index]
+    if cid == ids.acoustic_cid:
+        return 1
     if cid == ids.coverage_cid:
         if index == 1: return 1
         if index == 2: return 0.5
@@ -172,6 +246,22 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
     if cid == ids.collider_cid:
         if fd.byte_offset < 16: return PropertyRange(0.01, 100, 0.01)
         return unit if fd.byte_offset < 24 else PropertyRange(0.01, 100000, 0.1)
+    if is_whole(fd):  # Typed, never dragged. A Float32 holds every whole number up to 2^24.
+        var top = Float32(1 if fd.dtype_code == DTYPE_BOOL else 16777216)
+        return PropertyRange(-top if fd.dtype_code == DTYPE_I32 or fd.dtype_code == DTYPE_I64 else Float32(0), top, 0)
+    if cid == ids.acoustic_cid:  # The range that an impact uses.
+        return PropertyRange(0, 2, 0.005) if field_named(fd, "gain") else PropertyRange(0.35, 3, 0.005)
+    if cid == ids.joint_cid:
+        if field_named(fd, "target_entity"):
+            return PropertyRange(0, 65535, 0)  # Typed, never dragged through the objects in between.
+        if field_named(fd, "axis_x") or field_named(fd, "axis_y") or field_named(fd, "axis_z"):
+            return PropertyRange(-1, 1, 0.005)
+        if field_named(fd, "stiffness"):
+            return PropertyRange(0.01, 1, 0.005)
+        if field_named(fd, "damping"):
+            return unit
+        if field_named(fd, "rest_length") or field_named(fd, "motor_force"):
+            return positive
     if cid == ids.camera_cid:
         if field_named(fd, "fov_deg"):
             return PropertyRange(1, 179, 0.25)
@@ -251,6 +341,41 @@ def field_value[T: DType](world: World, eid: UInt64, comp_id: Int, fd: FieldDesc
     return slot.value()[]
 
 
+def is_whole(fd: FieldDesc) -> Bool:
+    return fd.dtype_code == DTYPE_BOOL or fd.dtype_code == DTYPE_I32 or fd.dtype_code == DTYPE_U32 or fd.dtype_code == DTYPE_I64
+
+
+def whole_value(world: World, eid: UInt64, comp_id: Int, fd: FieldDesc) -> Int64:
+    """The Bool or integer of a field for which `is_whole`, or 0 if the entity does not have the component."""
+    if fd.dtype_code == DTYPE_BOOL: return Int64(field_value[DType.uint8](world, eid, comp_id, fd).or_else(0))
+    if fd.dtype_code == DTYPE_I32: return Int64(field_value[DType.int32](world, eid, comp_id, fd).or_else(0))
+    if fd.dtype_code == DTYPE_U32: return Int64(field_value[DType.uint32](world, eid, comp_id, fd).or_else(0))
+    return field_value[DType.int64](world, eid, comp_id, fd).or_else(0)
+
+
+def _store_whole[T: DType](mut world: World, eid: UInt64, comp_id: Int, fd: FieldDesc, value: Float32) -> Bool:
+    var slot = field_slot[T](world, eid, comp_id, fd)
+    if not slot:
+        return False
+    slot.value()[] = Scalar[T](value)
+    mark_field_dirty(world, eid, comp_id)
+    return True
+
+
+def _write_whole(mut world: World, eid: UInt64, comp_id: Int, fd: FieldDesc, value: Float32) -> Bool:
+    """Writes a Bool or an integer of a project component. Those of the scene are choices, flags and slots."""
+    var ids = rhi_lookup_scene_comp_ids(world)
+    var domain = numeric_range(comp_id, ids, fd)
+    if not of_project(ids, comp_id) or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+        return False
+    if value < domain.low or value > domain.high or Float32(Int(value)) != value:
+        return False
+    if fd.dtype_code == DTYPE_BOOL: return _store_whole[DType.uint8](world, eid, comp_id, fd, value)
+    if fd.dtype_code == DTYPE_I32: return _store_whole[DType.int32](world, eid, comp_id, fd, value)
+    if fd.dtype_code == DTYPE_U32: return _store_whole[DType.uint32](world, eid, comp_id, fd, value)
+    return _store_whole[DType.int64](world, eid, comp_id, fd, value)
+
+
 def inspector_read_field_f32(
     world: World, eid: UInt64, comp_id: Int, field_idx: Int, mut out_val: Float32
 ) -> Bool:
@@ -261,11 +386,19 @@ def inspector_read_field_f32(
         var a = object_angles(world, eid) * DEGREES
         out_val = a.x if field_idx == 0 else (a.y if field_idx == 1 else a.z)
         return True
+    if field_idx == JOINT_TARGET and comp_id == rhi_lookup_scene_comp_ids(world).joint_cid:
+        var joint = joint_of(world, eid)
+        if joint:
+            out_val = Float32(entity_index(joint.value().target_entity))
+        return Bool(joint)
     var start = 0
     var count = 0
     if not ecs_get_component_field_range(world.raw(), comp_id, start, count) or field_idx < 0 or field_idx >= count:
         return False
     var fd = world.raw().field_descs()[unsafe_offset=start + field_idx]
+    if is_whole(fd) and of_project(rhi_lookup_scene_comp_ids(world), comp_id):
+        out_val = Float32(whole_value(world, eid, comp_id, fd))
+        return holds_component(world, eid, comp_id)
     if fd.dtype_code != DTYPE_F32:
         return False
     var value = field_value[DType.float32](world, eid, comp_id, fd)
@@ -295,11 +428,15 @@ def inspector_write_field_f32(
         return write_angle(world, eid, field_idx, new_val / DEGREES)
     if comp_id == 3 and field_idx == 3:
         return write_angle(world, eid, 1, new_val)
+    if field_idx == JOINT_TARGET and comp_id == rhi_lookup_scene_comp_ids(world).joint_cid:
+        return write_joint_target(world, eid, new_val)
     var start = 0
     var count = 0
     if not ecs_get_component_field_range(world.raw(), comp_id, start, count) or field_idx < 0 or field_idx >= count:
         return False
     var fd = world.raw().field_descs()[unsafe_offset=start + field_idx]
+    if is_whole(fd):
+        return _write_whole(world, eid, comp_id, fd, new_val)
     if fd.dtype_code != DTYPE_F32 or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
         return False
     if comp_id == 0 and field_idx < 3:
@@ -320,6 +457,7 @@ def inspector_write_field_f32(
         if not restoring_preview and (
             comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
             or comp_id == scene.camera_cid or comp_id == scene.env_cid or comp_id == scene.collider_cid
+            or comp_id == scene.joint_cid or comp_id == scene.acoustic_cid
         ):
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:

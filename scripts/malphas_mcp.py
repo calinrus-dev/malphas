@@ -39,7 +39,7 @@ MAX_FRAME_BYTES = 1 << 20
 
 # Top-level arguments read by the Workbench command parser and the PAL read tools.
 SCENE_ARG_KEYS = frozenset(
-    """accent_hex action after axis blend bone comp_id confirm dist enabled entity_id field field_idx hex id keep_world
+    """accent_hex action after axis blend bone comp_id component confirm dist enabled entity_id field field_idx hex id keep_world
     keys kind label light limit max_w mode name offset ortho_zoom parent_id path paused pitch prefab role roll scale scope
     section slot target target_x target_y target_z ticks value visible weight x y yaw z""".split()
 )
@@ -47,14 +47,14 @@ SCENE_ARG_KEYS = frozenset(
 BLOCKED_SCENE_TOOLS = ("write_file", "approve_write", "reject_write", "file_rollback", "capture_viewport")
 # On success each of these adds exactly one entry to the editor's undo history.
 HISTORY_TOOLS = frozenset(
-    """add_animation add_camera add_collider add_coverage add_environment add_light add_material align bind_role
-    checkpoint_restore delete_entity distribute duplicate_entity group reparent set_color set_coverage set_field
-    set_light set_rotation set_scene_choice set_transform spawn_child spawn_entity spawn_primitive toggle_data
-    toggle_velocity ungroup""".split()
+    """add_animation add_camera add_collider add_component add_coverage add_environment add_light add_material align bind_role
+    checkpoint_restore delete_entity distribute duplicate_entity group remove_component reparent set_color set_coverage
+    set_field set_light set_rotation set_scene_choice set_transform spawn_child spawn_entity spawn_primitive toggle_data
+    toggle_velocity unbind_role ungroup""".split()
 )
 # These never add one. Any other tool may or may not, so it ends the known history.
 VIEW_TOOLS = frozenset(
-    """checkpoint_list file_history focus_selected inspect_scene list_files play_state play_step play_stop play_toggle
+    """checkpoint_list file_history focus_selected inspect_entity inspect_scene list_files play_state play_step play_stop play_toggle
     read_file read_log save_scene set_camera set_inspector_section set_material_preview set_scene_icons set_selection
     set_sirius_gi set_theme set_view_mode spatial_view""".split()
 )
@@ -89,6 +89,20 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "malphas_inspect_entity",
+        "description": "Read the roles and the components of one entity, or only `component`: names, ids and field values. During Play a "
+        "Joint also reports its `travel`, the angle of a hinge in radians or the displacement of a slider in meters.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "integer", "minimum": 1},
+                "component": {"type": "string"},
+            },
+            "required": ["entity_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "malphas_spatial_view",
         "description": "Return the 24x12 Z-buffered frustum composition grid and screen-space bounds of up to 24 entities, those in view first.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -107,7 +121,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "malphas_scene_command",
-        "description": "Execute a bilingual Workbench scene tool payload (e.g. spawn_entity, set_pos, set_color, set_light, undo, redo).",
+        "description": "Execute a bilingual Workbench scene tool payload (e.g. spawn_entity, set_transform, set_color, set_light, undo, "
+        "redo). add_component and remove_component take a `component` such as Joint, AcousticMaterial or one of the project, and "
+        "set_field takes `component`, `field` and `value`. bind_role and unbind_role take a `role`.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -395,6 +411,8 @@ class MalphasMcpSession:
             if "limit" in arguments:
                 req["limit"] = int(arguments["limit"])
             return self._text_result(self._call_ipc(req))
+        if name == "malphas_inspect_entity":
+            return self._text_result(self._call_ipc({"tool": "inspect_entity", **arguments}))
         if name == "malphas_spatial_view":
             return self._text_result(self._call_ipc({"tool": "spatial_view"}))
         if name == "malphas_capture_viewport":

@@ -1,10 +1,5 @@
 from abi.host import FrameState, GpuTelemetry, VkCaps
 from ecs.archetype import MAX_ARCHETYPES
-from ecs.registry import (
-    CompMask256,
-    schedule_add_system_256,
-    schedule_build,
-)
 from ecs.slab import (
     SLAB_FLAG_COLD_DIRECT_PAL,
     SLAB_FLAG_DIRECT_PAL,
@@ -17,7 +12,6 @@ from ecs.world_layout import (
     POOL_EVENTS_BYTES,
     SLAB_ARENA_BLOCK_BYTES,
 )
-from ecs.world_runtime import ecs_make_schedule
 from scene.gpu_slots import scene_gpu_slot_count, scene_gpu_slots_allocated
 from ui.ui import (
     ICON_CLOSE,
@@ -254,36 +248,6 @@ def _draw_pass_bar_row(
         state.ui_ctx, UiRect(bar_x + bar_w + gap, y, val_w, h),
         timing.span(), th.text_primary, f_xs, True, False,
     )
-
-
-def _ensure_ecs_dag_compiled(mut state: EditorWorldState):
-    """Build the reference system dependency graph once for the schedule view."""
-    if state.ecs_dag_built != 0 or state.ecs.raw().archetypes_ptr == 0:
-        return
-    var sched = ecs_make_schedule(state.ecs.raw())
-    var m_none = CompMask256(0, 0, 0, 0)
-    var m_xf = CompMask256.bit(0)
-    var m_vel = CompMask256.bit(1)
-    var m_wxf = CompMask256.bit(2)
-    var m_ren = CompMask256.bit(3)
-    var m_dat = CompMask256.bit(4)
-
-    _ = schedule_add_system_256(sched, 1, 0, m_none, m_none, 0, 1)                   # InputPoll
-    _ = schedule_add_system_256(sched, 2, 0, m_xf, m_xf.union(m_vel), 1, 2)          # PhysicsStep
-    _ = schedule_add_system_256(sched, 3, 0, m_ren, m_dat, 0, 4)                     # AnimSkin (parallel W0!)
-    _ = schedule_add_system_256(sched, 4, 0, m_xf, m_wxf, 0, 8)                      # HierarchySync (W1)
-    _ = schedule_add_system_256(sched, 5, 0, m_wxf, m_none, 0, 16)                   # SpatialBroadphase (W2)
-    _ = schedule_add_system_256(sched, 6, 0, m_wxf.union(m_vel), m_none, 0, 32)      # AudioFOA (parallel W2!)
-    _ = schedule_add_system_256(sched, 7, 0, m_wxf.union(m_ren), m_none, 0, 64)      # SiriusSync (parallel W2!)
-    _ = schedule_add_system_256(sched, 8, 0, m_wxf.union(m_ren), m_none, 0, 128)     # RhiMirror (parallel W2!)
-
-    var wc = schedule_build(sched)
-    state.ecs_dag_waves = wc
-    state.ecs_dag_sys_count = sched.system_count
-    for w in range(min(Int(wc), 8)):
-        var cnt = Int(sched.wave_starts[w + 1]) - Int(sched.wave_starts[w])
-        state.ecs_dag_wave_counts[w] = UInt8(max(cnt, 0))
-    state.ecs_dag_built = 1
 
 
 def _draw_history(mut state: EditorWorldState, rect: UiRect, gpu: Bool):
@@ -538,7 +502,6 @@ def _draw_scene_stats(
     rect: UiRect,
 ):
     var th = state.ui_ctx.theme
-    var cl = state.ui_ctx.clip.current()
     var x = rect.x
     var inner_w = rect.w
     var f_xs = th.font_sm
@@ -564,33 +527,14 @@ def _draw_scene_stats(
     ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), flushed.span(), th.text_secondary, f_xs)
     y += th.scaled(18.0)
 
-    # Reference schedule, independent of actual CPU timings.
-    _prof_divider(state, x, y, x + inner_w, th.border_subtle)
-    y += th.scaled(4.0)
-    var schedule = LabelText[80]()
-    schedule.text("Schedule ")
-    schedule.u64(UInt64(state.ecs_dag_sys_count)); schedule.text(" sys -> ")
-    schedule.u64(UInt64(state.ecs_dag_waves)); schedule.text(" parallel waves")
-    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(14.0)), schedule.span(), th.text_primary, f_xs)
-    y += th.scaled(16.0)
-
-    var n_waves = min(max(Int(state.ecs_dag_waves), 1), 6)
-    var wgap = th.pad_xs
-    var chip_w = max((inner_w - wgap * Float32(n_waves - 1)) / Float32(n_waves), Float32(0))
-    var chip_h = th.scaled(16.0)
-    for w in range(n_waves):
-        var cx = x + Float32(w) * (chip_w + wgap)
-        var wcnt = Int(state.ecs_dag_wave_counts[w])
-        var wcol = th.accent if wcnt >= 3 else (rgba8(88, 178, 224) if wcnt == 2 else rgba8(236, 178, 68))
-        var cr = UiRect(cx, y, chip_w, chip_h)
-        ui_push_prim(state.ui_ctx, UIPrimitive.panel_clipped(
-            cr.x, cr.y, cr.x1(), cr.y1(), cl.x, cl.y, cl.x1(), cl.y1(),
-            th.bg_card, wcol, th.radius_sm, 1,
-        ))
-        var chip = LabelText[16]()
-        chip.text("W"); chip.u64(UInt64(w))
-        chip.text(" x"); chip.u64(UInt64(wcnt))
-        ui_label_span(state.ui_ctx, cr, chip.span(), wcol, f_xs * Float32(0.92), False, True)
+    # Counted by the last physics step.
+    var steps = state.physics.stats
+    var physics = LabelText[96]()
+    physics.text("Physics "); physics.u64(UInt64(steps.active_dynamic)); physics.text(" awake | ")
+    physics.u64(UInt64(steps.sleeping_count)); physics.text(" asleep | ")
+    physics.u64(UInt64(steps.contact_count)); physics.text(" contacts")
+    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(15.0)), physics.span(), th.text_secondary, f_xs)
+    y += th.scaled(18.0)
 
     var rays = LabelText[64]()
     if frame.gpu_telemetry_ptr == 0:
@@ -607,8 +551,7 @@ def _draw_scene_stats(
         rays.text("    ")
         rays.u64(UInt64(gt.rg_pass_count))
         rays.text(" render passes")
-    ui_label_span(state.ui_ctx, UiRect(x, y + chip_h + th.pad_xs, inner_w, th.scaled(16)),
-                  rays.span(), th.text_secondary, th.font_sm)
+    ui_label_span(state.ui_ctx, UiRect(x, y, inner_w, th.scaled(16)), rays.span(), th.text_secondary, th.font_sm)
 
 
 def draw_profiler_overlay(
@@ -627,7 +570,6 @@ def draw_profiler_overlay(
     state.profiler_history.record_memory(mem_stats)
     var swarm_stats = capture_gpu_swarm_stats(frame, caps)
     state.profiler_history.record_swarm(swarm_stats)
-    _ensure_ecs_dag_compiled(state)
 
     var th = state.ui_ctx.theme
     var gap = th.pad_sm

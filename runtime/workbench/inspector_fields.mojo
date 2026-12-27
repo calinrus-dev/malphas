@@ -3,31 +3,33 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs import World
 from ecs.registry import (
-    DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_U32, FIELD_FLAG_UI_CHECKBOX, FIELD_FLAG_UI_READONLY,
+    DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_I64, DTYPE_U32, FIELD_FLAG_UI_CHECKBOX, FIELD_FLAG_UI_READONLY,
     FIELD_FLAG_UI_VEC3_GROUP, FIELD_LEAF_SHIFT, FieldDesc,
 )
 from ecs.slab import COL_GPU_SLOT, COL_PACKED_META, unpack_material_id
 from ecs.world import ecs_get_component_field_range
-from scene.scene_components import SceneCompIds, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS
+from scene.scene_components import (
+    JOINT_COMP_DISTANCE, JOINT_COMP_HINGE, SceneCompIds, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS,
+)
 from scene.scene_state import scene_root
 from ui.ui import (
     ICON_GPU_SLOT, UiRect, ui_checkbox, ui_emit_icon_ctx, ui_id, ui_id_u64, ui_measure_bytes_ctx, ui_next_rect,
 )
 from workbench.color_dialog import draw_color_row
-from workbench.commands import CMD_SET_LIGHT_FLAG, EditorCommand, editor_dispatch_command
+from workbench.commands import CMD_SET_FIELD_F32, CMD_SET_LIGHT_FLAG, EditorCommand, editor_dispatch_command
 from workbench.inspector_sections import group_field
+from workbench.joints import JOINT_TARGET, joint_of
 from workbench.inspector_values import (
-    PropertyRange, choice_count, choice_default, field_slot, field_value, has_numeric_defaults,
-    inspector_read_field_f32, mark_field_dirty, numeric_default, numeric_range,
+    PropertyRange, choice_count, choice_default, field_value, has_numeric_defaults, inspector_read_field_f32,
+    numeric_default, numeric_range, of_project,
 )
 from workbench.material_menu import draw_property_menu
 from workbench.position import NumericTraversal, draw_numeric_field
 from workbench.property_names import field_named, inspector_field_name
 from workbench.rotation import ROTATION_ID
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
-from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
+from workbench.state import EditorWorldState
 from workbench.state_fmt import LabelText, ascii_contains_ci, text_ptr, ui_label_span
-from workbench.undo import record_edit
 
 
 enum FieldWidget(TrivialRegisterPassable, Equatable):
@@ -56,7 +58,7 @@ def field_widget(world: World, start: Int, count: Int, index: Int) -> FieldWidge
         return FieldWidget.number
     if fd.dtype_code == DTYPE_BOOL or (fd.flags & FIELD_FLAG_UI_CHECKBOX) != 0:
         return FieldWidget.checkbox
-    if fd.dtype_code == DTYPE_U32 or fd.dtype_code == DTYPE_I32:
+    if fd.dtype_code == DTYPE_U32 or fd.dtype_code == DTYPE_I32 or fd.dtype_code == DTYPE_I64:
         return FieldWidget.integer
     return FieldWidget.unsupported
 
@@ -141,6 +143,15 @@ def _hidden(state: EditorWorldState, row: FieldRow) -> Bool:
         return False
     if row.cid == 3:
         return row.leaf() == COL_GPU_SLOT
+    if row.cid == row.ids.acoustic_cid:
+        return field_named(row.fd, "flags")
+    if row.cid == row.ids.joint_cid:
+        var joint = joint_of(state.ecs, row.eid)
+        var kind = joint.value().kind if joint else UInt32(0)
+        if field_named(row.fd, "rest_length"):
+            return kind != JOINT_COMP_DISTANCE
+        # Only a hinge and a slider have a free axis, with its limits and motor.
+        return field_named(row.fd, "flags") or (kind < JOINT_COMP_HINGE and (9 <= row.index <= 11 or row.index >= 15))
     var light = row.cid == row.ids.light_cid
     var env = row.cid == row.ids.env_cid
     if not light and not env and row.cid != row.ids.camera_cid:
@@ -213,25 +224,23 @@ def _draw_number(
         UiRect(r.x + lbl_w, r.y, r.w - lbl_w, r.h), String(""), 0, value,
         numeric_default(row.cid, row.ids, row.fd), numeric_range(row.cid, row.ids, row.fd),
         has_numeric_defaults(row.cid, row.ids), alloc_fn, free_fn,
-        direction_axis=light and 6 <= row.index <= 8, cone=light and (row.index == 9 or row.index == 10))
+        direction_axis=light and 6 <= row.index <= 8, cone=light and (row.index == 9 or row.index == 10),
+        whole=row.fd.dtype_code != DTYPE_F32)
 
 
 def _draw_checkbox(
-    mut state: EditorWorldState, row: FieldRow, r: UiRect, name: LabelText[32],
+    mut state: EditorWorldState, mut frame: FrameState, row: FieldRow, r: UiRect, name: LabelText[32],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
-    var slot = field_slot[DType.uint8](state.ecs, row.eid, row.cid, row.fd)
-    if not slot:
-        return
     var th = state.ui_ctx.theme
-    var stored = slot.value()
-    var checked = stored[] != 0
+    var checked = field_value[DType.uint8](state.ecs, row.eid, row.cid, row.fd).or_else(0) != 0
     if ui_checkbox(state.ui_ctx, row.widget_id("insp_f"), r, String(""), checked, not row.read_only()):
-        stored[] = UInt8(1 if checked else 0)
-        mark_field_dirty(state.ecs, row.eid, row.cid)
-        if state.mode == EDITOR_MODE_EDIT:
-            _ = record_edit(state, row.eid, alloc_fn, free_fn, 0)
-        state.layout_dirty = 1
+        var cmd = EditorCommand.make(CMD_SET_FIELD_F32)
+        cmd.entity_id = row.eid
+        cmd.arg0 = UInt32(row.cid)
+        cmd.arg1 = UInt32(row.index)
+        cmd.f0 = 1 if checked else 0
+        _ = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     var box = min(r.h - 4.0, th.scaled(16.0)) + th.pad_sm + 2.0
     ui_label_span(state.ui_ctx, UiRect(r.x + box, r.y, max(r.w - box, Float32(0.0)), r.h), name.span(), th.text_primary, th.font_sm)
 
@@ -308,6 +317,10 @@ def draw_component_fields(
         if rgb:
             draw_color_row(state, eid, cids, COLOR_LIGHT if light else (COLOR_ALBEDO if i == 0 else COLOR_EMISSION))
             widget = FieldWidget.vector
+        if comp_id == cids.joint_cid and i == JOINT_TARGET or widget == FieldWidget.integer and of_project(cids, comp_id):
+            widget = FieldWidget.number
+        elif comp_id == cids.joint_cid and not state.inspector_input.filtering and (i == 3 or i == 6 or i == 9):
+            widget = FieldWidget.vector  # The anchors and the axis are plain fields of the component.
         if widget == FieldWidget.vector:
             var changed = not state.inspector_input.changed_only
             for axis in range(3):
@@ -334,6 +347,6 @@ def draw_component_fields(
         var r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(Float32(25 if comp_id >= 8 else 22)))
         match widget:
             case FieldWidget.number: _draw_number(state, traversal, frame, row, r, name, alloc_fn, free_fn)
-            case FieldWidget.checkbox: _draw_checkbox(state, row, r, name, alloc_fn, free_fn)
+            case FieldWidget.checkbox: _draw_checkbox(state, frame, row, r, name, alloc_fn, free_fn)
             case FieldWidget.integer: _draw_integer(state, frame, row, r, name, alloc_fn, free_fn)
             case FieldWidget.vector | FieldWidget.unsupported: pass

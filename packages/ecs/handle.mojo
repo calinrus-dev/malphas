@@ -378,6 +378,9 @@ def _ensure_comp_id[T: AnyType](
     assert_pod_component[T]()
     var existing = ecs_find_component_by_hash(raw, PlanarSchema[T].SCHEMA_HASH)
     if existing >= 0:
+        comptime if PlanarSchema[T].LEAF_COUNT > 0:
+            if raw.comp_descs()[unsafe_offset=existing].field_desc_count == 0:
+                _describe_component[T](raw, existing)  # It came with a snapshot, which does not know its fields.
         return existing
     # Views pick the storage from the type at compile time, so no other class can be honoured.
     var kind = _storage_u8_of[T]()
@@ -389,10 +392,16 @@ def _ensure_comp_id[T: AnyType](
     if cid >= 0:
         if kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](raw, cid)
-        raw.comp_names()[unsafe_offset=cid] = _short_comp_name_entry(reflect[T].name())
-        if kind != STORAGE_TAG_ZERO:
-            _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
+        _describe_component[T](raw, cid)
     return cid
+
+
+def _describe_component[T: AnyType](mut raw: EcsWorld, cid: Int):
+    """Gives a registered component its name and fields, which only the type knows."""
+    var kind = _storage_u8_of[T]()
+    raw.comp_names()[unsafe_offset=cid] = _short_comp_name_entry(reflect[T].name())
+    if kind != STORAGE_TAG_ZERO:
+        _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
 
 
 @always_inline

@@ -445,6 +445,29 @@ class MalphasMcpSessionTests(unittest.TestCase):
         for limit in (0, 65):
             self.assertEqual(self._tool(self.a, "malphas_read_log", limit=limit)["error"]["code"], -32602)
 
+    def test_component_and_role_tools_reach_the_editor(self) -> None:
+        steps = [
+            ("add_component", {"entity_id": 3, "component": "Joint"}),
+            ("set_field", {"entity_id": 3, "component": "Joint", "field": "target_entity", "value": 2}),
+            ("bind_role", {"entity_id": 3, "role": "door"}),
+            ("unbind_role", {"role": "door"}),
+            ("remove_component", {"entity_id": 3, "component": "Joint"}),
+        ]
+        for tool, args in steps:
+            self.assertEqual(self._scene(self.a, tool, **args), "ok", tool)
+        self._tool(self.a, "malphas_inspect_entity", entity_id=3, component="Joint")
+        sent = [{key: value for key, value in request.items() if key != "session_id"} for request in self.srv.received]
+        self.assertEqual(sent, [
+            *({"tool": tool, **args} for tool, args in steps), {"tool": "inspect_entity", "entity_id": 3, "component": "Joint"},
+        ])
+        for arguments in ({}, {"entity_id": 0}, {"entity_id": "3"}, {"entity_id": 3, "component": 7}):
+            self.assertEqual(self._tool(self.a, "malphas_inspect_entity", **arguments)["error"]["code"], -32602, arguments)
+
+        # Each edit is one step of the history, and a read is none: another session can undo none of them.
+        log = json.loads((self.tmp / "s.sock.sessions").read_text(encoding="utf-8"))
+        self.assertEqual(log["owners"], ["a"] * len(steps))
+        self.assertEqual(self._scene(self.b, "undo"), "edit_of_another_session")
+
     def test_an_argument_cannot_replace_the_checked_tool(self) -> None:
         arguments = {"tool": "undo", "args": {"tool": "write_file", "path": "a.txt"}}
         self.assertTrue(self.a.call_tool("malphas_scene_command", arguments)["isError"])

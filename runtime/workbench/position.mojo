@@ -11,6 +11,7 @@ from workbench.commands import (
 )
 from workbench.state import EditorWorldState, LOG_WARN, editor_log
 from workbench.inspector_input import numeric_error_id
+from workbench.joints import JOINT_TARGET
 from workbench.rotation import ROTATION_ID, turns_alone
 from workbench.undo import undo_restore_current
 from workbench.inspector_values import PropertyRange, inspector_write_field_f32, cone_cosine, cone_degrees
@@ -77,7 +78,7 @@ def draw_numeric_field(
     eid: UInt64, cid: Int, index: Int, id: UInt64, rect: UiRect,
     label: String, accent: UInt32, stored: Float32, default_value: Float32,
     limits: PropertyRange, can_reset: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    direction_axis: Bool = False, cone: Bool = False,
+    direction_axis: Bool = False, cone: Bool = False, whole: Bool = False,
 ):
     var warning = numeric_error_id(cid, index)
     var current = cone_degrees(stored) if cone else stored
@@ -124,7 +125,7 @@ def draw_numeric_field(
                     _ = inspector_write_field_f32(state.ecs, eid, cid, index, raw_start, restoring_preview=True)
             dragging = False
     var result = ui_float_scrubber(state.ui_ctx, id, field, label, value, domain.step / th.dpi_scale,
-                                   domain.low, domain.high, accent, 1 if cid == ROTATION_ID else 3)
+                                   domain.low, domain.high, accent, 0 if whole else (1 if cid == ROTATION_ID else 3))
     if cone and state.ui_ctx.input.active_id == id:
         state.ui_ctx.input.drag_start_val = raw_start if active else stored
     var commit = dragging and result.committed and stored != raw_start
@@ -167,13 +168,15 @@ def draw_numeric_field(
             warning_text.text("Use 0 to 90 deg, inner below outer")
         elif direction_axis:
             warning_text.text("Use -1 to 1 and a nonzero direction")
+        elif index == JOINT_TARGET and cid == rhi_lookup_scene_comp_ids(state.ecs).joint_cid:
+            warning_text.text("Use the ID of another object, or 0")
         else:
             var clip = (index == 2 or index == 3) and cid == rhi_lookup_scene_comp_ids(state.ecs).camera_cid
             if clip:
                 warning_text.text("Use ")
             else:
                 warning_text.text("Enter a number from ")
-            warning_text.f32(domain.low, 3)
+            warning_text.f32(domain.low, 0 if whole else 3)
             warning_text.text(" to ")
             warning_text.f32(domain.high, 0)
             if clip:

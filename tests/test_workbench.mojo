@@ -19,6 +19,7 @@ from test_workbench_inspect import main as check_scene_pages
 from test_workbench_playtest import main as check_playtest
 from test_workbench_game_view import main as check_game_view
 from test_workbench_inspector import main as check_inspector
+from test_workbench_inspector_reach import main as check_inspector_reach
 from test_workbench_asset_catalog import main as check_asset_catalog
 from test_workbench_asset_search import main as check_asset_search
 from test_workbench_glb_import import main as check_glb_import
@@ -50,6 +51,7 @@ def main() raises:
     check_playtest()
     check_game_view()
     check_inspector()
+    check_inspector_reach()
     check_asset_catalog()
     check_asset_search()
     check_glb_import()

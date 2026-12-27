@@ -199,6 +199,11 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
     return d
 
 
+def sim_has_body(world: World, entity: UInt64) -> Bool:
+    """Whether an entity has a body in Play. A `Joint` without a target holds on to its parent only if that has one."""
+    return Bool(_sim_body_desc(world, Int(entity_index(entity)), _BodyIds.of(world)))
+
+
 @always_inline
 def _same(a: Vec3f, b: Vec3f) -> Bool:
     return a.x == b.x and a.y == b.y and a.z == b.z

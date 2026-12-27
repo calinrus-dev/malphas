@@ -11,7 +11,6 @@ from ecs import Entity
 from ecs.archetype import entity_index
 from ecs.registry import (
     MAX_COMPONENTS,
-    STORAGE_SPARSE_SET,
     CompMask256,
     FieldDesc,
 )
@@ -19,7 +18,6 @@ from ecs.world import (
     LocalRotation,
     ecs_basis_component,
     ecs_get_comp_name,
-    ecs_get_sparse_component,
     ecs_get_telemetry,
 )
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
@@ -28,8 +26,8 @@ from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root
 from sirius.light_guide import LightGuideCell
 from ui.ui import (
-    ICON_CAMERA, ICON_CUBE, ICON_GIZMO_ROTATE,
-    ICON_SEARCH,
+    ICON_CAMERA, ICON_CHILD, ICON_CUBE, ICON_GIZMO_ROTATE, ICON_KEYS,
+    ICON_SEARCH, ICON_TRASH,
     UI_KEY_ESC,
     ui_toggle_pill,
     ICON_CARET_DOWN,
@@ -63,7 +61,7 @@ from ui.ui import (
     ui_scroll_end,
 )
 from workbench.commands import (
-    CMD_SET_INSPECTOR_SECTION, CMD_ATTACH_SCENE_COMP,
+    CMD_SET_INSPECTOR_SECTION, CMD_ATTACH_SCENE_COMP, CMD_REMOVE_COMPONENT,
     CMD_SET_ANIM,
     CMD_RESET_PROPERTIES,
     CMD_SRC_HUMAN,
@@ -74,14 +72,17 @@ from workbench.commands import (
 )
 from workbench.state import EditorWorldState
 from workbench.mesh_sources import object_mesh
-from workbench.inspector_sections import parent_link, property_group, section_bar, section_id
+from workbench.inspector_sections import (
+    draw_joint_status, draw_roles, parent_link, property_group, section_bar, section_id, shows_roles,
+)
 from workbench.material_preview import draw_material_preview
 from workbench.state_fmt import LabelText, ui_label_span, ui_text_field
 from workbench.inspector_fields import (
     draw_component_fields, draw_rotation, field_changed, field_label, search_matches,
 )
 from workbench.inspector_values import (
-    attachment_id, has_numeric_defaults, inspector_read_field_f32, inspector_write_field_f32,
+    attachable, attachment_id, has_numeric_defaults, holds_component, inspector_read_field_f32, inspector_write_field_f32,
+    project_component, superseded,
 )
 from workbench.property_names import inspector_section_title
 from workbench.position import NumericTraversal, cancel_inspector_text
@@ -100,7 +101,7 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_RENDER
     if comp_id == cids.light_cid:
         return ICON_LIGHT
-    if comp_id == cids.material_cid or comp_id == cids.coverage_cid:
+    if comp_id == cids.material_cid or comp_id == cids.coverage_cid or comp_id == cids.acoustic_cid:
         return ICON_MATERIAL
     if comp_id == cids.camera_cid:
         return ICON_CAMERA
@@ -110,6 +111,8 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_VELOCITY
     if comp_id == cids.collider_cid:
         return ICON_CUBE
+    if comp_id == cids.joint_cid:
+        return ICON_CHILD
     return ICON_GPU_SLOT
 
 
@@ -183,6 +186,8 @@ def draw_inspector_panel(
         state.mat_picker.open = False
         state.insp_scroll.scroll_y = 0
         state.add_comp_open = 0
+        state.inspector_input.role_open = False
+        state.inspector_input.role_length = 0
     if rect.w <= 1.0 or rect.h <= 1.0:
         state.mat_picker.open = False
         state.add_comp_open = 0
@@ -268,15 +273,12 @@ def draw_inspector_panel(
             if section >= 0 and cid != section and not (section == cids.material_cid and cid == cids.coverage_cid):
                 continue
             var cd = descs[unsafe_offset=cid]
-            if cd.name_hash == 0 or cd.field_desc_count == 0:
+            if cd.name_hash == 0 or (cd.field_desc_count == 0 and not project_component(state.ecs, cids, cid)):
                 continue
             # The three angles show these.
             if state.profiler_open == 0 and (cid == basis_cid or cid == rotation_cid):
                 continue
-            var present = mask256.has(cid)
-            if not present and cd.storage_kind == STORAGE_SPARSE_SET:
-                present = ecs_get_sparse_component(state.ecs.raw(), eid, cid) != 0
-            if not present:
+            if not holds_component(state.ecs, eid, cid):
                 continue
             var title = inspector_section_title(cid, cids)
             var match_title = search_matches(state, title.as_bytes())
@@ -296,6 +298,17 @@ def draw_inspector_panel(
             if cid >= 8 and section != cid:
                 _ = ui_next_rect(state.ui_ctx, 0, th.scaled(4))
             var ch_r = ui_next_rect(state.ui_ctx, 0.0, th.scaled(28) if cid >= 8 else th.scaled(24))
+            if attachable(state.ecs, eid, cids, cid):
+                var bin = UiRect(ch_r.x1() - bsz, ch_r.y + (ch_r.h - bsz) * 0.5, bsz, bsz)
+                ch_r.w = max(ch_r.w - bsz - gap, Float32(0.0))
+                if ui_icon_button(state.ui_ctx, ui_id_u64(ui_id("insp_remove"), UInt64(cid)), bin, ICON_TRASH, False, 0, String("Remove component")):
+                    var cmd = EditorCommand.make(CMD_REMOVE_COMPONENT)
+                    cmd.entity_id = eid
+                    cmd.arg0 = UInt32(cid)
+                    if editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn).ok:
+                        cancel_inspector_text(state)
+                        state.mat_picker.open = False
+                        continue
             if has_numeric_defaults(cid, cids):
                 var reset_w = min(th.scaled(54.0), ch_r.w)
                 var reset = UiRect(ch_r.x1() - reset_w, ch_r.y, reset_w, ch_r.h)
@@ -319,6 +332,10 @@ def draw_inspector_panel(
             if not is_col:
                 if cid == cids.material_cid and not state.inspector_input.filtering:
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
+                if cid == cids.joint_cid and not state.inspector_input.filtering:
+                    draw_joint_status(state, frame, eid, cids, alloc_fn, free_fn)
+                if cd.field_desc_count == 0:  # A scene file only has the name.
+                    ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), String("Play once to see its fields"), th.text_muted, th.font_sm)
                 draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
         if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
             # Groups and lights have no scale section. They turn what they hold, or aim.
@@ -343,6 +360,8 @@ def draw_inspector_panel(
                     attach.entity_id = eid
                     attach.arg0 = 6
                     _ = editor_dispatch_command(state, frame, attach, alloc_fn, free_fn)
+        if section < 0 and not state.inspector_input.filtering and shows_roles(state, eid):
+            draw_roles(state, frame, eid, alloc_fn, free_fn)
         traversal.finish(state, scroll_vp)
 
         # Clean "+ Add Component" Trigger + Data-Oriented Popover (all transitions via EditorCommand)
@@ -352,6 +371,7 @@ def draw_inspector_panel(
         var was_open = state.add_comp_open != 0
         if ui_button(state.ui_ctx, ui_id("insp_add_comp"), add_r, String("+ Components")):
             state.add_comp_open = 0 if was_open else 1
+            state.inspector_input.add_scroll.scroll_y = 0
             state.layout_dirty = 1
 
         if state.add_comp_open != 0:
@@ -363,47 +383,54 @@ def draw_inspector_panel(
             ui_overlay_begin(state.ui_ctx)
             var mw = min(rect.w - pad * 2.0, th.scaled(232.0))
             var ih = th.scaled(25.0)
-            var items = 2
-            for kind in range(1, 8):
+            var kinds = Array[UInt8, MAX_COMPONENTS](fill=0)  # Of the scene components, then ids of those of the project.
+            var offered = 0
+            for kind in range(1, lim):
                 if kind == 6: continue  # The material section adds it.
                 var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
-                if cid >= 0 and not mask256.has(cid):
-                    items += 1
-            var mh = ih * Float32(items) + th.pad_xs * 2.0
+                if cid >= 0 and not mask256.has(cid) and not superseded(state.ecs, cids, cid):
+                    kinds[offered] = UInt8(kind)
+                    offered += 1
+            var takes_role = mask256.has(3) and not shows_roles(state, eid)  # A role only finds what is drawn.
+            var mh = min(ih * Float32(offered + (3 if takes_role else 2)) + th.pad_xs * 2.0, state.ui_ctx.fb_height - 16.0)
             var mx = rect.x + (rect.w - mw) * 0.5
             var my = min(add_r.y1() + 4.0, max(state.ui_ctx.fb_height - mh - 8.0, Float32(8.0)))
             var mr = UiRect(mx, my, mw, mh)
             ui_panel(state.ui_ctx, mr, th.bg_overlay, th.border, th.radius_md, th.border_px, th.shadow_px)
-            var ix = mr.x + th.pad_xs
-            var iy = mr.y + th.pad_xs
-            var iw = mr.w - th.pad_xs * 2.0
-            for kind in range(1, 8):
-                if kind == 6: continue
-                var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
-                if cid < 0 or mask256.has(cid): continue
-                var label = String("Point light")
-                var icon = ICON_LIGHT
-                if kind == 2: label = String("Surface properties"); icon = ICON_MATERIAL
-                if kind == 3: label = String("Camera"); icon = ICON_CAMERA
-                if kind == 4: label = String("Environment"); icon = ICON_SIRIUS
-                if kind == 5: label = String("Animation"); icon = ICON_VELOCITY
-                if kind == 7: label = String("Collider"); icon = ICON_CUBE
-                if ui_context_menu_item(state.ui_ctx, ui_id_u64(ui_id("attach"), UInt64(kind)), UiRect(ix, iy, iw, ih), label, String(""), icon):
+            _ = ui_scroll_begin(state.ui_ctx, ui_id("attach_scroll"), mr, state.inspector_input.add_scroll, 0.0, th.pad_xs)
+            for i in range(offered):
+                var kind = UInt32(kinds[i])
+                var item = ui_next_rect(state.ui_ctx, 0.0, ih)
+                var cid = attachment_id(state.ecs, eid, cids, kind)
+                var picked = ui_context_menu_item(
+                    state.ui_ctx, ui_id_u64(ui_id("attach"), UInt64(kind)), item,
+                    String("Point light") if kind == 1 else inspector_section_title(cid, cids), String(""), _comp_icon(cid, cids),
+                )
+                if project_component(state.ecs, cids, cid):
+                    var name = LabelText[32]()
+                    name.length = ecs_get_comp_name(state.ecs.raw(), cid, name.buffer(), 31)
+                    ui_label_span(state.ui_ctx, item.inset_xy(2 * th.pad_sm + th.font_md, 0), name.span())
+                if picked:
                     var c = EditorCommand.make(CMD_ATTACH_SCENE_COMP, CMD_SRC_HUMAN)
                     c.entity_id = eid
-                    c.arg0 = UInt32(kind)
+                    c.arg0 = kind
                     _ = editor_dispatch_command(state, frame, c, alloc_fn, free_fn)
                     state.add_comp_open = 0
-                iy += ih
+            if takes_role and ui_context_menu_item(
+                state.ui_ctx, ui_id("ac_role"), ui_next_rect(state.ui_ctx, 0.0, ih), String("Role"), String(""), ICON_KEYS,
+            ):
+                state.inspector_input.role_open = True
+                state.add_comp_open = 0
+                state.layout_dirty = 1
             var has_vel = mask256.has(1)
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_vel"), UiRect(ix, iy, iw, ih), String("Remove Velocity") if has_vel else String("Velocity"), String(""), ICON_VELOCITY):
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_vel"), ui_next_rect(state.ui_ctx, 0.0, ih), String("Remove Velocity") if has_vel else String("Velocity"), String(""), ICON_VELOCITY):
                 var vcmd = EditorCommand.make(CMD_TOGGLE_VELOCITY, CMD_SRC_HUMAN); vcmd.entity_id = eid
                 _ = editor_dispatch_command(state, frame, vcmd, alloc_fn, free_fn); state.add_comp_open = 0
-            iy += ih
             var has_data = mask256.has(7)
-            if ui_context_menu_item(state.ui_ctx, ui_id("ac_data"), UiRect(ix, iy, iw, ih), String("Remove Custom Data") if has_data else String("Custom Data"), String(""), ICON_GPU_SLOT):
+            if ui_context_menu_item(state.ui_ctx, ui_id("ac_data"), ui_next_rect(state.ui_ctx, 0.0, ih), String("Remove Custom Data") if has_data else String("Custom Data"), String(""), ICON_GPU_SLOT):
                 var dcmd = EditorCommand.make(CMD_TOGGLE_DATA, CMD_SRC_HUMAN); dcmd.entity_id = eid
                 _ = editor_dispatch_command(state, frame, dcmd, alloc_fn, free_fn); state.add_comp_open = 0
+            ui_scroll_end(state.ui_ctx, state.inspector_input.add_scroll)
             if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not mr.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
                 state.add_comp_open = 0
                 state.layout_dirty = 1

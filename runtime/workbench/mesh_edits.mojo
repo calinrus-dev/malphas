@@ -17,6 +17,7 @@ from ecs.world_storage import ecs_get_sparse_component, ecs_set_sparse_component
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_authored_mesh, ecs_set_authored_mesh
 from workbench.command_types import CMD_REPLACE_MESH
+from workbench.joints import shift_joint
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 from workbench.mesh_sources import change_mesh, object_mesh
 from workbench.undo import undo_push
@@ -105,4 +106,5 @@ def _cmd_duplicate_entity(mut state: EditorWorldState, src: UInt64, alloc_fn: Al
     )
     if clone != INVALID_ENTITY:
         _copy_registered_components(state.ecs, src, clone, alloc_fn, free_fn)
+        shift_joint(state.ecs, src, clone)
     return clone

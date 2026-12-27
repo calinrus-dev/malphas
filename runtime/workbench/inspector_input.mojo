@@ -1,7 +1,7 @@
 """Transient inspector input. Never serialized with the scene."""
 
 from std.utils import StaticTuple
-from ui.ui import UiColorPickerState
+from ui.ui import UiColorPickerState, UiScrollState
 
 
 def numeric_error_id(cid: Int, index: Int) -> UInt64:
@@ -24,6 +24,10 @@ struct InspectorInput(Copyable, Movable):
     var color_revision: UInt64
     var color_entity: UInt64
     var invalid_hex: Bool
+    var role: StaticTuple[UInt8, 32]
+    var role_length: Int32
+    var role_open: Bool  # The user asked for the roles of an object that has none.
+    var add_scroll: UiScrollState  # Of the list that + Components opens.
 
     def __init__(out self):
         self.search = StaticTuple[UInt8, 48](fill=0)
@@ -40,6 +44,10 @@ struct InspectorInput(Copyable, Movable):
         self.color_revision = 0
         self.color_entity = 0
         self.invalid_hex = False
+        self.role = StaticTuple[UInt8, 32](fill=0)
+        self.role_length = 0
+        self.role_open = False
+        self.add_scroll = UiScrollState.init()
 
     def accept_numeric(mut self, cid: Int, first: Int = -1, count: Int = 1):
         """Dismiss only the warning covered by this field, triplet or section write."""

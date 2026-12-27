@@ -4,12 +4,10 @@ from abi.host import FrameState
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_VEL_X, COL_VEL_Y, COL_VEL_Z, slab_col_f32, slab_has_col, slab_header
 from ecs.world import ecs_get_telemetry
-from scene.scene_refs import (
-    MAX_SCENE_ROLE_SLOTS, ROLE_MOVE, ROLE_SPIN, ecs_resolve_role, ecs_role_bindings, ecs_role_hash_bytes,
-)
+from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_resolve_role, ecs_role_bindings, ecs_role_hash_bytes
 from sim_runtime.replay import ecs_world_state_hash_fnv64
 from workbench.project_systems import systems_status
-from workbench.scene_query import _error, _number
+from workbench.scene_query import _error, _number, role_name
 from workbench.state import (
     EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, LOG_CAP, LOG_ERR, LOG_WARN, EditorWorldState, editor_log_at, editor_log_count,
 )
@@ -31,8 +29,7 @@ def ai_serialize_play_state_json(
     state: EditorWorldState, frame: FrameState, role: LabelText[32],
     out_buf: Pointer[UInt8, MutUntrackedOrigin], capacity: Int,
 ):
-    """Emit the session state, a hash of the world and the kinematics of `role`, or of every bound role if it is empty.
-    Scenes store role hashes, so without a filter only `move` and `spin` get a name."""
+    """Emit the session state, a hash of the world and the kinematics of `role`, or of every bound role if it is empty."""
     var cap = min(capacity, 4094)
     var pos = 0
     var playing = state.mode != EDITOR_MODE_EDIT
@@ -70,7 +67,7 @@ def ai_serialize_play_state_json(
         if wanted != 0:
             fmt_json_text(out_buf, pos, cap, role.ptr(), role.length)
         else:
-            fmt_str(out_buf, pos, cap, "move" if bound == ROLE_MOVE else ("spin" if bound == ROLE_SPIN else ""))
+            role_name(state, bound, out_buf, pos, cap)
         fmt_str(out_buf, pos, cap, '","entity_id":')
         fmt_u64(out_buf, pos, cap, UInt64(entity_index(eid)))
         var tel = ecs_get_telemetry(raw, eid)

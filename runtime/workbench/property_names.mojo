@@ -3,7 +3,9 @@
 from ecs.registry import FieldDesc
 from ui.ui import UiContext, UiRect, ui_measure_bytes_ctx, ui_measure_text_ctx, ui_tooltip
 from workbench.state_fmt import LabelText, fmt_str, ui_label_span
+from scene.acoustic_material import ACOUSTIC_MAT_GLASS, ACOUSTIC_MAT_METAL, ACOUSTIC_MAT_STONE, ACOUSTIC_MAT_WOOD
 from scene.scene_components import (
+    JOINT_COMP_DISTANCE, JOINT_COMP_FIXED, JOINT_COMP_HINGE, JOINT_COMP_SLIDER,
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, COLLIDER_TRIMESH,
     SceneCompIds, LIGHT_KIND_AREA, LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT,
     PROJ_ORTHOGRAPHIC, PROJ_PERSPECTIVE, SKY_MODE_ATMOSPHERE, SKY_MODE_DUSK,
@@ -22,7 +24,17 @@ def field_named(fd: FieldDesc, name: StringSpan) -> Bool:
 
 
 @always_inline
-def scene_choice(fd: FieldDesc, value: UInt32) -> String:
+def scene_choice(fd: FieldDesc, value: UInt32, joint: Bool = False) -> String:
+    if joint:
+        if value == JOINT_COMP_FIXED: return String("Fixed")
+        if value == JOINT_COMP_DISTANCE: return String("Distance")
+        if value == JOINT_COMP_HINGE: return String("Hinge")
+        return String("Slider") if value == JOINT_COMP_SLIDER else String("")
+    if field_named(fd, "material"):
+        if value == ACOUSTIC_MAT_METAL: return String("Metal")
+        if value == ACOUSTIC_MAT_STONE: return String("Stone")
+        if value == ACOUSTIC_MAT_WOOD: return String("Wood")
+        if value == ACOUSTIC_MAT_GLASS: return String("Glass")
     if field_named(fd, "shape"):
         if value == COLLIDER_MESH: return String("From the mesh")
         if value == COLLIDER_BOX: return String("Box")
@@ -94,7 +106,8 @@ def inspector_field_name(fd: FieldDesc, out_buf: Pointer[UInt8, MutUntrackedOrig
     elif field_named(fd, "ao_strength"): fmt_str(out_buf, written, 31, "AO strength")
     elif field_named(fd, "uv_scale"): fmt_str(out_buf, written, 31, "UV scale")
     elif field_named(fd, "emissive_strength"): fmt_str(out_buf, written, 31, "Strength")
-    elif field_named(fd, "kind"): fmt_str(out_buf, written, 31, "Light type")
+    elif light and field_named(fd, "kind"): fmt_str(out_buf, written, 31, "Light type")
+    elif field_named(fd, "target_entity"): fmt_str(out_buf, written, 31, "Other object (ID)")
     elif field_named(fd, "fov_deg"): fmt_str(out_buf, written, 31, "Field of view (deg)")
     elif field_named(fd, "tonemap_mode"): fmt_str(out_buf, written, 31, "Tone mapping")
     elif field_named(fd, "exposure_ev100"): fmt_str(out_buf, written, 31, "Exposure (EV100)")
@@ -142,4 +155,6 @@ def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == cids.env_cid: return String("Environment")
     if cid == cids.animator_cid: return String("Animation")
     if cid == cids.collider_cid: return String("Collider")
+    if cid == cids.joint_cid: return String("Joint")
+    if cid == cids.acoustic_cid: return String("Acoustic material")
     return String("")
