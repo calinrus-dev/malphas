@@ -219,6 +219,8 @@ Every mesh collides in Play. **Velocity** (V) makes an object move, and without 
 
 A group with a collider is an invisible obstacle, 1 unit on each side before Width, Height and Depth. **None** lets everything pass, and with Velocity the object keeps moving at that speed. The parts of an object with Velocity do not collide, with a collider or without it.
 
+Play and the Player grow the physics world and joint bank dynamically rather than capping them at a fixed body or joint count. Project code can also attach convex hulls, static triangle meshes, and `Joint` components via `modules/sim_runtime/`, though `+ Components` and MCP do not expose hulls, triangle meshes, or joints yet.
+
 Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
 
 ## Files and playback

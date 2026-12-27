@@ -22,7 +22,7 @@
   <a href="#quick-start">Quick Start</a> |
   <a href="#status">Status</a> |
   <a href="#benchmarks">Benchmarks</a> |
-  <a href="#standalone-packages-17-packages">Packages</a> |
+  <a href="#standalone-packages-16-packages">Packages</a> |
   <a href="#platforms">Platforms</a> |
   <a href="docs/GETTING_STARTED.md">Getting Started</a> |
   <a href="docs/ARCHITECTURE.md">Architecture</a> |
@@ -83,7 +83,7 @@ Every standalone package compiles with zero dependency on Vulkan, the PAL, or Wo
 
 ```bash
 pixi run test-sim-batch          # build build/sim_batch/libsim_batch.so and verify NumPy/DLPack pointer identity
-pixi run test-standalone         # compile and test all 17 isolated Mojo packages
+pixi run test-standalone         # compile and test all 16 isolated Mojo packages
 pixi run test-sdk                # build and test libmalphas_ecs.so, libmalphas_physics.so, libmalphas_nav.so
 pixi run test-wasm               # build and test the standalone wasm32 ECS + physics C ABI
 ```
@@ -112,10 +112,10 @@ Subsystem status tracked in [`docs/maturity.json`](docs/maturity.json) with clos
 | Subsystem | Status | Verified Evidence | Known Limit |
 | --- | --- | --- | --- |
 | Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal; 48 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
-| Vulkan 1.3 and Sirius GI | `CI verified` | [`vk_sirius.c`](pal/vk_sirius.c), [`test_vk_render_gates`](tests/test_vk_render_gates.c), [`visual-ci.yml`](.github/workflows/visual-ci.yml), [`SIRIUS_CALIBRATION`](docs/SIRIUS_CALIBRATION.md) | Tier 0 (SDF): thin-occluder proxy fidelity remains open and lags hardware RT on narrow slits. Tier 1 (HW RT): VK_EXT_opacity_micromap is wired, VK_KHR_opacity_micromap remains open. |
+| Vulkan 1.3 and Sirius GI | `CI verified` | [`vk_sirius.c`](pal/vk_sirius.c), [`test_vk_render_gates`](tests/test_vk_render_gates.c), [`visual-ci.yml`](.github/workflows/visual-ci.yml), [`SIRIUS_CALIBRATION`](docs/SIRIUS_CALIBRATION.md) | Visual CI renders Tier 0 SDF on Lavapipe only (hardware ray query and skinning draws are not visually tested in CI). Tier 0 thin-occluder proxy fidelity lags hardware RT on narrow slits; VK_KHR_opacity_micromap remains open. |
 | 3D Physics and Batched Sim | `CI verified` | [`packages/physics`](packages/physics/README.md), [`test_physics_batch`](tests/test_physics_batch.mojo), [`examples/sim_batch`](examples/sim_batch/README.md), [`bench/PHYSICS`](bench/PHYSICS.md) | Unbraced 40-box columns topple with sleep disabled (12311 mm drift); one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T. |
 | Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | Timeline cues act only in Workbench Play, and scenes do not store them. |
-| Standalone Packages (17) and SDK | `CI verified` | [`STANDALONE_PACKAGES`](docs/STANDALONE_PACKAGES.md), [`sdk`](sdk/README.md), [`check_standalone_packages`](scripts/check_standalone_packages.py), [`sdk/wasm`](sdk/wasm/README.md) | net, procgen, NavCrowd, and AssetServer are verified standalone and via SDK tests without an engine-runtime consumer yet. |
+| Standalone Packages (16) and SDK | `CI verified` | [`STANDALONE_PACKAGES`](docs/STANDALONE_PACKAGES.md), [`sdk`](sdk/README.md), [`check_standalone_packages`](scripts/check_standalone_packages.py), [`sdk/wasm`](sdk/wasm/README.md) | net, procgen, NavCrowd, and AssetServer are verified standalone and via SDK tests without an engine-runtime consumer yet. |
 | Playable Slice and Gameplay Kit | `CI verified` | [`samples`](samples/README.md), [`test_playable_slice`](tests/test_playable_slice.py), [`test_project_parity`](tests/test_project_play_player_parity.mojo) | JumpAssist has no runtime consumer yet. |
 | Malphas Workbench and Player | `CI verified` | [`WORKBENCH`](docs/WORKBENCH.md), [`test_player_lifecycle`](tests/test_player_lifecycle.c), [`test_malphas_mcp`](tests/test_malphas_mcp.py), [`test_pal_watcher`](tests/test_pal_watcher.c) | 15 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC, mid-Play scrubbing, and dropped-.glb textures remain open. |
 | CLI, Packaging and CI Gates | `CI verified` | [`CONTRIBUTING`](CONTRIBUTING.md), [`test_malphas_cli`](tests/test_malphas_cli.py), [`check_hygiene`](scripts/check_hygiene.py), [`ci.yml`](.github/workflows/ci.yml) | Release binaries are not code-signed; extracted release bundles cannot run malphas pack without a source checkout. |
@@ -161,9 +161,9 @@ Measured on `2026-12-25` on Linux x86-64 (Mojo `1.3.0`, NVIDIA driver `580.82.07
 
 ---
 
-## Standalone Packages (17 Packages)
+## Standalone Packages (16 Packages)
 
-All 17 packages build independently with zero engine ABI or editor imports (`pixi run test-standalone`). See [`docs/STANDALONE_PACKAGES.md`](docs/STANDALONE_PACKAGES.md) for the dependency graph, `.mojoc` packaging, C11/Python/Rust SDK, and `wasm32` build details.
+All 16 packages build independently with zero engine ABI or editor imports (`pixi run test-standalone`). See [`docs/STANDALONE_PACKAGES.md`](docs/STANDALONE_PACKAGES.md) for the dependency graph, `.mojoc` packaging, C11/Python/Rust SDK, and `wasm32` build details.
 
 ### Core Data and Math
 
@@ -181,7 +181,7 @@ All 17 packages build independently with zero engine ABI or editor imports (`pix
 | `physics` | [`packages/physics/`](packages/physics/README.md) | `math` | 3D rigid bodies, hulls, triangle meshes, CCD, joints, character controller, `VectorizedWorld`, C11 & WASM SDK |
 | `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, IK and ragdoll blending |
 | `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | Walkable grid baked from boxes and terrain heights, dynamic obstacles, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
-| `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, typed blackboards and utility AI |
+| `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, and typed blackboards |
 | `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
 | `net` | [`packages/net/`](packages/net/README.md) | `math` | Bit packing, quantized entity delta snapshots, interest areas, input rollback, and packet links with selective ACKs (no socket I/O) |
 | `procgen` | [`packages/procgen/`](packages/procgen/README.md) | `math` | Seeded PCG32, SIMD noise and fractals, terrain heightfields, Catmull-Rom splines and Poisson-disk scatter |

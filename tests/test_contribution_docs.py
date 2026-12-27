@@ -102,3 +102,26 @@ pixi run bench-typo
         for line, target in [(1, "gone.png"), (2, "#not-a-heading"), (3, "test-typo"), (5, "bench-typo")]:
             self.assertTrue(any(s.startswith(f"{doc}:{line}:") and target in s for s in lines),
                             result.stderr)
+
+    def test_docs_truth_checks_counts_abi_cli_mcp_and_paths(self):
+        self.write("scripts/package_dist.py", "STANDALONE_PACKAGES = (\n" + "".join(f"    ('p{i}', 'packages', ()),\n" for i in range(16)) + ")\n")
+        self.write("pal/malphas_abi.h", "MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 40, '');\n")
+        self.write("scripts/malphas_cli.py", "def build_parser():\n    sub.add_parser('dev')\n    sub.add_parser('play')\n")
+        self.write("scripts/malphas_mcp.py", "TOOLS = [{'name': 'malphas_status'}, {'name': 'malphas_inspect_scene'}]\n")
+        self.write("packages/math/vec.mojo", "")
+        self.write("docs/guide.md", (
+            "Ships 17 standalone packages and a 32-byte I/O table (`MalphasHostIoTable` (32 B)).\n"
+            "Exposes 9 MCP tools. Run `malphas bogus` or inspect `packages/gone/file.mojo`.\n"
+        ))
+        self.write("CHANGELOG.md", "Historically shipped 17 standalone packages and `packages/gone/old.mojo`.\n")
+        _, errors = check_docs.check_docs(self.root)
+        self.assertEqual(len(errors), 6, errors)
+        for token in ("17", "32 bytes", "`MalphasHostIoTable`", "9", "`malphas bogus`", "`packages/gone/file.mojo`"):
+            self.assertTrue(any(token in err for err in errors), (token, errors))
+
+        self.write("docs/guide.md", (
+            "Ships 16 standalone packages and a 40-byte I/O table (`MalphasHostIoTable` (40 B)).\n"
+            "Exposes 2 MCP tools. Run `malphas dev` or inspect `packages/math/vec.mojo`.\n"
+        ))
+        _, clean_errors = check_docs.check_docs(self.root)
+        self.assertEqual(clean_errors, [])
