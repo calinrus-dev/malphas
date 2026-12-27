@@ -17,6 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# How the compiler reports a problem in a source file.
+DIAGNOSTIC = re.compile(r"^([^:\n]+):(\d+):(\d+): (error|warning|note): (.*)$", re.MULTILINE)
+
 ALLOWED_UNDEF_PREFIXES = (
     "memcpy",
     "memset",
@@ -59,14 +62,61 @@ def mojo_include_flags() -> list[str]:
     return [flag for folder in folders for flag in ("-I", str(ROOT / folder))]
 
 
+def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
+    mojo = shutil.which("mojo")
+    if mojo:
+        return [mojo]
+    pixi = shutil.which("pixi")
+    if not pixi:
+        candidate = Path.home() / ".pixi" / "bin" / "pixi"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            pixi = str(candidate)
+    if pixi:
+        return [pixi, "run", "--manifest-path", str(root / "pixi.toml"), "mojo"]
+    raise FileNotFoundError("mojo compiler not found in PATH and pixi is unavailable")
+
+
+def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
+    """Runs the compiler, also from a shell without the pixi environment, and captures what it prints."""
+    cmd = resolve_mojo_executable()
+    env = dict(os.environ)
+    # The compiler finds its library through MODULAR_HOME, which only an activated environment sets.
+    home = Path(cmd[0]).resolve().parent.parent / "share" / "max"
+    if home.is_dir():
+        env.setdefault("MODULAR_HOME", str(home))
+    return subprocess.run([*cmd, *args], cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+
+
 def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:
     """Compiles the systems folder that `<stage>/game_systems` links to into the library that the hosts load.
 
     Every tool calls this, so a project that runs in Workbench also packs. pal/pal_project_build.h passes the same flags.
     """
-    cmd = ["mojo", "build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
-           "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib)]
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")
+    job = run_mojo("build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
+                   "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib))
+    if job.returncode and "error:" not in job.stderr + job.stdout:  # The system killed it, for example without memory.
+        job.stderr += f"error: mojo exited with code {job.returncode}\n"
+    return job
+
+
+def project_paths(output: str, stage: Path) -> str:
+    """Compiler output that names each file from the folder of the project, or from the checkout if the engine owns it."""
+    systems = (stage / "game_systems").resolve()
+    for folder in (stage / "game_systems", systems):
+        output = output.replace(f"{folder}/", f"{systems.name}/")
+    return output.replace(f"{ROOT}/", "")
+
+
+def parse_diagnostics(output: str, stage: Path) -> list[dict[str, str | int]]:
+    """The problems in compiler output, in order. An error without a place in a file counts only if no other has one."""
+    found: list[dict[str, str | int]] = [
+        {"file": file, "line": int(line), "col": int(col), "level": level, "text": text}
+        for file, line, col, level, text in DIAGNOSTIC.findall(project_paths(output, stage))
+    ]
+    if not any(problem["level"] == "error" for problem in found):
+        found += [{"file": "", "line": 0, "col": 0, "level": "error", "text": text}
+                  for text in re.findall(r"error: (.*)", output)]
+    return found
 
 
 def _rewrite_cpu_attrs(ir_text: str, cpu_name: str) -> str:

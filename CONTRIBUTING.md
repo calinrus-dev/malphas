@@ -114,6 +114,7 @@ pixi run --frozen mojo --version
 | SDK or C ABI | `pixi run test-abi`, `pixi run test-sdk`, `pixi run test-wasm` and `pixi run package-sdk` | Layout, installed examples and the language paths that ran. |
 | Public API or C SDK header | `python3 scripts/check_invariants.py` | Removed or changed exports, and the [migration note](docs/API_POLICY.md#add-a-migration-note) for each break. |
 | Projects or Workbench | `pixi run test-project`, `pixi run test-project-systems` and `pixi run test-workbench` | Save, reopen, Play, failed reload and Stop. |
+| `malphas` command or project build | `pixi run test-journey` | A new project that plays, is not built twice, and names the line of an error. |
 | Buffered input example | `pixi run test-standalone` | Read the result of `tests/test_input_standalone.mojo` in the isolated input package. |
 | Physics, animation or audio | `pixi run test-subsystems` and `pixi run test-audio` | Public outputs over multiple steps, ordering, limits and restart. |
 | Renderer or shader | `pixi run build-shaders` and `pixi run test-abi` | Barrier coverage, compiler and validator. Check a frame on a device separately. |

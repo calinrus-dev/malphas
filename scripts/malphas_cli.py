@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, pack."""
+"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, build, check, pack."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ PROFILES = ("debug", "release")
 # Options of `dev` and `play` without a value, first those of this parser and then those of the host. Any other option
 # takes the next word, which is then not the project directory.
 LAUNCH_SWITCHES = frozenset({
-    "--dry-run", "-h", "--help",
+    "--demo", "--dry-run", "-h", "--help",
     "--ai-open", "--check-player", "--guides-overlay", "--headless-check", "--headless-render",
     "--hide-ui", "--no-local-lights", "--no-sun", "--outdoor-sky",
 })
@@ -651,6 +652,15 @@ def _import_script_module(root: Path, mod_name: str):
     return __import__(mod_name)
 
 
+def _checkout_script(args: argparse.Namespace, mod_name: str):
+    """A script that a release bundle does not ship. Exits with the reason if there is no checkout to take it from."""
+    mod = _import_script_module(discover_engine_root(args.engine_root)[0], mod_name)
+    if mod is None:
+        sys.exit(f"error: `malphas {args.command}` requires scripts/{mod_name}.py from a Malphas source checkout "
+                 "(set MALPHAS_HOME to your engine checkout).")
+    return mod
+
+
 def cmd_new(args: argparse.Namespace) -> int:
     root, _ = discover_engine_root(args.engine_root)
     mod = _import_script_module(root, "new_project")
@@ -708,20 +718,15 @@ def build_launch_command(
     if forwarded and forwarded[0] == "--":
         forwarded = forwarded[1:]
 
-    cmd = [
-        str(pal),
-        "--core",
-        str(core),
-        "--shaders",
-        str(shaders),
-    ]
+    cmd = [str(pal), "--core", str(core), "--shaders", str(shaders)]
 
     has_pak_arg = "--pak" in forwarded
     if project_dir is not None:
         resolved_proj = project_dir.expanduser().resolve()
         manifest = resolved_proj / "malphas.project"
         if not manifest.is_file():
-            raise FileNotFoundError(f"Missing malphas.project in {resolved_proj}")
+            raise FileNotFoundError(f"Missing malphas.project in {resolved_proj}. Name a project: `malphas {action} <dir>`. "
+                                    "`malphas new <dir>` creates one, and --demo opens the built-in showcase.")
         project_update = _import_script_module(root, "project_update")
         fields = project_update.read_manifest(manifest)
         cmd.extend(["--project", str(resolved_proj)])
@@ -737,48 +742,41 @@ def build_launch_command(
     cmd.extend(forwarded)
 
     env = dict(os.environ)
-    if mode == "bundle" and paths["resource_dir"] is not None:
-        env["MALPHAS_RESOURCE_DIR"] = str(paths["resource_dir"])
+    env["MALPHAS_RESOURCE_DIR"] = str(paths["resource_dir"])
     return cmd, env
 
 
 def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) -> int:
-    project_dir = args.project_dir
-    forwarded = list(extra_args)
+    project = None if args.demo else args.project_dir.expanduser().resolve()
+    mode = discover_engine_root(args.engine_root)[1]
     try:
-        cmd, env = build_launch_command(
-            action,
-            project_dir,
-            forwarded,
-            engine_root=args.engine_root,
-        )
+        cmd, env = build_launch_command(action, project, extra_args, engine_root=args.engine_root)
+        if args.dry_run:
+            print(json.dumps({"command": cmd, "mode": mode}))
+            return 0
+        if project is None or mode == "bundle":
+            if project is not None:
+                print("note: only a source checkout compiles the systems of a project, so none run here", file=sys.stderr)
+            rc = subprocess.call(cmd, env=env)
+        elif action == "dev":
+            rc = _checkout_script(args, "project_editor").open_project(project, extra_args)
+        else:
+            rc = _checkout_script(args, "project_build").play(project, cmd, env)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
-
-    if args.dry_run:
-        print(json.dumps({"command": cmd, "mode": discover_engine_root(args.engine_root)[1]}))
-        return 0
-
-    try:
-        rc = subprocess.call(cmd, env=env)
-    except OSError as exc:
-        print(f"error: failed to launch {cmd[0]}: {exc}", file=sys.stderr)
         return 1
     return (128 - rc) if rc < 0 else rc
 
 
-def cmd_pack(args: argparse.Namespace) -> int:
-    root, _ = discover_engine_root(args.engine_root)
-    mod = _import_script_module(root, "pack_project")
-    if mod is None:
-        print(
-            "error: `malphas pack` requires scripts/pack_project.py from a Malphas source checkout "
-            "(set MALPHAS_HOME to your engine checkout).",
-            file=sys.stderr,
-        )
-        return 1
+def cmd_build(args: argparse.Namespace) -> int:
+    """`malphas build`, and `malphas check`, which also has the Player load the project and run a tick."""
+    project = args.project_dir.expanduser().resolve()
+    launch = partial(build_launch_command, "play", project, ["--check-player"], engine_root=args.engine_root)
+    return _checkout_script(args, "project_build").report(project, args.json, launch if args.command == "check" else None)
 
+
+def cmd_pack(args: argparse.Namespace) -> int:
+    mod = _checkout_script(args, "pack_project")
     project_dir = args.project_dir.expanduser().resolve()
     out_dir = args.out
     if out_dir is None:
@@ -801,7 +799,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="malphas",
-        description="Unified CLI for Malphas (doctor, new, dev, play, pack).",
+        description="Unified CLI for Malphas (doctor, new, dev, play, build, check, pack).",
     )
     parser.add_argument("--version", action="version", version=f"malphas {ENGINE_VERSION}")
     parser.add_argument(
@@ -825,13 +823,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Starter project template: blank, third-person, or voxel (default: blank)",
     )
 
+    here = {"nargs": "?", "type": Path, "default": Path("."), "help": "Project directory (default: the current one)"}
     for name, help_text in (
-        ("dev", "Launch Malphas Workbench (editor) for a project or built-in showcase"),
-        ("play", "Launch Malphas Player (zero-editor runtime) for a project or showcase"),
+        ("dev", "Open a project in Malphas Workbench and rebuild its systems after every save"),
+        ("play", "Build the systems of a project and run it in Malphas Player (zero-editor runtime)"),
     ):
         p_run = sub.add_parser(name, help=help_text)
-        p_run.add_argument("project_dir", nargs="?", type=Path, default=None, help="Optional project directory")
-        p_run.add_argument("--dry-run", action="store_true", help="Print the resolved launch command as JSON and exit")
+        target = p_run.add_mutually_exclusive_group()
+        target.add_argument("project_dir", **here)
+        target.add_argument("--demo", action="store_true", help="Open the built-in Sanctum showcase instead of a project")
+        p_run.add_argument("--dry-run", action="store_true", help="Print the host command as JSON without building or running")
+
+    for name, help_text in (
+        ("build", "Compile the systems of a project, unless nothing changed since the last build"),
+        ("check", "Build a project, then load its first scene and run one tick without a window"),
+    ):
+        p_build = sub.add_parser(name, help=help_text)
+        p_build.add_argument("project_dir", **here)
+        p_build.add_argument("--json", action="store_true", help="Print the result and the compiler diagnostics as JSON")
 
     p_pack = sub.add_parser("pack", help="Package a project into a zero-editor debug or release Player bundle")
     p_pack.add_argument("project_dir", type=Path, help="Project directory containing malphas.project")
@@ -893,6 +902,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args)
     if args.command == "new":
         return cmd_new(args)
+    if args.command in ("build", "check"):
+        return cmd_build(args)
     if args.command == "pack":
         return cmd_pack(args)
     parser.error(f"unknown command: {args.command}")

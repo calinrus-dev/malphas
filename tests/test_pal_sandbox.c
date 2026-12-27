@@ -155,6 +155,9 @@ int main(int argc, char** argv) {
     ProjectHost project = { .stage = ws, .updates_fd = -1 };
     CHECK(project_tick(&project, core_tick, &host, 0u) == 0, "a run without a project keeps the plain table");
     project.io.root = ws;
+    ProjectHost bare = { .io = { .root = ws }, .updates_fd = -1 };
+    CHECK(project_tick(&project, core_tick, &host, 0u) == -1 && project.io.status == 1, "an empty stage waits for its first build");
+    CHECK(project_tick(&bare, core_tick, &host, 0u) == -1 && bare.io.status == 0, "without a stage no build is expected");
     static const struct { uint32_t build, idle; uint64_t frame; int32_t runs; } ticks[] = {
         { 1u, 0u, 11u, -1 }, { 1u, 0u, 12u, 1 }, { 2u, 0u, 13u, 1 }, { 2u, 1u, 14u, 2 },
     };

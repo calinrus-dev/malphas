@@ -685,9 +685,9 @@ static int test_win32_project_refresh_stage(void) {
         const char* message;
         const char* path;
     } cases[] = {
-        { "empty ready",       "",                     1,  0,  0,  0, 0u, 0, "",           "" },
-        { "garbage ready",     "pending\n",            1,  0,  0,  0, 0u, 0, "",           "" },
-        { "truncated ready",   "4",                    1,  0,  0,  0, 0u, 0, "",           "" },
+        { "empty ready",       "",                     1,  0,  1,  0, 0u, 0, "",           "" },
+        { "garbage ready",     "pending\n",            1,  0,  1,  0, 0u, 0, "",           "" },
+        { "truncated ready",   "4",                    1,  0,  1,  0, 0u, 0, "",           "" },
         { "first generation",  "4 0 built\r\n",        1,  1,  0, 11, 4u, 0, "built",      "./systems-4.dll" },
         { "same generation",   "4 0 again\n",          2,  0,  0, 11, 4u, 0, "built",      "" },
         { "older generation",  "3 0 stale\n",          2,  0,  0, 11, 4u, 0, "built",      "" },
@@ -705,7 +705,7 @@ static int test_win32_project_refresh_stage(void) {
     const Win32ProjectOps ops = { mock_proj_stat, mock_proj_load, mock_proj_sym, mock_proj_unload };
 
     (void)remove("./ready");
-    CHECK(win32_project_refresh_stage(&io, &sys, ".", &host, &ops, &env) == 0 && io.generation == 0u, "missing ready");
+    CHECK(win32_project_refresh_stage(&io, &sys, ".", &host, &ops, &env) == 0 && io.generation == 0u && io.status == 1, "missing ready");
     for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         env.version = cases[i].version;
         env.src[0] = '\0';

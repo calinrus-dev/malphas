@@ -111,7 +111,12 @@ static int pump_ai_capture(MalphasAiRuntime* ai_rt, void* renderer, const Malpha
 static ProjectHost*  g_project;
 static MalphasTickFn g_core_tick;
 
-static int32_t macos_tick(MalphasHostTable* host) { return project_tick(g_project, g_core_tick, host, 0u); }
+static int32_t macos_tick(MalphasHostTable* host) {
+    const int32_t rc = project_tick(g_project, g_core_tick, host, 0u);
+    /* An idle wait ends with an input event, and the first build of the systems sends none. */
+    if (g_project->io.status == 1) host->frame_state->request_idle_wait = 0u;
+    return rc;
+}
 
 #endif
 

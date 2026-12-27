@@ -247,16 +247,22 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
 
 
 def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState, dt: Float32):
-    """Runs the systems of the project. The game goes on without them if they fail, so the log says it once."""
+    """Runs the systems of the project. The game goes on if they fail or are missing, so the log says it once."""
     var service = _project_service(frame)
     sim_bind_host_swarm_resource(wp.ecs, frame.gpu_telemetry_ptr)
     sim_bind_physics_resource(wp.ecs, wp.physics)
     sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
     var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick, h[].dispatch_jobs_fn)
-    if (rc != 0 or service.status != 0) and wp.systems_failed == 0:
+    var problem: StaticString = ""
+    if rc != 0:
+        problem = "Incompatible project module"
+    elif service.status < 0:
+        problem = "Could not load project systems"
+    elif service.status == 0 and service.tick == 0:
+        problem = "No systems library, so the code of this project does not run"
+    if problem and wp.systems_failed == 0:
         wp.systems_failed = 1
-        var text: StaticString = "Incompatible project module" if rc != 0 else "Could not load project systems"
-        _log_error(h, text)
+        _log_error(h, problem)
     if sim_motions_overflowed(wp.ecs):
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
     if sim_joints_refused(wp.ecs):

@@ -105,20 +105,28 @@ Choose from three starter templates via `--template`:
 
 ## 4. Develop and Play (`malphas dev` & `malphas play`)
 
-Launch **Malphas Workbench** (editor) or **Malphas Player** (zero-editor runtime) with a single command. The CLI automatically discovers either an installed release bundle (`libexec/malphas_pal` + `lib/libmalphas_{editor,player}`) or a source build tree (`build/`):
+Go to the project, open it in **Malphas Workbench** (editor) or run it in **Malphas Player** (zero-editor runtime):
 
 ```bash
-# Open your project in Workbench
-malphas dev ~/games/my-game
-
-# Run your project in the standalone Player
-malphas play ~/games/my-game
-
-# Forward extra host flags cleanly (for example headless probes)
-malphas play ~/games/my-game --headless-check
+cd ~/games/my-game
+malphas dev      # opens at once, builds the systems and builds them again after every save
+malphas play     # builds the systems if something changed, then runs the game
+malphas build    # only builds
+malphas check    # builds, loads the first scene and runs one tick without a window
 ```
 
-`malphas dev` and `malphas play` open the scene of the project, but they do not compile its Mojo systems. To run them in Workbench, use `pixi run project-editor "../My Game"` from a [source checkout](SETUP.md).
+Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
+
+The systems compile against the engine sources, so these commands need a [source checkout](SETUP.md) that has built the PAL, shaders and cores. An installed bundle opens the scene of a project without running its code. If you have both, set `MALPHAS_HOME` to the checkout.
+
+A build error names the file and line in the project, in the terminal and in the Console of Workbench. `malphas play`, `build` and `check` keep the last four libraries in `.malphas/systems`, one for each version of the project, the engine and the compiler. `build --json` and `check --json` print the result for tools:
+
+```json
+{"schema": 1, "ok": false, "generation": 5, "compile_s": 3.9, "diagnostics": [
+  {"file": "systems/gameplay.mojo", "line": 51, "col": 18, "level": "error", "text": "use of unknown declaration 'yawn'"}]}
+```
+
+`generation` counts the libraries built for the project, and stays at the last good one after an error. `compile_s` is 0 when nothing had to be compiled. `file` is empty for a problem outside the sources, such as a missing scene.
 
 See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iteration, and IPC automation.
 

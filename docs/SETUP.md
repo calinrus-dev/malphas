@@ -14,7 +14,7 @@ python3 scripts/setup_workbench.py --new "../My Game"
 
 Setup initializes missing Git submodules recursively, runs `pixi install --locked` and builds the shaders, editor core and Linux host. The host build also runs native checks. After the build succeeds, setup creates a project from [the template](../examples/project/) and launches Workbench with the built-in meshes.
 
-Look for `main.mscene` and **Systems ready** in the status bar. Press **Play** to spin the orange cube. Use WASD to move the green sphere. **Stop** returns to the authored scene. Save changes before closing the window. To check for new starter systems, open [Update in Workbench](WORKBENCH_UPDATE.md).
+Look for `main.mscene` in the status bar and wait until **Compiling systems** becomes **Systems ready**. Press **Play** to spin the orange cube. Use WASD to move the green sphere. **Stop** returns to the authored scene. Save changes before closing the window. To check for new starter systems, open [Update in Workbench](WORKBENCH_UPDATE.md).
 
 ## Choose a different starting point
 
