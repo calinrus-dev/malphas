@@ -66,12 +66,12 @@ test-sim-batch = "mojo run -O0 --Werror -I packages examples/sim_batch/main.mojo
 test-mojo = "mojo run -O0 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_core.mojo"
 test-workbench = "python3 scripts/run_workbench_tests.py"
 test-workbench-monolith = "mojo run -O0 -I packages -I modules -I runtime -I tests -I deps/stolas/src -I deps/phoenix/src tests/test_workbench.mojo"
-test-stress = "mojo run -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
-test-subsystems = "mojo run -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src -I examples/sanctum_demo tests/test_gameplay_sanctum.mojo && mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src tests/test_hud_overlay.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src tests/test_hud_overlay.mojo"
+test-stress = "mojo run -O0 --Werror -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_ecs_stress.mojo"
+test-subsystems = "mojo run -O0 --Werror -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I bench/malphas -I deps/stolas/src -I deps/phoenix/src tests/test_subsystems.mojo && mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src -I examples/sanctum_demo tests/test_gameplay_sanctum.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src -I examples/sanctum_demo tests/test_gameplay_sanctum.mojo && mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src tests/test_hud_overlay.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src tests/test_hud_overlay.mojo"
 test-gameplay = "mojo run -O0 --Werror -I packages -I modules -I runtime tests/test_gameplay_kit.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime tests/test_gameplay_kit.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/phoenix/src -I samples/playable_slice tests/test_playable_slice_arena.mojo"
-test-replay = "mojo run -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -I packages -I modules -I runtime tests/test_replay_deterministic.mojo"
-test-audio = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
-test-modal-synth = "mojo run -O3 -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
+test-replay = "mojo run -O0 --Werror -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime tests/test_replay.mojo && mojo run -O0 --Werror -I packages -I modules -I runtime tests/test_replay_deterministic.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime tests/test_replay_deterministic.mojo"
+test-audio = "mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_audio_integration.mojo"
+test-modal-synth = "mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_modal_synth.mojo"
 test-outparam-safety = "mojo run -O0 --Werror -I packages -I modules -I runtime -I sdk/capi -I deps/stolas/src -I deps/phoenix/src tests/test_o3_outparam_safety.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I sdk/capi -I deps/stolas/src -I deps/phoenix/src tests/test_o3_outparam_safety.mojo"
 test-audio-host = """
 mkdir -p build && cc -std=c11 -O2 -shared -fPIC -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
@@ -89,7 +89,7 @@ mojo run -O3 -I packages -I runtime -I tests \
 -Xlinker build/test_stream_host.so tests/test_stream_host.mojo && \
 MALPHAS_DISABLE_IO_URING=1 mojo run -O0 -I packages -I runtime -I tests \
 -Xlinker build/test_stream_host.so tests/test_stream_host.mojo"""
-test-skin-runtime = "mojo run -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
+test-skin-runtime = "mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo"
 test-core-reload = { cmd = """
 mkdir -p build/verify && cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal \
 tests/test_core_reload.c -ldl -o build/verify/test_core_reload && \
