@@ -74,7 +74,7 @@ struct SimClock(Movable):
 
     def drop_input(mut self, mut keys: InputActionMap):
         """Forgets what no tick has read, and releases for the next tick what the last one saw held."""
-        keys.begin_frame(0.0, keys.modifiers)
+        keys.begin_frame(FIXED_DT if self.keys_read else Float32(0.0), keys.modifiers)
         keys.release_all()
         keys.action_edge_released_mask = self.keys_held
         self.keys_read = False

@@ -16,9 +16,9 @@ from abi.host import (
 )
 from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import (
-    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_fsm_add_transition, skin_runtime_fsm_trigger,
-    skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_owner, skin_runtime_release, skin_runtime_set_layer,
-    skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
+    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_fsm_add_transition,
+    skin_runtime_fsm_trigger, skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_owner,
+    skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
 )
 from animation.cues import AnimCue, CueKind
 from audio import (
@@ -733,7 +733,7 @@ struct Rig(Movable):
         var hero = ecs_resolve_role(self.world()[], ROLE_MOVE)
         return self.world()[].get[Tally](Entity.from_raw(hero)).value()
 
-    def command(mut self, kind: UInt32) raises:
+    def command(mut self, kind: UInt16) raises:
         var cmd = EditorCommand.make(kind)
         assert_true(editor_dispatch_command(self.wb, self.frame()[], cmd, _test_alloc_pages, _test_free_pages).ok)
 
@@ -918,6 +918,18 @@ def check_input(mut pio: ProjectIo, stage: Stage) raises:
         assert_equal((tally.motion, tally.scroll), (Float32(0), Float32(0)), String("taken by ", taken_by))
         rig.close()
 
+    # The 0.12 s in which a landing still takes a press pass while a text field has the keyboard.
+    for fps in [60, 144]:
+        var rig = Rig(stage, False)
+        rig.send(EVENT_KEY, INPUT_KEY_SPACE)
+        rig.run(fps // 30, Float32(1.0) / Float32(fps))
+        assert_equal(rig.clock()[].ticks, UInt64(2))
+        assert_true(rig.wb.play_keys.action_buffered(GAMEPLAY_ACTION_JUMP))
+        rig.wb.cmd_palette_open = 1
+        rig.run(fps // 5, Float32(1.0) / Float32(fps))
+        assert_true(not rig.wb.play_keys.action_buffered(GAMEPLAY_ACTION_JUMP), String("fps ", fps))
+        rig.close()
+
 
 def check_hosts_blend(mut pio: ProjectIo, stage: Stage) raises:
     """Oracle 6: at 120 FPS both hosts show the falling box halfway, then where the tick left it."""
@@ -1016,6 +1028,7 @@ def check_clock(mut pio: ProjectIo, stage: Stage) raises:
     rig.send(EVENT_KEY, UInt32(ord("R")))
     rig.draw(0.0)
     assert_equal((rig.clock()[].ticks, rig.clock()[].refused), (UInt64(0), False))
+    assert_equal(rig.frame()[].dirty_packet_count, rig.frame()[].active_entity_count)
     assert_equal(rig.place_of(BOX).y, Float32(3))
     rig.close()
 
@@ -1123,11 +1136,13 @@ def check_blend(stage: Stage) raises:
     ids[2] = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, 0, 188, 0, 0)
     assert_equal(entity_index(ids[2]), entity_index(dead))
     assert_true(entity_generation(ids[2]) != entity_generation(dead))
+    ecs_set_local_pos(world.raw_mut(), ids[0], 2, 0, 0)
     _tick(world, blend)
     _ = _show(world, blend, frame, 0.5)
     assert_equal((_shown(frame, ids[2]).c3x, _shown(frame, ids[2]).gpu_slot), (Float32(188), UInt32(2)))
 
-    # The object with the last slot takes the one of an object that goes, and still lies halfway.
+    # The object with the last slot takes the one of an object that goes, and still lies halfway. The one that goes was
+    # shown on its way, so its pose is still listed, but the slot is no longer its own.
     ecs_set_local_pos(world.raw_mut(), ids[2], 189, 0, 0)
     ecs_set_local_pos(world.raw_mut(), ids[1], 6, 1, 0)
     assert_true(ecs_despawn(world.raw_mut(), ids[0]))
@@ -1218,6 +1233,38 @@ def check_skin_clocks() raises:
         _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
         _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
         _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
+
+    # The offset of a crossfade, against a skin that is half a tick behind. At tick 0 it is younger than the tick.
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    var frame = _make_frame(mock, tbl, addr)
+    var skin = SkinRuntime.empty()
+    var late = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(skin, frame, _test_alloc_pages, _test_free_pages), 1)
+    assert_equal(skin_runtime_sync(late, frame, _test_alloc_pages, _test_free_pages), 1)
+    for _ in range(20):
+        skin_runtime_advance(skin, 0, FIXED_DT)
+        skin_runtime_advance(late, 0, FIXED_DT)
+    assert_true(skin_runtime_crossfade_clip(skin, 0, 1, 0.25))
+    assert_true(skin_runtime_crossfade_clip(late, 0, 1, 0.25))
+    var rows = _f32p(mock, OFF_ROWS)
+    for tick in range(15):
+        if tick > 0:
+            skin_runtime_advance(skin, 0, FIXED_DT)
+            skin_runtime_advance(late, 0, FIXED_DT * 0.5 if tick == 1 else FIXED_DT)
+        assert_equal(skin_runtime_show(skin, frame, 0.5), 1)
+        var between = List[Float32]()
+        for i in range(24):
+            between.append(rows[unsafe_offset=i])
+        assert_equal(skin_runtime_show(late, frame, 1.0), 1)
+        for i in range(24):
+            assert_almost_equal(between[i], rows[unsafe_offset=i], atol=1e-5, msg=String("crossfade tick ", tick))
+    skin_runtime_release(skin, frame, _test_free_pages)
+    skin_runtime_release(late, frame, _test_free_pages)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
 
 
 def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
