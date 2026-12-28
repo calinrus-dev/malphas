@@ -278,6 +278,10 @@ class TestMalphasCLI(unittest.TestCase):
         engine, proj = ("--engine-root", str(_make_fake_release_bundle(self.tmp))), self.tmp / "my game"
         self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
         self.assertEqual(self._run_cli(*engine, "play", "--demo", str(proj)).returncode, 2)
+        with self.subTest("a release without the engine sources"):
+            play = self._run_cli(*engine, "play", str(proj))
+            self.assertEqual((play.returncode, play.stdout), (1, ""))
+            self.assertIn("cannot compile the systems of a project", play.stderr)
         for action in ("dev", "play"):
             with self.subTest(action=action):
                 lost = self._run_cli(*engine, action)
@@ -285,9 +289,9 @@ class TestMalphasCLI(unittest.TestCase):
                 for hint in (str(self.tmp.resolve()), f"malphas {action} <dir>", "malphas new <dir>", "--demo"):
                     self.assertIn(hint, lost.stderr)
                 self.assertRegex(self._run_cli(*engine, action, "--demo").stdout, r"^PAL_ARGS:(?!.*--project).*showcase\.mpak")
-                here =subprocess.run([sys.executable, str(CLI), *engine, action], cwd=proj, capture_output=True, text=True, check=True)
-                self.assertIn(f"--project {proj.resolve()}", here.stdout)
-                self.assertIn("only a source checkout compiles the systems", here.stderr)
+        here = subprocess.run([sys.executable, str(CLI), *engine, "dev"], cwd=proj, capture_output=True, text=True, check=True)
+        self.assertIn(f"--project {proj.resolve()}", here.stdout)
+        self.assertIn("only from a source checkout", here.stderr)
 
     def _stub_checkout(self, host: str, compiler: str) -> tuple[Path, dict[str, str]]:
         """A checkout with shell stubs for the host and the compiler, and an environment with that compiler on PATH."""

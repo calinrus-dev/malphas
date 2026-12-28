@@ -201,6 +201,24 @@ jobs:
           PATH=/usr/bin:/bin cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
             tests/test_sdf_clipmap.c tests/sdf_dispatch.c -lvulkan -lm -o build/verify/sdf_clipmap
           VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)" MALPHAS_DISABLE_RT=1 python3 tests/test_linux_packaging.py
+          python3 -m unittest -v tests/test_linux_packaging.py
+      - name: Create, build and play a project from the release in a container without the checkout
+        run: |
+          toolchain="$PWD/.pixi/envs/default"
+          docker run --rm --network none --user "$(id -u):$(id -g)" -w /tmp -e HOME=/tmp -e MODULAR_CACHE_DIR=/tmp/mojo-cache \
+            -e PATH="$toolchain/bin:/usr/bin:/bin" \
+            -v "$toolchain:$toolchain:ro" -v "$(ls "$PWD"/dist/malphas-[0-9]*-linux-x86_64.tar.gz):/release.tar.gz:ro" ubuntu:24.04 sh -euxc '
+              mkdir release other
+              tar -xzf /release.tar.gz -C release --strip-components=1
+              release/bin/malphas new game --template third-person
+              release/bin/malphas build game
+              release/bin/malphas check game
+              release/bin/malphas play game --check-player | grep "PASS PLAYER"
+              printf "#!/bin/sh\necho Mojo 0.0.0\n" > other/mojo
+              chmod +x other/mojo
+              if PATH="/tmp/other:$PATH" release/bin/malphas play game --check-player 2> refusal; then exit 1; fi
+              grep "but found Mojo 0.0.0" refusal
+            '
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
         run: |
           llvm-nm -C build/host-player/libmalphas_core.so > "$RUNNER_TEMP/linux.symbols"

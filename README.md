@@ -66,7 +66,7 @@ malphas new ~/games/my-game --template third-person    # blank | third-person
 malphas dev ~/games/my-game                            # open in Malphas Workbench
 ```
 
-Extracted release archives do not compile custom Mojo project systems or run `malphas pack`; both require a source checkout (`Git`, `Python 3.11+`, [Pixi](https://pixi.sh/), pinned Mojo `1.3.0` in [`pixi.lock`](pixi.lock)):
+From the release after `v0.2.1`, `malphas build`, `check` and `play` also compile the systems of a project from the extracted archive, with the Mojo version that built it (`mojo_version` in `manifest.json`), taken from `PATH` or through [Pixi](https://pixi.sh/). `malphas pack`, `malphas playtest` and live systems in `malphas dev` require a source checkout (`Git`, `Python 3.11+`, [Pixi](https://pixi.sh/), pinned Mojo `1.3.0` in [`pixi.lock`](pixi.lock)):
 
 ```bash
 git clone --recurse-submodules https://github.com/calinrus-dev/malphas.git

@@ -43,7 +43,7 @@ from package_common import (  # noqa: E402
     _stage_engine_assets,
 )
 from build_core import build_project_systems  # noqa: E402
-from project_update import _scene_pack, read_manifest  # noqa: E402
+from project_update import _scene_pack, validate_project  # noqa: E402
 
 PROFILES = ("debug", "release")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
@@ -67,38 +67,6 @@ def _check_no_editor_path(rel_posix: str) -> None:
     for token in FORBIDDEN_PATH_TOKENS:
         if token in low:
             raise RuntimeError(f"Editor artifact leaked into packaged bundle: {rel_posix}")
-
-
-def validate_project(project_dir: Path) -> dict[str, str]:
-    """Validates malphas.project schema, declared scenes, assets folder, and systems folder."""
-    if not project_dir.is_dir():
-        raise FileNotFoundError(f"Project directory does not exist: {project_dir}")
-    manifest_path = project_dir / "malphas.project"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Missing malphas.project in {project_dir}")
-
-    fields = read_manifest(manifest_path)
-
-    systems_dir = project_dir / fields["systems"]
-    if not systems_dir.is_dir() or not (systems_dir / "__init__.mojo").is_file():
-        raise FileNotFoundError(
-            f"Missing systems package '{fields['systems']}/__init__.mojo' in {project_dir}"
-        )
-
-    assets_dir = project_dir / fields["assets"]
-    if assets_dir.exists() and not assets_dir.is_dir():
-        raise NotADirectoryError(f"Assets path '{fields['assets']}' is not a directory in {project_dir}")
-
-    for scene_name in fields["scenes"].split(","):
-        scene_file = project_dir / f"{scene_name}.mscene"
-        if not scene_file.is_file() or scene_file.stat().st_size == 0:
-            raise FileNotFoundError(f"Missing or empty scene '{scene_name}.mscene' in {project_dir}")
-
-    pak = _scene_pack(fields)
-    if pak and not (project_dir / pak).is_file():
-        raise FileNotFoundError(f"Missing scene pack '{pak}' in {project_dir}")
-
-    return fields
 
 
 def _compile_project_systems(

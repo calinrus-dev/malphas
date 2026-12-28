@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+MOJO_SOURCE_FOLDERS = ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")
 
 # How the compiler reports a problem in a source file.
 DIAGNOSTIC = re.compile(r"^([^:\n]+):(\d+):(\d+): (error|warning|note): (.*)$", re.MULTILINE)
@@ -58,8 +59,26 @@ def host_cpu_flags() -> list[str]:
 
 def mojo_include_flags() -> list[str]:
     """Where the cores and the systems of a project find what they import."""
-    folders = ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")
-    return [flag for folder in folders for flag in ("-I", str(ROOT / folder))]
+    return [flag for folder in MOJO_SOURCE_FOLDERS for flag in ("-I", str(ROOT / folder))]
+
+
+def fingerprint(source: Path) -> bytes:
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob("*.mojo")):
+        digest.update(os.fsencode(path.relative_to(source)))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.digest()
+
+
+def release_mojo_version() -> str | None:
+    """The compiler that built the cores of a release, which keeps these scripts in `share/malphas`. None in a checkout."""
+    if ROOT.parts[-2:] != ("share", "malphas"):
+        return None
+    manifest = ROOT.parents[1] / "manifest.json"
+    if not manifest.is_file():
+        return None
+    return json.loads(manifest.read_text(encoding="utf-8"))["mojo_version"]
 
 
 def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
@@ -73,7 +92,7 @@ def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
             pixi = str(candidate)
     if pixi:
         return [pixi, "run", "--manifest-path", str(root / "pixi.toml"), "mojo"]
-    raise FileNotFoundError("mojo compiler not found in PATH and pixi is unavailable")
+    raise FileNotFoundError(f"{release_mojo_version() or 'mojo compiler'} not found in PATH and pixi is unavailable")
 
 
 def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
@@ -81,10 +100,29 @@ def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
     cmd = resolve_mojo_executable()
     env = dict(os.environ)
     # The compiler finds its library through MODULAR_HOME, which only an activated environment sets.
-    home = Path(cmd[0]).resolve().parent.parent / "share" / "max"
+    prefix = Path(cmd[0]).resolve().parent.parent
+    home = prefix / "share" / "max"
     if home.is_dir():
         env.setdefault("MODULAR_HOME", str(home))
+    if not shutil.which("cc", path=env.get("PATH")):
+        clang = prefix / "bin" / "clang"
+        driver = str(clang) if clang.is_file() else shutil.which("clang", path=env.get("PATH"))
+        if driver:
+            env.setdefault("MODULAR_MOJO_MAX_LINKER_DRIVER", driver)
     return subprocess.run([*cmd, *args], cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+
+
+def mojo_version() -> str:
+    """The version of the compiler. A release refuses any other than its own, whose systems its Player can load."""
+    job = run_mojo("--version")
+    found = " ".join((job.stdout or job.stderr).split())
+    if job.returncode:
+        raise ValueError(f"mojo --version failed (exit {job.returncode}): {found or 'no output'}")
+    expected = release_mojo_version()
+    if expected and found != expected:
+        raise ValueError(f"this release needs the Mojo that built it, {expected}, but found {found or 'no version'}. "
+                         "Install that version, or take the other off PATH and let pixi provide it.")
+    return found
 
 
 def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:

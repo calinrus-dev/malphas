@@ -117,7 +117,7 @@ malphas playtest walk.json    # builds, then runs a scripted playtest without a 
 
 Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
 
-The systems compile against the engine sources, so these commands need a [source checkout](SETUP.md) that has built the PAL, shaders and cores. An installed bundle opens the scene of a project without running its code. If you have both, set `MALPHAS_HOME` to the checkout.
+The systems compile against the engine sources, which release archives ship after v0.2.1. There, `malphas play`, `build` and `check` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` from a release opens the scene of a project without running its code. That and `malphas playtest` need a [source checkout](SETUP.md) that has built the PAL, shaders and cores. If you have both, set `MALPHAS_HOME` to the checkout.
 
 A build error names the file and line in the project, in the terminal and in the Console of Workbench. `malphas play`, `build` and `check` keep the last four libraries in `.malphas/systems`, one for each version of the project, the engine and the compiler. `build --json` and `check --json` print the result for tools:
 

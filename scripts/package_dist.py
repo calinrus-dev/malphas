@@ -20,6 +20,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from build_core import MOJO_SOURCE_FOLDERS  # noqa: E402
 from package_common import (  # noqa: E402
     DIST_DIR,
     ENGINE_VERSION,
@@ -219,6 +220,21 @@ def build_linux_sdk_bundle() -> Path:
     return dest
 
 
+def _stage_project_build(share: Path) -> None:
+    """Copies what `malphas build` and `malphas play` read, in the layout of a checkout so that the scripts find it."""
+    for folder in MOJO_SOURCE_FOLDERS:
+        base = ROOT / ("runtime/abi" if folder == "runtime" else folder)  # Projects never import a host entry point.
+        for source in base.rglob("*.mojo"):
+            target = share / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    (share / "scripts").mkdir()
+    for script in ("new_project.py", "project_update.py", "project_build.py", "build_core.py", "project_module.mojo"):
+        shutil.copy2(ROOT / "scripts" / script, share / "scripts" / script)
+    for name in ("pixi.toml", "pixi.lock"):  # Pixi installs the pinned compiler from these if PATH has none.
+        shutil.copy2(ROOT / name, share / name)
+
+
 def build_release_bundle() -> tuple[Path, Path]:
     """Assembles a relocatable FHS release directory, pkg-config SDK, SHA256SUMS, and .tar.gz."""
     sys_name = platform.system().lower()
@@ -317,13 +333,11 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(ROOT / "scripts" / "install.sh", installer_dst)
     _make_executable(installer_dst)
 
-    # Stage project generator, manifest reader & blank starter template so the CLI works in installed bundles.
+    # Stage the project generator, builder, engine sources and blank template so the CLI works in installed bundles.
     tpl_dst = stage / "share" / "malphas" / "templates" / "blank"
     shutil.copytree(ROOT / "examples" / "project", tpl_dst)
     scripts_stage = stage / "share" / "malphas" / "scripts"
-    scripts_stage.mkdir(parents=True, exist_ok=True)
-    for script in ("new_project.py", "project_update.py"):
-        shutil.copy2(ROOT / "scripts" / script, scripts_stage / script)
+    _stage_project_build(stage / "share" / "malphas")
     shutil.copytree(
         ROOT / "scripts" / "baker",
         scripts_stage / "baker",
@@ -350,7 +364,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     # Manifest + deterministic SHA256SUMS
     git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
-    mojo_ver = _capture(["mojo", "--version"])
+    mojo_ver = " ".join(subprocess.check_output(["mojo", "--version"], text=True).split())
     manifest = {
         "name": "malphas",
         "version": ENGINE_VERSION,
