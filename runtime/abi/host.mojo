@@ -439,6 +439,10 @@ struct HostRenderTable(TrivialRegisterPassable):
         """Adds the .glb at a C string path to the pools of the renderer. The code is 0 when the second value describes it."""
         return self._import(path, 0)
 
+    def stage_glb(self, path: Pointer[UInt8, ImmAnyOrigin]) -> Tuple[Int32, GlbImport]:
+        """Like `load_glb`, but the file joins the pools with the next `glb_of` or `load_glb`. Its ids hold if that succeeds."""
+        return self._import(path, 1)
+
     def glb_of(self, mesh: UInt32) -> Optional[GlbImport]:
         """The .glb that a mesh of the pool comes from, or None for one of the pack."""
         var found = self._import(None, mesh)

@@ -46,7 +46,6 @@ void malphas_vk_imports_free(MalphasVkRenderer* r, MeshImport* first) {
 static uint32_t append_imports(const MalphasVkRenderer* r, TempMesh* meshes, uint32_t count) {
     for (MeshImport* it = r->imports; it && count + it->mesh_count <= MAX_MESH_ASSETS; it = it->next) {
         memcpy(meshes + count, it->meshes, it->mesh_count * sizeof(*meshes));
-        it->result.first_mesh_id = count;
         count += it->mesh_count;
     }
     return count;
@@ -57,7 +56,6 @@ static uint32_t append_import_materials(
     const MalphasVkRenderer* r, uint32_t count, GpuMaterial32* mats, GpuMaterialTexInfo16* maps, uint32_t* emission
 ) {
     for (MeshImport* it = r->imports; it && count + it->material_count <= MALPHAS_MAX_GPU_MATERIALS; it = it->next) {
-        it->result.first_material_id = count + 1u;
         for (uint32_t i = 0u; i < it->material_count; ++i, ++count) {
             mats[count]     = (GpuMaterial32){ { 1.0f, 1.0f, 1.0f }, 1.0f, { 0.0f, 0.0f, 0.0f }, 0.0f };
             maps[count]     = it->materials[i].maps;
@@ -65,6 +63,18 @@ static uint32_t append_import_materials(
         }
     }
     return count;
+}
+
+/* The ids change only once the pool that they lead to is live. */
+static void number_imports(const MalphasVkRenderer* r, uint32_t meshes, uint32_t mats) {
+    for (MeshImport* it = r->imports; it && meshes + it->mesh_count <= MAX_MESH_ASSETS; it = it->next) {
+        it->result.first_mesh_id = meshes;
+        meshes += it->mesh_count;
+    }
+    for (MeshImport* it = r->imports; it && mats + it->material_count <= MALPHAS_MAX_GPU_MATERIALS; it = it->next) {
+        it->result.first_material_id = mats + 1u;
+        mats += it->material_count;
+    }
 }
 
 static void fill_unit_bounds(GpuMeshBounds32* b, const float* pos, uint32_t vcount) {

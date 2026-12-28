@@ -239,6 +239,7 @@ typedef struct MeshImport {
     uint32_t           mesh_count;
     uint32_t           material_count;
     uint32_t           texture_count;
+    uint64_t           bytes;  /* of its vertices, indices and texture levels on the GPU */
     TempMesh*          meshes; /* attr is the block of all three streams */
     ImportMaterial*    materials;
     PoolTexture*       textures;
@@ -260,6 +261,7 @@ typedef struct MeshImport {
 #define MALPHAS_VK_CAPTURE_DONE      3u
 #define MAX_SCENE_INSTANCES  65536u
 #define MAX_MESH_ASSETS      2048u
+#define MAX_IMPORT_BYTES     (2048ULL * 1024ULL * 1024ULL) /* sum of MeshImport.bytes */
 #define UPLOAD_RING_CAPACITY 4096u
 #define DIRTY_AABB_CAPACITY  (UPLOAD_RING_CAPACITY * 2u)
 #define UI_ATLAS_DEFAULT_W   256u
@@ -401,6 +403,7 @@ typedef struct MalphasVkRenderer {
     uint32_t*         mesh_vcounts;
     uint8_t*          mesh_alpha_mask;
     MeshImport*       imports;
+    MeshImport*       staged; /* imports that the next rebuild of the pool adds */
     char              pack_path[1024]; /* pack of the live pool, empty for the built-in meshes */
     GpuMeshBounds32*  mesh_bounds;
     MinstRecord64*    pak_insts;

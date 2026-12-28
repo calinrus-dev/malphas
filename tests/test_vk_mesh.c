@@ -13,6 +13,8 @@
 
 static VkDeviceSize g_sizes[5];
 static uint32_t g_requests;
+static int g_buffers_left = INT32_MAX, g_fail_blas, g_lost, g_bad_pack_texture;
+static uint32_t g_rebuilds, g_blas_sets;
 static int g_backed; /* host memory stands in for the GPU buffers */
 
 /* Record the vertex, attribute and index requests, then fail before anything is mapped. */
@@ -22,6 +24,7 @@ int32_t malphas_vk_create_bda_buffer_ex(
 ) {
     (void)r; (void)usage; (void)preferred_props; (void)fallback_props; (void)map_it;
     if (g_backed) {
+        if (g_buffers_left-- <= 0) return -1;
         out->mapped = calloc(1u, (size_t)size);
         out->bda = (uint64_t)(uintptr_t)out->mapped;
         out->size = size;
@@ -36,7 +39,7 @@ int32_t malphas_vk_tex_load_from_mpak(
     GpuMaterialTexInfo16* out_tex_info, uint32_t* out_emission
 ) {
     (void)r; (void)mpak; (void)material_count; (void)out_tex_info; (void)out_emission;
-    return g_backed ? 0 : -1;
+    return g_backed && !g_bad_pack_texture ? 0 : -1;
 }
 int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material_count) {
     (void)mpak; (void)material_count;
@@ -67,8 +70,21 @@ int32_t malphas_vk_tex_upload(MalphasVkRenderer* r, const MalphasMtexView* views
 void malphas_vk_tex_release(MalphasVkRenderer* r, PoolTexture* texture) { (void)r; g_live -= texture->slot >= 100u; }
 int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakView* mpak) { (void)r; (void)mpak; return -1; }
 void malphas_vk_skin_unload(MalphasVkRenderer* r) { (void)r; }
-void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) { (void)r; }
-int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) { (void)r; return -1; }
+void malphas_vk_sirius_rebuild_emissive_table(MalphasVkRenderer* r) { (void)r; ++g_rebuilds; }
+/* One allocation stands in for the structures of a pool. */
+void malphas_vk_rt_destroy_blas(MalphasVkRenderer* r) {
+    if (r->rt_blas_count) { free((void*)(uintptr_t)r->rt_blas_bda[0]); --g_blas_sets; }
+    r->rt_blas_count = 0u;
+}
+int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
+    malphas_vk_rt_destroy_blas(r);
+    if (g_fail_blas) return -3;
+    r->rt_blas_bda[0] = (uint64_t)(uintptr_t)malloc(8u);
+    r->rt_blas_count  = r->mesh_count;
+    ++g_blas_sets;
+    return 0;
+}
+static VkResult VK_CALL wait_idle(VkDevice device) { (void)device; return g_lost ? -4 : VK_SUCCESS; }
 int32_t stolas_job_pool_init_with_threads(uint32_t threads) { (void)threads; return 0; }
 uint32_t stolas_job_pool_worker_count(void) { return 1u; }
 void stolas_job_pool_dispatch(void* fn, void* ctx, uint32_t count, uint32_t grain) {
@@ -309,6 +325,10 @@ static int check_glb_textures(void) {
     r.material_count = MALPHAS_MAX_GPU_MATERIALS - 1u;
     CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "material table is full") && g_uploaded == 0u);
     r.material_count = 10u;
+    MeshImport other = { .bytes = MAX_IMPORT_BYTES - 5u * 200u - 2u * 20u + 1u }; /* five quads and two textures */
+    r.imports = &other;
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "2 GiB") && g_uploaded == 0u && !other.next);
+    r.imports = NULL;
     g_uploads_left = 1u;
     CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "texture table") && g_live == 0u && r.mesh_count == 4u && !r.imports);
     g_uploads_left = 8u;
@@ -349,11 +369,102 @@ static int check_glb_textures(void) {
     return remove(path);
 }
 
+/* A triangle whose nodes differ in their scale, so each takes a mesh of 144 bytes. `z` tells files apart. */
+static int write_triangle(const char* path, float z, uint32_t nodes) {
+    static char json[1u << 18];
+    uint8_t bin[40];
+    memcpy(bin, (const float[9]){ 0, 0, 0, 1, 0, 0, 0, 1, z }, 36u);
+    int at = snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,"
+        "\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[");
+    for (uint32_t i = 1u; i <= nodes; ++i) at += snprintf(json + at, sizeof(json) - (size_t)at, "%s{\"mesh\":0,\"scale\":[%u,1,1]}", i > 1u ? "," : "", i);
+    snprintf(json + at, sizeof(json) - (size_t)at, "]}");
+    return write_glb(path, json, bin, 36u);
+}
+
+/* Files join in one rebuild, a file past a limit is refused, and a failed rebuild leaves the pool as it was. */
+static int check_import_batch(void) {
+    static const char* const paths[4] = { "build/batch0.glb", "build/batch1.glb", "build/batch2.glb", "build/batch3.glb" };
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static uint8_t alpha[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS], before[MAX_MESH_ASSETS];
+    static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .mesh_alpha_mask = alpha, .buf_mesh_assets.mapped = assets, .mesh_bounds = bounds,
+                                   .rt_enabled = 1u, .device = (VkDevice)1, .device_wait_idle = wait_idle };
+    r.rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.rt_blas));
+    r.rt_blas_bda = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.rt_blas_bda));
+    r.buf_rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.buf_rt_blas));
+    MalphasGlbImport got[4], again;
+    for (uint32_t i = 0u; i < 4u; ++i) CHECK(write_triangle(paths[i], (float)i, i + 1u));
+    g_backed = 1;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0);
+    r.buf_verts.buf = (VkBuffer)1;
+
+    const uint32_t rebuilds = g_rebuilds;
+    for (uint32_t i = 0u; i < 3u; ++i) CHECK(malphas_vk_renderer_import_glb(&r, paths[i], 1u, &got[i]) == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, "tests/test_vk_mesh.c", 1u, &again) == -1 && again.message[0]); /* not a .glb */
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[1], 1u, &again) == 0 && again.first_mesh_id == got[1].first_mesh_id);
+    CHECK(g_rebuilds == rebuilds && r.mesh_count == 4u && !r.imports);
+    CHECK(malphas_vk_renderer_import_glb(&r, NULL, got[2].first_mesh_id, &again) == 0 && again.instances_ptr == got[2].instances_ptr);
+    CHECK(g_rebuilds == rebuilds + 1u && r.mesh_count == 10u && again.first_mesh_id == 7u && again.first_material_id == got[2].first_material_id && !r.staged);
+    CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.instances_ptr == got[1].instances_ptr && g_rebuilds == rebuilds + 1u);
+
+    /* Each buffer of the pool, the BLASes and the device can fail. */
+    memcpy(before, assets, sizeof(before));
+    const BdaBuffer indices = r.buf_indices;
+    const uint64_t blas = r.rt_blas_bda[0];
+    for (int step = 0; step < 7; ++step) {
+        g_buffers_left = step < 5 ? step : INT32_MAX;
+        g_fail_blas = step == 5;
+        g_lost = step == 6;
+        r.buf_verts.buf = (VkBuffer)1;
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[3], step % 2 ? 1u : 0u, &again) == (step % 2 ? 0 : -1));
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == (step % 2 ? -1 : 0)); /* the first call after a staged file fails */
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.first_mesh_id == 5u && !r.staged);
+        CHECK(memcmp(before, assets, sizeof(before)) == 0 && memcmp(&indices, &r.buf_indices, sizeof(indices)) == 0);
+        CHECK(r.mesh_count == 10u && vcounts[9] == 3u && r.rt_blas_bda[0] == blas && r.rt_blas_count == 10u && g_blas_sets == 1u);
+    }
+    g_buffers_left = INT32_MAX;
+    g_fail_blas = g_lost = 0;
+
+    /* The budget and the rows count staged files. Each limit is reached and passed by one. */
+    MeshImport* const first = r.imports;
+    const uint64_t used = 10u * 0u + 144u * 6u, own = first->bytes;
+    CHECK(own == 144u);
+    first->bytes = MAX_IMPORT_BYTES - (used - own) - 4u * 144u + 1u;
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[3], 1u, &again) == -1 && strstr(again.message, "2 GiB") && !r.staged);
+    first->bytes -= 1u;
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[3], 1u, &again) == 0 && r.staged);
+    CHECK(write_triangle(paths[0], 9.0f, 1u) && malphas_vk_renderer_import_glb(&r, paths[0], 1u, &again) == -1 && strstr(again.message, "2 GiB"));
+    first->bytes = own;
+    for (uint32_t extra = 0u; extra < 2u; ++extra) {
+        CHECK(write_triangle(paths[0], 9.0f, MAX_MESH_ASSETS - 14u + 1u - extra));
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[0], 0u, &again) == (extra ? 0 : -1) && (extra || strstr(again.message, "mesh pool is full")));
+    }
+    CHECK(r.mesh_count == MAX_MESH_ASSETS && again.first_mesh_id == 14u);
+
+    /* A reload of the pack that fails after the count changed leaves the ids of the live pool. */
+    static TempMesh rows[MAX_MESH_ASSETS];
+    r.buf_verts.buf = 0;
+    append_imports(&r, rows, 7u);
+    CHECK(first->result.first_mesh_id == 4u);
+
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_rt_destroy_blas(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    CHECK(g_blas_sets == 0u);
+    free(r.rt_blas); free(r.rt_blas_bda); free(r.buf_rt_blas);
+    g_backed = 0;
+    for (uint32_t i = 0u; i < 4u; ++i) CHECK(remove(paths[i]) == 0);
+    return 0;
+}
+
 int main(void) {
     CHECK(check_mesh_volumes() == 0);
     CHECK(check_solid_tree() == 0);
     CHECK(check_glb_import() == 0);
     CHECK(check_glb_textures() == 0);
+    CHECK(check_import_batch() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];
@@ -373,7 +484,7 @@ int main(void) {
             meshes[i].icount = cases[c].icount;
         }
         g_requests = 0u;
-        CHECK(upload_mesh_pool(&r, meshes, cases[c].meshes, NULL, 0u, NULL) == cases[c].rc);
+        CHECK(upload_mesh_pool(&r, meshes, cases[c].meshes, cases[c].meshes, NULL, 0u, NULL, 0) == cases[c].rc);
         CHECK(g_requests == cases[c].requests);
         if (g_requests) CHECK(g_sizes[2] == 1023ULL * 4194304ULL * sizeof(uint32_t));
     }

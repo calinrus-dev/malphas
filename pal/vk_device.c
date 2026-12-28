@@ -579,6 +579,7 @@ void malphas_vk_destroy_renderer_buffers(MalphasVkRenderer* r) {
     malphas_vk_particles_destroy(r);
     malphas_vk_mesh_pool_destroy(r);
     malphas_vk_imports_free(r, r->imports);
+    malphas_vk_imports_free(r, r->staged);
     malphas_vk_destroy_bda_buffer(r, &r->buf_mesh_assets);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_xform);
     malphas_vk_destroy_bda_buffer(r, &r->buf_inst_meta);
