@@ -116,7 +116,7 @@ def scene_step_simulation(
     has_dispatch: Bool,
     animate_demo: Bool = False,
 ) -> UInt32:
-    """Advances simulation epoch, optionally runs demo motion + velocity integration, and propagates waves."""
+    """Advances the epoch, runs demo motion and velocity integration unless `dt_seconds` is 0, and propagates waves."""
     comptime assert not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]()
     comptime assert can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]()
 
@@ -125,8 +125,8 @@ def scene_step_simulation(
         ecs_mark_all_sim_dirty(world.raw_mut())
 
     var st = scene_state_get(world)
-    if st.sim_running != 0:
-        var dt = min(max(dt_seconds, Float32(0.001)), Float32(0.05))
+    if st.sim_running != 0 and dt_seconds > 0.0:
+        var dt = min(dt_seconds, Float32(0.05))
         st.sim_time += dt
         scene_state_set(world, st)
         if animate_demo:

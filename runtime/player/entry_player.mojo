@@ -28,20 +28,22 @@ from audio import (
     audio_reset_playback, audio_tick_host, audio_world_destroy, audio_world_init, verify_audio_layouts,
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
-from renderer.planner import SceneView, rhi_step_and_sync, rhi_sync_frame_inputs, verify_rhi_layouts
+from renderer.planner import SceneView, rhi_sync_frame_inputs, rhi_sync_scene, verify_rhi_layouts
 from hud_overlay import hud_draw_frame
-from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_release, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
+from anim_runtime.skin_cues import SlotCues
+from anim_runtime.skin_runtime import (
+    SkinRuntime, skin_runtime_release, skin_runtime_rewind, skin_runtime_show, skin_runtime_sync,
+)
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, LogText, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path, read_project_manifest,
-    sim_build_physics, sim_joints_refused, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
-    sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_clips, sim_clips_overflowed,
-    sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_restart_authored, sim_step_physics_with_audio,
-    sim_next_kept, sim_tick_project_systems, sim_world_destroy,
+    HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
+    project_first_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
+    sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored, sim_tick,
+    sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.asset_server import AnyAssetHandle, AssetServer
@@ -49,7 +51,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x95A0F92EF020587A
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x4E3D964617598520
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -148,6 +150,8 @@ struct PlayerWorldState(Movable):
     var audio: MalphasAudioWorld
     var show_guides: UInt32
     var skin: SkinRuntime
+    var cues: SlotCues  # Empty until a scene stores cues
+    var clock: SimClock
     var project_mode: UInt32
     var systems_generation: UInt32
     var authored_cam: MsceneCamera
@@ -156,7 +160,6 @@ struct PlayerWorldState(Movable):
     var authored_snap_len: UInt64
     var contact_scratch_ptr: UInt64
     var contact_scratch_cap: UInt64
-    var last_collision_triggers: UInt32
     var acoustics_mounted: UInt8
     var systems_failed: UInt8
     var pointer_held: Bool
@@ -257,19 +260,14 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     return ""
 
 
-def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState, dt: Float32):
-    """Runs the systems of the project. The game goes on if they fail or are missing, so the log says it once."""
-    var service = _project_service(frame)
-    sim_bind_host_swarm_resource(wp.ecs, frame.gpu_telemetry_ptr)
-    sim_bind_physics_resource(wp.ecs, wp.physics)
-    sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
-    var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick, h[].dispatch_jobs_fn)
+def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], service: ProjectIo):
+    """The game goes on if the systems of the project fail or are missing, so the log says it once."""
     while True:
-        var kept = sim_next_kept(wp.ecs, at_load=rc != 0 or service.tick == 0)
+        var kept = sim_next_kept(wp.ecs, at_load=wp.clock.refused or service.tick == 0)
         if not kept: break
         _log_error(h, kept.value().view(), LOG_LEVEL_WARN)
     var problem: StaticString = ""
-    if rc != 0:
+    if wp.clock.refused:
         problem = "Incompatible project module"
     elif service.status < 0:
         problem = "Could not load project systems"
@@ -278,9 +276,10 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
     if problem and wp.systems_failed == 0:
         wp.systems_failed = 1
         _log_error(h, problem)
-    for i in range(sim_drain_clips(wp.ecs, wp.audio, service.base, _project_root(service))):
+    for i in range(wp.clock.failed_clip_count):
         _log_error(h, "Cannot load a sound clip. It is missing, too large or not a PCM16 or Float32 WAV:")
-        _log_error(h, sim_clips(wp.ecs).value()[].requests[i].path)
+        _log_error(h, wp.clock.failed_clips[i])
+    wp.clock.failed_clip_count = 0
     if sim_clips_overflowed(wp.ecs):
         _log_error(h, "Too many sound clips. The limits are 32 requests per tick, 32 voices and 64 files")
     if sim_motions_overflowed(wp.ecs):
@@ -368,8 +367,8 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     # An assignment would first destroy whatever the new page holds.
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
-        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(),
-        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
+        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), SlotCues(), SimClock(),
+        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
         _player_stream_init(h[].alloc_pages_fn),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
@@ -431,33 +430,14 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             )
             if restarted:
                 wp[].play_keys = make_third_person_input_map()
-                wp[].last_collision_triggers = 0
+                wp[].clock.restart()
+                skin_runtime_rewind(wp[].skin)
             else:
                 _log_error(h, "Cannot restart the project. The game goes on")
         wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
         if len(events) > 0:
             wp[].play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
         wp[].play_keys.evaluate(dt)
-        var cur_running = scene_sim_running(wp[].ecs)
-        if not restarted and cur_running != 0 and dt > 0.0:
-            wp[].last_collision_triggers = sim_step_physics_with_audio(
-                wp[].ecs, wp[].physics, wp[].audio,
-                wp[].contact_scratch_ptr, wp[].contact_scratch_cap, dt, False, True, h[].dispatch_jobs_fn,
-            )
-            if (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
-                _tick_project(wp[], h, fp[], dt)
-            sim_mark_synced_positions(wp[].ecs, wp[].physics)
-        var audio_active = (not restarted and cur_running != 0) or wp[].audio.active_voice_count > 0
-        if audio_active or wp[].audio.stream_opened != 0:
-            var cam_st = scene_state_get(wp[].ecs)
-            var lpos = audio_orbit_listener_pos(
-                cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
-                Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z),
-            )
-            _ = audio_tick_host(
-                wp[].audio, fp[], lpos, cam_st.cam_yaw, cam_st.cam_pitch,
-                paused=restarted or cam_st.sim_running == 0 or not audio_active,
-            )
     else:
         if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
             scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
@@ -501,23 +481,40 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     var fb_w = fp[].fb_width
     var fb_h = fp[].fb_height
+    _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
+    var running = scene_sim_running(wp[].ecs) != 0
+    if running and dt > 0.0:
+        var game = SimHost(
+            None, None, wp[].contact_scratch_ptr, wp[].contact_scratch_cap, wp[].hud_buffer, fb_w, fb_h, False, True,
+            wp[].project_mode == 0, h[].dispatch_jobs_fn,
+        )
+        if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
+            game.service = _project_service(fp[])
+            game.root = _project_root(game.service.value())
+        sim_tick(
+            wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].cues, wp[].play_keys, wp[].clock, fp[].gpu_telemetry_ptr,
+            game, dt,
+        )
+        if game.service:
+            _log_tick(wp[], h, game.service.value())
+    var audio_active = (not restarted and running) or wp[].audio.active_voice_count > 0
+    if wp[].project_mode != 0 and (audio_active or wp[].audio.stream_opened != 0):
+        var cam_st = scene_state_get(wp[].ecs)
+        var lpos = audio_orbit_listener_pos(
+            cam_st.cam_yaw, cam_st.cam_pitch, cam_st.cam_dist,
+            Vec3f(cam_st.cam_target_x, cam_st.cam_target_y, cam_st.cam_target_z),
+        )
+        _ = audio_tick_host(
+            wp[].audio, fp[], lpos, cam_st.cam_yaw, cam_st.cam_pitch,
+            paused=restarted or cam_st.sim_running == 0 or not audio_active,
+        )
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     var cam_w = Float32(fb_w) if fb_w > 0 else Float32(1.0)
     var cam_h = Float32(fb_h) if fb_h > 0 else Float32(1.0)
-    var saved_sim = scene_sim_running(wp[].ecs)
-    if restarted:
-        scene_set_sim_running(wp[].ecs, 0)
-    rhi_step_and_sync(
-        wp[].ecs, fp[], cam_w, cam_h, h[].dispatch_jobs_fn, True, animate_demo=wp[].project_mode == 0,
-        view=SceneView.game,
-    )
-    if restarted:
-        scene_set_sim_running(wp[].ecs, saved_sim)
+    rhi_sync_scene(wp[].ecs, fp[], cam_w, cam_h, SceneView.game)
     rhi_sync_frame_inputs(wp[].ecs, fp[])
     _player_stream_pump(wp[], fp[])
-    _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
-    _ = skin_runtime_sync_ecs(wp[].ecs, wp[].skin)
-    var skin_animated = skin_runtime_tick(wp[].skin, fp[], dt)
+    var skin_animated = skin_runtime_show(wp[].skin, fp[])
 
     if wp[].show_guides != 0:
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY

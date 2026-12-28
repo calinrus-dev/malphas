@@ -19,7 +19,6 @@
       "modules/sim_runtime/replay.mojo:replay_decode",
       "modules/sim_runtime/replay.mojo:replay_encode",
       "modules/sim_runtime/replay.mojo:replay_encoded_size",
-      "modules/sim_runtime/replay.mojo:replay_fnv64_mix_u8",
       "modules/sim_runtime/replay.mojo:replay_verify_checkpoints",
       "packages/input/replay.mojo:RecordedInput",
       "packages/input/replay.mojo:ReplayCheckpoint",

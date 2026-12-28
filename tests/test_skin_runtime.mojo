@@ -31,6 +31,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_get_slot,
     skin_runtime_owner,
     skin_runtime_release,
+    skin_runtime_rewind,
     skin_runtime_sample_pose,
     skin_runtime_set_layer,
     skin_runtime_set_look_at_ik,
@@ -759,9 +760,17 @@ def test_scene_animator_ecs_sync() raises:
     anim.ik_target_x = 1.2; anim.ik_target_y = 0.8; anim.ik_target_z = 0.0
     assert_true(ecs_set_typed[SceneAnimator](ecs.raw_mut(), _test_alloc, _test_free, eid, cids.animator_cid, anim))
 
+    # The preview of Edit leaves a saved trigger alone, and Play starts from the state after loading.
+    var p_trig = ecs_get_planar_leaf_ptr(ecs.raw(), eid, cids.animator_cid, 5)
+    assert_equal(skin_runtime_sync_ecs(ecs, rt, take_triggers=False), 1)
+    assert_equal(skin_runtime_tick(rt, frame, Float32(0.3)), 1)
+    assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], UInt32(1))
+    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    skin_runtime_rewind(rt)
+    assert_equal(skin_runtime_get_slot(rt, 0).time_s, Float32(0.0))
+
     assert_equal(skin_runtime_sync_ecs(ecs, rt), 1)
     # One-shot FSM trigger must be consumed back to ANIM_COMP_TRIGGER_NONE
-    var p_trig = ecs_get_planar_leaf_ptr(ecs.raw(), eid, cids.animator_cid, 5)
     assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
 
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)

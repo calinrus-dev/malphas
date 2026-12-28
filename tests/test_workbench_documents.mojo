@@ -41,7 +41,7 @@ from workbench.documents import (
     FILE_SAVE_AS, FILE_OPEN, FILE_PROJECT, begin_file_dialog, submit_filename,
 )
 from abi.host import FRAME_FLAG_PROJECT
-from workbench.project_systems import ProjectIo, SystemsTick, sync_project, tick_project
+from workbench.project_systems import ProjectIo, SystemsTick, play_frame, sync_project
 from workbench.project import ProjectSpec, parse_project
 from workbench.project_updates import (
     ProjectUpdateIo, PROJECT_UPDATES_FLAG, UPDATE_CHECK, UPDATE_APPLY, request_update, sync_updates,
@@ -605,11 +605,11 @@ def check_project_play(mut s: EditorWorldState, mut f: FrameState, base: HostIoT
     f.frame_flags &= ~PROJECT_UPDATES_FLAG
     _ = Pointer(to=updates)
     expect_document(s, f, "Dataonly")
-    tick_project(s, f)
+    play_frame(s, f)
     assert_equal(x_pos(s), Float32(7))
     root[0] = 65
     expect_document(s, f, "Systemsactive")
-    tick_project(s, f)
+    play_frame(s, f)
     assert_equal(x_pos(s), Float32(17))
     for failure in [-1, -2]:
         io.generation += 1

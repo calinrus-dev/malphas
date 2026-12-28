@@ -5,7 +5,7 @@ from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_VEL_X, COL_VEL_Y, COL_VEL_Z, slab_col_f32, slab_has_col, slab_header
 from ecs.world import ecs_get_telemetry
 from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_resolve_role, ecs_role_bindings, ecs_role_hash_bytes
-from sim_runtime.replay import ecs_world_state_hash_fnv64
+from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from workbench.project_systems import systems_status
 from workbench.scene_query import _error, _number, role_name
 from workbench.state import (
@@ -29,7 +29,7 @@ def ai_serialize_play_state_json(
     state: EditorWorldState, frame: FrameState, role: LabelText[32],
     out_buf: Pointer[UInt8, MutUntrackedOrigin], capacity: Int,
 ):
-    """Emit the session state, a hash of the world and the kinematics of `role`, or of every bound role if it is empty."""
+    """Emit the session state, a hash of the game and the kinematics of `role`, or of every bound role if it is empty."""
     var cap = min(capacity, 4094)
     var pos = 0
     var playing = state.mode != EDITOR_MODE_EDIT
@@ -38,7 +38,7 @@ def ai_serialize_play_state_json(
     fmt_str(out_buf, pos, cap, ',"paused":')
     fmt_str(out_buf, pos, cap, "true" if state.mode == EDITOR_MODE_PAUSED else "false")
     fmt_str(out_buf, pos, cap, ',"tick":')
-    fmt_u64(out_buf, pos, cap, state.pie_tick if playing else UInt64(0))
+    fmt_u64(out_buf, pos, cap, state.clock.ticks)
     fmt_str(out_buf, pos, cap, ',"pending_ticks":')
     fmt_u64(out_buf, pos, cap, UInt64(state.pie_steps))
     fmt_str(out_buf, pos, cap, ',"generation":')
@@ -46,7 +46,8 @@ def ai_serialize_play_state_json(
     fmt_str(out_buf, pos, cap, ',"systems_status":"')
     fmt_str(out_buf, pos, cap, systems_status(state, frame)[0])
     fmt_str(out_buf, pos, cap, '","state_hash":"')  # As text, because many JSON readers round integers above 2^53.
-    fmt_u64(out_buf, pos, cap, ecs_world_state_hash_fnv64(state.ecs))
+    var hash = sim_state_hash(state.ecs, state.physics, state.skin, state.clock.ticks) if playing else ecs_world_state_hash_fnv64(state.ecs)
+    fmt_u64(out_buf, pos, cap, hash)
     fmt_str(out_buf, pos, cap, '","error_count":')
     fmt_u64(out_buf, pos, cap, UInt64(state.log_errors))
     fmt_str(out_buf, pos, cap, ',"roles":[')

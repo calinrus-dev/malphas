@@ -67,6 +67,7 @@ struct SkinSlot(TrivialRegisterPassable):
     var valid: UInt32
     var active_clip: UInt32
     var morph_dirty: UInt32
+    var pose_dirty: UInt32  # The clocks moved since the last upload
     var morph_w0: Float32
     var morph_w1: Float32
     var morph_w2: Float32
@@ -81,7 +82,7 @@ struct SkinSlot(TrivialRegisterPassable):
         return Self(
             SkeletonAsset.empty(), SkinDesc.zero(),
             0.0, 1.0, 1, 0, 0,
-            0, 0,
+            0, 0, 0,
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         )
 
@@ -215,7 +216,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
         ok = ok and placed and skeleton_set_inv_bind(skel, b, _mat_from_rows(ibm, b * 12))
     out = SkinSlot(
         skel, d, 0.0, 1.0, 1, 0, UInt32(1) if ok else UInt32(0),
-        0, 0,
+        0, 0, 0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     )
     return ok
@@ -524,8 +525,9 @@ def skin_runtime_owner(world: World, slot: Int) -> UInt64:
     return _slot_owners(world, cid)[slot] if cid >= 0 else INVALID_ENTITY
 
 
-def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime) -> Int:
-    """Copies the `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner."""
+def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: Bool = True) -> Int:
+    """Copies the `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner. Without
+    `take_triggers`, as in the preview of Edit, a saved `fsm_trigger` neither fires nor leaves its component."""
     if rt.block_ptr == 0 or rt.slot_count == 0:
         return 0
     var cids = rhi_lookup_scene_comp_ids(world)
@@ -542,7 +544,7 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime) -> Int:
         skin_runtime_set_playback(rt, slot, a.speed, a.playing != 0)
         if (a.flags & ANIM_COMP_FLAG_FSM) != 0:
             skin_runtime_enable_fsm(rt, slot, True)
-            if a.fsm_trigger != ANIM_COMP_TRIGGER_NONE:
+            if take_triggers and a.fsm_trigger != ANIM_COMP_TRIGGER_NONE:
                 skin_runtime_fsm_trigger(rt, slot, a.fsm_trigger)
                 var trigger_addr = ecs_get_planar_leaf_ptr(world.raw(), eid, cids.animator_cid, 5)
                 Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(trigger_addr))[] = ANIM_COMP_TRIGGER_NONE
@@ -564,39 +566,33 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime) -> Int:
     return synced
 
 
-def skin_runtime_can_tick(rt: SkinRuntime, frame: FrameState) -> Bool:
-    """Matches skin_runtime_tick's early-return guards so cue evaluation never fires on idle ticks."""
-    if rt.attached == 0 or rt.block_ptr == 0:
-        return False
-    if not _render_table(frame):
-        return False
-    return True
-
-
-def skin_runtime_slot_fsm_clock(
-    rt: SkinRuntime,
-    slot: Int,
-    mut out_time_s: Float32,
-    mut out_clip: UInt32,
-    mut out_speed: Float32,
-    mut out_looping: Bool,
-) -> Bool:
-    """Reads pre-step FSM clock, clip index, state speed, and looping when an FSM drives `slot`."""
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
-        return False
+def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
+    """Moves the clocks of a playing slot by `dt` and uploads nothing."""
+    var slots = _slots(rt)
+    var s = slots[slot]
+    if s.valid == 0 or s.playing == 0 or s.skel.bone_count == 0:
+        return
     var gp = _graph_at(rt, slot)
-    if gp[].fsm_enabled == 0 or gp[].fsm.state_count <= 0:
-        return False
-    var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
-    out_time_s = gp[].fsm.current_time_s
-    out_clip = UInt32(max(Int(st.clip_idx), 0))
-    out_speed = st.speed
-    out_looping = st.looping
-    return True
+    var fsm_on = gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0
+    if fsm_on:
+        skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
+    skin_graph_step(gp[], s.desc, dt, s.speed)
+    if fsm_on:
+        skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
+        var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
+        s.active_clip = UInt32(max(Int(st.clip_idx), 0))
+        s.time_s = gp[].fsm.current_time_s
+    else:
+        var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
+        gp[].fsm.track_hold(s.time_s, s.speed, cur_c.duration, cur_c.looping != 0, dt)
+        s.time_s = skin_advance_clip_time(s.time_s, dt, s.speed, cur_c)
+        gp[].fsm.inertia.advance(dt)
+    s.pose_dirty = 1
+    slots[slot] = s
 
 
-def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> Int:
-    """Advances playing slots, steps FSM/layers, applies IK, uploads palettes & dirty morphs."""
+def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState) -> Int:
+    """Uploads the palettes and morph weights that changed since the last call. Returns how many slots did."""
     var host = _render_table(frame)
     if rt.attached == 0 or rt.block_ptr == 0 or not host:
         return 0
@@ -618,30 +614,44 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
             _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
             s.morph_dirty = 0
             updated = True
-        if s.playing != 0 and s.skel.bone_count > 0:
-            var gp = _graph_at(rt, i)
-            var fsm_on = gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0
-            if fsm_on:
-                skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
-            skin_graph_step(gp[], s.desc, dt, s.speed)
-            if fsm_on:
-                skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
-                var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
-                s.active_clip = UInt32(max(Int(st.clip_idx), 0))
-                s.time_s = gp[].fsm.current_time_s
-            else:
-                var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
-                gp[].fsm.track_hold(s.time_s, s.speed, cur_c.duration, cur_c.looping != 0, dt)
-                s.time_s = skin_advance_clip_time(s.time_s, dt, s.speed, cur_c)
-                gp[].fsm.inertia.advance(dt)
-            slots[i] = s
-            if skin_runtime_sample_pose(rt, i, pose) and skin_runtime_submit_pose(rt, frame, i, pose):
-                updated = True
-        else:
-            slots[i] = s
+        var moved = s.pose_dirty != 0
+        s.pose_dirty = 0
+        slots[i] = s
+        if moved and skin_runtime_sample_pose(rt, i, pose) and skin_runtime_submit_pose(rt, frame, i, pose):
+            updated = True
         if updated:
             animated += 1
     return animated
+
+
+def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> Int:
+    """Moves the clocks of every slot by `dt` and shows them, as the preview of Edit does."""
+    for slot in range(Int(rt.slot_count)):
+        skin_runtime_advance(rt, slot, dt)
+    return skin_runtime_show(rt, frame)
+
+
+def skin_runtime_rewind(mut rt: SkinRuntime):
+    """Puts the clocks, layers and state machine of every slot as after loading. Morph weights stay: no component has them."""
+    for i in range(Int(rt.slot_count)):
+        var slots = _slots(rt)
+        var s = slots[i]
+        s.time_s = 0.0; s.speed = 1.0; s.playing = 1; s.active_clip = 0; s.pose_dirty = 1
+        slots[i] = s
+        _graph_at(rt, i)[] = SkinGraphSlot.empty()
+        skin_graph_init_default_fsm(_graph_at(rt, i)[], s.desc.clip_count)
+
+
+def skin_runtime_state(rt: SkinRuntime, slot: Int) -> Array[Float32, 14]:
+    """What decides the next poses of a slot, for the hash of a game."""
+    var s = _slots(rt)[slot]
+    var gp = _graph_at(rt, slot)
+    ref fsm = gp[].fsm
+    return [
+        Float32(s.active_clip), s.time_s, s.speed, Float32(s.playing), Float32(fsm.current_state), fsm.current_time_s,
+        Float32(fsm.loops), Float32(Int(fsm.holding)), fsm.blend_elapsed_s, fsm.blend_duration_s, fsm.inertia.elapsed_s,
+        fsm.inertia.duration_s, gp[].layer.time_s, gp[].layer.weight,
+    ]
 
 
 def skin_runtime_release(mut rt: SkinRuntime, frame: FrameState, free_fn: FreePagesFn):

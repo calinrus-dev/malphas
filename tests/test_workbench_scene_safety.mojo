@@ -18,8 +18,8 @@ from scene_fixtures import (
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from workbench.app import editor_world_destroy, editor_world_init
 from animation.cues import AnimCue
-from animation.curves import WRAP_CLAMP, WRAP_LOOP
-from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS, anim_cues_tick_with_skin
+from anim_runtime.skin_cues import CrossedCue, skin_cues_advance
+from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS
 from workbench.commands import (
     CMD_ANIM_CUE, CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_SAVE_SCENE,
     CMD_SRC_AGENT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
@@ -64,28 +64,12 @@ def check_anim_cues(mut frame: FrameState) raises:
     bad.arg1 = 1; bad.f0 = Float32(9.0)
     assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
 
-    # Unattached skin / missing render table must not fire authored cues.
-    state.anim_cues.last_fired_count = 0
-    state.anim_cues.last_fired_hash = 0
-    assert_equal(anim_cues_tick_with_skin(state.anim_cues, state.skin, state.audio, state.ecs, frame, 0.5, True), 0)
-    assert_equal(state.anim_cues.last_fired_count, UInt32(0))
-    assert_equal(state.anim_cues.last_fired_hash, UInt64(0))
-
-    # Pre-wrap loop crossing from 0.9 to 1.1 over 1.0 s fires 0.9, 1.0, then 0.1 in playback order.
-    var fired = Array[AnimCue, 8](fill=AnimCue(0, 0.0, 0, 0, 0.0))
-    var n_loop = state.anim_cues.step_slot(0, Float32(0.9), Float32(1.1), Float32(1.0), WRAP_LOOP, Span(fired))
-    assert_equal(n_loop, 3)
-    assert_equal(fired[0].tag_hash, UInt64(0xAA01))
-    assert_equal(fired[1].tag_hash, UInt64(0xAA03))
-    assert_equal(fired[2].tag_hash, UInt64(0xAA02))
-    assert_equal(state.anim_cues.last_fired_count, UInt32(3))
-    assert_equal(state.anim_cues.last_fired_hash, UInt64(0xAA02))
-
-    # Clamped clip fires end cue (1.0) on arrival.
-    var n_clamp = state.anim_cues.step_slot(0, Float32(0.85), Float32(1.2), Float32(1.0), WRAP_CLAMP, Span(fired))
-    assert_equal(n_clamp, 2)
-    assert_equal(fired[0].tag_hash, UInt64(0xAA01))
-    assert_equal(fired[1].tag_hash, UInt64(0xAA03))
+    # The view for the tick has them all. A runtime without skins crosses none.
+    var view = state.anim_cues.view()
+    assert_equal(view.counts[0], UInt16(3))
+    assert_equal(view.cues.value()[unsafe_offset=1].tag_hash, UInt64(0xAA01))
+    var crossed = Array[CrossedCue, 8](fill=CrossedCue(0, AnimCue(0, 0.0, 0, 0, 0.0)))
+    assert_equal(skin_cues_advance(view, state.skin, 0.5, Span(crossed)), 0)
 
     # Remove cue 1 (0.9) and verify capacity cap rejection at ANIM_CUE_MAX_PER_SLOT.
     var rm = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)

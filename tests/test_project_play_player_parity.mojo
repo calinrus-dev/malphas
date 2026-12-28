@@ -1,4 +1,4 @@
-"""Issue #213: Exact fixed-step parity between Workbench Play and standalone Player."""
+"""Issue #213: Exact fixed-step parity between Workbench Play and standalone Player. Issue #626: one tick and one hash."""
 
 from std.benchmark import keep
 from std.ffi import external_call
@@ -9,38 +9,66 @@ from std.utils import StaticTuple
 from abi.host import (
     EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
     FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC, KEY_F11,
-    MALPHAS_ABI_VERSION, MOUSE_LEFT, VK_CAP_REBAR, FrameState, HostIoTable, HostTable, InputEvent, VkCaps,
+    MALPHAS_ABI_VERSION, MOUSE_LEFT, VK_CAP_REBAR, FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent,
+    ParticleEmitFn, ParticleEmitter, VkCaps,
 )
+from anim_runtime.skin_cues import SlotCues
+from anim_runtime.skin_runtime import (
+    SkinRuntime, skin_runtime_get_fsm_state, skin_runtime_release, skin_runtime_set_playback, skin_runtime_sync,
+)
+from animation.cues import CueKind
 from audio import (
     AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
 )
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
-from ecs import World
+from ecs import Entity, World
 from ecs.archetype import OBS_ON_SET, entity_index
-from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, ecs_bind_role, ecs_resolve_role, ecs_set_authored_mesh
-from scene.scene_state import scene_root, scene_sim_running
-from ecs.slab import (
-    COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD,
-    slab_col_f32,
+from ecs.handle import Sparse
+from ecs.planar_meta import Cold, schema_hash_of
+from ecs.world_memory import free_pages
+from scene.gpu_slots import world_from_hook
+from scene.scene_refs import (
+    ROLE_MOVE, ROLE_SPIN, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role, ecs_set_authored_mesh,
 )
-from ecs.world import ecs_get_telemetry, ecs_get_typed, ecs_register_world_hook, ecs_set_typed, ecs_spawn_archetype
+from scene.scene_runtime import scene_world_init
+from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running
+from ecs.slab import (
+    COL_GPU_SLOT, COL_PACKED_META, COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY,
+    COMP_WORLD, slab_col_f32, slab_col_u32,
+)
+from ecs.world import (
+    LocalRotation, WorldBasis, ecs_add_relation, ecs_find_component_by_hash, ecs_get_dynamic_blob,
+    ecs_get_planar_leaf_ptr, ecs_get_sparse_component, ecs_get_telemetry, ecs_get_typed, ecs_propagate_waves,
+    ecs_register_relation, ecs_register_world_hook, ecs_reparent, ecs_set_local_pos, ecs_set_rotation, ecs_set_typed,
+    ecs_spawn_archetype,
+)
 from ecs.world_core import ecs_register_observer_comp_id
 from input import (
     INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
     InputActionMap,
 )
 from math.vec import Vec3f
+from math.xform import Quat
+from physics import PhysicsWorld, body_handle_index, physics_world_destroy
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
 from renderer.planner import CameraDataGPU
 from scene.scene_components import (
-    PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
+    ANIM_COMP_FLAG_FSM, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, SceneCamera, ecs_spawn_primitive,
+    rhi_register_scene_components,
 )
-from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_register_level_hull, sim_set_joint
+from sim_runtime import (
+    GAMEPLAY_ACTION_JUMP, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick, make_third_person_input_map,
+    sim_body_of, sim_build_physics, sim_load_mscene, sim_register_level_hull, sim_set_joint, sim_tick,
+    sim_tick_project_systems, sim_world_destroy,
+)
+from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
+from test_skin_runtime import STATE_BYTES, _make_frame, _make_mock_state, _test_free
 from ui.ui import UIPrimitive, rgba8
+from vfs.scene_fmt import MsceneCamera
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_NEW_SCENE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE,
+    CMD_ANIM_CUE, CMD_NEW_SCENE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import scene_save_mscene_path
@@ -216,6 +244,374 @@ def _assert_zero_pcm(mut world_audio: MalphasAudioWorld) raises:
         for s in range(256):
             assert_almost_equal(pcm[s], Float32(0.0), atol=1e-7)
     keep(pcm)
+
+
+def _c_str(text: String) -> Pointer[UInt8, ImmAnyOrigin]:
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.as_bytes().unsafe_ptr()))
+
+
+def _shove(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """A project that moves the dynamic body of `ROLE_MOVE` 1 cm along X in every tick."""
+    ref w = world_from_hook(world)
+    var ball = ecs_resolve_role(w, ROLE_MOVE)
+    var at = ecs_get_telemetry(w.raw(), ball)
+    ecs_set_local_pos(w.raw_mut(), ball, at.local_x + 0.01, at.local_y, at.local_z)
+    return 0
+
+
+def _keep_burst(ctx: OpaquePointer[MutUntrackedOrigin], burst: Pointer[ParticleEmitter, ImmAnyOrigin]) abi("C") -> Int32:
+    ctx.unsafe_bitcast[List[ParticleEmitter]]()[].append(burst[])
+    return 0
+
+
+comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
+
+
+def _author_tick_scene(mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32) raises:
+    """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`."""
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    var f = _make_empty_frame()
+    f.io_table_ptr = UInt64(Int(Pointer(to=pio.base)))
+    assert_true(editor_dispatch_command(s, f, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
+    var solid = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var root = scene_root(s.ecs)
+    var box = ecs_spawn_archetype(
+        s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid | COMP_VELOCITY, 0, root, 0, 3, 0)
+    var part = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, box, 0, 1, 0)
+    var ball = ecs_spawn_archetype(
+        s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid | COMP_VELOCITY, 0, root, 4, 2, 0, mesh_asset_id=1)
+    var walker = ecs_spawn_archetype(
+        s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, root, WALKER.x, WALKER.y, WALKER.z)
+    for eid in [box, part, ball, walker]:
+        var kind = PRIM_SPHERE if eid == ball else PRIM_CUBE
+        assert_true(ecs_set_authored_mesh(s.ecs, _test_alloc_pages, _test_free_pages, eid, kind))
+    assert_true(ecs_set_rotation(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, box, Quat(0.2, 0.1, 0.3, 1.0)))
+    assert_true(ecs_bind_role(s.ecs, _test_alloc_pages, _test_free_pages, ROLE_MOVE, ball))
+    var cid = rhi_register_scene_components(s.ecs, _test_alloc_pages, _test_free_pages).animator_cid
+    var animator = SceneAnimator.default(0)
+    animator.speed = speed
+    animator.flags = animator_flags
+    assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
+    assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, _c_str(scene)), Int32(0))
+    editor_world_destroy(s, _test_free_pages)
+
+
+def _note_tick(
+    mut notes: List[UInt64], tick: Int, world: World, physics: PhysicsWorld, skin: SkinRuntime, clock: SimClock
+) raises:
+    """Keeps the hash after ticks 1, 100, 300 and 600, and the tick in which the skin changed its state."""
+    assert_equal(clock.ticks, UInt64(tick))
+    if tick == 1 or tick == 100 or tick == 300 or tick == 600:
+        notes.append(sim_state_hash(world, physics, skin, clock.ticks))
+    if skin_runtime_get_fsm_state(skin, 0) == 1 and notes[0] == 0:
+        notes[0] = UInt64(tick)
+
+
+def _draw_editor(mut s: EditorWorldState, mut f: FrameState, caps: VkCaps):
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
+    f.frame_index += 1
+
+
+def _play_600(mut s: EditorWorldState, mut f: FrameState, caps: VkCaps) raises -> List[UInt64]:
+    assert_true(editor_dispatch_command(s, f, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
+    var notes = [UInt64(0)]
+    for tick in range(1, 601):
+        _draw_editor(s, f, caps)
+        _note_tick(notes, tick, s.ecs, s.physics, s.skin, s.clock)
+    return notes^
+
+
+def _player_600(
+    host: Pointer[HostTable, MutUntrackedOrigin], mut f: FrameState, wp: Pointer[PlayerWorldState, MutUntrackedOrigin],
+    restart: Bool = False,
+) raises -> List[UInt64]:
+    """With `restart`, R goes down in the first frame, which already runs tick 1 of the new world."""
+    var r_key = [InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0)]
+    f.input_events_ptr = UInt64(Int(r_key.unsafe_ptr()))
+    f.input_count = 1 if restart else 0
+    var notes = [UInt64(0)]
+    for tick in range(1, 601):
+        assert_equal(malphas_tick(host), Int32(0))
+        f.frame_index += 1
+        f.input_count = 0
+        _note_tick(notes, tick, wp[].ecs, wp[].physics, wp[].skin, wp[].clock)
+    keep(r_key)
+    return notes^
+
+
+def _assert_same(notes: List[UInt64], expected: List[UInt64]) raises:
+    for i in range(5):
+        assert_equal(notes[i], expected[i], String("note ", i))
+
+
+def _assert_cues(audio: MalphasAudioWorld, bursts: List[ParticleEmitter], count: Int) raises:
+    """Nothing renders sound here, so every voice that started still plays."""
+    ref foley = audio.foley.value()[]
+    assert_equal((foley.bank.active_voices(), len(bursts)), (count, count))
+    for i in range(count):
+        assert_equal((foley.positions[i].x, foley.positions[i].y, foley.positions[i].z), (WALKER.x, WALKER.y, WALKER.z))
+        assert_equal((bursts[i].pos_x, bursts[i].pos_y, bursts[i].pos_z), (WALKER.x, WALKER.y, WALKER.z))
+
+
+def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) raises -> UInt64:
+    """The hash after 100 ticks. With `project_first` the project runs before the physics step."""
+    var f = _make_empty_frame()
+    f.io_table_ptr = UInt64(Int(Pointer(to=pio)))
+    var world = World.empty()
+    var cam = MsceneCamera.default()
+    var flags = UInt32(0); var snap = UInt64(0); var cap = UInt64(0); var size = UInt64(0)
+    var note = LogText()
+    assert_equal(sim_load_mscene(
+        world, f.io_table_ptr, _c_str(scene), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
+    ), Int32(0))
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, world, _test_alloc_pages, _test_free_pages, f.render_table()))
+    var skin = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(skin, f, _test_alloc_pages, _test_free_pages), 1)
+    var audio = MalphasAudioWorld.empty()
+    var clock = SimClock()
+    var keys = make_third_person_input_map()
+    var scratch = _test_alloc_pages(4096, 64).value()
+    var folder = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pio.root))
+    var host = SimHost(pio, folder, UInt64(Int(scratch)), 4096, HudBuffer(), 0, 0, False, True, False, None)
+    if project_first:
+        host.service = None
+    for _ in range(100):
+        if project_first:
+            assert_equal(sim_tick_project_systems(world, audio, keys, 1.0 / 60.0, pio.tick), Int32(0))
+        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host, 1.0 / 60.0)
+    var hash = sim_state_hash(world, physics, skin, clock.ticks)
+    skin_runtime_release(skin, f, _test_free_pages)
+    physics_world_destroy(physics, _test_free_pages)
+    sim_world_destroy(world, _test_free_pages)
+    free_pages(_test_free_pages, snap, cap)
+    _test_free_pages(scratch, 4096)
+    keep(pio)
+    return hash
+
+
+def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
+    """Play, a second Play, the Player and the Player after R agree on every hash, and on when and where cues act."""
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    _ = _make_frame(mock, tbl, addr)
+    pio.base.render_table_ptr = UInt64(tbl)
+    var shove: SystemsTick = _shove
+    pio.tick = Pointer(to=shove).unsafe_bitcast[UInt64]()[]
+    pio.status = 0
+    var bursts = List[ParticleEmitter]()
+    var emit: ParticleEmitFn = _keep_burst
+    # A `SwarmTable` without functions, whose last word leads to the `ParticleTable` behind it.
+    var tables: Array[UInt64, 7] = [
+        0, 0, 0, 32 << 32, UInt64(Int(Pointer(to=bursts))), Pointer(to=emit).unsafe_bitcast[UInt64]()[], 0,
+    ]
+    var gpu = GpuTelemetry.empty()
+    gpu.swarm_table_ptr = UInt64(Int(tables.unsafe_ptr()))
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+
+    # The clip lasts 1 s and has its cues at 0.5 s. In the last run a third cue switches the state of the skin.
+    var speeds: List[Float32] = [1.0, 0.0, 2.0, 1.0]
+    for run in range(len(speeds)):
+        var gameplay = run == 3
+        _author_tick_scene(pio, scene, speeds[run], ANIM_COMP_FLAG_FSM if gameplay else UInt32(0))
+        var f = _make_empty_frame()
+        f.dt_seconds = Float32(1.0 / 60.0)
+        f.io_table_ptr = UInt64(Int(Pointer(to=pio)))
+        f.frame_flags = FRAME_FLAG_PROJECT
+        f.ui_primitives_ptr = ui
+        f.camera_gpu_ptr = camera
+        f.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gpu)))
+        var pf = f
+        var wb = EditorWorldState()
+        assert_equal(editor_world_init(wb, _test_alloc_pages, _test_free_pages), Int32(0))
+        _draw_editor(wb, f, caps)
+        for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
+            if kind == CueKind.gameplay and not gameplay:
+                continue
+            var cue = EditorCommand.make(CMD_ANIM_CUE)
+            cue.f0 = 0.5
+            cue.f1 = Float32(kind.to_u32())
+            cue.f3 = 1.0 if kind == CueKind.gameplay else 0.0  # Trigger 1 leads to clip 1.
+            assert_true(editor_dispatch_command(wb, f, cue, _test_alloc_pages, _test_free_pages).ok)
+        bursts.clear()
+        var played = _play_600(wb, f, caps)
+        var acted = len(bursts)
+        _assert_cues(wb.audio, bursts, acted)
+        assert_equal(played[0] != 0, gameplay)
+        assert_true(played[1] != played[2] and played[2] != played[3])
+        if not gameplay:
+            assert_equal(acted, Int(speeds[run]) * 10)
+        assert_true(editor_dispatch_command(wb, f, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
+        for _ in range(60):
+            _draw_editor(wb, f, caps)
+        assert_equal(wb.clock.ticks, UInt64(600))
+        assert_equal(sim_state_hash(wb.ecs, wb.physics, wb.skin, wb.clock.ticks), played[4])
+        _assert_cues(wb.audio, bursts, acted)
+        assert_true(editor_dispatch_command(wb, f, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
+        if run == 0:
+            _assert_same(_play_600(wb, f, caps), played)
+            assert_true(editor_dispatch_command(wb, f, EditorCommand.make(CMD_PLAY_STOP), _test_alloc_pages, _test_free_pages).ok)
+            # Without a host the tick gives the same hash, and another one if the project goes before physics.
+            assert_equal(_hash_without_host(pio, scene, project_first=False), played[2])
+            assert_true(_hash_without_host(pio, scene, project_first=True) != played[2])
+
+        bursts.clear()
+        var host = HostTable(
+            MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages, _dummy_dispatch, _dummy_reg_schema, _count_log,
+            Pointer[VkCaps, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=caps))),
+            Pointer[FrameState, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=pf))),
+        )
+        var hptr = Pointer[HostTable, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))
+        assert_equal(malphas_init(hptr), Int32(0))
+        var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
+        wp[].cues = wb.anim_cues.view()  # No scene can fill them yet.
+        _assert_same(_player_600(hptr, pf, wp), played)
+        _assert_cues(wp[].audio, bursts, acted)
+        scene_set_sim_running(wp[].ecs, 0)
+        for _ in range(60):
+            assert_equal(malphas_tick(hptr), Int32(0))
+        assert_equal(sim_state_hash(wp[].ecs, wp[].physics, wp[].skin, wp[].clock.ticks), played[4])
+        _assert_cues(wp[].audio, bursts, acted)
+        if run == 0:
+            bursts.clear()
+            _assert_same(_player_600(hptr, pf, wp, restart=True), played)
+            _assert_cues(wp[].audio, bursts, acted)
+        malphas_shutdown(hptr)
+        skin_runtime_release(wb.skin, f, _test_free_pages)
+        editor_world_destroy(wb, _test_free_pages)
+        keep(host); keep(pf); keep(pio); keep(caps)
+    keep(bursts); keep(tables); keep(gpu)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
+    pio.base.render_table_ptr = 0
+
+
+@fieldwise_init
+struct Worn(TrivialRegisterPassable):
+    var level: Float32
+    var uses: UInt32
+
+
+@fieldwise_init
+struct Hoard(TrivialRegisterPassable):
+    var gold: UInt64
+    var weight: Float64
+
+
+@fieldwise_init
+struct Charm(TrivialRegisterPassable):
+    var power: Float32
+    var left: UInt32
+
+
+@fieldwise_init
+struct Marked(TrivialRegisterPassable):
+    pass
+
+
+def _dress(mut world: World, backwards: Bool) raises -> Array[UInt64, 3]:
+    """A parent, its falling child with a component of each storage kind, and an entity with the mesh of a file."""
+    assert_equal(scene_world_init(world, _test_alloc_pages, 1, 64, _test_free_pages), Int32(0))
+    var solid = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+    var ids = Array[UInt64, 3](fill=0)
+    for i in range(3):
+        var mask = solid | (COMP_VELOCITY if i == 1 else UInt64(0))
+        ids[i] = ecs_spawn_archetype(
+            world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, ids[0] if i == 1 else UInt64(0),
+            Float32(i) * 3.0, 2, 0,
+        )
+    var child = Entity.from_raw(ids[1])
+    for step in range(4):
+        var kind = 3 - step if backwards else step
+        if kind == 0: assert_true(world.insert(child, Worn(0.5, 3)))
+        elif kind == 1: assert_true(world.insert(child, Cold(Hoard(7, 2.5))))
+        elif kind == 2: assert_true(world.insert(child, Sparse(Charm(0.25, 9))))
+        else: assert_true(world.add_tag[Marked](child))
+    _ = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
+    assert_true(ecs_set_rotation(world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[1], Quat(0.2, 0.1, 0.3, 1.0)))
+    var asset_cid = ecs_ensure_mesh_asset_cid(world, _test_alloc_pages, _test_free_pages)
+    assert_true(ecs_set_typed(world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[2], asset_cid, MeshAssetRef.empty()))
+    var knows = ecs_register_relation(world.raw_mut(), _test_alloc_pages, _test_free_pages, 0x4B4E4F5753)
+    assert_true(ecs_add_relation(world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[1], knows, ids[2], 7))
+    _ = ecs_propagate_waves(world.raw_mut(), True)
+    return ids^
+
+
+def _cid[T: AnyType](world: World) -> Int:
+    return ecs_find_component_by_hash(world.raw(), schema_hash_of[T]())
+
+
+def check_hash_coverage() raises:
+    """One changed bit of any covered field changes the hash. The slots and epochs of a session do not enter it."""
+    var world = World.empty()
+    var ids = _dress(world, backwards=False)
+    var other = World.empty()
+    _ = _dress(other, backwards=True)
+    assert_true(_cid[Worn](world) != _cid[Worn](other))
+    assert_equal(ecs_world_state_hash_fnv64(world), ecs_world_state_hash_fnv64(other))
+    other^.destroy()
+
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    var f = _make_frame(mock, tbl, addr)
+    var skin = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(skin, f, _test_alloc_pages, _test_free_pages), 1)
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, world, _test_alloc_pages, _test_free_pages))
+    var base = sim_state_hash(world, physics, skin, 5)
+    var child = ids[1]
+    var body = body_handle_index(sim_body_of(physics, child))
+    var places = [
+        ecs_get_planar_leaf_ptr(world.raw(), child, _cid[LocalRotation](world), 1),
+        ecs_get_planar_leaf_ptr(world.raw(), child, _cid[WorldBasis](world), 4),
+        ecs_get_planar_leaf_ptr(world.raw(), child, _cid[Worn](world), 1),
+        ecs_get_dynamic_blob(world.raw(), child, _cid[Cold[Hoard]](world)),
+        ecs_get_sparse_component(world.raw(), child, _cid[Sparse[Charm]](world)),
+        UInt64(Int(physics.f32_col(physics.off_wx).unsafe_offset(body))),
+        UInt64(Int(physics.f32_col(physics.off_sleep_timer).unsafe_offset(body))),
+    ]
+    for i in range(Int(world.raw().relations.edge_used)):
+        var edge = world.raw().relations.edges().unsafe_offset(i)
+        if edge[].payload_u32 == 7:
+            places.append(UInt64(Int(Pointer(to=edge[].payload_u32))))
+    assert_equal(len(places), 8)
+    var rec = world.raw().entities()[unsafe_offset=Int(entity_index(ids[2]))]
+    var row = Int(rec.row_in_slab)
+    places.append(UInt64(Int(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT).unsafe_offset(row))))
+    places.append(UInt64(Int(slab_col_u32(rec.slab_ptr, COL_PACKED_META).unsafe_offset(row))) + 2)  # Mesh pool slot
+    for i in range(len(places)):
+        assert_true(places[i] != 0)
+        var byte = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(places[i]))
+        byte[] ^= 1
+        assert_equal(sim_state_hash(world, physics, skin, 5) != base, i < 8, String("place ", i))
+        byte[] ^= 1
+        assert_equal(sim_state_hash(world, physics, skin, 5), base)
+    world.raw_mut().change_epoch += 1
+    assert_equal(sim_state_hash(world, physics, skin, 5), base)
+    assert_true(sim_state_hash(world, physics, skin, 6) != base)
+
+    skin_runtime_set_playback(skin, 0, 1.0, True, 0.25)
+    assert_true(sim_state_hash(world, physics, skin, 5) != base)
+    skin_runtime_set_playback(skin, 0, 1.0, True, 0.0)
+    for parent in [ids[2], ids[0]]:
+        assert_true(ecs_reparent(world.raw_mut(), _test_alloc_pages, _test_free_pages, child, parent))
+        assert_equal(sim_state_hash(world, physics, skin, 5) == base, parent == ids[0])
+    assert_true(world.remove[Marked](Entity.from_raw(child)))
+    assert_true(sim_state_hash(world, physics, skin, 5) != base)
+    assert_true(world.add_tag[Marked](Entity.from_raw(child)))
+    assert_equal(sim_state_hash(world, physics, skin, 5), base)
+
+    skin_runtime_release(skin, f, _test_free_pages)
+    physics_world_destroy(physics, _test_free_pages)
+    world^.destroy()
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
 
 
 def main() raises:
@@ -568,10 +964,13 @@ def main() raises:
         assert_equal(_logged()[], UInt64(1))
         malphas_shutdown(hptr)
         keep(folder); keep(pio)
+    pio.root = UInt64(Int(proj_cstr.as_bytes().unsafe_ptr()))
+    check_hash_coverage()
+    check_same_tick(pio, scene_cstr, UInt64(Int(ui_mem)), UInt64(Int(camera_mem)))
     _test_free_pages(ui_mem, 16384 * 64)
     _test_free_pages(camera_mem, 20480)
     keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
     _ = external_call["dlclose", Int32](dl_handle)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio & clean restart match 100%")
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio, clean restart, state hash and timeline cues match")

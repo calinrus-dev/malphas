@@ -16,6 +16,7 @@ from .clip_resource import (
     sim_stop_clip,
 )
 from .cue_resource import CUE_CAPACITY, CueQueue, SoundCue, sim_bind_cue_resource, sim_cues
+from .frame_step import SimClock, SimHost, sim_tick
 from .gameplay import (
     GAMEPLAY_ACTION_JUMP,
     GAMEPLAY_ACTION_SPRINT,

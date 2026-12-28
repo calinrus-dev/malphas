@@ -33,15 +33,14 @@ from ecs.world_memory import free_pages
 from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_any_dirty_channel, ecs_clear_dirty_channel
 from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_world_init
-from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running, scene_state_get
+from scene.scene_state import scene_root, scene_sim_running, scene_state_get
 from renderer.planner import (
     CameraDataGPU,
     build_ortho_2d_camera_gpu,
-    rhi_step_and_sync, rhi_sync_frame_inputs, rhi_view_camera,
+    rhi_sync_frame_inputs, rhi_sync_scene, rhi_view_camera,
     write_ortho_2d_camera_gpu,
 )
-from anim_runtime.skin_runtime import skin_runtime_sync, skin_runtime_sync_ecs
-from workbench.anim_cues import anim_cues_tick_with_skin
+from anim_runtime.skin_runtime import skin_runtime_show, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
@@ -114,13 +113,12 @@ from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
 from workbench.project_systems import (
-    draw_project_hud, drop_closed_systems, game_takes_pointer, play_view, project_has_keys, sync_project, tick_project,
+    draw_project_hud, drop_closed_systems, game_takes_pointer, play_frame, play_view, project_has_keys, sync_project,
 )
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
     build_mscene_camera, pie_destroy,
     pie_draw_physics_debug_wireframe,
-    pie_mark_synced_positions, pie_step_physics,
 )
 from workbench.scene_tree import draw_scene_tree_panel
 from workbench.state import (
@@ -492,9 +490,6 @@ def step_workbench_world(
     state.now_s = frame.time_seconds
     asset_import_tick(state, frame, alloc_fn, free_fn)
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)
-    var host_dt = frame.dt_seconds
-    if state.pie_steps != 0:
-        frame.dt_seconds = 1.0 / 60.0  # A step advances by fixed ticks, not by the frame time of the host.
     var console_before = _console_h(state)
 
     var picked_live = resolve_picked_entity(state.ecs, caps.picked_entity_id)
@@ -526,11 +521,9 @@ def step_workbench_world(
     # True 0.0% idle gate fast-path: skip UI rebuild when completely idle and drain finished
     _ = skin_runtime_sync(state.skin, frame, alloc_fn, free_fn)
     var skin_animated = 0
-    if state.mode != EDITOR_MODE_PAUSED:
-        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        skin_animated = anim_cues_tick_with_skin(
-            state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, state.mode == EDITOR_MODE_PLAY,
-        )
+    if state.mode == EDITOR_MODE_EDIT:
+        _ = skin_runtime_sync_ecs(state.ecs, state.skin, take_triggers=False)
+        skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
         and scene_sim_running(state.ecs) == 0
@@ -553,7 +546,7 @@ def step_workbench_world(
     frame.request_idle_wait = 0
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
-        rhi_step_and_sync(state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, view=play_view(state))
+        rhi_sync_scene(state.ecs, frame, vp.w, vp.h, play_view(state))
         _write_ortho_camera(state, frame, vp.w / max(vp.h, Float32(1.0)))
         rhi_sync_frame_inputs(state.ecs, frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
@@ -685,22 +678,8 @@ def step_workbench_world(
             state.pending_pick_click = 0
         state.layout_dirty = 1
 
-    # 4. Step PIE SoA physics + spatial audio + ECS simulation + sync dirty UploadRing packets & camera
-    var single_step = state.mode == EDITOR_MODE_PAUSED and state.pie_steps != 0
-    if single_step:
-        frame.dt_seconds = 1.0 / 60.0
-        _ = skin_runtime_sync_ecs(state.ecs, state.skin)
-        _ = anim_cues_tick_with_skin(state.anim_cues, state.skin, state.audio, state.ecs, frame, frame.dt_seconds, True)
-        scene_set_sim_running(state.ecs, 1)
-        state.mode = EDITOR_MODE_PLAY
-    if state.mode == EDITOR_MODE_PLAY:
-        pie_step_physics(state, frame.dt_seconds, dispatch_fn if has_dispatch else None)
-        tick_project(state, frame, dispatch_fn if has_dispatch else None)
-        pie_mark_synced_positions(state)
-        if state.pie_steps != 0:
-            state.pie_steps -= 1
-    elif not state.pie_step_has_keys:  # A key held by consecutive steps stays down in the frames between them.
-        state.play_keys.release_all()
+    # 4. Tick of the game + spatial audio + sync dirty UploadRing packets, skins & camera
+    play_frame(state, frame, dispatch_fn if has_dispatch else None)
     if not modal:
         draw_project_hud(state, vp)
     var audio_active = state.mode == EDITOR_MODE_PLAY or state.audio.active_voice_count > 0
@@ -712,19 +691,14 @@ def step_workbench_world(
         )
         _ = audio_tick_host(
             state.audio, frame, lpos, aud_st.cam_yaw, aud_st.cam_pitch,
-            paused=state.mode == EDITOR_MODE_PAUSED or single_step or not audio_active,
+            paused=state.mode == EDITOR_MODE_PAUSED or not audio_active,
         )
     frame.vp_x = UInt32(max(Int(vp.x), 0))
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_step_and_sync(
-        state.ecs, frame, vp.w, vp.h, dispatch_fn, has_dispatch, state.document.animate_demo, play_view(state),
-    )
-    if single_step:
-        scene_set_sim_running(state.ecs, 0)
-        state.mode = EDITOR_MODE_PAUSED
-    frame.dt_seconds = host_dt
+    rhi_sync_scene(state.ecs, frame, vp.w, vp.h, play_view(state))
+    _ = skin_runtime_show(state.skin, frame)
     _write_ortho_camera(state, frame, aspect)
     rhi_sync_frame_inputs(state.ecs, frame)
 

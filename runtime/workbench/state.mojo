@@ -18,7 +18,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
-from sim_runtime import HudBuffer, make_third_person_input_map
+from sim_runtime import HudBuffer, SimClock, make_third_person_input_map
 from ui.ui import (
     UiColorPickerState,
     UiContext,
@@ -89,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xE884B4D0609B6C08
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x859E491E0EBBAA18
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
@@ -280,7 +280,6 @@ struct EditorWorldState(Movable):
     var vp_drag_last_x: Float32
     var vp_drag_last_y: Float32
     var systems_generation: UInt32
-    var systems_refused: Bool
     var play_keys: InputActionMap
     var keys_held_mask: UInt32
     var pointer_held: Bool  # The game has the pointer
@@ -292,7 +291,7 @@ struct EditorWorldState(Movable):
     var pie_authored: World
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
-    var pie_tick: UInt64
+    var clock: SimClock
     var hud_buffer: HudBuffer
     var physics: PhysicsWorld
     var audio: MalphasAudioWorld
@@ -459,7 +458,6 @@ struct EditorWorldState(Movable):
         self.vp_drag_last_x = 0.0
         self.vp_drag_last_y = 0.0
         self.systems_generation = 0
-        self.systems_refused = False
         self.play_keys = make_third_person_input_map()
         self.keys_held_mask = 0
         self.pointer_held = False
@@ -471,7 +469,7 @@ struct EditorWorldState(Movable):
         self.hud_buffer = HudBuffer()
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
-        self.pie_tick = 0
+        self.clock = SimClock()
         self.physics = PhysicsWorld.empty()
         self.audio = MalphasAudioWorld.empty()
         self.status_buf = StaticTuple[UInt8, 96](fill=0)

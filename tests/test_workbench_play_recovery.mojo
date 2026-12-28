@@ -30,8 +30,7 @@ from workbench.commands import (
     CMD_ERR_PIE_ACTIVE, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.hierarchy_move import tree_parent
-from workbench.play_session import pie_step_physics
-from workbench.project_systems import sync_project, tick_project
+from workbench.project_systems import play_frame, sync_project
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
@@ -231,7 +230,7 @@ def check_refused_module() raises:
         sync_project(state, frame, _test_alloc_pages, _test_free_pages)
         var lines = state.log_total
         for _ in range(3):
-            tick_project(state, frame)
+            play_frame(state, frame)
         assert_equal(state.log_total, lines + 1)
     keep(root); keep(service)
     editor_world_destroy(state, _test_free_pages)
@@ -239,6 +238,7 @@ def check_refused_module() raises:
 
 def _open_scene_with_joint(mut s: EditorWorldState, mut f: FrameState) raises -> UInt64:
     """Returns a box that a joint keeps 2 m below a fixed one."""
+    f.dt_seconds = 1.0 / 60.0
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     assert_true(play_command(s, f, CMD_NEW_SCENE))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
@@ -264,7 +264,7 @@ def _play_with_hull(mut s: EditorWorldState, mut f: FrameState, box: UInt64) rai
     _ = cloud[0]
     assert_true(sim_set_level_collider(s.ecs, box, COLLIDER_HULL, hull))
     for _ in range(30):
-        pie_step_physics(s, 1.0 / 60.0)
+        play_frame(s, f)
     _check_hull_hangs(s, box)
 
 
@@ -319,7 +319,7 @@ def check_failed_restart(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
             assert_equal(state.physics.storage_ptr, bodies)
             assert_equal(track[] - track[unsafe_offset=1], live)
             assert_true(state.audio.active_voice_count > 0)
-            pie_step_physics(state, 1.0 / 60.0)
+            play_frame(state, frame)
             _check_hull_hangs(state, box)
     assert_equal(state.audio.active_voice_count, UInt32(0))
     assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), box).world_y, Float32(4), atol=1e-6)

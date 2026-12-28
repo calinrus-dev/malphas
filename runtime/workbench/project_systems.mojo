@@ -8,17 +8,16 @@ from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
 from renderer.planner import SceneView
 from scene.scene_camera import scene_active_camera
-from scene.scene_state import scene_state_get
+from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
-    ProjectIo, SystemsTick, sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource,
-    sim_clips, sim_clips_overflowed, sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_motions_overflowed,
-    sim_tick_project_systems,
+    ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
+    sim_motions_overflowed, sim_tick,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import (
-    EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag,
-    append_log_line, editor_set_status,
+    EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine,
+    ViewportDrag, append_log_line, editor_set_status,
 )
 from workbench.play_session import log_kept
 
@@ -52,7 +51,7 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
     if state.systems_generation == service.generation:
         return
     state.systems_generation = service.generation
-    state.systems_refused = False
+    state.clock.refused = False
     state.layout_dirty = 1
     if service.status == 0:
         editor_set_status(state, "Project systems loaded")
@@ -96,7 +95,7 @@ def systems_status(state: EditorWorldState, frame: FrameState) -> Tuple[StaticSt
         return (StaticString("Data only"), 0)
     if io.value().status == 1:
         return (StaticString("Compiling systems"), 0)
-    if io.value().tick == 0 or state.systems_refused:
+    if io.value().tick == 0 or state.clock.refused:
         return (StaticString("Systems failed"), 3)
     if io.value().status != 0:
         return (StaticString("Last good build"), 2)
@@ -149,17 +148,21 @@ def drop_closed_systems(mut state: EditorWorldState, frame: FrameState):
         sim_drop_closed_systems(state.ecs, launched.value(), state.systems_generation)
 
 
-def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Optional[DispatchJobsFn] = None):
-    var matched = current_project_io(state, frame)
-    if not matched or matched.value().tick == 0: return
-    var service = matched.value()
-    var dt = frame.dt_seconds
+def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Optional[DispatchJobsFn] = None):
+    """Runs the tick of a frame of Play, or one of 1/60 s while steps are left, also when paused."""
     var stepping = state.pie_steps != 0
+    var single = state.mode == EDITOR_MODE_PAUSED and stepping
+    if state.mode != EDITOR_MODE_PLAY and not single:
+        if not state.pie_step_has_keys:  # A key held by consecutive steps stays down in the frames between them.
+            state.play_keys.release_all()
+        return
+    var dt = Float32(1.0 / 60.0) if stepping else frame.dt_seconds
     state.play_keys.begin_frame(dt, state.pie_step_mods if stepping else frame.key_modifiers)
     if stepping != state.pie_step_has_keys:  # Input switches between the user and a step: release the held keys.
         state.pie_step_has_keys = stepping
         state.play_keys.release_all()
     if stepping:
+        state.pie_steps -= 1
         state.play_keys.keys_down = state.pie_step_keys.copy()
     elif state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
         state.play_keys.release_all()
@@ -168,19 +171,35 @@ def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: 
         if len(events) > 0:
             state.play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
     state.play_keys.evaluate(dt)
-    sim_bind_host_swarm_resource(state.ecs, frame.gpu_telemetry_ptr)
-    sim_bind_physics_resource(state.ecs, state.physics)
-    sim_bind_hud_resource(state.ecs, state.hud_buffer, frame.vp_w, frame.vp_h)
-    var rc = sim_tick_project_systems(state.ecs, state.audio, state.play_keys, dt, service.tick, dispatch_jobs)
+    if single: scene_set_sim_running(state.ecs, 1)
+    if scene_sim_running(state.ecs) == 0 or not dt > 0.0:
+        return
+    var game = SimHost(
+        None, None, state.pie_snapshot_ptr, state.pie_snapshot_cap, state.hud_buffer, frame.vp_w, frame.vp_h,
+        state.materials.published, state.meshes.builtin_pool, state.document.animate_demo, dispatch_jobs,
+    )
+    var service = current_project_io(state, frame)
+    if service and service.value().tick != 0:
+        game.service = service.value()
+        game.root = _launched_root(service.value())
+    var refused = state.clock.refused
+    sim_tick(
+        state.ecs, state.physics, state.audio, state.skin, state.anim_cues.view(), state.play_keys, state.clock,
+        frame.gpu_telemetry_ptr, game, dt,
+    )
+    if single: scene_set_sim_running(state.ecs, 0)
+    if sim_joints_refused(state.ecs):
+        editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
+    if not game.service: return
     # It refuses every tick. One line per tick would push all others out of the console.
-    if rc != 0 and not state.systems_refused:
-        state.systems_refused = True
+    if state.clock.refused and not refused:
         editor_set_status(state, "Incompatible project module", LOG_ERR)
-    if rc == 0: log_kept(state, False)
-    for i in range(sim_drain_clips(state.ecs, state.audio, service.base, _launched_root(service))):
-        var path = sim_clips(state.ecs).value()[].requests[i].path
+    if not state.clock.refused: log_kept(state, False)
+    for i in range(state.clock.failed_clip_count):
+        var path = state.clock.failed_clips[i]
         editor_set_status(state, path, LOG_ERR)
         editor_set_status(state, "Cannot load this clip: missing, too large or not a PCM16 or Float32 WAV", LOG_ERR)
+    state.clock.failed_clip_count = 0
     if sim_clips_overflowed(state.ecs):
         editor_set_status(state, "Too many clips. Limits: 32 requests per tick, 32 voices, 64 files", LOG_ERR)
     if sim_motions_overflowed(state.ecs):
