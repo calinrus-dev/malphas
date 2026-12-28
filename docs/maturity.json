@@ -180,7 +180,7 @@
         { "label": "check_standalone_packages", "path": "scripts/check_standalone_packages.py" },
         { "label": "sdk/wasm", "path": "sdk/wasm/README.md" }
       ],
-      "known_limit": "net, procgen, NavCrowd, and AssetServer are verified standalone and via SDK tests without an engine-runtime consumer yet.",
+      "known_limit": "net, procgen, and NavCrowd are verified standalone and via SDK tests without an engine-runtime consumer yet.",
       "checks": {
         "file_exists": [
           "docs/STANDALONE_PACKAGES.md",

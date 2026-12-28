@@ -70,7 +70,7 @@ The host supplies runtime page storage through PAL virtual page pools (`alloc_pa
 1. **`Persistent` Arena:**
    - **Lifetime:** Entire process (preserved across live `malphas_reload`).
    - **Player ownership:** Reject duplicate initialization and incompatible reloads before allocation. Test restart by checking the live byte count after shutdown and a second initialization cycle.
-   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, `AssetServer`, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
+   - **Contents:** `EditorWorldState`/`PlayerWorldState`, `EcsWorld` metadata pools, entity table, component/relation/resource registries, `FieldDesc` & `CompNameEntry` tables, baked `1024x1024` `MUIA0001` SDF atlas (`deps/stolas/assets/ui_atlas.mui`, with embedded `512x512` fallback), swapchain/pipeline state.
 2. **`Level` Arena:**
    - **Lifetime:** Active scene or level; reclaimed in bulk on level unload/reset (`ecs_world_reset`).
    - **Contents:** Scene-scoped `.mpak`/`.mscene` buffers, baked geometry/texture GPU allocations (via the C11 TLSF VRAM allocator in `deps/stolas/pal/stolas_vk_alloc.c`), level entity populations.

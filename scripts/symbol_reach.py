@@ -61,7 +61,7 @@ class Module:
     """Symbols of a Mojo file, and the paths that each imported name can stand for.
 
     The path of a symbol is the one of its module and its name, such as `packages/ecs/world/ecs_despawn`
-    or `packages/vfs/asset_server/AssetServer.load_typed`.
+    or `packages/vfs/archive/MpakReader.slice_span`.
     """
 
     def __init__(self, path: str, text: str) -> None:

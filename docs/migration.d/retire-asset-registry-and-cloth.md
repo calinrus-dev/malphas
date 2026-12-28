@@ -1,6 +1,6 @@
 ## vfs and animation: AssetRegistry and XPBD cloth are gone
 
-No engine module or sample used either one. `vfs` drops `AssetRegistry`, `AssetHandle`, `AssetSlot`, `INVALID_ASSET_HANDLE`, `ASSET_FLAG_*` and the `asset_*` functions. `AssetServer` covers the same ground with inline storage, so it needs no allocator and no destroy call. `AssetKind` and `ASSET_KIND_*` stay.
+No engine module or sample used either one. `vfs` drops `AssetRegistry`, `AssetHandle`, `AssetSlot`, `INVALID_ASSET_HANDLE`, `ASSET_FLAG_*` and the `asset_*` functions. `AssetKind` and `ASSET_KIND_*` stay.
 
 Before:
 
@@ -15,19 +15,7 @@ _ = asset_release(reg, h, evicted)
 asset_reg_destroy(reg, free_fn)
 ```
 
-After:
-
-```mojo
-var server = AssetServer[64]()
-var h = server.load(path_hash, AssetKind.texture)
-var request = server.pop_pending_load()  # Read the file, then report
-_ = server.complete_load(h, payload_hash, data_size)
-_ = server.mark_path_changed(path_hash)  # Queues the reload
-_ = server.release_handle(h)
-_ = server.gc_unreferenced()  # Emits `unloaded`, after which the payload can go
-```
-
-The server keeps the hash and the size of a payload, never its address. The caller owns the bytes and compares file times itself. `capacity` must be a power of two.
+After: keep the handles, the payload addresses and the file times in the project. `vfs` has no replacement.
 
 `animation` drops `step_cloth_xpbd`, `ClothMesh`, `ClothParticle`, `ClothConstraint`, `ClothCollider`, `ClothConfig` and `CLOTH_*`, with no replacement. A project that uses them can copy `packages/animation/cloth.mojo` from `v0.2.1`. That file imports only `std.math` and `math.vec`.
 
