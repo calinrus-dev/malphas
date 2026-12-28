@@ -2,7 +2,7 @@
   "metrics": {
     "demo_only_symbols": 110,
     "docs_truth_errors": 0,
-    "o3_werror_suites": 46,
+    "o3_werror_suites": 45,
     "project_boundary_o3": 3,
     "raw_address_engine": 168,
     "raw_address_sdk": 38,
