@@ -2,7 +2,7 @@ from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
 from ecs.registry import (
-    MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
+    COMP_FLAG_RETIRED, MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
     CompMask256, LifecycleFn, FieldDesc, CompPlanarLayout, CompNameEntry,
     ComponentDesc, ResourceSlot, EventChannel, EventRecord, verify_registry_layouts,
 )
@@ -543,6 +543,7 @@ def ecs_clear_callbacks(mut world: EcsWorld):
         desc.on_remove_fn = 0
         desc.on_set_fn = 0
         desc.dtor_fn = 0
+        if (desc.flags & COMP_FLAG_RETIRED) == 0: desc.hook_ctx = 0  # It can point to the former names of a type
 
 
 @always_inline

@@ -10,7 +10,7 @@ from ecs.registry import (
 )
 from ecs.snapshot_ids import _snapshot_register_schemas, ecs_snapshot_renumber
 from ecs.world_core import EcsWorld
-from ecs.world_migrate import NAME_SEED, ecs_claim_component, ecs_component_updated, ecs_field_fits, ecs_find_field, ecs_migrate_components
+from ecs.world_migrate import NAME_SEED, ecs_claim_component, ecs_claim_former_names, ecs_component_updated, ecs_field_fits, ecs_find_field, ecs_migrate_components
 from ecs.world_snapshot_val import SNAP_FLAG_HAS_SCHEMAS, _field, _read_u32, _read_u64_align4, _schema_entry_bytes
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash, ecs_register_component_at_id
 from hud import HudText
@@ -121,6 +121,7 @@ def sim_unbind_project_components(mut world: World, closed: Bool = False):
 def migrate_scene(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
     """Moves what a loaded snapshot has of older types to the types of `world`. Returns False without memory."""
     for cid in range(8, Int(world.raw().comp_count)): ecs_claim_component(world.raw_mut(), cid)
+    ecs_claim_former_names(world.raw_mut(), engine_only=True)  # The host registers all of those before a scene loads
     return ecs_migrate_components(world.raw_mut(), alloc_fn, free_fn)
 
 

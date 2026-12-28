@@ -4,7 +4,7 @@ from std.memory import bitcast
 from ecs.archetype import make_entity_id
 from ecs.planar_meta import _fnv_slice
 from ecs.registry import (
-    COMP_FLAG_FOREIGN, COMP_FLAG_INCOMPLETE, COMP_FLAG_REPORTED, COMP_FLAG_RETIRED, COMP_FLAG_UNBOUND, DTYPE_BOOL, DTYPE_F32, DTYPE_F64,
+    COMP_FLAG_FOREIGN, COMP_FLAG_INCOMPLETE, COMP_FLAG_RENAMED, COMP_FLAG_REPORTED, COMP_FLAG_RETIRED, COMP_FLAG_UNBOUND, DTYPE_BOOL, DTYPE_F32, DTYPE_F64,
     DTYPE_OPAQUE_POD, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO, CompMask256, CompNameEntry, FieldDesc,
 )
 from ecs.slab import align_up_64
@@ -69,18 +69,17 @@ def ecs_component_updated(world: EcsWorld, old: Int, new: Int) -> Bool:
     return False
 
 
-def _former_word(names: StaticString, mut at: Int) -> StaticString:
+def _former_word(names: Span[UInt8, ImmAnyOrigin], mut at: Int) -> Span[UInt8, ImmAnyOrigin]:
     """The next word of `FORMER_NAMES` from byte `at` on. Empty after the last one."""
-    var b = names.as_bytes()
-    while at < len(b) and b[at] == 32: at += 1
+    while at < len(names) and names[at] == 32: at += 1
     var start = at
-    while at < len(b) and b[at] != 32: at += 1
-    return StringSpan(unsafe_from_utf8=b[start:at])
+    while at < len(names) and names[at] != 32: at += 1
+    return names[start:at]
 
 
-def _rename_field(mut world: EcsWorld, cid: Int, word: StaticString):
+def _rename_field(mut world: EcsWorld, cid: Int, b: Span[UInt8, ImmAnyOrigin]):
     """Applies `.was=now` to what `cid` replaced, because a host moves values later without the code of the type."""
-    var b = word.as_bytes(); var equals = 1
+    var equals = 1
     while equals < len(b) and b[equals] != 61: equals += 1
     if equals >= len(b): return
     var was = _fnv_slice(NAME_SEED, StringSpan(unsafe_from_utf8=b[1:equals]))
@@ -98,7 +97,8 @@ def _claim_name(mut world: EcsWorld, cid: Int, name: CompNameEntry):
     var descs = world.comp_descs(); var names = world.comp_names(); var left = CompMask256.zero(); var held = 0
     for other in range(8, Int(world.comp_count)):
         var desc = descs[unsafe_offset=other]
-        if other == cid or names[unsafe_offset=other] != name: continue
+        if names[unsafe_offset=other] != name: continue
+        if other == cid: held += Int(ecs_component_rows(world, cid) != 0); continue  # Only for its current name
         if (desc.flags & COMP_FLAG_UNBOUND) == 0: return
         if desc.field_desc_count == 0 and desc.storage_kind != STORAGE_TAG_ZERO or (desc.flags & (COMP_FLAG_INCOMPLETE | COMP_FLAG_FOREIGN)) != 0: continue
         left = left.with_bit(other)
@@ -110,17 +110,38 @@ def _claim_name(mut world: EcsWorld, cid: Int, name: CompNameEntry):
         old.flags = (old.flags & ~COMP_FLAG_REPORTED) | COMP_FLAG_RETIRED; old.hook_ctx = UInt64(cid)
 
 
-def ecs_claim_component(mut world: EcsWorld, cid: Int, former: StaticString = ""):
-    """Retires what a file or another build left under the name of a bound type, or a former one, unless two share the name.
-    Its id is never used again, so a snapshot of before still finds it. `ecs_migrate_components` moves the values."""
+def _apply_former(mut world: EcsWorld, cid: Int, types: Bool):
+    """Takes the former names of a type, or gives the current names to the fields of what it replaced."""
+    var packed = world.comp_descs()[unsafe_offset=cid].hook_ctx
+    if (world.comp_descs()[unsafe_offset=cid].flags & COMP_FLAG_RENAMED) == 0 or packed == 0: return
+    var text: Pointer[UInt8, ImmAnyOrigin] = entity_buffer(packed & 0xFFFFFFFFFFFF).unsafe_bitcast[UInt8]().as_imm()
+    var names = Span(unsafe_ptr=text, length=Int(packed >> 48))
+    var at = 0; var word = _former_word(names, at)
+    while len(word) != 0:
+        if word[0] == 46 and not types: _rename_field(world, cid, word)
+        elif word[0] != 46 and types: _claim_name(world, cid, CompNameEntry.from_slice(StringSpan(unsafe_from_utf8=word)))
+        word = _former_word(names, at)
+
+
+def ecs_claim_component(mut world: EcsWorld, cid: Int):
+    """Retires what a file or another build left under the name of a bound type, unless two share the name. Its id is never
+    used again, so a snapshot of before still finds it. `ecs_migrate_components` moves the values."""
     var name = world.comp_names()[unsafe_offset=cid]
     if (world.comp_descs()[unsafe_offset=cid].flags & (COMP_FLAG_UNBOUND | COMP_FLAG_INCOMPLETE)) != 0 or name.name_len() == 0: return
     _claim_name(world, cid, name)
-    var at = 0; var word = _former_word(former, at)
-    while word.byte_length() != 0:
-        if word.as_bytes()[0] != 46: _claim_name(world, cid, CompNameEntry.from_slice(word))
-        else: _rename_field(world, cid, word)
-        word = _former_word(former, at)
+    _apply_former(world, cid, types=False)
+
+
+def ecs_claim_former_names(mut world: EcsWorld, engine_only: Bool = False):
+    """`ecs_claim_component` for the former names of the bound types. A current name wins over a former one, so the types
+    with those have to be registered before this. Then call `ecs_migrate_components`."""
+    for cid in range(8, Int(world.comp_count)):
+        var flags = world.comp_descs()[unsafe_offset=cid].flags
+        if (flags & (COMP_FLAG_RENAMED | COMP_FLAG_UNBOUND | COMP_FLAG_INCOMPLETE)) != COMP_FLAG_RENAMED: continue
+        if engine_only and not world.comp_names()[unsafe_offset=cid].is_engine(): continue
+        _apply_former(world, cid, types=True)
+        _apply_former(world, cid, types=False)  # Last, so that the order of the words does not matter
+        world.comp_descs()[unsafe_offset=cid].hook_ctx = 0
 
 
 def _read_struct(world: EcsWorld, entity_id: UInt64, cid: Int, dst: UInt64):

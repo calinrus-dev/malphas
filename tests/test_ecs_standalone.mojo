@@ -106,7 +106,7 @@ from ecs.query import (
     system_integrate_velocity_parallel,
 )
 from ecs.world_core import ecs_register_observer_comp_id
-from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_copy_registrations, ecs_migrate_components
+from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_claim_former_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_storage import ecs_component_rows
 from ecs.access import (
@@ -1827,6 +1827,16 @@ struct _Life(TrivialRegisterPassable, PersistedComponent, RenamedComponent):
 
 
 @fieldwise_init
+struct _Being(TrivialRegisterPassable, PersistedComponent, RenamedComponent):
+    """`_Life` with its former names in the other order."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Being"
+    comptime FORMER_NAMES: StaticString = ".hp=points game.Vigor"
+    var points: Float32
+    var limit: Float32
+
+
+@fieldwise_init
 struct _OtherLife(TrivialRegisterPassable, PersistedComponent):
     """Another type that uses the name of `_Life`."""
 
@@ -1899,6 +1909,12 @@ def _reopened(source: World) raises -> World:
     return World.from_raw(raw^)
 
 
+def _end_tick(mut w: World) raises:
+    """What the host does after the types of the project registered."""
+    ecs_claim_former_names(w.raw_mut())
+    assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
+
+
 def _evolved[Old: Copyable & Deinitable, New: Copyable & Deinitable](value: Old) raises -> New:
     """The value of `New` on an object that was saved with `Old`."""
     var source = _empty_world()
@@ -1908,6 +1924,7 @@ def _evolved[Old: Copyable & Deinitable, New: Copyable & Deinitable](value: Old)
     var w = _reopened(source)
     var old = w.component_id[Old]().raw()
     var new = w.register[New]().raw()
+    _end_tick(w)
     assert_true(new != old)
     assert_equal(ecs_component_rows(w.raw(), old), 0)
     assert_equal(ecs_component_rows(w.raw(), new), 20)
@@ -1949,6 +1966,8 @@ def test_values_move_to_the_current_type() raises:
 
     var life = _evolved[_Vigor, _Life](_Vigor(0.5, 2))
     assert_true(life.points == 0.5 and life.limit == 2)
+    var being = _evolved[_Vigor, _Being](_Vigor(0.5, 2))
+    assert_true(being.points == 0.5 and being.limit == 2)
 
 
 def test_what_the_host_moves_without_the_type() raises:
@@ -1964,6 +1983,7 @@ def test_what_the_host_moves_without_the_type() raises:
     var life = played.register[_Life]().raw()
     var stats = played.register[_StatsNow]().raw()
     var tag = played.register[_Tagged]().raw()
+    _end_tick(played)
     assert_true(played.has[_Tagged](tagged) and not played.has[_Tagged](e))
     assert_true(ecs_copy_registrations(played.raw(), authored.raw_mut(), _standalone_alloc, _standalone_free))
     for _ in range(2):
@@ -1997,6 +2017,7 @@ def test_a_name_that_two_use_moves_nothing() raises:
     var vigor = w.component_id[_Vigor]().raw()
     # An object that already has the current type keeps it.
     _ = w.register[_Life]()
+    _end_tick(w)
     assert_equal(ecs_component_rows(w.raw(), vigor), 0)
     assert_equal(w.get[_Life](both).value().points, Float32(7))
     assert_equal(w.get[_Life](e).value().points, Float32(0.5))
@@ -2021,10 +2042,46 @@ def test_a_name_that_two_use_moves_nothing() raises:
     vigor = w.component_id[_Vigor]().raw()
     w.raw_mut().readers = 1
     _ = w.register[_Life]()
+    ecs_claim_former_names(w.raw_mut())
+    assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
     assert_equal(ecs_component_rows(w.raw(), vigor), 2)
     w.raw_mut().readers = 0
     assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
     assert_equal(ecs_component_rows(w.raw(), vigor), 0)
+
+
+def test_two_saved_types_of_one_name_keep_their_values() raises:
+    var source = _empty_world()
+    var a = source.spawn(_Life(0.5, 2))
+    var b = source.spawn(_OtherLife(7))
+    for life_first in [True, False]:
+        var w = _reopened(source)
+        var life = w.component_id[_Life]().raw()
+        var other = w.component_id[_OtherLife]().raw()
+        if life_first: _ = w.register[_Life]()
+        else: _ = w.register[_OtherLife]()
+        # Stop can come before the second one registers.
+        _end_tick(w)
+        assert_true(ecs_component_rows(w.raw(), life) == 1 and ecs_component_rows(w.raw(), other) == 1)
+        _ = w.register[_Life]()
+        _ = w.register[_OtherLife]()
+        _end_tick(w)
+        assert_equal(w.get[_Life](a).value().points, Float32(0.5))
+        assert_equal(w.get[_OtherLife](b).value().years, UInt32(7))
+        assert_true(not w.has[_OtherLife](a) and not w.has[_Life](b))
+
+
+def test_a_current_name_wins_over_a_former_one() raises:
+    var source = _empty_world()
+    var e = source.spawn(_Vigor(0.5, 2))
+    for life_first in [True, False]:
+        var w = _reopened(source)
+        if life_first: _ = w.register[_Life]()
+        _ = w.register[_Vigor]()
+        _ = w.register[_Life]()
+        _end_tick(w)
+        assert_equal(w.get[_Vigor](e).value().hp, Float32(0.5))
+        assert_false(w.has[_Life](e))
 
 
 def _dtype_bytes(dtype: Int) -> Int:

@@ -9,7 +9,7 @@ from audio import MalphasAudioWorld
 from ecs import Entity, PersistedComponent, World
 from ecs.archetype import entity_index, make_entity_id
 from ecs.planar_meta import schema_hash_of
-from ecs.registry import COMP_FLAG_UNBOUND
+from ecs.registry import COMP_FLAG_FOREIGN, COMP_FLAG_UNBOUND
 from ecs.world import ecs_propagate_waves
 from ecs.world_basis import KeepScale, WorldBasis
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
@@ -33,7 +33,7 @@ from vfs.vfs import (
 )
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE, CMD_UNDO,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_SAVE_SCENE, CMD_UNDO,
 )
 from workbench.play_session import scene_load_mscene_path
 from workbench.state import LOG_ERR, LOG_INFO, LOG_WARN, UNDO_DEFAULT_SNAP_BYTES, EditorWorldState, editor_log_at, editor_log_count
@@ -116,6 +116,11 @@ def _reads_other(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) a
     _ = w.register[Marked]()
     _ = w.register[OtherHealth]()
     _ = w.register[VitalsNow]()
+    return 0
+
+
+def _reads_first(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _ = world_from_hook(world).register[Health]()
     return 0
 
 
@@ -470,6 +475,42 @@ def check_two_projects(mut f: FrameState, dir: String, other: String) raises:
         editor_world_destroy(s, _test_free_pages)
 
 
+def check_history_between_projects(mut f: FrameState, dir: String, other: String) raises:
+    """Undo and Redo cross the opening of the second project. The scenes are those of `check_two_projects`."""
+    var s = _session(dir, "first")
+    assert_true(run(s, f, CMD_LOAD_SCENE))
+    assert_true(_tool(s, f, String('{"tool":"open_project","path":"') + other + '"}'))
+    var first = ecs_find_component_by_hash(s.ecs.raw(), schema_hash_of[Health]())
+    var second = ecs_find_component_by_hash(s.ecs.raw(), schema_hash_of[OtherHealth]())
+    assert_true(run(s, f, CMD_UNDO))
+    for step in range(2):
+        var open = first if step == 0 else second
+        var closed = second if step == 0 else first
+        assert_equal(ecs_component_rows(s.ecs.raw(), open), 3)
+        assert_equal(ecs_component_rows(s.ecs.raw(), closed), 0)
+        assert_equal(s.ecs.raw().comp_descs()[unsafe_offset=open].flags & COMP_FLAG_FOREIGN, UInt8(0))
+        assert_equal(s.ecs.raw().comp_descs()[unsafe_offset=closed].flags & COMP_FLAG_FOREIGN, COMP_FLAG_FOREIGN)
+        if step == 1: break
+        # The first project plays, and its `Health` registers with the one of the second still in the session.
+        var systems: SystemsTick = _reads_first
+        ref io = Pointer[ProjectIo, MutUntrackedOrigin](unsafe_from_address=Int(f.io_table_ptr))[]
+        var tick = io.tick
+        io.tick = Pointer(to=systems).unsafe_bitcast[UInt64]()[]
+        assert_true(run(s, f, CMD_PLAY_TOGGLE))
+        for _ in range(3):
+            f.frame_index += 1
+            _send(s, f, EVENT_POINTER_MOV, 0)
+        assert_true(run(s, f, CMD_PLAY_STOP))
+        io.tick = tick
+        assert_equal(s.ecs.raw().comp_descs()[unsafe_offset=first].flags & COMP_FLAG_UNBOUND, UInt8(0))
+        assert_equal(ecs_component_rows(s.ecs.raw(), first), 3)
+        assert_true(run(s, f, CMD_REDO))
+    assert_true(run(s, f, CMD_SAVE_SCENE))
+    editor_world_destroy(s, _test_free_pages)
+    var saved = disk_read(other + "/main.mscene")
+    assert_true(Bool(_schema(saved, schema_hash_of[OtherHealth]())) and not _schema(saved, schema_hash_of[Health]()))
+
+
 def _without_a_page(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
     """Refuses the 4096 bytes where the ECS maps the entities of a small snapshot."""
     if size == 4096:
@@ -604,6 +645,7 @@ def main() raises:
     check_kept(f, dir)
     check_new_fields(f, dir)
     check_two_projects(f, dir, other)
+    check_history_between_projects(f, dir, other)
     check_refused(f, dir)
     disk_remove_dir(dir, ["main.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "vitals.mscene", "first.mscene", "open.mscene", "malphas.project"])
     disk_remove_dir(other, ["main.mscene", "malphas.project"])

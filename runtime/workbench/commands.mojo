@@ -3,6 +3,9 @@
 from std.sys import size_of
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
+from ecs.registry import COMP_FLAG_FOREIGN, MAX_COMPONENTS
+from ecs.world_storage import ecs_component_rows
+from sim_runtime import sim_unbind_project_components
 from vfs.vfs import VFS_ERR_DUPLICATE, VFS_OK
 from workbench.command_types import (
     CMD_ALIGN,
@@ -108,7 +111,7 @@ from workbench.state import (
     EditorWorldState,
     editor_set_status,
 )
-from workbench.state_fmt import text_ptr
+from workbench.state_fmt import text_ptr, text_span
 from workbench.undo import (
     checkpoint_restore_by_id,
     checkpoint_save_named,
@@ -118,6 +121,27 @@ from workbench.undo import (
     undo_apply_undo,
     undo_is_top_agent,
 )
+
+
+def _step_history(mut state: EditorWorldState, redo: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+    """Undo or Redo. Into another project, only its own types take the components of the step, as in `open_project`."""
+    var i = Int(state.undo.cursor) + Int(redo); var crosses = False
+    if 0 <= i < Int(state.undo.count) and not state.undo.failed:
+        var step = state.undo.entries[i]
+        crosses = (step.action == CMD_LOAD_SCENE or step.action == CMD_NEW_SCENE) and (
+            text_span(step.other_document.project.root) != text_span(state.document.project.root)
+        )
+    var flags = Array[UInt8, MAX_COMPONENTS](fill=0)
+    for cid in range(MAX_COMPONENTS): flags[cid] = state.ecs.raw().comp_descs()[unsafe_offset=cid].flags
+    if crosses: sim_unbind_project_components(state.ecs, closed=True)
+    var ok: Bool
+    if redo: ok = undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
+    else: ok = undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn)
+    for cid in range(8, MAX_COMPONENTS if crosses else 8):
+        ref desc = state.ecs.raw_mut().comp_descs()[unsafe_offset=cid]
+        if not ok: desc.flags = flags[cid]
+        elif ecs_component_rows(state.ecs.raw(), cid) != 0: desc.flags &= ~COMP_FLAG_FOREIGN
+    return ok
 
 
 def _swap_open_document(mut state: EditorWorldState, mut frame: FrameState, i: Int):
@@ -216,7 +240,7 @@ def editor_dispatch_command(
             editor_set_status(state, "Agent undo blocked: human edit protected", LOG_WARN)
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         var before = Int(state.undo.cursor)
-        if state.mode == EDITOR_MODE_EDIT and undo_apply_undo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+        if state.mode == EDITOR_MODE_EDIT and _step_history(state, False, alloc_fn, free_fn):
             if before != Int(state.undo.cursor):
                 _swap_open_document(state, frame, before)
             state.layout_dirty = 1
@@ -227,7 +251,7 @@ def editor_dispatch_command(
         return CommandResult.fail(CMD_ERR_FAILED)
 
     if cmd.kind == CMD_REDO:
-        if state.mode == EDITOR_MODE_EDIT and undo_apply_redo(state.undo, state.ecs, state.selected_entity_id, alloc_fn, free_fn):
+        if state.mode == EDITOR_MODE_EDIT and _step_history(state, True, alloc_fn, free_fn):
             _swap_open_document(state, frame, Int(state.undo.cursor))
             state.layout_dirty = 1
             state.tree_selection.clear()

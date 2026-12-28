@@ -87,8 +87,10 @@ def _bind_component[T: AnyType](mut world: EcsWorld, alloc_fn: AllocPagesFn, fre
     """Gives a registered component the name and the fields of `T`, and the values of the types that `T` replaces."""
     _attach_schema_fields[T](world, comp_id, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
     var former = _read_type[T](world, comp_id)
-    if former.byte_length() != 0: world.comp_descs()[unsafe_offset=comp_id].flags |= COMP_FLAG_RENAMED
-    ecs_claim_component(world, comp_id, former)
+    if former.byte_length() != 0:
+        ref desc = world.comp_descs()[unsafe_offset=comp_id]; desc.flags |= COMP_FLAG_RENAMED
+        desc.hook_ctx = UInt64(Int(former.as_bytes().unsafe_ptr())) | UInt64(former.byte_length()) << 48
+    ecs_claim_component(world, comp_id)
     if free_fn: _ = ecs_migrate_components(world, alloc_fn, free_fn.value())
 
 
