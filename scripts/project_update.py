@@ -68,6 +68,38 @@ def _scene_pack(fields: dict[str, str]) -> str | None:
     return f"{fields['assets']}/{fields['pak']}.mpak" if "pak" in fields else None
 
 
+def validate_project(project_dir: Path) -> dict[str, str]:
+    """Validates malphas.project schema, declared scenes, assets folder, and systems folder."""
+    if not project_dir.is_dir():
+        raise FileNotFoundError(f"Project directory does not exist: {project_dir}")
+    manifest_path = project_dir / "malphas.project"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing malphas.project in {project_dir}")
+
+    fields = read_manifest(manifest_path)
+
+    systems_dir = project_dir / fields["systems"]
+    if not systems_dir.is_dir() or not (systems_dir / "__init__.mojo").is_file():
+        raise FileNotFoundError(
+            f"Missing systems package '{fields['systems']}/__init__.mojo' in {project_dir}"
+        )
+
+    assets_dir = project_dir / fields["assets"]
+    if assets_dir.exists() and not assets_dir.is_dir():
+        raise NotADirectoryError(f"Assets path '{fields['assets']}' is not a directory in {project_dir}")
+
+    for scene_name in fields["scenes"].split(","):
+        scene_file = project_dir / f"{scene_name}.mscene"
+        if not scene_file.is_file() or scene_file.stat().st_size == 0:
+            raise FileNotFoundError(f"Missing or empty scene '{scene_name}.mscene' in {project_dir}")
+
+    pak = _scene_pack(fields)
+    if pak and not (project_dir / pak).is_file():
+        raise FileNotFoundError(f"Missing scene pack '{pak}' in {project_dir}")
+
+    return fields
+
+
 def _linked_directory(path: Path) -> bool:
     info = path.lstat()
     attributes = getattr(info, "st_file_attributes", 0)

@@ -3,7 +3,6 @@
 import argparse
 from collections.abc import Sequence
 from contextlib import suppress
-import hashlib
 import os
 from pathlib import Path
 import platform
@@ -13,7 +12,9 @@ import sys
 import tempfile
 from threading import Thread
 
-from build_core import build_project_systems, host_core_ext, host_core_lib, parse_diagnostics, project_paths
+from build_core import (
+    build_project_systems, fingerprint, host_core_ext, host_core_lib, parse_diagnostics, project_paths,
+)
 from project_update import _scene_pack, read_manifest
 from workbench_updates import serve
 
@@ -65,15 +66,6 @@ def build(stage: Path, generation: int) -> None:
     pending = stage / "pending"
     pending.write_text(f"{generation} {status}\n{console_message(output, stage)}\n", encoding="ascii", errors="replace")
     pending.replace(stage / "ready")
-
-
-def fingerprint(source: Path) -> bytes:
-    digest = hashlib.sha256()
-    for path in sorted(source.rglob("*.mojo")):
-        digest.update(os.fsencode(path.relative_to(source)))
-        digest.update(b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return digest.digest()
 
 
 def rebuild_until_exit(editor: subprocess.Popen, stage: Path) -> int:

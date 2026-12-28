@@ -12,12 +12,10 @@ import time
 from typing import NamedTuple
 
 from build_core import (
-    ROOT, build_project_systems, host_core_ext, host_cpu_flags, mojo_include_flags, parse_diagnostics, project_paths,
-    run_mojo,
+    ROOT, build_project_systems, fingerprint, host_core_ext, host_cpu_flags, mojo_include_flags, mojo_version,
+    parse_diagnostics, project_paths,
 )
-from pack_project import validate_project
-from project_editor import fingerprint
-from project_update import read_manifest
+from project_update import read_manifest, validate_project
 
 KEPT_LIBRARIES = 4
 REFUSED = "Incompatible project module"  # Logged by a Player from other engine sources, which goes on without the systems.
@@ -32,7 +30,7 @@ class Build(NamedTuple):
 
 def _key(systems: Path) -> str:
     """Changes with whatever can change the library: the project, the engine, the target, the options and the compiler."""
-    digest = hashlib.sha256(repr((run_mojo("--version").stdout, host_cpu_flags())).encode())
+    digest = hashlib.sha256(repr((mojo_version(), host_cpu_flags())).encode())
     for file in ("build_core.py", "project_module.mojo"):
         digest.update((ROOT / "scripts" / file).read_bytes())
     for folder in (systems, *mojo_include_flags()[1::2]):

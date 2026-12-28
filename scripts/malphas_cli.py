@@ -653,12 +653,21 @@ def _import_script_module(root: Path, mod_name: str):
 
 
 def _checkout_script(args: argparse.Namespace, mod_name: str):
-    """A script that a release bundle does not ship. Exits with the reason if there is no checkout to take it from."""
+    """A script of the engine. Exits with the reason if the release does not ship it and there is no checkout."""
     mod = _import_script_module(discover_engine_root(args.engine_root)[0], mod_name)
     if mod is None:
         sys.exit(f"error: `malphas {args.command}` requires scripts/{mod_name}.py from a Malphas source checkout "
                  "(set MALPHAS_HOME to your engine checkout).")
     return mod
+
+
+def _project_build(args: argparse.Namespace):
+    """The builder of the engine that runs the project. The Player refuses systems from other engine sources."""
+    root, mode = discover_engine_root(args.engine_root)
+    if mode == "bundle" and not (root / "share" / "malphas" / "scripts" / "project_build.py").is_file():
+        sys.exit(f"error: the release in {root} cannot compile the systems of a project. Install a newer release, "
+                 "or set MALPHAS_HOME to a source checkout.")
+    return _checkout_script(args, "project_build")
 
 
 def cmd_new(args: argparse.Namespace) -> int:
@@ -754,14 +763,15 @@ def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) ->
         if args.dry_run:
             print(json.dumps({"command": cmd, "mode": mode}))
             return 0
-        if project is None or mode == "bundle":
+        if project is not None and action == "play":
+            rc = _project_build(args).play(project, cmd, env)
+        elif project is None or mode == "bundle":
             if project is not None:
-                print("note: only a source checkout compiles the systems of a project, so none run here", file=sys.stderr)
+                print("note: Workbench compiles the systems of a project only from a source checkout, so none run here. "
+                      "`malphas play` builds and runs them.", file=sys.stderr)
             rc = subprocess.call(cmd, env=env)
-        elif action == "dev":
-            rc = _checkout_script(args, "project_editor").open_project(project, extra_args)
         else:
-            rc = _checkout_script(args, "project_build").play(project, cmd, env)
+            rc = _checkout_script(args, "project_editor").open_project(project, extra_args)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -772,7 +782,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     """`malphas build`, and `malphas check`, which also has the Player load the project and run a tick."""
     project = args.project_dir.expanduser().resolve()
     launch = partial(build_launch_command, "play", project, ["--check-player"], engine_root=args.engine_root)
-    return _checkout_script(args, "project_build").report(project, args.json, launch if args.command == "check" else None)
+    return _project_build(args).report(project, args.json, launch if args.command == "check" else None)
 
 
 def cmd_playtest(args: argparse.Namespace) -> int:

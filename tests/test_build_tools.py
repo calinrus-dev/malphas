@@ -40,6 +40,8 @@ out.write_text(text)
 MOJO = """import os, sys
 from pathlib import Path
 print(os.environ.get("MODULAR_HOME"))
+if "--version" in sys.argv:
+    sys.exit(0)
 if "-o" in sys.argv and "MOJO_ERROR" not in os.environ:
     Path(sys.argv[sys.argv.index("-o") + 1]).touch()
     if "MOJO_EDIT" in os.environ:
@@ -124,7 +126,7 @@ class BuildToolsTest(unittest.TestCase):
 
         with (
             mock.patch.object(build_core.subprocess, "run", compiler),
-            mock.patch.object(pack_project.shutil, "which", lambda name: name),
+            mock.patch.object(pack_project.shutil, "which", lambda name, **_: name),
             mock.patch.object(pack_project, "_assert_zero_editor_symbols"),
         ):
             project_editor.build(self.root, 1)

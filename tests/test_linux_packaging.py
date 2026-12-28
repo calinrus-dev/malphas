@@ -14,13 +14,17 @@ import sys
 import tarfile
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
-sys.path.insert(0, str(ROOT / "scripts"))
-from build_core import check_linux_linkage  # noqa: E402
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
+import package_dist  # noqa: E402
+from build_core import check_linux_linkage, host_core_ext  # noqa: E402
+from build_shaders import TARGETS  # noqa: E402
 from live_requirements import is_strict  # noqa: E402
 
 
@@ -454,6 +458,150 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
         assert not (ro_dest / "blocked.mscene").exists()
         print("PASS #230 | Read-only install save outside app dir, app replacement byte-for-byte roundtrip, project & unwritable checks OK")
         return True
+
+
+RELEASE_MOJO = "Mojo 1.3.0 (aaaa1111)"
+OTHER_MOJO = "Mojo 1.4.0 (bbbb2222)"
+MOJO_STUB = """#!/bin/sh
+if [ "$1" = --version ]; then echo "$MOJO_VERSION"; exit; fi
+printf '%s\\n' "$@" >> "$TRACE/mojo"
+if [ -n "$MOJO_ERROR" ]; then echo "$MOJO_ERROR" >&2; exit 1; fi
+for out; do :; done
+echo library > "$out"
+"""
+PAL_STUB = """#!/bin/sh
+printf '%s\\n' "$@" >> "$TRACE/pal"
+"""
+# Python loads this at startup and logs every file that the CLI opens, its own modules included.
+OPEN_TRACE = """import os, sys
+log = os.open(os.environ["TRACE"] + "/open", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+sys.addaudithook(lambda event, args: event == "open" and os.write(log, f"{args[0]}\\n".encode()))
+"""
+
+
+def _write_stub(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+class ExtractedReleaseTests(unittest.TestCase):
+    """The real bundler over stub binaries, extracted outside the checkout. The compiler and the host log their arguments."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="malphas_release_")
+        cls.addClassCleanup(temp.cleanup)
+        tmp = Path(temp.name).resolve()
+        cls.tools = tmp / "tools"
+        _write_stub(cls.tools / "mojo", MOJO_STUB)
+        _write_stub(cls.tools / "sitecustomize.py", OPEN_TRACE)
+
+        engine = tmp / "engine"
+        engine.mkdir()
+        for entry in ROOT.iterdir():
+            if entry.name not in (".git", "build", "dist"):
+                (engine / entry.name).symlink_to(entry)
+        build = engine / "build"
+        _write_stub(build / "verify" / "pal_posix", PAL_STUB)
+        packages = [f"dist/packages/{name}.mojoc" for name, *_ in package_dist.STANDALONE_PACKAGES]
+        cores = [f"build/host-{entry}/libmalphas_core{host_core_ext()}" for entry in ("editor", "player")]
+        for name in (*packages, *cores, "build/assets/showcase.mpak", *(f"build/shaders/{target[3]}" for target in TARGETS)):
+            (engine / name).parent.mkdir(parents=True, exist_ok=True)
+            (engine / name).write_bytes(b"stub")
+        path = f"{cls.tools}:{os.environ['PATH']}"
+        with mock.patch.multiple(package_dist, ROOT=engine, DIST_DIR=engine / "dist"), \
+                mock.patch.dict(os.environ, PATH=path, MOJO_VERSION=RELEASE_MOJO):
+            archive = package_dist.build_release_bundle()[1]
+        cls.release = _extract_tarball(archive, tmp / "user apps")
+        shutil.rmtree(engine)
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="malphas_user_")
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name).resolve()
+        self.trace = self.work / "trace"
+        self.trace.mkdir()
+
+    def malphas(self, *args: str, version: str = RELEASE_MOJO, error: str = "") -> subprocess.CompletedProcess[str]:
+        env = _isolated_env(self.work / "home", {
+            "PATH": f"{self.tools}:/usr/bin:/bin", "PYTHONPATH": str(self.tools), "PYTHONDONTWRITEBYTECODE": "1",
+            "TRACE": str(self.trace), "MOJO_VERSION": version, "MOJO_ERROR": error,
+        })
+        return subprocess.run([sys.executable, str(self.release / "bin" / "malphas"), *args], cwd=self.work, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def logged(self, tool: str) -> list[str]:
+        log = self.trace / tool
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def test_release_ships_the_project_sources_and_its_mojo_version(self) -> None:
+        manifest = json.loads((self.release / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["mojo_version"], RELEASE_MOJO)
+        share = self.release / "share" / "malphas"
+        for name in ("scripts/project_build.py", "scripts/build_core.py", "scripts/project_module.mojo", "pixi.toml", "pixi.lock",
+                     "packages/ecs/__init__.mojo", "modules/sim_runtime/__init__.mojo", "runtime/abi/host.mojo",
+                     "deps/stolas/src/ui/__init__.mojo", "deps/phoenix/src/phx_audio/__init__.mojo"):
+            self.assertTrue((share / name).is_file(), name)
+        self.assertEqual([folder.name for folder in (share / "runtime").iterdir()], ["abi"])
+
+    def test_new_build_and_play_stay_inside_the_release(self) -> None:
+        for command in (("new", "my game"), ("build", "my game"), ("check", "my game"), ("play", "my game", "--max-frames", "3")):
+            job = self.malphas(*command)
+            self.assertEqual(job.returncode, 0, f"{command}\n{job.stdout}{job.stderr}")
+        library = next((self.work / "my game" / ".malphas" / "systems").iterdir())
+        host = self.logged("pal")
+        self.assertEqual(host.count(str(library)), 2, "check and play each load the library of the project")
+        self.assertIn(str(self.release / "lib" / f"libmalphas_player{host_core_ext()}"), host)
+
+        compiler = self.logged("mojo")
+        self.assertEqual(compiler.count("build"), 1)
+        includes = [Path(value) for option, value in zip(compiler, compiler[1:]) if option == "-I"][1:]
+        self.assertEqual(len(includes), 5)
+        for source in (*includes, Path(next(arg for arg in compiler if arg.endswith("project_module.mojo")))):
+            self.assertTrue(source.exists() and source.is_relative_to(self.release), source)
+
+        opened = [Path(name) for name in self.logged("open")]
+        self.assertIn(self.release / "share/malphas/scripts/project_build.py", opened)
+        # The interpreter of the Pixi environment lives in the checkout.
+        self.assertEqual([name for name in opened if name.is_relative_to(ROOT) and not name.is_relative_to(ROOT / ".pixi")], [])
+
+    def test_another_mojo_version_stops_before_the_compiler_and_the_host(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        for command in ("build", "check", "play"):
+            with self.subTest(command=command):
+                job = self.malphas(command, "game", version=OTHER_MOJO)
+                self.assertEqual((job.returncode, job.stdout), (1, ""))
+                self.assertRegex(job.stderr, r"\Aerror: [^\n]+\n\Z")
+                self.assertIn(f"{RELEASE_MOJO}, but found {OTHER_MOJO}", job.stderr)
+        self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
+
+    def test_play_does_not_open_a_project_that_fails_to_compile(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        job = self.malphas("play", "game", error="systems/gameplay.mojo:1:1: error: broken")
+        self.assertEqual(job.returncode, 1)
+        self.assertIn("error: broken", job.stderr)
+        self.assertEqual(self.logged("pal"), [])
+
+    def test_linker_fallback_and_version_error_guards(self) -> None:
+        import build_core
+
+        with tempfile.TemporaryDirectory(prefix="malphas_guard_") as raw:
+            base = Path(raw)
+            checkout = base / "share" / "malphas"
+            checkout.mkdir(parents=True)
+            with mock.patch.object(build_core, "ROOT", checkout):
+                self.assertIsNone(build_core.release_mojo_version())
+            tools = base / "env" / "bin"
+            _write_stub(tools / "mojo", "#!/bin/sh\necho \"DRIVER=$MODULAR_MOJO_MAX_LINKER_DRIVER\"\n")
+            _write_stub(tools / "clang", "#!/bin/sh\nexit 0\n")
+            with mock.patch.dict(os.environ, {"PATH": str(tools)}, clear=True):
+                out = build_core.run_mojo().stdout.strip()
+            self.assertEqual(out, f"DRIVER={(tools / 'clang').resolve()}")
+            _write_stub(tools / "mojo", "#!/bin/sh\necho 'network unreachable' >&2; exit 2\n")
+            with mock.patch.dict(os.environ, {"PATH": str(tools)}, clear=True):
+                with self.assertRaisesRegex(ValueError, "mojo --version failed.*network unreachable"):
+                    build_core.mojo_version()
 
 
 def main() -> int:
