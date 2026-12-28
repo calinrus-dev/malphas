@@ -261,7 +261,8 @@ def ecs_claim_resource(
     while rid < count and slots[unsafe_offset=rid].name_hash != name_hash: rid += 1
     var old = slots[unsafe_offset=rid] if rid < count else ResourceSlot.empty()
     var align = max(align_bytes, 64); var size = max(size_bytes, 1); var address = old.address
-    # `aligned_alloc` wants a multiple of the alignment, and the host frees with the size it was asked for.
+    # `aligned_alloc` wants a multiple of the alignment, and the host frees with the size it was asked for. Only
+    # alignments above 64 are rounded here: allocators round to 64 themselves.
     var bytes = UInt32((size + align - 1) & ~(align - 1) if align > 64 else size)
     if old.size_bytes != bytes or (old.address & UInt64(align - 1)) != 0:
         var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
