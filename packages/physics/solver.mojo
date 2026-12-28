@@ -144,10 +144,13 @@ def _start_patch(
     var b = Int(key & 0xFFFFFFFF)
     var gen = world.u32_col(world.off_gen)
     var zero = PatchF32(0.0)
+    var apart = load_vec3(world, world.off_px, world.off_py, world.off_pz, b) - load_vec3(
+        world, world.off_px, world.off_py, world.off_pz, a
+    )
     var patch = ContactPatch(
         UInt32(a), UInt32(b), UInt32(contact.count), 0, contact.normal, 0,
         gen[unsafe_offset=a], gen[unsafe_offset=b], contact.radius_a, contact.radius_b,
-        contact.id, contact.x, contact.y, contact.z, contact.sep, zero, zero, zero,
+        contact.id, contact.x, contact.y, contact.z, contact.sep, zero, zero, zero, apart, 0,
     )
     carry_impulses(world, mask, patch, scale, several)
     return patch

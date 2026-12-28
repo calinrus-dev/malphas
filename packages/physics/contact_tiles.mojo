@@ -28,6 +28,7 @@ comptime PATCH_SEP: Int = 28
 comptime PATCH_JN: Int = 32
 comptime PATCH_JT: Int = 36
 comptime PATCH_JU: Int = 40
+comptime PATCH_APART: Int = 44
 
 
 @always_inline
@@ -39,11 +40,6 @@ def _of_patches(p: Array[RowPtr, TILE_WIDTH], at: Int) -> Tuple[TileF32, TileF32
     )
 
 
-@always_inline
-def _gather3(world: PhysicsWorld, x: Int, y: Int, z: Int, idx: TileU32) -> Vec3Tile:
-    return Vec3Tile(gather_col(world, x, idx), gather_col(world, y, idx), gather_col(world, z, idx))
-
-
 def prepare_tiles(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Copies patches into their lanes and computes effective masses. Needs the body rows. Returns how
     many tiles have a contact that bounces."""
@@ -52,7 +48,8 @@ def prepare_tiles(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> 
     var none = PatchF32(0.0)
     var massless = UInt32(world.capacity)
     var blank = ContactPatch(
-        massless, massless, 0, 0, Vec3f(0.0, 0.0, 0.0), 0, 0, 0, 0.0, 0.0, PatchU32(0), none, none, none, none, none, none, none
+        massless, massless, 0, 0, Vec3f(0.0, 0.0, 0.0), 0, 0, 0, 0.0, 0.0, PatchU32(0), none, none, none, none, none, none, none,
+        Vec3f(0.0, 0.0, 0.0), 0,
     )
     var bouncy = 0
     for tile in range(begin, end):
@@ -91,13 +88,10 @@ def _fill_tile(world: PhysicsWorld, t: RowPtr, p: Array[RowPtr, TILE_WIDTH]) -> 
     _put(t, ROW_RESTITUTION, bounce)
     var gravity = Vec3Tile(TileF32(world.gravity_x), TileF32(world.gravity_y), TileF32(world.gravity_z))
     _put(t, ROW_GRAVITY_N, gather_col(world, world.off_inv_mass, ib).gt(zero).select(zero, -gravity.dot(n)))
-    # From the center of A to that of B at the start of the step. A plane has no center to measure from,
-    # and nothing reads the lever arm of a fixed body.
+    # A plane has no center to measure from, and nothing reads the lever arm of a fixed body.
     var shape = bitcast[DType.uint32](gather_col(world, world.off_shape, ib))
-    var way = _gather3(world, world.off_px, world.off_py, world.off_pz, ib) - _gather3(
-        world, world.off_px, world.off_py, world.off_pz, ia
-    )
-    var apart = way * shape.eq(TileU32(SHAPE_PLANE)).select(zero, TileF32(1.0))
+    var way = _of_patches(p, PATCH_APART)
+    var apart = Vec3Tile(way[0], way[1], way[2]) * shape.eq(TileU32(SHAPE_PLANE)).select(zero, TileF32(1.0))
     var points = Int(bitcast[DType.uint32](bodies[2]).reduce_max())
     # A tile of single points stays in world axes
     _put3(t, ROW_APART, apart if points == 1 else axes.into(apart))

@@ -43,12 +43,12 @@ Recorded on 23 December 2026 with Malphas at `6bee228`, Box3D at `804557e`, Jolt
 | Stretch of 10 links with 100 times their weight, mm | 0 | 0.5 | 155 | 290 | 127 | 306 | 388 |
 | The same with 1000 times, mm | 0 | 96.2 | 580 | 5072 | 452 | 5275 | 3948 |
 | Drift of a column of 20 boxes in 20 s, mm | 0 | 26.6 | 106 | falls | 106 | falls | 7.8 |
-| The same with 40 boxes, mm | 0 | falls | 434 | falls | 434 | falls | 23.7 |
+| The same with 40 boxes, mm | 0 | 108 | 434 | falls | 434 | falls | 23.7 |
 | Balls at 200 m/s that cross a 2 cm wall, % | 0 | 0 | 0 | 0 | 0 | 0 | 100 |
 
 All but MuJoCo, which did not end, give the same bits in the pit with one and eight threads. A ball rolls down a ramp at its exact speed on every engine.
 
-Box3D is the fastest on most scenes, by 3.8 times on the pyramid and 1.9 in the pit, with half the substeps. Joints that close loops cost Malphas about five times as much as the other game engines. Jolt solves the packed block in 60 % of the time, with 15 times the drift. A column of 40 boxes falls in Malphas and stands in Box3D and Rapier.
+Box3D is the fastest on most scenes, by 3.8 times on the pyramid and 1.9 in the pit, with half the substeps. Joints that close loops cost Malphas about five times as much as the other game engines. Jolt solves the packed block in 60 % of the time, with 15 times the drift. A column of 40 boxes stands in Malphas, Box3D and Rapier. That cell of Malphas is newer than the rest: it was measured on 28 December 2026 on an AMD EPYC 7B12, on `7eb03818` with the contacts of [#634](https://github.com/calinrus-dev/malphas/issues/634). Without them the column fell after 16.3 s.
 
 ## Results on an i7-12700H
 
@@ -70,7 +70,7 @@ With one thread Malphas is the fastest of the four on the block, the net and the
 
 The net takes as long with eight threads as with one, because one thread solves the joints that close loops. Measured alone, both take 0.77 ms, except in one of 16 launches with eight threads, 0.921 ms. The table has 0.872 ms for eight threads, and another run of the same sequence gave 1.006 ms. After half a minute of load the processor reaches its power limit, and the clock of the P-cores falls from about 3.3 to 2.6 GHz. Under that load the best of eight rounds is 0.853 ms with one thread and 0.862 ms with eight. At `b4a43936` the row had 1.107 ms, because the joints of the net also woke threads that had nothing to solve. [#533](https://github.com/calinrus-dev/malphas/pull/533) fixed that.
 
-The accuracy rows of the other three engines repeat the table above, except for the energy of the elastic boxes in Jolt, 0.897. In Malphas the worst joint of the net is now off by 0.028 mm, the chain stretches by less than 0.001 mm with 100 and with 1000 times its weight, and the top sinks 0.29 mm. The column of 40 boxes still falls, with a drift of 12,311 mm against 434 mm in Box3D and Rapier. The pit gives the same bits with one and eight threads.
+The accuracy rows of the other three engines repeat the table above, except for the energy of the elastic boxes in Jolt, 0.897. In Malphas the worst joint of the net is now off by 0.028 mm, the chain stretches by less than 0.001 mm with 100 and with 1000 times its weight, and the top sinks 0.29 mm. The column of 40 boxes fell at this revision, with a drift of 12,311 mm against 434 mm in Box3D and Rapier. With the contacts of #634 it drifts 108.4 mm, and less than 0.001 mm of that sideways. The pit gives the same bits with one and eight threads.
 
 ```sh
 bash bench/physics/build.sh malphas box3d jolt rapier
