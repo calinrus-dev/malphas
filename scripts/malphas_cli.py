@@ -790,7 +790,7 @@ def cmd_playtest(args: argparse.Namespace) -> int:
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
-    mod = _checkout_script(args, "pack_project")
+    mod = _engine_script(args, "pack_project")
     project_dir = args.project_dir.expanduser().resolve()
     out_dir = args.out
     if out_dir is None:

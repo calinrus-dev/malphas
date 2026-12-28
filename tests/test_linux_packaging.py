@@ -617,6 +617,14 @@ class ExtractedReleaseTests(unittest.TestCase):
                                  {spv.name for spv in (share / "shaders").iterdir()})
         self.assert_stays_in_release("pack_project.py")
 
+    def test_pack_twice_from_a_read_only_release(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        self.addCleanup(_chmod_tree_rw, self.release)
+        _chmod_tree_ro(self.release)
+        for _ in range(2):
+            job = self.malphas("pack", "game", "--out", "packed")
+            self.assertEqual(job.returncode, 0, job.stderr)
+
     def test_missing_release_files_are_named(self) -> None:
         self.assertEqual(self.malphas("new", "game").returncode, 0)
         for command, entry, hint in (("dev", "editor", "extract the release archive again"), ("pack", "player", "'player_lib'")):
@@ -642,12 +650,20 @@ class ExtractedReleaseTests(unittest.TestCase):
                 self.assertRegex(job.stderr, r"\Aerror: [^\n]+\n\Z")
                 self.assertIn(f"{RELEASE_MOJO}, but found {OTHER_MOJO}", job.stderr)
         self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
+        packed = self.malphas("pack", "game", "--out", "packed")
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        bundle = self.work / "packed"
+        files = {path: path.read_bytes() for path in bundle.rglob("*") if path.is_file()}
+        self.assertLessEqual({bundle / "manifest.json", bundle / "bin" / "malphas-project-player"}, files.keys())
+        compiled = self.logged("mojo")
         for command, code in (("dev", 0), ("pack", 1)):  # Workbench still opens, with the error in its Console.
             with self.subTest(command=command):
-                job = self.malphas(command, "game", version=OTHER_MOJO)
+                out = ("--out", "packed") if command == "pack" else ()
+                job = self.malphas(command, "game", *out, version=OTHER_MOJO)
                 self.assertEqual(job.returncode, code)
                 self.assertIn(f"{RELEASE_MOJO}, but found {OTHER_MOJO}", job.stderr)
-        self.assertEqual(self.logged("mojo"), [])
+        self.assertEqual(self.logged("mojo"), compiled)
+        self.assertEqual({path: path.read_bytes() for path in bundle.rglob("*") if path.is_file()}, files)
 
     def test_play_does_not_open_a_project_that_fails_to_compile(self) -> None:
         self.assertEqual(self.malphas("new", "game").returncode, 0)

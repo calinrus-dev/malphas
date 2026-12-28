@@ -48,7 +48,7 @@ For a larger exercise with a reference image and supplied scenes, see [Build and
 
 Choose **Open Project** and enter a folder path such as `../My Game`, relative to the process working directory, or an absolute path. Supply the folder containing `malphas.project`. The limit is 240 bytes. Agents use `{"tool":"open_project","path":"../My Game"}`. Stop Play and save changes before switching.
 
-**Recent projects** lists the last four successfully opened folders, including agent requests. Each row opens the project's startup scene. Long paths show their trailing portion. Workbench stores the paths as entered in `.malphas-recent` in its working directory. A read-only or unrecognized file can leave changes to this list in memory only. Reopen the folder manually if it is missing from the list.
+**Recent projects** lists the last four successfully opened folders, including agent requests. Each row opens the project's startup scene. Long paths show their trailing portion. Workbench stores the paths as entered in `.malphas-recent` in its working directory. In an extracted release that is the project folder, so each project keeps its own list. A read-only or unrecognized file can leave changes to this list in memory only. Reopen the folder manually if it is missing from the list.
 
 ### Project files and startup order
 

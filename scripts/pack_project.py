@@ -341,11 +341,21 @@ def pack_project(
         if spv.stat().st_size == 0:
             raise RuntimeError(f"Shader file is empty: {spv}")
 
-    _clear_bundle_dir(out_dir, project_dir)
+    built = release_manifest()
+    git_sha = built["git_sha"] if built else _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    has_systems_lib = not skip_systems_build
+    systems_lib = f"libmalphas_project_systems{lib_ext}"
+    with tempfile.TemporaryDirectory(prefix="malphas_pack_lib_") as td:
+        # Build first: a failed build must keep the earlier bundle.
+        if has_systems_lib:
+            _compile_project_systems(project_dir, fields["systems"], profile, Path(td) / systems_lib)
+        _clear_bundle_dir(out_dir, project_dir)
+        (out_dir / "lib").mkdir(parents=True)
+        if has_systems_lib:
+            shutil.copy2(Path(td) / systems_lib, out_dir / "lib" / systems_lib)
     for sub in (
         "bin",
         "libexec",
-        "lib",
         "share/malphas/shaders",
         "share/malphas/project",
         "share/malphas/assets",
@@ -356,16 +366,6 @@ def pack_project(
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
     _make_executable(out_dir / "libexec" / "malphas_pal")
     shutil.copy2(player_lib, out_dir / "lib" / f"libmalphas_player{lib_ext}")
-
-    has_systems_lib = False
-    if not skip_systems_build:
-        _compile_project_systems(
-            project_dir,
-            fields["systems"],
-            profile,
-            out_dir / "lib" / f"libmalphas_project_systems{lib_ext}",
-        )
-        has_systems_lib = True
 
     for spv in spv_files:
         shutil.copy2(spv, out_dir / "share" / "malphas" / "shaders" / spv.name)
@@ -404,8 +404,6 @@ def pack_project(
         payload_files.append({"path": rel, "size": fpath.stat().st_size, "sha256": digest})
         agg.update(f"{digest}  {rel}\n".encode("utf-8"))
 
-    built = release_manifest()
-    git_sha = built["git_sha"] if built else _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
     manifest: dict[str, object] = {
         "name": project_dir.name,
         "bundle_type": "project-package",

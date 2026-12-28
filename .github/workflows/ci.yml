@@ -207,7 +207,7 @@ jobs:
           toolchain="$PWD/.pixi/envs/default"
           docker run --rm --network none --user "$(id -u):$(id -g)" -w /tmp -e HOME=/tmp -e MODULAR_CACHE_DIR=/tmp/mojo-cache \
             -e PATH="$toolchain/bin:/usr/bin:/bin" \
-            -v "$toolchain:$toolchain:ro" -v "$(ls "$PWD"/dist/malphas-[0-9]*-linux-x86_64.tar.gz):/release.tar.gz:ro" ubuntu:24.04 sh -euxc '
+            -v "$toolchain:$toolchain:ro" -v "$(ls "$PWD"/dist/malphas-[0-9]*-linux-x86_64.tar.gz):/release.tar.gz:ro" ubuntu:24.04 bash -euxo pipefail -c '
               mkdir release other
               tar -xzf /release.tar.gz -C release --strip-components=1
               release/bin/malphas new game --template third-person
@@ -215,10 +215,11 @@ jobs:
               release/bin/malphas check game
               release/bin/malphas play game --check-player | grep "PASS PLAYER"
               release/bin/malphas pack game --out packed
+              mv release moved  # The bundle must run without the release that packed it.
               packed/bin/malphas-project-player --check-player | grep "PASS PLAYER"
               printf "#!/bin/sh\necho Mojo 0.0.0\n" > other/mojo
               chmod +x other/mojo
-              if PATH="/tmp/other:$PATH" release/bin/malphas play game --check-player 2> refusal; then exit 1; fi
+              if PATH="/tmp/other:$PATH" moved/bin/malphas play game --check-player 2> refusal; then exit 1; fi
               grep "but found Mojo 0.0.0" refusal
             '
       - name: Verify Zero Editor Symbols in Host & Win64 Player Binaries
