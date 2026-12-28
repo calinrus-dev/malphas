@@ -473,18 +473,20 @@ class PlayableSliceTest(unittest.TestCase):
         x11, player = self.x11, self.player
         self.start()
 
-        def tap(keycode: int) -> None:
+        def press_until(keycode: int, state: str) -> None:
+            # Hold until the menu reports the transition so a slow frame cannot swallow a level-polled key.
             x11.key(KEY_PRESS, keycode)
-            time.sleep(0.1)
-            x11.key(KEY_RELEASE, keycode)
+            try:
+                player.until_menu(state)
+            finally:
+                x11.key(KEY_RELEASE, keycode)
 
         x11.key(KEY_PRESS, KEY_D)
         player.until("the checkpoint", lambda s: s.checkpoint)
         player.until("a step past the pad", lambda s: s.x > PAD_X + 0.4)
         x11.key(KEY_RELEASE, KEY_D)
         away = player.until("a stop", lambda s: s.gait == "idle")
-        tap(KEY_P)
-        player.until_menu("open")
+        press_until(KEY_P, "open")
         player.until_menu("focus 1")
         x11.move_mouse(20, 20)
         time.sleep(0.5)
@@ -500,20 +502,16 @@ class PlayableSliceTest(unittest.TestCase):
         player.until("a landing on the pad", lambda s: s.gait == "idle" and s.grounded)
 
         time.sleep(0.5)
-        tap(KEY_P)
-        player.until_menu("open")
+        press_until(KEY_P, "open")
         player.until_menu("focus 1")
         paused = len(player.samples)
         x11.key(KEY_PRESS, KEY_D)
         time.sleep(0.5)
         x11.key(KEY_RELEASE, KEY_D)
-        tap(KEY_DOWN)
-        player.until_menu("focus 2")
-        tap(KEY_UP)
-        player.until_menu("focus 1")
+        press_until(KEY_DOWN, "focus 2")
+        press_until(KEY_UP, "focus 1")
         self.assertEqual(len(player.samples), paused)
-        tap(KEY_ENTER)
-        player.until_menu("resume")
+        press_until(KEY_ENTER, "resume")
         x11.key(KEY_PRESS, KEY_D)
         player.until("a step after the menu", lambda s: s.gait == "walk")
         x11.key(KEY_RELEASE, KEY_D)

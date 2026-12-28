@@ -80,7 +80,7 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     player.controller = ThirdPersonController.spawn(Vec3f(6.0, 0.9, 0.0))
     player.camera.add_trauma(1.0)
     for tick in range(60):
-        player.step(room, ThirdPersonInput.idle(), DT, 0, cues)
+        player.step(room, ThirdPersonInput.idle(), DT, 0, cues, False)
         _check_eye(room, player.camera)
         assert_true(abs(player.controller.body.position.x) < 0.01 and player.camera.eye.distance(Vec3f(0.0, 1.4, 0.0)) < 2.0)
         assert_true(tick > 0 or player.camera.trauma > 0.9)
@@ -114,7 +114,7 @@ def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, 
     var now = inp
     for _ in range(steps):
         var cues = CueQueue()
-        player.step(room, now, DT, 0, cues)
+        player.step(room, now, DT, 0, cues, False)
         for i in range(cues.count):
             heard.append(cues.cues[i].kind)
         now.jump_pressed = False
