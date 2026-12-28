@@ -44,6 +44,9 @@ ALLOWED_UNDEF_PREFIXES = (
     "KGEN_CompilerRT_AlignedFree",
 )
 
+CORE_EXPORTS = ("malphas_init", "malphas_tick", "malphas_reload", "malphas_shutdown")
+SYSTEMS_EXPORTS = ("malphas_reload", "malphas_system_tick")
+
 # Mojo 1.3 IR writes `f0x...` float literals, which older LLVM cannot parse.
 MIN_LLVM = 23
 
@@ -134,17 +137,33 @@ def mojo_version() -> str:
     return found
 
 
-def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:
+def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3", target: str = "host") -> subprocess.CompletedProcess[str]:
     """Compiles the systems folder that `<stage>/game_systems` links to into the library that the hosts load.
 
     Every tool calls this, so a project that runs in Workbench also packs. Raises ValueError if a release finds another Mojo.
+    For `win64`, clang and lld link the IR as they do for the Win64 cores.
     """
+    clang = shutil.which("clang") if target == "win64" else None
+    if clang:
+        require_llvm(clang)
+    elif target == "win64":
+        raise FileNotFoundError(f"Win64 systems need clang {MIN_LLVM} or later and lld on PATH")
     if release_root():
         mojo_version()
+    emit = ("-D", "ASSERT=none", "--emit", "llvm") if clang else ("--emit", "shared-lib")
+    built = out_lib.with_suffix(".ll") if clang else out_lib
     job = run_mojo("build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
-                   "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib))
+                   *emit, str(ROOT / "scripts" / "project_module.mojo"), "-o", str(built))
     if job.returncode and "error:" not in job.stderr + job.stdout:  # The system killed it, for example without memory.
         job.stderr += f"error: mojo exited with code {job.returncode}\n"
+    if clang and not job.returncode:
+        try:
+            link_win64_dll(clang, built, out_lib, SYSTEMS_EXPORTS, opt_level=opt)
+        except (RuntimeError, subprocess.CalledProcessError) as exc:  # the symbol check, or clang and lld
+            raise RuntimeError(
+                f"Win64 project systems did not link: {exc}\nThey cannot call runtime or libc symbols that the freestanding "
+                "shim lacks, such as heap allocation, tanf, powf, fmodf or atan2f."
+            ) from exc
     return job
 
 
@@ -207,6 +226,7 @@ def _lower_ir_to_obj(
     *,
     fast_isel: bool,
     extra_flags: list[str],
+    opt_level: str = "-O3",
 ) -> list[Path]:
     """Lowers cleaned Mojo LLVM IR to one or more object files (parallel llvm-split for FastISel editor builds)."""
     compile_in = ir_path
@@ -219,7 +239,7 @@ def _lower_ir_to_obj(
             str(ir_path), "-o", str(bc_path),
         ])
         compile_in = bc_path
-    opt_flag = "-O0" if fast_isel else "-O3"
+    opt_flag = "-O0" if fast_isel else opt_level
     lsplit = shutil.which("llvm-split") if fast_isel else None
     if fast_isel and lsplit and compile_in.suffix == ".bc":
         workers = min(12, max(2, os.cpu_count() or 4))
@@ -478,6 +498,44 @@ def _stamp_matches(stamp_path: Path, out_lib: Path, expected: dict) -> bool:
     )
 
 
+def link_win64_dll(
+    clang: str, ir_file: Path, out_dll: Path, exports: tuple[str, ...], *, fast_isel: bool = False, opt_level: str = "-O3",
+) -> None:
+    """Lowers Mojo IR from this host to a Win64 DLL without a C runtime. The object stays next to it as `<name>.obj`."""
+    stolas_pal = ROOT / "deps" / "stolas" / "pal"
+    win_ir = out_dll.with_suffix(".win64.ll")
+    win_ir.write_text(scrub_llvm_ir_for_win64(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
+    shim_obj = out_dll.with_name("kgen_rt_shim.obj")
+    win_objs = _lower_ir_to_obj(
+        clang,
+        win_ir,
+        out_dll.with_suffix(".obj"),
+        fast_isel=fast_isel,
+        extra_flags=["--target=x86_64-pc-windows-msvc", "-fno-stack-protector"],
+        opt_level=opt_level,
+    )
+    check_symbol_whitelist(win_objs)
+    run_cmd([
+        clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
+        "-fno-builtin", "-fno-stack-protector", "-DSTOLAS_WIN64_FREESTANDING_DLL",
+        "-I", str(stolas_pal),
+        "-I", str(ROOT / "pal"),
+        "-c", str(stolas_pal / "stolas_kgen_shim.c"), "-o", str(shim_obj),
+    ])
+    inputs = [*map(str, win_objs), str(shim_obj)]
+    lld_link = shutil.which("lld-link")
+    if lld_link:
+        run_cmd([
+            lld_link, "/DLL", "/NOENTRY", "/MACHINE:X64", *(f"/EXPORT:{name}" for name in exports),
+            f"/OUT:{out_dll}", *inputs,
+        ])
+    else:
+        run_cmd([
+            clang, "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-shared", *inputs,
+            "-Wl,/NOENTRY", *(f"-Wl,/EXPORT:{name}" for name in exports), "-o", str(out_dll),
+        ])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=["host", "win64", "android-arm64"], default="host")
@@ -565,50 +623,7 @@ def main() -> int:
     ])
 
     if args.target == "win64":
-        win_ir = build_dir / "malphas_core.win64.ll"
-        win_ir.write_text(scrub_llvm_ir_for_win64(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
-
-        obj_file = build_dir / "malphas_core.obj"
-        shim_obj = build_dir / "kgen_rt_shim.obj"
-        out_dll = build_dir / "malphas_core.dll"
-
-        win_objs = _lower_ir_to_obj(
-            clang,
-            win_ir,
-            obj_file,
-            fast_isel=(args.entry == "editor"),
-            extra_flags=["--target=x86_64-pc-windows-msvc", "-fno-stack-protector"],
-        )
-        check_symbol_whitelist(win_objs)
-        run_cmd([
-            clang, "--target=x86_64-pc-windows-msvc", "-O2", "-ffreestanding",
-            "-fno-builtin", "-fno-stack-protector", "-DSTOLAS_WIN64_FREESTANDING_DLL",
-            "-I", str(stolas_pal),
-            "-I", str(ROOT / "pal"),
-            "-c", str(stolas_pal / "stolas_kgen_shim.c"), "-o", str(shim_obj),
-        ])
-        lld_link = shutil.which("lld-link")
-        if lld_link:
-            run_cmd([
-                lld_link, "/DLL", "/NOENTRY", "/MACHINE:X64",
-                "/EXPORT:malphas_init",
-                "/EXPORT:malphas_tick",
-                "/EXPORT:malphas_reload",
-                "/EXPORT:malphas_shutdown",
-                f"/OUT:{out_dll}",
-                *[str(o) for o in win_objs], str(shim_obj),
-            ])
-        else:
-            run_cmd([
-                clang, "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-shared",
-                *[str(o) for o in win_objs], str(shim_obj),
-                "-Wl,/NOENTRY",
-                "-Wl,/EXPORT:malphas_init",
-                "-Wl,/EXPORT:malphas_tick",
-                "-Wl,/EXPORT:malphas_reload",
-                "-Wl,/EXPORT:malphas_shutdown",
-                "-o", str(out_dll),
-            ])
+        link_win64_dll(clang, ir_file, build_dir / "malphas_core.dll", CORE_EXPORTS, fast_isel=(args.entry == "editor"))
         return 0
 
     if args.target == "android-arm64":

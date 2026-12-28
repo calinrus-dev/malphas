@@ -550,7 +550,8 @@ class ExtractedReleaseTests(unittest.TestCase):
         share = self.release / "share" / "malphas"
         for name in ("scripts/project_build.py", "scripts/build_core.py", "scripts/project_module.mojo", "pixi.toml", "pixi.lock",
                      "packages/ecs/__init__.mojo", "modules/sim_runtime/__init__.mojo", "runtime/abi/host.mojo",
-                     "deps/stolas/src/ui/__init__.mojo", "deps/phoenix/src/phx_audio/__init__.mojo"):
+                     "deps/stolas/src/ui/__init__.mojo", "deps/phoenix/src/phx_audio/__init__.mojo",
+                     "deps/stolas/pal/stolas_kgen_shim.c"):
             self.assertTrue((share / name).is_file(), name)
         self.assertEqual([folder.name for folder in (share / "runtime").iterdir()], ["abi"])
 

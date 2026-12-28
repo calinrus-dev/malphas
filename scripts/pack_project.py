@@ -46,6 +46,7 @@ from build_core import build_project_systems, release_manifest, release_root  # 
 from project_update import _scene_pack, validate_project  # noqa: E402
 
 PROFILES = ("debug", "release")
+TARGETS = ("host", "win64")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
 # The Player opens packs, sounds and imported models by path, and nothing unpacks project.mpak.zst for it.
 LOOSE_SUFFIXES = (".glb", ".mpak", ".wav")
@@ -74,18 +75,19 @@ def _compile_project_systems(
     systems_name: str,
     profile: str,
     out_lib: Path,
+    target: str = "host",
 ) -> None:
     """Compiles trusted project Mojo systems with profile optimization (-O1 debug, -O3 release)."""
     opt_flag = "-O1" if profile == "debug" else "-O3"
     with tempfile.TemporaryDirectory(prefix="malphas_pack_sys_") as td:
         stage = Path(td)
         (stage / "game_systems").symlink_to(project_dir / systems_name, target_is_directory=True)
-        built = stage / "systems.so"
-        res = build_project_systems(stage, built, opt_flag)
+        built = stage / f"systems{out_lib.suffix}"
+        res = build_project_systems(stage, built, opt_flag, target)
         if res.returncode != 0:
             detail = (res.stderr or res.stdout).strip()
             raise RuntimeError(f"Project systems build ({profile}, {opt_flag}) failed:\n{detail}")
-        _assert_zero_editor_symbols(built)
+        _assert_zero_editor_symbols(built.with_suffix(".obj") if target == "win64" else built)
         shutil.copy2(built, out_lib)
 
 
@@ -186,7 +188,8 @@ def _decompress_mpak(src_zst: Path, codec: str) -> bytes:
     if codec == "zstd":
         zstd_bin = shutil.which("zstd")
         if zstd_bin:
-            res = subprocess.run([zstd_bin, "-d", "-q", "-c", str(src_zst)], capture_output=True, check=True)
+            with src_zst.open("rb") as fin:
+                res = subprocess.run([zstd_bin, "-d", "-q", "-c"], stdin=fin, capture_output=True, check=True)
             return res.stdout
         from compression import zstd as py_zstd
 
@@ -194,6 +197,25 @@ def _decompress_mpak(src_zst: Path, codec: str) -> bytes:
     if codec == "zlib":
         return zlib.decompress(src_zst.read_bytes())
     raise RuntimeError(f"Unsupported mpak codec: {codec}")
+
+
+def _write_win64_launcher(out_dir: Path, has_systems_lib: bool, fields: dict[str, str]) -> None:
+    """Writes the Player launcher for Windows. It keeps the folder of the caller, like run-player.bat."""
+    scene_pack = _scene_pack(fields)
+    share = r"%~dp0..\share\malphas"
+    windows_pack = scene_pack.replace("/", "\\") if scene_pack else None
+    words = [
+        r'"%~dp0..\libexec\pal_win32.exe"',
+        r'--core "%~dp0..\lib\libmalphas_player.dll"',
+        rf'--shaders "{share}\shaders"',
+        rf'--project "{share}\project"',
+        *([r'--systems-lib "%~dp0..\lib\libmalphas_project_systems.dll"'] if has_systems_lib else []),
+        rf'--pak "{share}\project\{windows_pack}"' if windows_pack else "--pak @builtin",
+        f'--resource-dir "{share}"',
+        f"--width {fields['width']} --height {fields['height']} %*",
+    ]
+    lines = ("@echo off", "setlocal", " ".join(words), "exit /b %ERRORLEVEL%", "")
+    (out_dir / "bin" / "malphas-project-player.bat").write_bytes("\r\n".join(lines).encode("ascii"))
 
 
 def _write_launcher(out_dir: Path, lib_ext: str, has_systems_lib: bool, fields: dict[str, str]) -> None:
@@ -232,7 +254,7 @@ def verify_packed_bundle(out_dir: Path) -> dict[str, object]:
             raise RuntimeError(f"Missing or empty bundle metadata file: {req.name}")
 
     manifest = json.loads(manifest_json.read_text(encoding="utf-8"))
-    for key in ("profile", "git_sha", "files", "sha256"):
+    for key in ("profile", "platform", "git_sha", "files", "sha256"):
         if key not in manifest:
             raise RuntimeError(f"manifest.json missing required key: {key}")
 
@@ -263,7 +285,8 @@ def verify_packed_bundle(out_dir: Path) -> dict[str, object]:
         raise RuntimeError("SHA256SUMS does not match exact staged file inventory")
 
     # Verify non-empty Player core + zero editor symbols.
-    lib_ext = ".dylib" if platform.system().lower() == "darwin" else ".so"
+    system = str(manifest["platform"]).partition("-")[0]
+    lib_ext = {"win64": ".dll", "darwin": ".dylib"}.get(system, ".so")
     player_lib = out_dir / "lib" / f"libmalphas_player{lib_ext}"
     if not player_lib.is_file() or player_lib.stat().st_size == 0:
         raise RuntimeError(f"Missing or empty Player core: {player_lib}")
@@ -303,6 +326,7 @@ def pack_project(
     *,
     build_dir: Path | None = None,
     skip_systems_build: bool = False,
+    target: str = "host",
 ) -> dict[str, object]:
     """Packages a validated Malphas project using the selected build profile (`debug` or `release`)."""
     if profile not in PROFILES:
@@ -312,18 +336,21 @@ def pack_project(
     out_dir = out_dir.resolve()
     fields = validate_project(project_dir)
 
-    sys_name = platform.system().lower()
-    arch = platform.machine().lower()
-    lib_ext = ".dylib" if sys_name == "darwin" else ".so"
+    win64 = target == "win64"
+    sys_name = "win64" if win64 else platform.system().lower()
+    arch = "x86_64" if win64 else platform.machine().lower()
+    lib_ext = ".dll" if win64 else ".dylib" if sys_name == "darwin" else ".so"
+    pal_name = "pal_win32.exe" if win64 else "malphas_pal"
     release = release_root()
     if release and build_dir is None:
-        pal_bin = release / "libexec" / "malphas_pal"
-        player_lib = release / "lib" / f"libmalphas_player{lib_ext}"
+        pal_bin = ROOT / "cross" / pal_name if win64 else release / "libexec" / pal_name
+        player_lib = ROOT / "cross" / "malphas_core_win64_player.dll" if win64 else \
+            release / "lib" / f"libmalphas_player{lib_ext}"
         shaders_dir = ROOT / "shaders"
     else:
         art_root = build_dir.resolve() if build_dir is not None else ROOT / "build"
-        pal_bin = art_root / "verify" / "pal_posix"
-        player_lib = art_root / "host-player" / f"libmalphas_core{lib_ext}"
+        pal_bin = art_root / "verify" / (pal_name if win64 else "pal_posix")
+        player_lib = art_root / ("win64-player/malphas_core.dll" if win64 else f"host-player/libmalphas_core{lib_ext}")
         shaders_dir = art_root / "shaders"
     for label, path in (("pal", pal_bin), ("player_lib", player_lib), ("shaders", shaders_dir)):
         if not path.exists():
@@ -333,6 +360,9 @@ def pack_project(
     if player_lib.stat().st_size == 0:
         raise RuntimeError(f"Player core library is empty: {player_lib}")
     _assert_zero_editor_symbols(player_lib)
+    player_obj = player_lib.with_suffix(".obj")  # Beside a Win64 core in a checkout, but not in a release.
+    if player_obj.is_file():
+        _assert_zero_editor_symbols(player_obj)
 
     spv_files = sorted(shaders_dir.glob("*.spv"))
     if not spv_files:
@@ -348,7 +378,7 @@ def pack_project(
     with tempfile.TemporaryDirectory(prefix="malphas_pack_lib_") as td:
         # Build first: a failed build must keep the earlier bundle.
         if has_systems_lib:
-            _compile_project_systems(project_dir, fields["systems"], profile, Path(td) / systems_lib)
+            _compile_project_systems(project_dir, fields["systems"], profile, Path(td) / systems_lib, target)
         _clear_bundle_dir(out_dir, project_dir)
         (out_dir / "lib").mkdir(parents=True)
         if has_systems_lib:
@@ -363,8 +393,8 @@ def pack_project(
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
     _stage_engine_assets(out_dir / "share" / "malphas")
 
-    shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
-    _make_executable(out_dir / "libexec" / "malphas_pal")
+    shutil.copy2(pal_bin, out_dir / "libexec" / pal_name)
+    _make_executable(out_dir / "libexec" / pal_name)
     shutil.copy2(player_lib, out_dir / "lib" / f"libmalphas_player{lib_ext}")
 
     for spv in spv_files:
@@ -393,7 +423,10 @@ def pack_project(
         )
         asset_mode = "mpak" if mpak_meta else "loose"
 
-    _write_launcher(out_dir, lib_ext, has_systems_lib, fields)
+    if win64:
+        _write_win64_launcher(out_dir, has_systems_lib, fields)
+    else:
+        _write_launcher(out_dir, lib_ext, has_systems_lib, fields)
 
     payload_files: list[dict[str, object]] = []
     agg = hashlib.sha256()
@@ -473,7 +506,13 @@ def main(argv: list[str] | None = None) -> int:
         "--build-dir",
         type=Path,
         default=None,
-        help="Override engine build directory containing verify/pal_posix, host-player/, and shaders/",
+        help="Override engine build directory containing verify/, host-player/ or win64-player/, and shaders/",
+    )
+    parser.add_argument(
+        "--target",
+        choices=TARGETS,
+        default="win64" if platform.system() == "Windows" else "host",
+        help="Platform of the bundle. 'win64' cross-compiles the systems and needs a prebuilt pal_win32.exe",
     )
     parser.add_argument(
         "--skip-systems-build",
@@ -489,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out,
             build_dir=args.build_dir,
             skip_systems_build=args.skip_systems_build,
+            target=args.target,
         )
     except Exception as exc:
         print(f"FAIL PACK PROJECT | {exc}", file=sys.stderr)

@@ -261,7 +261,8 @@ def compress_mpak_zstd(src_mpak: Path, dst_zst: Path) -> tuple[int, int, str]:
     raw_sz = src_mpak.stat().st_size
     zstd_bin = _shutil.which("zstd")
     if zstd_bin:
-        _sp.run([zstd_bin, "-q", "-f", "-9", str(src_mpak), "-o", str(dst_zst)], check=True)
+        with src_mpak.open("rb") as fin, dst_zst.open("wb") as fout:
+            _sp.run([zstd_bin, "-q", "-f", "-9", "-c"], stdin=fin, stdout=fout, check=True)
         return raw_sz, dst_zst.stat().st_size, "zstd"
     # Portable stdlib fallback if zstd CLI is absent
     data = src_mpak.read_bytes()

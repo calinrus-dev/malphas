@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import build_core  # noqa: E402
 import new_project  # noqa: E402
 import pack_project  # noqa: E402
 import package_dist  # noqa: E402
@@ -415,6 +417,42 @@ class TestPackProject(unittest.TestCase):
             )
             self.assertNotEqual(res_sym.returncode, 0)
             self.assertIn("Editor symbol leaked", res_sym.stderr)
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("lld-link") and shutil.which("llvm-readobj"),
+                         "needs clang, lld-link and llvm-readobj")
+    def test_win64_systems_link_into_a_dll_with_the_two_entry_points(self) -> None:
+        ir = """target datalayout = "e-m:e-i64:64-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu"
+declare float @sinf(float)
+define i32 @malphas_reload(ptr %host, i64 %world) { ret i32 0 }
+define i32 @malphas_system_tick(i64 %world, i64 %keys, i32 %dt, i64 %layout) {
+  %x = bitcast i32 %dt to float
+  %y = call float @sinf(float %x)
+  %z = fptosi float %y to i32
+  ret i32 %z
+}
+"""
+
+        def mojo(*args: str) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(args[args.index("--emit") + 1], "llvm")
+            Path(args[args.index("-o") + 1]).write_text(ir, encoding="utf-8")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        dll = self.tmp / "libmalphas_project_systems.dll"
+        with patch.object(build_core, "run_mojo", mojo):
+            pack_project._compile_project_systems(self.project_dir, "systems", "debug", dll, "win64")
+        report = subprocess.check_output(["llvm-readobj", "--coff-exports", "--coff-imports", str(dll)], text=True)
+        self.assertIn("Format: COFF-x86-64", report)
+        self.assertEqual(re.findall(r"Name: (\S+)", report), ["malphas_reload", "malphas_system_tick"])  # and no imports
+
+        dll.unlink()
+        linked = ir
+        for symbol in ("tanf", "atan2f"):  # The symbol check refuses the first and lld-link the second.
+            ir = linked.replace("@sinf", f"@{symbol}")
+            with self.subTest(symbol=symbol), patch.object(build_core, "run_mojo", mojo), \
+                    self.assertRaisesRegex(RuntimeError, "freestanding shim lacks"):
+                pack_project._compile_project_systems(self.project_dir, "systems", "debug", dll, "win64")
+            self.assertFalse(dll.exists())
 
     def test_out_directory_that_is_not_a_bundle_is_left_alone(self) -> None:
         def pack(out_dir: Path) -> None:

@@ -794,7 +794,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
     project_dir = args.project_dir.expanduser().resolve()
     out_dir = args.out
     if out_dir is None:
-        out_dir = project_dir / "dist" / f"{project_dir.name}-{args.profile}"
+        out_dir = project_dir / "dist" / f"{project_dir.name}-{args.profile}{'-win64' if args.target == 'win64' else ''}"
 
     argv = [
         str(project_dir),
@@ -805,6 +805,8 @@ def cmd_pack(args: argparse.Namespace) -> int:
     ]
     if args.build_dir is not None:
         argv.extend(["--build-dir", str(args.build_dir)])
+    if args.target is not None:
+        argv.extend(["--target", args.target])
     if args.skip_systems_build:
         argv.append("--skip-systems-build")
     return int(mod.main(argv))
@@ -871,6 +873,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_pack.add_argument("-o", "--out", type=Path, default=None, help="Output bundle directory")
     p_pack.add_argument("--build-dir", type=Path, default=None, help="Override engine build directory")
+    p_pack.add_argument("--target", choices=("host", "win64"), default=None, help="Platform of the bundle (default: this one)")
     p_pack.add_argument(
         "--skip-systems-build",
         action="store_true",

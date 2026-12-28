@@ -408,6 +408,13 @@ class TestMalphasCLI(unittest.TestCase):
                 sums = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
                 self.assertIn("  share/malphas/assets/luts/sampling_energy_manifest.json\n", sums)
 
+        for name in ("verify/pal_win32.exe", "win64-player/malphas_core.dll"):
+            (fake_build / name).parent.mkdir(exist_ok=True)
+            (fake_build / name).write_bytes(b"MZ-stub")
+        res = self._run_cli("pack", str(proj), "--target", "win64", "--build-dir", str(fake_build), "--skip-systems-build")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((proj / "dist" / "pack_game-release-win64" / "libexec" / "pal_win32.exe").is_file())
+
     @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
     def test_install_sh_install_and_uninstall_roundtrip(self) -> None:
         bundle = _make_fake_release_bundle(self.tmp)

@@ -55,7 +55,7 @@ def _clear_bundle_dir(out_dir: Path, project_dir: Path) -> None:
     if not out_dir.exists():
         return
     bundle_entries = {"bin", "libexec", "lib", "share", "manifest.json", "MANIFEST.txt", "SHA256SUMS"}
-    earlier_bundle = (out_dir / "libexec" / "malphas_pal").is_file() and \
+    earlier_bundle = any((out_dir / "libexec" / pal).is_file() for pal in ("malphas_pal", "pal_win32.exe")) and \
         {p.name for p in out_dir.iterdir()} <= bundle_entries
     holds_files = any(p.is_symlink() or not p.is_dir() for p in out_dir.rglob("*"))
     if project_dir.is_relative_to(out_dir) or (holds_files and not earlier_bundle):
@@ -109,6 +109,11 @@ def _make_executable(path: Path) -> None:
 
 def _assert_zero_editor_symbols(player_lib: Path) -> None:
     """Verifies with llvm-nm that the player shared library links zero runtime/workbench/ symbols."""
+    # A DLL has no symbol table, and a release ships it without its .obj. This finds only editor code that left a source path.
+    if player_lib.suffix == ".dll":
+        if b"runtime/workbench/" in player_lib.read_bytes():
+            raise RuntimeError(f"Editor code leaked into player shipping library: {player_lib.name}")
+        return
     nm_bin = shutil.which("llvm-nm") or shutil.which("nm")
     if not nm_bin:
         raise RuntimeError("llvm-nm / nm not found; cannot check the Player library for editor symbols")
