@@ -15,7 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from live_requirements import unavailable  # noqa: E402
 from visual_diff import read_ppm  # noqa: E402
 
 HOST = ROOT / "build" / "verify" / "pal_posix"
@@ -80,8 +82,11 @@ def glb(columns: list[tuple[dict, dict]], images: list[bytes], z: float = 0) -> 
     return pack_glb(doc, parts)
 
 
-@unittest.skipIf(MISSING, f"build first: {', '.join(MISSING)}")
 class GlbTextureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if MISSING:
+            unavailable(f"not built: {', '.join(MISSING)}")
+
     def render(self, *files: bytes) -> None:
         """The quads stand 40 m above the built-in scene under an even sky, with the sun at the upper right."""
         tmp = tempfile.TemporaryDirectory(prefix="malphas-glb-")
@@ -100,7 +105,7 @@ class GlbTextureTests(unittest.TestCase):
         env = {**os.environ, "XDG_RUNTIME_DIR": tmp.name, "MALPHAS_AUDIO_BACKEND": "null"}
         run = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, timeout=180, check=False)
         if run.returncode != 0 and "requires Vulkan" in run.stdout + run.stderr:
-            self.skipTest("no Vulkan 1.3 device")
+            unavailable("no Vulkan 1.3 device")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.image = read_ppm(folder / "out.ppm")
 

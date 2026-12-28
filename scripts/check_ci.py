@@ -84,7 +84,7 @@ def live_revision(pr: dict) -> tuple[str, str, str]:
     return pr["headRefOid"], target["oid"] if target else "", pr["baseRefName"]
 
 
-def failures(kind: str, jobs: dict[str, str], expected: tuple, current: tuple) -> list[str]:
+def failures(kind: str, jobs: dict[str, str], expected: tuple, current: tuple, oracle: str = "") -> list[str]:
     errors = []
     if expected != current:
         errors.append("The PR head or base changed. Test the current merge before review.")
@@ -92,6 +92,8 @@ def failures(kind: str, jobs: dict[str, str], expected: tuple, current: tuple) -
         errors.append("Missing or unknown verification scope")
     required = {"contributions": "success"}
     required.update(dict.fromkeys(TARGETS, "skipped" if kind in {"docs", "gates"} else "success"))
+    if oracle == "native":
+        required["pr-oracle"] = "success"
     for job, result in required.items():
         actual = jobs.get(job, "missing")
         if actual != result:
@@ -115,7 +117,7 @@ def main() -> int:
     jobs = {key: value["result"] for key, value in needs.items()}
     kind = needs["contributions"]["outputs"].get("scope", "")
     current = live_revision(json.load(sys.stdin)) if pr else expected
-    errors = failures(kind, jobs, expected, current)
+    errors = failures(kind, jobs, expected, current, needs["contributions"]["outputs"].get("oracle", ""))
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     lines = [
         f"## Revision check · {kind or 'unknown'}",

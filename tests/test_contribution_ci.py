@@ -67,6 +67,13 @@ class ContributionCI(unittest.TestCase):
             current[index] = "changed"
             self.assertTrue(failures("full", jobs, self.revision, tuple(current)))
 
+    def test_a_native_oracle_must_succeed_in_any_scope(self):
+        for kind, builds in (("full", "success"), ("gates", "skipped")):
+            jobs = {**dict.fromkeys(TARGETS, builds), "contributions": "success", "pr-oracle": "skipped"}
+            self.assertFalse(failures(kind, jobs, self.revision, self.revision, "none"))
+            self.assertTrue(failures(kind, jobs, self.revision, self.revision, "native"))
+            self.assertFalse(failures(kind, {**jobs, "pr-oracle": "success"}, self.revision, self.revision, "native"))
+
     def test_read_the_destination_branch_even_when_the_pr_still_records_the_old_base(self):
         jobs = dict.fromkeys((*TARGETS, "contributions"), "success")
         pr = {"headRefOid": "head", "baseRefName": "main", "baseRefOid": "base"}

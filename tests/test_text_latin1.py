@@ -12,7 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from live_requirements import unavailable  # noqa: E402
 from new_project import create_project  # noqa: E402
 from visual_diff import PpmImage, read_ppm  # noqa: E402
 
@@ -59,9 +61,10 @@ class FontTests(unittest.TestCase):
         self.assertEqual(len(set(glyphs.values())), len(glyphs))
 
 
-@unittest.skipIf(MISSING, f"build first: {', '.join(MISSING)}")
 class LiveTextTests(unittest.TestCase):
     def setUp(self) -> None:
+        if MISSING:
+            unavailable(f"not built: {', '.join(MISSING)}")
         tmp = tempfile.TemporaryDirectory(prefix="malphas-text-")
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
@@ -76,7 +79,7 @@ class LiveTextTests(unittest.TestCase):
             cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=300, check=False,
         )
         if run.returncode != 0 and "requires Vulkan" in run.stdout + run.stderr:
-            self.skipTest("no Vulkan 1.3 device")
+            unavailable("no Vulkan 1.3 device")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         return read_ppm(shot)
 

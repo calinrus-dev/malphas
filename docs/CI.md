@@ -55,11 +55,20 @@ It changes up to ten added lines, one at a time, in temporary clones of `HEAD` a
 - **Documentation only** means every change is a Markdown file under `docs/` or `bench/`, or one of `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md` and `.github/PULL_REQUEST_TEMPLATE.md`. Expect four skipped build jobs.
 - **Gates only** (`gates`) means every change is in the documentation set above or in the closed gate allowlist in [check_ci.py](../scripts/check_ci.py) (`scripts/check_docs.py`, `scripts/check_hygiene.py`, `scripts/check_invariants.py`, `scripts/check_pr_text.py`, `scripts/api_surface.py`, `scripts/audit_engine.py`, `scripts/audit_baseline.json`, `scripts/symbol_reach.py`, `scripts/repo_footprint.py`, `scripts/update_status_charts.py`, `scripts/mutation_check.py`, `scripts/reach_exceptions.json`, `docs/maturity.json`, `docs/assets/repo_footprint.svg`, `README.md`, `CHANGELOG.md`, and their unit tests), all verified directly by **Contribution checks**. Expect four skipped build jobs and no Lavapipe run. Changing `scripts/check_ci.py`, `sdk/README.md`, a workflow, or any engine source requires the full suite.
 
+A `feat`, `fix` or `perf` PR that changes product files must have one `Oracle: <command>` line in its description, or `Oracle: none (<reason>)` when no behavior changes, as in a deletion. [preflight.py](../scripts/preflight.py) accepts `python3 -m unittest tests/test_<name>.py`, `mojo run [-O<n>] [--Werror] [-I <dir>] tests/test_<name>.mojo`, `pixi run --frozen <task>` and a closed list of scripts. It runs the command three times. The clean base must pass, the base with the tests of the PR must fail, and `HEAD` must pass with at least one test run and without skipping the test that failed. A missing module, tool or submodule on the base is not a failing test. A test that does not compile there counts only if the compiler names something the PR adds. If the PR changes no test, the clean base itself must fail. Commands that need only Python run in **Contribution checks**, the rest in `pr-oracle`.
+
+Try it on a committed branch. The base goes to `build/oracle/` with its own submodule commits and the Pixi environment of the checkout, and is deleted at the end.
+
+```bash
+python3 scripts/preflight.py --base origin/main --oracle-only --oracle "python3 -m unittest tests/test_preflight.py"
+```
+
 [audit_engine.py](../scripts/audit_engine.py) tracks monotonic strictness metrics against [audit_baseline.json](../scripts/audit_baseline.json) and enforces `CATH-001` (rejecting diffs that add more than 40 product lines to a pillar where quality `Q` exceeds reach `R` by 4.0 points or more without raising `R`). [Daily Self-Audit](../.github/workflows/self-audit.yml) runs the audit and inspects `nightly-o3.yml`, `macos.yml`, and `visual-ci.yml` on `main`.
 - **Revision check** requires the live destination branch to point at the first parent that was tested. It also checks the PR head and destination name. The event can record an older base after another merge. The Actions summary shows the tested commits, any difference from the recorded base, each job result and the run link. A cancelled run can lack a final report. Missing evidence is a reason to wait.
 
 | Full-suite job ID | What it establishes |
 | --- | --- |
+| `pr-oracle` | The oracle of the PR when it needs a compiler, submodules or built products. Skipped otherwise, in any scope |
 | `verify-abi-and-gates` | Linux C gates, Android SPIR-V tests and an NDK ARM64 cross-build |
 | `verify-mojo-tests` | `test-tools`, `test-engine` and `test-standalone`, the three shards of `pixi run test`, on separate machines |
 | `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
