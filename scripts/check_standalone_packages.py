@@ -269,7 +269,7 @@ PACKAGES: tuple[StandalonePackage, ...] = (
             "tests/test_physics_solver.mojo", "tests/test_physics_joints.mojo", "tests/test_physics_drives.mojo",
             "tests/test_physics_queries.mojo", "tests/test_physics_hull.mojo", "tests/test_physics_mesh.mojo",
             "tests/test_physics_snapshot.mojo", "tests/test_physics_threads.mojo", "tests/test_physics_character.mojo",
-            "tests/test_physics_batch.mojo",
+            "tests/test_physics_batch.mojo", "tests/test_physics_stress.mojo",
         ),
     ),
     StandalonePackage(
