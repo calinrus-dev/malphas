@@ -7,10 +7,12 @@ from ecs.registry import (
     STORAGE_TAG_ZERO, COMP_FLAG_UNBOUND,
     MAX_COMPONENTS,
     MAX_RESOURCES,
-    RESOURCE_ARENA_BYTES,
+    RESOURCE_HASH,
+    RESOURCE_HELD,
     MAX_EVENT_CHANNELS,
     EVENT_CHANNEL_CAP,
     ComponentDesc,
+    ResourceOpFn,
     ResourceSlot,
     EventRecord,
     EventChannel,
@@ -49,7 +51,9 @@ from ecs.world_core import (
     _round_page_4k,
     _copy_raw_bytes,
     _zero_raw_bytes,
+    ecs_drop_resource,
     ecs_is_alive,
+    free_pages,
     _fire_comp_lifecycle,
     _fire_observers_comp_id,
     _has_comp_callbacks,
@@ -246,19 +250,41 @@ def ecs_component_rows(world: EcsWorld, comp_id: Int) -> Int:
 # =========================================================================
 # Typed World Resources & Double-Buffered Pull Events
 # =========================================================================
+def ecs_claim_resource(
+    mut world: EcsWorld, name_hash: UInt64, type_hash: UInt64, size_bytes: Int, align_bytes: Int = 64
+) -> Int:
+    """The slot of a type name, with a block of `size_bytes` that holds no value yet. `align_bytes` is a power of two up to
+    4096, and the block is aligned to 64 at least. What it held before is destroyed, also if another build of the type put
+    it there. Without memory, or with `MAX_RESOURCES` other names in the world, it returns -1 and changes nothing else than
+    `resource_refused`."""
+    var slots = world.resources(); var count = Int(world.resource_count); var rid = 0
+    while rid < count and slots[unsafe_offset=rid].name_hash != name_hash: rid += 1
+    var old = slots[unsafe_offset=rid] if rid < count else ResourceSlot.empty()
+    var align = max(align_bytes, 64); var size = max(size_bytes, 1); var address = old.address
+    # `aligned_alloc` wants a multiple of the alignment, and the host frees with the size it was asked for. Only
+    # alignments above 64 are rounded here: allocators round to 64 themselves.
+    var bytes = UInt32((size + align - 1) & ~(align - 1) if align > 64 else size)
+    if old.size_bytes != bytes or (old.address & UInt64(align - 1)) != 0:
+        var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
+        address = _alloc_raw(alloc_fn, UInt64(bytes), UInt32(align)) if rid < MAX_RESOURCES else UInt64(0)
+        if address == 0:
+            world.resource_refused = max(world.resource_refused, 1)
+            return -1
+    if rid < count: ecs_drop_resource(world, rid)
+    if address != old.address and old.address != 0:
+        free_pages(Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[], old.address, UInt64(old.size_bytes))
+    slots[unsafe_offset=rid] = ResourceSlot(type_hash, name_hash, address, 0, bytes, world.change_epoch, 0, 0)
+    world.resource_count = UInt32(max(count, rid + 1))
+    return rid
+
+
 def ecs_register_resource(mut world: EcsWorld, type_hash: UInt64, size_bytes: Int, align_bytes: Int = 16) -> Int:
-    var rid = Int(world.resource_count)
-    if rid >= MAX_RESOURCES:
-        return -1
-    var a = max(align_bytes, 8)
-    var aligned_off = (Int(world.resource_arena_used) + a - 1) & ~(a - 1)
-    if aligned_off + size_bytes > RESOURCE_ARENA_BYTES:
-        return -1
-    world.resources()[unsafe_offset=rid] = ResourceSlot(
-        type_hash, UInt32(aligned_off), UInt32(size_bytes), UInt32(a), 0, 1, 0
-    )
-    world.resource_arena_used = UInt32(aligned_off + size_bytes)
-    world.resource_count = UInt32(rid + 1)
+    """A zeroed resource of plain bytes under a constant, for the engine. `align_bytes` can be 64 at most."""
+    var rid = ecs_claim_resource(world, type_hash, type_hash, size_bytes)
+    if rid >= 0:
+        ref slot = world.resources()[unsafe_offset=rid]
+        _zero_raw_bytes(slot.address, Int(slot.size_bytes))
+        slot.flags = RESOURCE_HELD
     return rid
 
 
@@ -267,9 +293,9 @@ def ecs_set_resource(mut world: EcsWorld, res_id: Int, data_addr: UInt64, size_b
         return False
     var slots = world.resources()
     var slot = slots[unsafe_offset=res_id]
-    if slot.active == 0 or size_bytes > Int(slot.size_bytes):
+    if (slot.flags & RESOURCE_HELD) == 0 or size_bytes > Int(slot.size_bytes):
         return False
-    _copy_raw_bytes(world.resource_arena_addr() + UInt64(slot.arena_offset), data_addr, size_bytes)
+    _copy_raw_bytes(slot.address, data_addr, size_bytes)
     slot.changed_epoch = world.change_epoch
     slots[unsafe_offset=res_id] = slot
     return True
@@ -280,9 +306,7 @@ def ecs_get_resource(world: EcsWorld, res_id: Int) -> UInt64:
     if res_id < 0 or res_id >= Int(world.resource_count):
         return 0
     var slot = world.resources()[unsafe_offset=res_id]
-    if slot.active == 0:
-        return 0
-    return world.resource_arena_addr() + UInt64(slot.arena_offset)
+    return slot.address if (slot.flags & RESOURCE_HELD) != 0 else UInt64(0)
 
 
 def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:
@@ -292,9 +316,18 @@ def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:
     var slots = world.resources()
     for i in range(Int(world.resource_count)):
         var s = slots[unsafe_offset=i]
-        if s.active != 0 and s.type_hash == type_hash:
+        if (s.flags & RESOURCE_HELD) != 0 and s.type_hash == type_hash:
             return i
     return -1
+
+
+def ecs_hash_resource(world: EcsWorld, res_id: Int) -> UInt64:
+    """Hash of a value and its type, or 0 if the type is not `Hashable`."""
+    var slot = world.resources()[unsafe_offset=res_id]
+    if (slot.flags & RESOURCE_HELD) == 0 or slot.op_fn == 0:
+        return 0
+    var op = Pointer(to=slot.op_fn).unsafe_bitcast[ResourceOpFn]()[]
+    return op(slot.block[NoneType, MutUntrackedOrigin](), RESOURCE_HASH, slot.type_hash)
 
 
 def ecs_find_event_channel_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:

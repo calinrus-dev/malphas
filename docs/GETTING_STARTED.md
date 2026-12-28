@@ -141,7 +141,7 @@ See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iter
 | `rotate_y(world, entity, radians)`, `set_yaw(world, entity, radians)` | Turn about Y, and stand upright at an angle. |
 | `set_scale(world, entity, scale)` | Set the size along each axis. |
 
-`World` keeps the rest: `world.insert(entity, component)`, `world.despawn(entity)`, and state between ticks with `world.insert_resource(state)` and `world.resource[State]()`. A restart clears that state. So does a live reload that changes the fields of `State`.
+`World` keeps the rest: `world.insert(entity, component)`, `world.despawn(entity)`, and state between ticks with `world.insert_resource(state)` and `world.resource[State]()`. The state can own memory, such as a `List`. A system that changes it and the world takes it out with `world.take_resource[State]()` and puts it back with `world.insert_resource(state^)`, which returns `False` without memory or with 64 other types in the world. A restart clears that state. So does a live reload that changes the fields of `State`, and every live reload if `State` owns memory.
 
 ```mojo
 from ecs import World

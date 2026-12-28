@@ -24,6 +24,7 @@ from ecs.world import (
     ecs_has_component,
 )
 from ecs.world_memory import _raw_bytes
+from ecs.world_storage import ecs_hash_resource
 from physics import (
     BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, PhysicsWorld,
 )
@@ -248,10 +249,18 @@ def _mix_bodies(h_in: UInt64, physics: PhysicsWorld) -> UInt64:
     return h
 
 
+def _sum_resources(raw: EcsWorld) -> UInt64:
+    """Adds up the resources of a project that are `Hashable`, as slots follow registration."""
+    var total = UInt64(0)
+    for i in range(Int(raw.resource_count)): total += ecs_hash_resource(raw, i)
+    return total
+
+
 def sim_state_hash(world: World, physics: PhysicsWorld, skin: SkinRuntime, tick: UInt64) -> UInt64:
-    """Hash of a game after `tick` ticks, to compare runs of one binary. It leaves out state that only shows in a later
-    tick: contacts, joint impulses, queued motions and pending triggers."""
-    var h = _mix_bodies(replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(world), tick), physics)
+    """Hash of a game after `tick` ticks, to compare runs of one binary. It leaves out resources that are not `Hashable`, and
+    state that only shows in a later tick: contacts, joint impulses, queued motions and pending triggers."""
+    var h = replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(world), _sum_resources(world.raw()))
+    h = _mix_bodies(replay_fnv64_mix_u64(h, tick), physics)
     for slot in range(Int(skin.slot_count)):
         var state = skin_runtime_state(skin, slot)
         for i in range(len(state)):

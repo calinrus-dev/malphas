@@ -60,7 +60,7 @@ struct CueQueue(Copyable, Movable):
 def sim_bind_cue_resource(mut ecs: World):
     """Publishes an empty queue. `sim_tick_project_systems` binds it before each tick and plays it after."""
     if not sim_cues(ecs):
-        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_CUES_HASH, size_of[CueQueue]())
+        if ecs_register_resource(ecs.raw_mut(), RESOURCE_CUES_HASH, size_of[CueQueue]()) < 0: return  # No memory
         sim_cues(ecs).value()[] = CueQueue()
     sim_cues(ecs).value()[].count = 0
 

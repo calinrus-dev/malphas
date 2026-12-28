@@ -4,8 +4,8 @@ from std.memory import OpaquePointer
 from ecs.types import AllocPagesFn, FreePagesFn
 
 
-def _alloc_raw(alloc_fn: AllocPagesFn, size_bytes: UInt64) -> UInt64:
-    var p = alloc_fn(size_bytes, 64)
+def _alloc_raw(alloc_fn: AllocPagesFn, size_bytes: UInt64, align_bytes: UInt32 = 64) -> UInt64:
+    var p = alloc_fn(size_bytes, align_bytes)
     if not p:
         return 0
     return UInt64(Int(p.value()))

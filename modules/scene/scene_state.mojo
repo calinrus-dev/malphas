@@ -96,7 +96,7 @@ def scene_state_get(world: World) -> SceneState:
 
 
 def scene_state_set(mut world: World, state: SceneState):
-    """Writes SceneState into the world's ECS resource arena (auto-registering if absent)."""
+    """Writes SceneState into the world (auto-registering if absent)."""
     var rid = _ensure_scene_state_rid(world, state.sim_running)
     if rid < 0:
         return

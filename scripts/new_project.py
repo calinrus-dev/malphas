@@ -89,7 +89,7 @@ comptime TOUCH: Float32 = 0.05  # Largest gap in meters to an object that the av
 comptime KICK_MASS: Float32 = 1.5  # kg. A lighter object leaves faster than the avatar runs.
 
 
-struct ThirdPersonPlayer(Copyable, Movable):
+struct ThirdPersonPlayer(Movable):
     """Controller and camera state between ticks. Stored as a world resource, so a restart resets it."""
 
     var controller: ThirdPersonController
@@ -135,10 +135,10 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     guard found and physics else:
         return
     var avatar = found.value()
-    if not world.resource[ThirdPersonPlayer]():
-        _ = world.insert_resource(ThirdPersonPlayer(get_position(world, avatar).value()))
-
-    var player = world.resource[ThirdPersonPlayer]().value().get().copy()
+    var kept = world.take_resource[ThirdPersonPlayer]()
+    if not kept:
+        kept = ThirdPersonPlayer(get_position(world, avatar).value())
+    var player = kept.take()
     var inp = third_person_input_from_map(keys)
     player.camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
     var s = sin(player.camera.yaw)
@@ -154,7 +154,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     set_yaw(world, avatar, player.controller.facing_yaw)
     var focus, distance = player.camera.orbit_view()
     scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    _ = world.insert_resource(player)
+    _ = world.insert_resource(player^)
 '''
 
 THIRD_PERSON_README = f"""# Malphas Third-Person Project

@@ -68,6 +68,7 @@ from .project_runtime import (
     sim_load_mscene,
     sim_mark_synced_positions,
     sim_restart_authored,
+    sim_state_refused,
     sim_step_physics_with_audio,
     sim_tick_project_systems,
     sim_world_destroy,

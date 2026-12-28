@@ -163,7 +163,7 @@ The Player stores the owning world pointer in the host frame state. Initializati
   - Deterministic compile-time FNV-1a 64-bit `schema_hash_of[T]()` (`PlanarSchemaInfo` `32 B` matching `MalphasComponentSchema`).
   - Dotted nested `FieldDesc` reflection metadata (`pos.x`, `FIELD_FLAG_PLANAR_SOA`, `FIELD_FLAG_UI_SLIDER/COLOR/ANGLE/READONLY/VEC3_GROUP/CHECKBOX`) + `CompNameEntry` (`256 * 32 B`) for zero-boilerplate Workbench Property Inspector introspection.
   - `GpuPlanarLayoutDesc` stores leaf offsets in 64-byte blocks. Each column occupies `align_up_64(entity_cap * leaf_size)` bytes.
-- **Stored types:** components and resources are copied as bytes, so their copy and destructor must be trivial (zero-size tags excepted). A type that owns memory, such as a `String`, a `List` or an `Array[String, 4]` field, fails to compile.
+- **Stored types:** components are copied as bytes, so their copy and destructor must be trivial (zero-size tags excepted). A component that owns memory, such as a `String`, a `List` or an `Array[String, 4]` field, fails to compile. A resource only has to be `Movable`: the world keeps each one in a block of its own and destroys it.
 - **Automatic Per-Field SoA (`STORAGE_TABLE_PLANAR_SOA = 5`) & `PlanarView[T]`:**
   - `ecs_register_typed[T]` automatically routes hot scalar POD structs (`LEAF_COUNT <= 16`) into **True Per-Field SoA** columns (`CompPlanarLayout` side-table inside `POOL_ARCHETYPES_BYTES`, preserving `Archetype == 512 B` and `SlabHeader == 128 B`).
   - `ecs_arch_planar_view[T](arch, slab_addr, comp_id) -> PlanarView[T]` returns 64B-aligned per-leaf column pointers (`col_f32/u32/i32`, `load_f32_tile`, `store_f32_tile`, `load_tile`, `store_tile`) with layout bit-identical to `GpuPlanarLayoutDesc`.

@@ -71,7 +71,7 @@ def world_from_hook(world_addr: UInt64) -> ref [MutUntrackedOrigin] World:
 
 @always_inline
 def scene_resource[T: AnyType](ref world: World, type_hash: UInt64) -> Optional[Pointer[T, origin_of(world)]]:
-    """The resource registered under `type_hash`, borrowed from the arena of `world`."""
+    """The resource registered under `type_hash`, borrowed from `world`."""
     var addr = ecs_get_resource(world.raw(), ecs_find_resource_by_hash(world.raw(), type_hash))
     if addr == 0:
         return None

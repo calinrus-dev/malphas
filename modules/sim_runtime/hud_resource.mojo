@@ -14,7 +14,7 @@ comptime _BUFFER_BYTES: UInt64 = 16384
 
 
 struct HudBuffer(TrivialRegisterPassable):
-    """Pages of a host that hold the quads. All resources of a world share 16 KiB, too few for them."""
+    """Pages of a host that hold the quads, for every world that it runs."""
 
     var address: UInt64
 
@@ -60,8 +60,8 @@ def sim_bind_hud_resource(mut ecs: World, buffer: HudBuffer, width: UInt32, heig
     """Publishes an empty HUD of that size. The host binds it before each project tick, as `sim_bind_physics_resource`."""
     if buffer.address == 0:
         return
-    if not sim_hud(ecs):
-        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_HUD_HASH, size_of[HudOverlay]())
+    if not sim_hud(ecs) and ecs_register_resource(ecs.raw_mut(), RESOURCE_HUD_HASH, size_of[HudOverlay]()) < 0:
+        return
     sim_hud(ecs).value()[] = HudOverlay(Float32(width), Float32(height), 0, buffer.address)
 
 

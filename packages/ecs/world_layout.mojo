@@ -8,31 +8,30 @@ from ecs.registry import (
     MAX_EVENT_CHANNELS,
 )
 
-comptime ECS_WORLD_SCHEMA_HASH: UInt64 = 0x3867FC8948D91F29
+comptime ECS_WORLD_SCHEMA_HASH: UInt64 = 0xB361DDE7B1B78D69
 comptime SNAPSHOT_MAGIC: UInt64 = 0x4D414C50534E4150  # "MALPSNAP"
 
-# Layout offsets inside POOL_ARCHETYPES_BYTES (819,200 B = 800 KiB, all 64B aligned)
+# Layout offsets inside POOL_ARCHETYPES_BYTES (790,528 B = 772 KiB, all 64B aligned)
 comptime OFF_ARCHETYPES: Int = 0                                   # 1024 * 512 = 524,288 B
 comptime OFF_ARCH_HASH: Int = 524288                               # 2048 * 2   =   4,096 B
 comptime OFF_WORLD_HOOKS: Int = 528384                             #   16 * 32  =     512 B (1024 B slice)
 comptime OFF_OBSERVERS: Int = 529408                               #   32 * 32  =   1,024 B
 comptime OFF_COMP_REGISTRY: Int = 530432                           #  256 * 64  =  16,384 B
 comptime OFF_SPARSE_POOLS: Int = 546816                            #   32 * 64  =   2,048 B
-comptime OFF_RESOURCES: Int = 548864                               #   64 * 32  =   2,048 B
-comptime OFF_RESOURCE_ARENA: Int = 550912                          # 16,384 B
-comptime OFF_EVENT_CHANNELS: Int = 567296                          #   16 * 32  =     512 B
-comptime OFF_ARENA_BLOCKS: Int = 567808                            # 2048 * 8   =  16,384 B
-comptime OFF_QUERY_SCRATCH: Int = 584192                           # 64 * 1024 * 2 = 131,072 B
-comptime OFF_FIELD_DESCS: Int = 715264                             # 1024 * 48  =  49,152 B
-comptime OFF_WORKER_CMD_COUNTS: Int = 768256                       #   64 * 64  =   4,096 B (64B padded)
-comptime OFF_DEPTH_LEVEL_PTRS: Int = 772352                        #   32 * 8   =     256 B
-comptime OFF_DEPTH_LEVEL_CAPS: Int = 772608                        #   32 * 4   =     128 B
-comptime OFF_DEPTH_COUNTS: Int = 772736                            #   32 * 4   =     128 B
-comptime OFF_DEPTH_CLEAN: Int = 772864                             #   32 * 1   =      32 B
-comptime OFF_COMP_PLANAR_LAYOUTS: Int = 772928                     #  256 * 64  =  16,384 B
-comptime OFF_COMP_NAMES: Int = 789312                              #  256 * 32  =   8,192 B
-comptime OFF_FIELD_DEFAULTS: Int = 797504                          # 1024 * 8   =   8,192 B
-comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (805,696 B used)
+comptime OFF_RESOURCES: Int = 548864                               #   64 * 48  =   3,072 B
+comptime OFF_EVENT_CHANNELS: Int = 551936                          #   16 * 32  =     512 B
+comptime OFF_ARENA_BLOCKS: Int = 552448                            # 2048 * 8   =  16,384 B
+comptime OFF_QUERY_SCRATCH: Int = 568832                           # 64 * 1024 * 2 = 131,072 B
+comptime OFF_FIELD_DESCS: Int = 699904                             # 1024 * 48  =  49,152 B
+comptime OFF_WORKER_CMD_COUNTS: Int = 752896                       #   64 * 64  =   4,096 B (64B padded)
+comptime OFF_DEPTH_LEVEL_PTRS: Int = 756992                        #   32 * 8   =     256 B
+comptime OFF_DEPTH_LEVEL_CAPS: Int = 757248                        #   32 * 4   =     128 B
+comptime OFF_DEPTH_COUNTS: Int = 757376                            #   32 * 4   =     128 B
+comptime OFF_DEPTH_CLEAN: Int = 757504                             #   32 * 1   =      32 B
+comptime OFF_COMP_PLANAR_LAYOUTS: Int = 757568                     #  256 * 64  =  16,384 B
+comptime OFF_COMP_NAMES: Int = 773952                              #  256 * 32  =   8,192 B
+comptime OFF_FIELD_DEFAULTS: Int = 782144                          # 1024 * 8   =   8,192 B
+comptime POOL_ARCHETYPES_BYTES: UInt64 = 790528                    # 772 KiB (790,336 B used)
 
 comptime POOL_CMDS_BYTES: UInt64 = UInt64(MAX_WORKERS * CMDS_PER_WORKER * 48)
 comptime POOL_CMD_PAYLOAD_BYTES: UInt64 = UInt64(MAX_WORKERS * CMD_PAYLOAD_BYTES_PER_WORKER)

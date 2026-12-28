@@ -1,3 +1,4 @@
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.sys import size_of
 from ecs.types import DispatchJobsFn
@@ -47,8 +48,10 @@ comptime COMP_FLAG_SHARED: UInt8 = 1 << 7      # Its type has these values, and 
 comptime COMP_FLAGS_REPLACED: UInt8 = COMP_FLAG_RETIRED | COMP_FLAG_FOREIGN  # No picker offers them
 comptime MAX_COMPONENTS: Int = 256       # 256-bit CompMask256 (w0:0..63, w1:64..127, w2:128..191, w3:192..255)
 comptime MAX_FIELD_DESCS: Int = 1024     # Runtime FieldDesc introspection table entries
-comptime MAX_RESOURCES: Int = 64
-comptime RESOURCE_ARENA_BYTES: Int = 16384
+comptime MAX_RESOURCES: Int = 64         # `SystemNode` keeps their slots in 64-bit masks
+comptime RESOURCE_HELD: UInt32 = 1 << 0  # In `ResourceSlot.flags`: the block holds a value
+comptime RESOURCE_DROP: UInt64 = 0       # Operations of a `ResourceOpFn`
+comptime RESOURCE_HASH: UInt64 = 1
 comptime MAX_EVENT_CHANNELS: Int = 16
 comptime EVENT_CHANNEL_CAP: Int = 512    # 512 events/frame per buffer (double-buffered = 1024 slots)
 comptime MAX_SCHEDULE_SYSTEMS: Int = 32
@@ -57,6 +60,7 @@ comptime MAX_SCHEDULE_WAVES: Int = 32
 # Lifecycle & System C-ABI function signatures (<= 4 scalar args per AGENTS.md)
 comptime LifecycleFn = def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None
 comptime SystemRunFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
+comptime ResourceOpFn = def(OpaquePointer[MutUntrackedOrigin], UInt64, UInt64) thin abi("C") -> UInt64  # Value, operation, argument
 
 
 @fieldwise_init
@@ -299,19 +303,24 @@ struct ComponentDesc(TrivialRegisterPassable):
 
 @fieldwise_init
 struct ResourceSlot(TrivialRegisterPassable):
-    """32-byte world-global typed singleton resource descriptor."""
-    var type_hash: UInt64
-    var arena_offset: UInt32
-    var size_bytes: UInt32
-    var align_bytes: UInt32
+    """A value that the world owns, in a block of its own that never moves. A type name keeps its slot in a world."""
+    var type_hash: UInt64      # `schema_hash_of[T]`, or the constant of an engine resource
+    var name_hash: UInt64      # Of the type name alone, which a build with other fields shares
+    var address: UInt64        # Of the block
+    var op_fn: UInt64          # `ResourceOpFn` of the build that last wrote the value, or 0 for plain bytes
+    var size_bytes: UInt32     # Of the block
     var changed_epoch: UInt32
-    var active: UInt32
+    var flags: UInt32
     var pad0: UInt32
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0)
+
+    @always_inline
+    def block[T: AnyType, origin: Origin](self) -> Pointer[T, origin]:
+        return Pointer[T, origin](unsafe_from_address=Int(self.address))
 
 
 @fieldwise_init
@@ -516,7 +525,7 @@ def verify_registry_layouts():
     comptime assert size_of[CompPlanarLayout]() == 64, "CompPlanarLayout must be 64 bytes"
     comptime assert size_of[CompNameEntry]() == 32, "CompNameEntry must be 32 bytes"
     comptime assert size_of[ComponentDesc]() == 64, "ComponentDesc must be 64 bytes"
-    comptime assert size_of[ResourceSlot]() == 32, "ResourceSlot must be 32 bytes"
+    comptime assert size_of[ResourceSlot]() == 48, "ResourceSlot must be 48 bytes"
     comptime assert size_of[EventRecord]() == 32, "EventRecord must be 32 bytes"
     comptime assert size_of[EventChannel]() == 32, "EventChannel must be 32 bytes"
     comptime assert size_of[SystemNode]() == 112, "SystemNode must be 112 bytes"

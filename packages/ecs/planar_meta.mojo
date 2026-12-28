@@ -201,10 +201,10 @@ def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
 
 @always_inline
 def assert_pod_component[T: AnyType]():
-    """Components and resources are stored as bytes, so a `T` that owns memory would be read after it is freed."""
+    """Components are stored as bytes, so a `T` that owns memory would be read after it is freed."""
     # Zero-size tags need not be `Copyable`: nothing of them is stored.
     comptime assert size_of[T]() == 0 or (is_trivially_copyable[T] and is_trivially_deinitable[T]), (
-        "ECS components and resources are copied as bytes: the type must have a trivial copy and destructor, "
+        "ECS components are copied as bytes: the type must have a trivial copy and destructor, "
         "so it cannot own memory"
     )
 
@@ -218,35 +218,39 @@ def is_cold_type[T: AnyType]() -> Bool:
 @always_inline
 def leaf_dtype_code[T: AnyType]() -> UInt8:
     """Identifies supported scalar leaf types at comptime (including Bool, Int, UInt)."""
-    comptime nm = reflect[T].name()
-    comptime if nm == reflect[Float32].name():
-        return DTYPE_F32
-    elif nm == reflect[Float64].name():
-        return DTYPE_F64
-    elif nm == reflect[Int32].name():
-        return DTYPE_I32
-    elif nm == reflect[UInt32].name():
-        return DTYPE_U32
-    elif nm == reflect[Int64].name():
-        return DTYPE_I64
-    elif nm == reflect[UInt64].name():
-        return DTYPE_U64
-    elif nm == reflect[Int16].name():
-        return DTYPE_I16
-    elif nm == reflect[UInt16].name():
-        return DTYPE_U16
-    elif nm == reflect[Int8].name():
-        return DTYPE_I8
-    elif nm == reflect[UInt8].name():
-        return DTYPE_U8
-    elif nm == reflect[Bool].name():
-        return DTYPE_BOOL
-    elif nm == reflect[Int].name():
-        return DTYPE_I64 if size_of[Int]() == 8 else DTYPE_I32
-    elif nm == reflect[UInt].name():
-        return DTYPE_U64 if size_of[UInt]() == 8 else DTYPE_U32
-    else:
+    # A function pointer has no name to reflect.
+    comptime if not reflect[T].is_struct():
         return DTYPE_UNKNOWN
+    else:
+        comptime nm = reflect[T].name()
+        comptime if nm == reflect[Float32].name():
+            return DTYPE_F32
+        elif nm == reflect[Float64].name():
+            return DTYPE_F64
+        elif nm == reflect[Int32].name():
+            return DTYPE_I32
+        elif nm == reflect[UInt32].name():
+            return DTYPE_U32
+        elif nm == reflect[Int64].name():
+            return DTYPE_I64
+        elif nm == reflect[UInt64].name():
+            return DTYPE_U64
+        elif nm == reflect[Int16].name():
+            return DTYPE_I16
+        elif nm == reflect[UInt16].name():
+            return DTYPE_U16
+        elif nm == reflect[Int8].name():
+            return DTYPE_I8
+        elif nm == reflect[UInt8].name():
+            return DTYPE_U8
+        elif nm == reflect[Bool].name():
+            return DTYPE_BOOL
+        elif nm == reflect[Int].name():
+            return DTYPE_I64 if size_of[Int]() == 8 else DTYPE_I32
+        elif nm == reflect[UInt].name():
+            return DTYPE_U64 if size_of[UInt]() == 8 else DTYPE_U32
+        else:
+            return DTYPE_UNKNOWN
 
 
 @always_inline
@@ -291,6 +295,8 @@ def _is_gpu_pod[T: AnyType]() -> Bool:
         return False
     elif leaf_dtype_code[T]() != DTYPE_UNKNOWN:
         return True
+    elif not reflect[T].is_struct():
+        return False
     elif _is_leaf_node[T]():
         return not _name_contains_ptr_or_str(reflect[T].name())
     else:
@@ -390,6 +396,11 @@ def schema_hash_of[T: AnyType]() -> UInt64:
         h = _fnv_slice(h, reflect[T].name())
         h = _hash_leaves[T](h, 0)
         return h | 1
+
+
+def resource_name_hash[T: AnyType]() -> UInt64:
+    """The part of `schema_hash_of` that stays when the fields of a type change."""
+    return _fnv_slice(14695981039346656037, reflect[T].name()) | 1
 
 
 def _fill_leaf_meta[T: AnyType](

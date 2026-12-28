@@ -89,8 +89,8 @@ struct App(Movable):
         self._plugins[slot].built = True
         return True
 
-    def insert_resource[T: Copyable & Deinitable](mut self, value: T) raises AppError:
-        if not self.world.insert_resource(value):
+    def insert_resource[T: Movable & Deinitable](mut self, var value: T) raises AppError:
+        if not self.world.insert_resource(value^):
             raise AppError.capacity_exceeded
 
     def add_system[func: def(mut SystemCtx) thin -> None, *Ts: AccessMarker](

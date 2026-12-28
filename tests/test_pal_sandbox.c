@@ -20,7 +20,7 @@ void malphas_shutdown(MalphasHostTable* host) {
     host->frame_state->world_state_ptr = 0u;
 }
 #else
-#define _DEFAULT_SOURCE
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,13 +149,17 @@ int main(int argc, char** argv) {
     MalphasHostTable host = { .frame_state = &frame };
     ProjectIo io = {0};
     void* active = NULL;
+    void* replaced = NULL; /* Tick of the first build */
     for (int version = 1; version <= 2; ++version) {
         CHECK(copy_file(argv[version], "next.so") && rename("next.so", "lib.so") == 0, "publish project library");
         char lib[256];
         snprintf(lib, sizeof(lib), "%s/lib.so", ws);
         CHECK(project_load_library(&io, lib, &active, &host) == 0, "load project library");
         CHECK(io.tick && io.tick(0u, 0u, 0u, 0u) == version, "reload runs the new project code");
+        if (version == 1) memcpy(&replaced, &io.tick, sizeof(replaced));
     }
+    Dl_info mapped;
+    CHECK(dladdr(replaced, &mapped) != 0, "a replaced build stays open");
     if (active) dlclose(active);
     unlink("lib.so");
 
@@ -177,7 +181,9 @@ int main(int argc, char** argv) {
         frame.request_idle_wait = ticks[i].idle;
         CHECK(project_tick(&project, core_tick, &host, 0u) == ticks[i].runs, "the core runs the newest build that was looked up");
         CHECK(frame.io_table_ptr == (uint64_t)(uintptr_t)&plain && frame.frame_flags == 0u, "the tick leaves the plain table");
+        if (i == 1u) memcpy(&replaced, &project.io.tick, sizeof(replaced));
     }
+    CHECK(dladdr(replaced, &mapped) != 0, "a replaced stage build stays open");
     if (project.systems) dlclose(project.systems);
     unlink("ready"); unlink("systems-1" PAL_PROJECT_LIB_SUFFIX); unlink("systems-2" PAL_PROJECT_LIB_SUFFIX);
 

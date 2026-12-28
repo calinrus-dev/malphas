@@ -1,8 +1,10 @@
 """Systems of the project that tests/test_project_world.mojo plays. `Probe` says what the last tick saw."""
 
 from std.ffi import external_call
+from std.memory import OpaquePointer
 from ecs import Changed, Entity, Mut, MutSlab, Query, Read, TriggerKind, World, WorldRef, ecs_register_world_hook
 from ecs.archetype import WorldHookFn
+from ecs.types import FreePagesFn
 from input import InputActionMap
 
 comptime BUILD: UInt32 = 1  # scripts/test_project_systems.py compiles a second library with a 2 here.
@@ -53,6 +55,55 @@ struct Probe(Copyable):
         self.refused = 0
 
 
+@fieldwise_init
+struct Counts(TrivialRegisterPassable):
+    """A resource of the test: the address of a table with the vaults that each build destroyed, by its number, and
+    then the squads."""
+
+    var address: UInt64
+
+
+struct Vault(Movable):
+    """State that owns a page. Its fields differ between the builds."""
+
+    var free: FreePagesFn
+    var page: OpaquePointer[MutUntrackedOrigin]
+    var ended: Pointer[UInt64, MutUntrackedOrigin]
+    var rooms: Array[UInt64, Int(BUILD)]
+
+    def __init__(out self, world: World, counts: Counts):
+        self.free = world._free
+        self.page = world._alloc(4096, 64).value()
+        self.ended = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(counts.address)).unsafe_offset(Int(BUILD))
+        self.rooms = Array[UInt64, Int(BUILD)](fill=0)
+
+    def __deinit__(deinit self):
+        var free = self.free
+        free(self.page, 4096)
+        self.ended[] += 1
+
+
+struct Foe(Copyable):
+    var data: Array[UInt64, Int(BUILD)]
+
+    def __init__(out self):
+        self.data = Array[UInt64, Int(BUILD)](fill=0)
+
+
+struct Squad(Movable):
+    """State with the same fields in both builds. Only the elements of its list differ, which no schema hash shows."""
+
+    var foes: List[Foe]
+    var ended: Pointer[UInt64, MutUntrackedOrigin]
+
+    def __init__(out self, counts: Counts):
+        self.foes = [Foe(), Foe()]
+        self.ended = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(counts.address)).unsafe_offset(2 + Int(BUILD))
+
+    def __deinit__(deinit self):
+        self.ended[] += 1
+
+
 def _sign(mut world: WorldRef, e: Entity):
     _ = world.set(e, Seen(BUILD))
 
@@ -77,6 +128,14 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     var hook: WorldHookFn = _on_reset
     _ = ecs_register_world_hook(world.raw_mut(), HOOK_TAG, Pointer(to=hook).unsafe_bitcast[UInt64]()[], 0)
 
+    var counts = world.resource[Counts]()
+    if Bool(counts) and not world.resource[Vault]():
+        var vault = Vault(world, counts.value().get())
+        _ = world.insert_resource(vault^)
+    if Bool(counts) and not world.resource[Squad]():
+        var squad = Squad(counts.value().get())
+        _ = world.insert_resource(squad^)
+
     var probe = world.resource[Probe]().value().get().copy()
     probe.tick += 1
     probe.changed_rows = 0
@@ -95,4 +154,4 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
 
     var visits = world.query[Mut[Visit]]()
     _ = visits.par_each_slab[UInt32, _visit](world, probe.tick)
-    _ = world.insert_resource(probe)
+    _ = world.insert_resource(probe^)

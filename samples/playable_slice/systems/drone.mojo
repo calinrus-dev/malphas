@@ -73,7 +73,7 @@ enum DroneMode(Copyable, Movable, Equatable):
             case .evade: return 4.5
 
 
-struct SliceDrone(BtHooks, Copyable, Movable):
+struct SliceDrone(BtHooks, Movable):
     """Where the drone is, what it senses and the path it follows. The leaves of its tree call it."""
 
     var board: Blackboard[2]
@@ -194,7 +194,7 @@ struct SliceDrone(BtHooks, Copyable, Movable):
         print("DRONE", self.mode.label(), self.position.x, self.position.z, self.post, self.path_count, flush=True)
 
 
-struct SliceGuard(Copyable, Movable):
+struct SliceGuard(Movable):
     """The drone with its tree. It is a resource of the world, so a restart clears it."""
 
     var drone: SliceDrone
@@ -259,7 +259,7 @@ def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float
     if not world.resource[SliceGuard]():
         var at = get_position(world, entity).or_else(Vec3f(0.0, 0.0, 0.0))
         try:
-            _ = world.insert_resource(SliceGuard(at))
+            if not world.insert_resource(SliceGuard(at)): return False
         except:
             print("GUARD error: malformed tree")
             return False

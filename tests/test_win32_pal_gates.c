@@ -654,7 +654,7 @@ static int test_win32_project_io_reload(void) {
     env.mtime = 300ULL; env.version = 2; /* valid v2 replaces v1 cleanly */
     CHECK(win32_project_try_reload_library(&io, &sys, "systems.dll", &host, &ops, &env) == 1, "v2 hot-reload swapped");
     CHECK(io.status == 0 && io.generation == 2u && io.tick && io.tick(0, 0, 0, 0) == 22, "v2 tick active");
-    CHECK(env.unloads == 2 && g_proj_reload_ok_calls == 2, "previous v1 unloaded cleanly");
+    CHECK(env.unloads == 1 && g_proj_reload_ok_calls == 2, "v1 stays open");
     win32_project_unload(&io, &sys, &ops, &env);
     CHECK(io.tick == NULL && env.unloads == 3, "clean project shutdown");
     return 0;
@@ -695,7 +695,7 @@ static int test_win32_project_refresh_stage(void) {
         { "rejected reload",   "6 0 bad\n",            3, -4, -2, 11, 6u, 1, "bad",        "./systems-6.dll" },
         { "failed build",      "7 -1 syntax error\n",  2, -1, -1, 11, 7u, 1, "syntax error", "" },
         { "failure not retried", "7 -1 syntax error\n", 2, 0, -1, 11, 7u, 1, "syntax error", "" },
-        { "recovered",         "9 0\n",                2,  1,  0, 22, 9u, 2, "",           "./systems-9.dll" },
+        { "recovered",         "9 0\n",                2,  1,  0, 22, 9u, 1, "",           "./systems-9.dll" },
     };
     MalphasFrameState fs; memset(&fs, 0, sizeof(fs));
     MalphasHostTable host; memset(&host, 0, sizeof(host)); host.frame_state = &fs;
@@ -715,7 +715,7 @@ static int test_win32_project_refresh_stage(void) {
         CHECK(strcmp(io.message, cases[i].message) == 0 && strcmp(env.src, cases[i].path) == 0, cases[i].name);
     }
     win32_project_unload(&io, &sys, &ops, &env);
-    CHECK(env.unloads == 3, "stage shutdown unloads the live generation");
+    CHECK(env.unloads == 3, "stage shutdown unloads every generation");
     return 0;
 }
 

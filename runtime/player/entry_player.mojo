@@ -41,7 +41,7 @@ from sim_runtime import (
     HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
     project_first_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
-    sim_step_frame, sim_world_destroy,
+    sim_state_refused, sim_step_frame, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
@@ -211,6 +211,8 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, "Too many sound clips. The limits are 32 requests per tick, 32 voices and 64 files")
     if sim_motions_overflowed(wp.ecs):
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
+    if sim_state_refused(wp.ecs):
+        _log_error(h, "No room for a resource: out of memory, or over 64 types. What a system keeps in it starts anew each tick")
     if sim_joints_refused(wp.ecs):
         _log_error(h, "A Joint was not applied: a value is out of range or memory ran out")
 

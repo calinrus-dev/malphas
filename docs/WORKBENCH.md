@@ -194,7 +194,7 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 
 Without `role`, `play_state` lists every bound role. Scenes store role hashes, so a role other than `move` and `spin` has a name there only after this session has bound it. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
 
-`state_hash` covers the transform, mesh, material, components and relations of every entity. During Play it also covers the bodies, the clocks of the skins and the tick. Compare it from tick 1 on between two sessions of the same build that took the same steps from the same scene: a different value means that they diverged, even if no bound role shows it. It leaves out world resources, contacts, queued motions, pending animation triggers, and the fields of a type that the engine cannot describe.
+`state_hash` covers the transform, mesh, material, components and relations of every entity. During Play it also covers the bodies, the clocks of the skins, the tick and the world resources whose type is `Hashable`. Compare it from tick 1 on between two sessions of the same build that took the same steps from the same scene: a different value means that they diverged, even if no bound role shows it. It leaves out other resources, contacts, queued motions, pending animation triggers, and the fields of a type that the engine cannot describe.
 
 ### Connect an MCP client or the assistant
 

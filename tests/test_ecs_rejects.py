@@ -54,7 +54,6 @@ def main() raises:
 
 REJECTED = {
     "a component with a String": "    _ = w.spawn(Name(String('x') * 64))\n",
-    "a resource with a List": "    _ = w.insert_resource(Path([1, 2, 3]))\n",
     "an owning type inside Cold": "    _ = w.spawn(Cold(Name(String('x'))))\n",
     "an owning type inside Sparse": "    _ = w.spawn(Sparse(Path([1])))\n",
     "an array of String": "    _ = w.spawn(Labels())\n",
@@ -81,6 +80,8 @@ USES_POD = """\
     var e = w.spawn(Pose(m.copy(), 3), Cold(Pose(m.copy(), 4)), Sparse(Pose(m.copy(), 5)))
     if not w.insert_resource(Pose(m.copy(), 6)):
         raise Error("resource")
+    if not w.insert_resource(Path([1, 2, 3])) or w.resource[Path]().value().get().points[2] != 3:
+        raise Error("a resource with a List")
     var bones = w.get[Pose](e).value().bone + w.get[Cold[Pose]](e).value().value.bone
     bones += w.get[Sparse[Pose]](e).value().value.bone + w.resource[Pose]().value().get().bone
     var s = w.spawn(Stats(2.0, 9))
@@ -246,7 +247,7 @@ class OwningComponents(unittest.TestCase):
                     source.write_text(PRELUDE + body)
                     result = subprocess.run([MOJO, "run", "-I", str(PACKAGES), str(source)], capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("ECS components and resources are copied as bytes", result.stderr)
+                    self.assertIn("ECS components are copied as bytes", result.stderr)
 
     def test_plain_data_without_trivial_passing_is_stored(self):
         with tempfile.TemporaryDirectory() as directory:
