@@ -113,6 +113,7 @@ from .slab import (
 )
 from .planar_meta import (
     Cold,
+    PersistedComponent,
     PlanarSchema,
     PlanarView,
     SoATileView,

@@ -15,12 +15,13 @@ from ecs.slab import (
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.planar_meta import schema_hash_of
+from ecs.registry import STORAGE_TAG_ZERO
 from ecs.row_site import f32_column
 from ecs.world_core import ecs_clear_callbacks
 from ecs.world_memory import free_pages
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
-from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world_storage import ecs_find_component_by_hash, ecs_register_component_at_id
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
@@ -60,9 +61,9 @@ from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_motions, sim_motions
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
-from sim_runtime.scene_ids import match_scene_components
+from sim_runtime.scene_ids import LogText, match_scene_components, scene_note, sim_unbind_project_components
 from vfs.vfs import (
-    MSCENE_MAX_SCHEMAS, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
+    MSCENE_MAX_SCHEMAS, MSCENE_MAX_TABLE_BYTES, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
 )
 
@@ -616,6 +617,7 @@ def sim_drop_closed_systems(mut ecs: World, service: ProjectIo, seen: UInt32):
     if service.status == 0 and service.generation != seen:
         ecs_clear_callbacks(ecs.raw_mut())
         scene_rebind_world_hooks(ecs)
+        sim_unbind_project_components(ecs)
 
 
 def sim_tick_project_systems(
@@ -665,6 +667,7 @@ def sim_load_mscene(
     mut out_snap_ptr: UInt64,
     mut out_snap_cap: UInt64,
     mut out_snap_len: UInt64,
+    mut out_note: LogText,
 ) -> Int32:
     """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart."""
     var io = HostIoTable.at(io_addr)
@@ -675,12 +678,14 @@ def sim_load_mscene(
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
         io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
-        mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES), view, alloc_ptr, alloc_bytes,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES) + MSCENE_MAX_TABLE_BYTES, view, alloc_ptr, alloc_bytes,
     )
+    out_note = scene_note(rc, view, path_cstr)
     guard rc == VFS_OK else:
         return rc
-    if view.payload_size > SIM_MAX_SNAP_BYTES or view.payload_size == 0:
+    if view.payload_size > SIM_MAX_SNAP_BYTES:  # An empty one is damaged, which the match below finds.
         free_pages(free_fn, alloc_ptr, alloc_bytes)
+        out_note = scene_note(VFS_ERR_OVERFLOW, view, path_cstr)
         return VFS_ERR_OVERFLOW
 
     var incoming = World.empty()
@@ -690,10 +695,11 @@ def sim_load_mscene(
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
 
     if (
-        not match_scene_components(incoming, view)
+        not match_scene_components(incoming, view, alloc_fn, free_fn)
         or ecs_world_snapshot_load(incoming.raw_mut(), alloc_fn, free_fn, view.payload_ptr, view.payload_size) <= 0
     ):
         free_pages(free_fn, alloc_ptr, alloc_bytes)
+        out_note = scene_note(VFS_ERR_CORRUPT, view, path_cstr)
         return VFS_ERR_CORRUPT
 
     # Retain exact authored snapshot copy for deterministic Stop/Restart. It has the mesh slots of this session, which
@@ -759,6 +765,10 @@ def sim_restart_authored(
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
     if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
         return False
+    for cid in range(8, Int(ecs.raw().comp_count)):  # The snapshot has neither the tags of the project nor what the log said.
+        var d = ecs.raw().comp_descs()[unsafe_offset=cid]
+        if d.storage_kind == STORAGE_TAG_ZERO and d.name_hash != 0: _ = ecs_register_component_at_id(fresh.raw_mut(), alloc_fn, cid, d.name_hash, 0, 1, d.storage_kind)
+        fresh.raw_mut().comp_descs()[unsafe_offset=cid].flags |= d.flags
     var st = scene_state_get(fresh)
     if fresh.raw().max_entities > 1 and fresh.raw().entities()[unsafe_offset=1].is_alive():
         st.root_entity_id = make_entity_id(UInt32(1), fresh.raw().generation_of(1))

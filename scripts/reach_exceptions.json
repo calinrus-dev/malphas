@@ -425,7 +425,6 @@
       "packages/ecs/api.mojo:World.instantiate_prefab",
       "packages/ecs/api.mojo:World.into_raw",
       "packages/ecs/api.mojo:World.propagate_hierarchy",
-      "packages/ecs/api.mojo:World.register",
       "packages/ecs/api.mojo:World.relation_sources",
       "packages/ecs/api.mojo:World.relation_targets",
       "packages/ecs/api.mojo:World.remove_relation",
@@ -628,8 +627,7 @@
       "packages/vfs/scene_fmt.mojo:MscenePrefabOverride.from_paths",
       "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.from_name",
       "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.name_equals",
-      "packages/vfs/scene_fmt.mojo:MsceneView.payload_span",
-      "packages/vfs/scene_fmt.mojo:MsceneView.schema_at"
+      "packages/vfs/scene_fmt.mojo:MsceneView.payload_span"
     ]
   },
   "methods:workbench": {

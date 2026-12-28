@@ -336,8 +336,6 @@ def draw_inspector_panel(
                     draw_material_preview(state, frame, eid, alloc_fn, free_fn)
                 if cid == cids.joint_cid and not state.inspector_input.filtering:
                     draw_joint_status(state, frame, eid, cids, alloc_fn, free_fn)
-                if cd.field_desc_count == 0:  # A scene file only has the name.
-                    ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), String("Play once to see its fields"), th.text_muted, th.font_sm)
                 if cd.name_hash == schema_hash_of[MeshAssetRef]():
                     var asset = ecs_get_mesh_asset(state.ecs, eid).value()
                     ui_label_span(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), asset.file(), th.text_primary, th.font_sm)

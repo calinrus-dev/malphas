@@ -1,7 +1,7 @@
 from std.bit import count_trailing_zeros, pop_count
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
-    STORAGE_TABLE_BLOB, STORAGE_TABLE_COLD, STORAGE_SPARSE_SET, CompMask256,
+    COMP_FLAG_UNBOUND, STORAGE_SPARSE_SET, CompMask256,
 )
 from ecs.sparse_rel import sparse_pool_set
 from ecs.slab import (
@@ -176,17 +176,6 @@ def _snapshot_load_matched(
         var h_desc_off = off
         var c_desc_off = off + UInt64(h_blobs * 4)
         off += UInt64((h_blobs + c_blobs) * 4)
-
-        for b in range(h_blobs):
-            var cid = Int(_read_u8(in_buf_addr + h_desc_off + UInt64(b * 4)))
-            var eb = Int(_read_u16(in_buf_addr + h_desc_off + UInt64(b * 4) + 2))
-            if world.comp_descs()[unsafe_offset=cid].name_hash == 0:
-                _ = ecs_register_component_at_id(world, alloc_fn, cid, UInt64(cid + 0x5000), eb, 8, STORAGE_TABLE_BLOB, 0, 0, 0, 0, 0, free_fn)
-        for cb in range(c_blobs):
-            var cid = Int(_read_u8(in_buf_addr + c_desc_off + UInt64(cb * 4)))
-            var eb = Int(_read_u16(in_buf_addr + c_desc_off + UInt64(cb * 4) + 2))
-            if world.comp_descs()[unsafe_offset=cid].name_hash == 0:
-                _ = ecs_register_component_at_id(world, alloc_fn, cid, UInt64(cid + 0x6000), eb, 8, STORAGE_TABLE_COLD, 0, 0, 0, 0, 0, free_fn)
 
         # Exact snapshots preserve even empty archetypes in their original order.
         if n_ent == 0 and not exact_handles:
@@ -389,6 +378,7 @@ def _snapshot_load_matched(
         off += 16
         if world.comp_descs()[unsafe_offset=sp_cid].name_hash == 0:
             _ = ecs_register_component_at_id(world, alloc_fn, sp_cid, nh, sp_eb, 8, STORAGE_SPARSE_SET, 0, 0, 0, 0, 0, free_fn)
+            world.comp_descs()[unsafe_offset=sp_cid].flags = COMP_FLAG_UNBOUND
         var sp_idx = Int(world.comp_descs()[unsafe_offset=sp_cid].sparse_pool_idx)
         var aligned_eb = _align_up_4(UInt64(sp_eb))
         var pool_ok = sp_idx >= 0 and Int(world.sparse_pools()[unsafe_offset=sp_idx].elem_bytes) == sp_eb

@@ -21,6 +21,11 @@ comptime MSCENE_MAX_SCHEMAS: UInt32 = 256
 comptime MSCENE_FLAG_NONE: UInt32 = 0
 # Set only by the writer, when an override section sits between the schemas and the payload.
 comptime MSCENE_FLAG_PREFAB_OVERRIDES: UInt32 = 1
+# After the payload, at a multiple of 8: `ecs.registry.FieldDesc` records by ascending id, and the FNV-1a of header and records.
+comptime MSCENE_FLAG_FIELD_TABLE: UInt32 = 2
+comptime MSCENE_UNKNOWN_FLAGS: UInt32 = 0xFFFC  # No reader can open a file with one of these. Bits 16 to 31 are optional.
+comptime MSCENE_FIELD_BYTES: Int = 48
+comptime MSCENE_MAX_TABLE_BYTES: UInt64 = 7 + 1024 * 48 + 8  # Padding, records and checksum
 comptime MSCENE_SIRIUS_GUIDING: UInt32 = 1
 comptime MSCENE_SIRIUS_SHOW_LOBES: UInt32 = 2
 comptime MSCENE_ENV_SKY_ENABLED: UInt32 = 1
@@ -80,7 +85,7 @@ struct MsceneHeader(TrivialRegisterPassable):
     var sirius_flags: UInt32
     var env_flags: UInt32
     var schema_count: UInt32
-    var reserved0: UInt32
+    var field_count: UInt32
     var payload_offset: UInt64
     var payload_size: UInt64
     var checksum_fnv64: UInt64
@@ -157,11 +162,13 @@ struct MsceneView(TrivialRegisterPassable):
     var schemas_ptr: UInt64
     var payload_ptr: UInt64
     var payload_size: UInt64
+    var fields_ptr: UInt64
+    var snapshot_version: UInt32
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(MsceneHeader.empty(), 0, 0, 0, 0)
+        return Self(MsceneHeader.empty(), 0, 0, 0, 0, 0, 0)
 
     def payload_span[o: ImmOrigin](self, buf: Span[UInt8, o]) -> Span[UInt8, o]:
         """Bounds-checked, origin-tracked payload slice tied to `buf`'s lifetime."""
@@ -381,6 +388,47 @@ def mscene_encode_overrides_span[o: ImmOrigin, ro: ImmOrigin, oo: MutOrigin](
     return status
 
 
+def mscene_fields_valid(fields: Pointer[UInt8, ImmAnyOrigin], count: Int, component_bytes: Int) -> Bool:
+    """Whether the records of one component are at most 32 named fields, in struct order, apart and inside it."""
+    comptime SCALAR_BYTES = SIMD[DType.uint8, 16](0, 4, 8, 4, 4, 8, 8, 2, 2, 1, 1, 0, 1, 0, 0, 0)  # By dtype. 11 is opaque.
+    var end = 0
+    for i in range(count):
+        var field = fields.unsafe_offset(i * MSCENE_FIELD_BYTES); var dtype = Int(field[unsafe_offset=38]); var length = Int(field[unsafe_offset=39])
+        var offset = Int(vfs_rd_u16_le(field, 32)); var size = Int(vfs_rd_u16_le(field, 34)); var align = Int(vfs_rd_u16_le(field, 36))
+        if i >= 32 or ((vfs_rd_u32_le(field, 40) >> 16) & 0xFF) != UInt32(i) or length < 1 or length > 24: return False
+        if dtype < 1 or dtype > 12 or size == 0 or (dtype != 11 and size != Int(SCALAR_BYTES[dtype])): return False
+        if align < 1 or align > 64 or (align & (align - 1)) != 0 or offset % align != 0 or offset < end or offset + size > component_bytes: return False
+        for k in range(24):
+            var ch = field[unsafe_offset=8 + k]
+            if (ch != 0) if k >= length else (ch <= 32 or ch >= 127 or ch == 34 or ch == 92): return False  # Goes into JSON
+        for j in range(i):
+            if vfs_rd_u64_le(fields, j * MSCENE_FIELD_BYTES) == vfs_rd_u64_le(field, 0): return False
+        end = offset + size
+    return True
+
+
+def _field_table_is_valid(file: Pointer[UInt8, ImmAnyOrigin], schema_count: Int, field_count: Int, table_at: Int) -> Bool:
+    var fields = file.unsafe_offset(table_at); var size = field_count * MSCENE_FIELD_BYTES; var at = 0
+    if vfs_fnv1a_64_bytes(fields, size, vfs_fnv1a_64_bytes(file, Int(MSCENE_HEADER_BYTES))) != vfs_rd_u64_le(fields, size): return False
+    for i in range(schema_count):
+        var entry = file.unsafe_offset(Int(MSCENE_HEADER_BYTES) + i * Int(MSCENE_SCHEMA_ENTRY_BYTES))
+        var id = UInt32(vfs_rd_u16_le(entry, 0)); var first = at
+        while at < field_count and vfs_rd_u32_le(fields, at * MSCENE_FIELD_BYTES + 44) == id: at += 1
+        if at == first: continue
+        var last = vfs_rd_u32_le(fields, first * MSCENE_FIELD_BYTES - 4) if first > 0 else 7  # The core has no records.
+        if id <= last or id > 255 or not mscene_fields_valid(fields.unsafe_offset(first * MSCENE_FIELD_BYTES), at - first, Int(vfs_rd_u16_le(entry, 2))): return False
+    return at == field_count
+
+
+def mscene_append_fields(file: Pointer[UInt8, MutUntrackedOrigin], fields: Span[UInt8, ImmAnyOrigin], mut size: UInt64):
+    """Adds the field table to a scene of `size` bytes, in a buffer with room for `len(fields) + 15` more."""
+    vfs_wr_u64_le(file, Int(size), 0); var table = file.unsafe_offset(Int((size + 7) & ~UInt64(7)))
+    vfs_copy_bytes(UInt64(Int(table)), UInt64(Int(fields.unsafe_ptr())), UInt64(len(fields)))
+    vfs_wr_u32_le(file, 12, vfs_rd_u32_le(file.as_imm(), 12) | MSCENE_FLAG_FIELD_TABLE); vfs_wr_u32_le(file, 68, UInt32(len(fields) // MSCENE_FIELD_BYTES))
+    vfs_wr_u64_le(table, len(fields), vfs_fnv1a_64_bytes(table, len(fields), vfs_fnv1a_64_bytes(file, Int(MSCENE_HEADER_BYTES))))
+    size = UInt64(Int(table) - Int(file) + len(fields) + 8)
+
+
 def mscene_save(
     camera: MsceneCamera, sirius_flags: UInt32, env_flags: UInt32,
     schemas_ptr: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]], schema_count: UInt32,
@@ -397,7 +445,7 @@ def mscene_save(
         return VFS_ERR_OVERFLOW
     if (schema_count > 0 and not schemas_ptr) or (payload_size > 0 and not payload_ptr):
         return VFS_ERR_NULL
-    var file_flags = flags & ~MSCENE_FLAG_PREFAB_OVERRIDES
+    var file_flags = flags & ~(MSCENE_FLAG_PREFAB_OVERRIDES | MSCENE_FLAG_FIELD_TABLE)
     if len(overrides) > 0:
         var table = MsceneOverrideTable(overrides, 0)
         var status = mscene_open_overrides_span(overrides, table)
@@ -445,13 +493,14 @@ def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_
     var base_addr = UInt64(Int(buf_ptr))
     if base_addr == 0:
         return VFS_ERR_NULL
+    if buf_len >= 8 and vfs_rd_u64_le(buf_ptr, 0) != MSCENE_MAGIC: return VFS_ERR_MAGIC
     if buf_len < MSCENE_HEADER_BYTES:
         return VFS_ERR_TRUNCATED
-    if vfs_rd_u64_le(buf_ptr, 0) != MSCENE_MAGIC:
-        return VFS_ERR_MAGIC
-    if vfs_rd_u32_le(buf_ptr, 8) != MSCENE_VERSION:
-        return VFS_ERR_VERSION
     var flags = vfs_rd_u32_le(buf_ptr, 12)
+    out_view.header.version = vfs_rd_u32_le(buf_ptr, 8); out_view.header.flags = flags  # For a log line about a newer file
+    if out_view.header.version == 0 or out_view.header.version > 0xFFFF: return VFS_ERR_CORRUPT
+    if out_view.header.version != MSCENE_VERSION:
+        return VFS_ERR_VERSION
     var cam = MsceneCamera(
         _u32_to_f32(vfs_rd_u32_le(buf_ptr, 16)), _u32_to_f32(vfs_rd_u32_le(buf_ptr, 20)),
         _u32_to_f32(vfs_rd_u32_le(buf_ptr, 24)), _u32_to_f32(vfs_rd_u32_le(buf_ptr, 28)),
@@ -468,24 +517,36 @@ def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_
     var sirius_flags = vfs_rd_u32_le(buf_ptr, 56)
     var env_flags = vfs_rd_u32_le(buf_ptr, 60)
     var schema_count = vfs_rd_u32_le(buf_ptr, 64)
-    var reserved0 = vfs_rd_u32_le(buf_ptr, 68)
+    var field_count = vfs_rd_u32_le(buf_ptr, 68)
     var payload_offset = vfs_rd_u64_le(buf_ptr, 72)
     var payload_size = vfs_rd_u64_le(buf_ptr, 80)
     var csum = vfs_rd_u64_le(buf_ptr, 88)
-    if schema_count > MSCENE_MAX_SCHEMAS:
-        return VFS_ERR_OVERFLOW
+    if schema_count > MSCENE_MAX_SCHEMAS or field_count > 1024: return VFS_ERR_CORRUPT
     var expected_off = MSCENE_HEADER_BYTES + UInt64(schema_count) * MSCENE_SCHEMA_ENTRY_BYTES
-    if payload_offset < expected_off or payload_offset > buf_len:
+    if payload_offset < expected_off:
         return VFS_ERR_CORRUPT
-    if payload_size > buf_len - payload_offset:
+    if payload_offset > buf_len or payload_size > buf_len - payload_offset:
         return VFS_ERR_TRUNCATED
+    if payload_offset % 16 != 0 or (payload_offset != expected_off and (flags & MSCENE_FLAG_PREFAB_OVERRIDES) == 0): return VFS_ERR_CORRUPT  # A gap
+    var has_table = (flags & MSCENE_FLAG_FIELD_TABLE) != 0; var table_at = (payload_offset + payload_size + 7) & ~UInt64(7)
+    var file_end = table_at + UInt64(Int(field_count) * MSCENE_FIELD_BYTES) + 8 if has_table else payload_offset + payload_size
+    if file_end > buf_len: return VFS_ERR_TRUNCATED
+    if file_end != buf_len or (not has_table and (field_count | (flags & ~MSCENE_FLAG_PREFAB_OVERRIDES)) != 0): return VFS_ERR_CORRUPT
     var body_len = (payload_offset - MSCENE_HEADER_BYTES) + payload_size
     if vfs_fnv1a_64_bytes(buf_ptr.unsafe_offset(Int(MSCENE_HEADER_BYTES)), Int(body_len)) != csum:
         return VFS_ERR_CORRUPT
-    var hdr = MsceneHeader(MSCENE_MAGIC, MSCENE_VERSION, flags, cam, sirius_flags, env_flags, schema_count, reserved0, payload_offset, payload_size, csum)
+    for i in range(Int(payload_offset + payload_size), Int(min(table_at, buf_len))):
+        if buf_ptr[unsafe_offset=i] != 0: return VFS_ERR_CORRUPT
+    if has_table and not _field_table_is_valid(buf_ptr, Int(schema_count), Int(field_count), Int(table_at)): return VFS_ERR_CORRUPT
+    if (flags & MSCENE_UNKNOWN_FLAGS) != 0: return VFS_ERR_VERSION
+    var payload = buf_ptr.unsafe_offset(Int(payload_offset))
+    if payload_size >= 32 and vfs_rd_u64_le(payload, 0) == 0x4D414C50534E4150:  # An ECS snapshot, which has a version too
+        out_view.snapshot_version = vfs_rd_u32_le(payload, 8)
+        if out_view.snapshot_version > 2 or (vfs_rd_u32_le(payload, 24) & ~UInt32(0x3F)) != 0: return VFS_ERR_VERSION
+    var hdr = MsceneHeader(MSCENE_MAGIC, MSCENE_VERSION, flags, cam, sirius_flags, env_flags, schema_count, field_count, payload_offset, payload_size, csum)
     var s_ptr = base_addr + MSCENE_HEADER_BYTES if schema_count > 0 else 0
     var p_ptr = base_addr + payload_offset if payload_size > 0 else 0
-    out_view = MsceneView(hdr, base_addr, s_ptr, p_ptr, payload_size)
+    out_view = MsceneView(hdr, base_addr, s_ptr, p_ptr, payload_size, base_addr + table_at, out_view.snapshot_version)
     return VFS_OK
 
 
@@ -511,6 +572,7 @@ def mscene_save_io(
     payload_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], payload_size: UInt64,
     create_only: Bool = False,
     overrides: Span[UInt8, ImmAnyOrigin] = Span[UInt8, ImmAnyOrigin](),
+    fields: Optional[Span[UInt8, ImmAnyOrigin]] = None,
 ) -> Int32:
     if UInt64(Int(path_cstr)) == 0:
         return VFS_ERR_NULL
@@ -527,13 +589,14 @@ def mscene_save_io(
     var payload_offset = mscene_required_size(schema_count, 0, UInt64(len(overrides)))
     if payload_size > (UInt64(0xFFFFFFFFFFFFFFFF) - UInt64(4095) - payload_offset):
         return VFS_ERR_OVERFLOW
-    var alloc_bytes = vfs_round_page_4k(payload_offset + payload_size)
+    var alloc_bytes = vfs_round_page_4k(payload_offset + payload_size + (MSCENE_MAX_TABLE_BYTES if fields else 0))
     var mem = alloc_fn(alloc_bytes, 64)
     if not mem:
         return VFS_ERR_ALLOC
     var out_u8 = mem.value().unsafe_bitcast[UInt8]()
     var written: UInt64 = 0
     var rc = mscene_save(camera, sirius_flags, env_flags, schemas_ptr, schema_count, payload_ptr, payload_size, out_u8, alloc_bytes, written, overrides=overrides)
+    if rc == VFS_OK and fields: mscene_append_fields(out_u8, fields.value(), written)
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
         return rc
@@ -563,12 +626,9 @@ def mscene_load_io(
     var size_ptr = Pointer(to=read_size).unsafe_origin_cast[MutUntrackedOrigin]()
     var read_rc = read_fn(path_cstr, mem.value(), max_bytes, size_ptr)
     keep(read_size)
-    if read_rc != 0:
+    if read_rc != 0 or read_size > max_bytes:
         free_fn(mem.value(), alloc_bytes)
-        return VFS_ERR_IO
-    if read_size > max_bytes:
-        free_fn(mem.value(), alloc_bytes)
-        return VFS_ERR_OVERFLOW
+        return VFS_ERR_OVERFLOW if read_size > max_bytes else VFS_ERR_IO
     var im_ptr = mem.value().unsafe_bitcast[UInt8]().as_imm()
     var rc = mscene_load(im_ptr, read_size, out_view)
     if rc != VFS_OK:

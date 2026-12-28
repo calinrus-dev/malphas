@@ -9,7 +9,8 @@ from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true, assert_almost_equal, TestSuite
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
-from ecs.planar_meta import EcsColdTag, PlanarView, has_struct_annotation
+from ecs.planar_meta import EcsColdTag, PersistedComponent, PlanarView, has_struct_annotation
+from ecs.registry import COMP_FLAG_UNBOUND
 from ecs.typed_views import (
     EcsStatus,
     StorageClass,
@@ -59,7 +60,7 @@ from ecs.registry import (
     schedule_build,
 )
 from ecs.access import Mut, Without
-from ecs.api import World
+from ecs.api import Query, World
 from ecs.handle import EcsError, Entity, Sparse
 from ecs.snapshot_ids import ecs_snapshot_renumber
 from ecs.views import MutSlab
@@ -1650,6 +1651,133 @@ def test_slab_callbacks_refuse_changes_of_their_world() raises:
     assert_equal(world.flush_commands(), 1)
     assert_true(world.despawn(ents[1]))
     assert_equal(world.entity_count(), 18)
+
+
+@fieldwise_init
+struct _Long(TrivialRegisterPassable):
+    var a_rather_long_field_name_one: Float32
+    var a_rather_long_field_name_two: Float32
+
+
+@__annotation(EcsColdTag(1))
+@fieldwise_init
+struct _Kept(TrivialRegisterPassable):
+    """An ordinary cold struct whose field is called `value`."""
+
+    var value: _Long
+
+
+@fieldwise_init
+struct _Slots[count: Int](Copyable, Movable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Slots"
+    var used: UInt32
+
+
+def _field_name(w: EcsWorld, cid: Int, index: Int) -> String:
+    var fd = w.field_descs()[unsafe_offset=Int(w.comp_descs()[unsafe_offset=cid].field_desc_start) + index]
+    var out = String("")
+    for i in range(Int(fd.name_len)):
+        out += chr(Int(fd.name_byte(i)))
+    return out
+
+
+def test_component_names_and_claims() raises:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 128, _standalone_free), Int32(0))
+    # `Cold` takes the name and the fields of its type. No other struct loses `value.`.
+    var cold = ecs_register_typed[Cold[WrapHealth]](w, _standalone_alloc, _standalone_free)
+    assert_true(w.comp_names()[unsafe_offset=cold] == CompNameEntry.from_slice("WrapHealth"))
+    assert_equal(_field_name(w, cold, 0), "hp")
+    var kept = ecs_register_typed[_Kept](w, _standalone_alloc, _standalone_free)
+    assert_equal(_field_name(w, kept, 0), "value.a_rather_long_fiel")
+    # Both names are cut to the same 24 bytes, and their hashes cover the whole path.
+    var first = Int(w.comp_descs()[unsafe_offset=kept].field_desc_start)
+    assert_equal(_field_name(w, kept, 0), _field_name(w, kept, 1))
+    var hash: UInt64 = 14695981039346656037
+    for ch in StaticString("value.a_rather_long_field_name_two").as_bytes():
+        hash = (hash ^ UInt64(ch)) * 1099511628211
+    assert_equal(w.field_descs()[unsafe_offset=first + 1].name_hash, hash)
+    var slots = ecs_register_typed[_Slots[4]](w, _standalone_alloc, _standalone_free)
+    assert_true(w.comp_names()[unsafe_offset=slots] == CompNameEntry.from_slice("game.Slots"))
+
+    # A snapshot describes a component without its names, and the type claims it in place.
+    var e = ecs_spawn_dynamic_archetype_256(w, _standalone_alloc, _standalone_free, 0, UInt64(1) << UInt64(slots - 64), 0, 0)
+    assert_true(e != INVALID_ENTITY)
+    var buf = _standalone_alloc(65536, 64).value()
+    var size = ecs_world_snapshot_save(w, UInt64(Int(buf)), 65536, True)
+    var fresh = EcsWorld.empty()
+    assert_equal(ecs_world_init(fresh, _standalone_alloc, 128, _standalone_free), Int32(0))
+    assert_equal(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(1))
+    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, COMP_FLAG_UNBOUND)
+    assert_equal(ecs_register_typed[_Slots[4]](fresh, _standalone_alloc, _standalone_free), slots)
+    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, UInt8(0))
+    assert_equal(_field_name(fresh, slots, 0), "used")
+
+    # Without the schema section, as v0.1.0 saved it, nothing describes the column.
+    var words = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(buf))
+    words[unsafe_offset=6] &= ~UInt32(0x20)
+    size = UInt64(words[unsafe_offset=7])
+    words[unsafe_offset=7] = 0
+    var bare = EcsWorld.empty()
+    assert_equal(ecs_world_init(bare, _standalone_alloc, 128, _standalone_free), Int32(0))
+    assert_equal(ecs_world_snapshot_load(bare, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(-5))
+    assert_equal(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size, 0, True), Int32(1))
+    _standalone_free(buf, 65536)
+    ecs_world_destroy(bare, _standalone_free)
+    ecs_world_destroy(fresh, _standalone_free)
+    ecs_world_destroy(w, _standalone_free)
+
+
+def _loaded(snap: List[UInt8], size: Int) raises -> World:
+    var w = EcsWorld.empty()
+    assert_equal(ecs_world_init(w, _standalone_alloc, 128, _standalone_free), Int32(0))
+    assert_equal(ecs_world_snapshot_load(w, _standalone_alloc, _standalone_free, UInt64(Int(snap.unsafe_ptr())), UInt64(size)), Int32(20))
+    return World.from_raw(w^)
+
+
+def test_a_type_claims_only_its_own_leaves() raises:
+    """A crafted file can give the hash and the size of a type with a narrower leaf. Views of the type would write past it."""
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _standalone_alloc, 128, _standalone_free), Int32(0))
+    var source = World.from_raw(raw^)
+    var ents = List[Entity]()
+    for i in range(20):
+        ents.append(source.spawn(PrefabStats(Float32(i), 2, 3), Vec3Pod(Float32(i), 5.0, 6.0)))
+    var stats = source.component_id[PrefabStats]().raw()
+    var snap = List[UInt8](length=65536, fill=0)
+    var size = source.save_snapshot(snap, exact_handles=True)
+    assert_true(size > 0)
+    # Word 7 is the offset of the schemas. After their count, the first entry holds 20 bytes and 4 for each leaf.
+    var leaf = Int(snap[28]) + (Int(snap[29]) << 8) + 4 + 20 + 2 * 4
+    assert_equal(Int(snap[leaf - 28]), stats)
+    assert_equal(Int(snap[leaf - 11]), 3)
+    assert_equal(Int(snap[leaf]), 8)
+
+    for own in [True, False]:
+        if not own:
+            snap[leaf] = 1  # `faction` takes 1 byte in the columns of the file and 8 in the struct.
+        var typed = _loaded(snap, size)
+        assert_equal(ecs_register_typed[PrefabStats](typed.raw_mut(), _standalone_alloc, _standalone_free) == stats, own)
+
+        # Without a registration, no typed access reaches the columns of another layout either.
+        var w = _loaded(snap, size)
+        var q = Query[Read[PrefabStats]]()
+        var rows = 0
+        for _ in q.read_iter(w):
+            rows += 1
+        assert_equal(rows, 20 if own else 0)
+        for i in range(20):
+            assert_equal(Bool(w.get[PrefabStats](ents[i])), own)
+            assert_equal(w.set(ents[i], PrefabStats(9.0, 9, ~UInt64(0))), own)
+
+        assert_equal(w.register[PrefabStats]().raw() == stats, own)
+        assert_equal(w.raw().comp_descs()[unsafe_offset=stats].flags & COMP_FLAG_UNBOUND, UInt8(0) if own else COMP_FLAG_UNBOUND)
+        for i in range(20):
+            assert_true(w.insert(ents[i], PrefabStats(Float32(i), 7, ~UInt64(0))))
+        for i in range(20):
+            assert_equal(w.get[PrefabStats](ents[i]).value().faction, ~UInt64(0))
+            var next = w.get[Vec3Pod](ents[i]).value()  # Its columns follow those of `PrefabStats`.
+            assert_true(next.x == Float32(i) and next.y == 5.0 and next.z == 6.0)
 
 
 def main() raises:

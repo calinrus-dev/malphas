@@ -15,7 +15,7 @@ from ecs.world_memory import free_pages
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_components import PRIM_SPHERE, MaterialCoverage, PbrMaterial, rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_get_mesh_asset
-from sim_runtime import sim_load_mscene, sim_restart_authored, sim_world_destroy
+from sim_runtime import LogText, sim_load_mscene, sim_restart_authored, sim_world_destroy
 from vfs.vfs import MsceneCamera
 from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, use_project
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
@@ -141,8 +141,9 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     var snap = UInt64(0)
     var cap = UInt64(0)
     var size = UInt64(0)
+    var note = LogText()
     assert_equal(sim_load_mscene(
-        w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size,
+        w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
     ), 0)
     host.file.instance_count = 0  # As a file that is gone
     assert_true(sim_restart_authored(w, physics, audio, snap, size, cam, _test_alloc_pages, _test_free_pages))

@@ -1,6 +1,7 @@
 """Typed world registration, checked get/set, and inherited (REL_ISA) component resolution."""
 
 from std.benchmark import keep
+from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -10,7 +11,7 @@ from ecs.registry import (
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
-    MAX_FIELD_DESCS,
+    MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_UNBOUND,
     CompPlanarLayout,
     CompNameEntry,
 )
@@ -30,49 +31,48 @@ from ecs.planar_meta import (
     MAX_SCHEMA_LEAVES,
     MAX_PLANAR_SOA_LEAVES,
     STORAGE_AUTO,
-    PlanarSchema,
+    PlanarSchema, PersistedComponent, StorageWrapper,
     assert_pod_component,
 )
 
 
-def _short_comp_name_entry(full_name: StringSpan) -> CompNameEntry:
-    """Extracts unqualified short type name (up to 31 ASCII bytes) with zero heap allocation or debug_assert."""
-    var bp = full_name.unsafe_ptr()
-    var n = full_name.byte_length()
-    var last_dot = -1
-    var bracket_depth = 0
-    for i in range(n):
-        var ch = bp[unsafe_offset=i]
-        if ch == UInt8(91):       # '['
-            bracket_depth += 1
-        elif ch == UInt8(93):     # ']'
-            if bracket_depth > 0:
-                bracket_depth -= 1
-        elif ch == UInt8(46) and bracket_depth == 0:
-            last_dot = i
-    var start = last_dot + 1
-    var cnt = min(n - start, 31)
-    var x0: UInt64 = 0; var x1: UInt64 = 0; var x2: UInt64 = 0
-    var x3: UInt64 = UInt64(cnt) << 56
-    for i in range(cnt):
-        var c = UInt64(bp[unsafe_offset=start + i])
-        if i < 8:
-            x0 |= c << UInt64(i * 8)
-        elif i < 16:
-            x1 |= c << UInt64((i - 8) * 8)
-        elif i < 24:
-            x2 |= c << UInt64((i - 16) * 8)
-        else:
-            x3 |= c << UInt64((i - 24) * 8)
-    return CompNameEntry(x0, x1, x2, x3)
+def _declared_name[T: AnyType]() -> StaticString:
+    """`COMPONENT_NAME`, or the type name without its module. Empty for a type with parameters, whose names can collide."""
+    comptime if conforms_to(T, PersistedComponent):
+        return downcast[T, PersistedComponent].COMPONENT_NAME
+    else:
+        var b = reflect[T].name().as_bytes()
+        var start = len(b)
+        while start > 0 and b[start - 1] != 46 and b[len(b) - 1] != 93: start -= 1  # '.' and ']'
+        return StringSpan(unsafe_from_utf8=b[start:])
+
+
+def _is_component_name(name: StaticString) -> Bool:
+    for ch in name.as_bytes():
+        if ch < 32 or ch > 126: return False
+    return 1 <= name.byte_length() <= 31
+
+
+def component_name[T: AnyType]() -> CompNameEntry:
+    """The name that identifies `T` in files."""
+    comptime if conforms_to(T, StorageWrapper):
+        return component_name[downcast[T, StorageWrapper].Value]()
+    else:
+        comptime assert _is_component_name(_declared_name[T]()), "A component needs a COMPONENT_NAME of 1 to 31 printable ASCII bytes"
+        return CompNameEntry.from_slice(_declared_name[T]())
 
 
 def _attach_schema_fields[T: AnyType](mut world: EcsWorld, comp_id: Int, is_cold: Bool, is_planar: Bool):
+    """Binds a registered component to `T`, which knows its name and its fields. A file can have put those in the table."""
+    world.comp_names()[unsafe_offset=comp_id] = component_name[T]()
+    ref desc = world.comp_descs()[unsafe_offset=comp_id]
+    desc.flags = COMP_FLAG_INCOMPLETE if PlanarSchema[T].LEAF_COUNT > MAX_SCHEMA_LEAVES else 0
     var n_leaves = min(PlanarSchema[T].LEAF_COUNT, MAX_SCHEMA_LEAVES)
     if n_leaves <= 0:
         return
-    var start = Int(world.field_desc_count)
+    var start = Int(desc.field_desc_start) if Int(desc.field_desc_count) == n_leaves else Int(world.field_desc_count)
     if start + n_leaves > MAX_FIELD_DESCS:
+        desc.flags = COMP_FLAG_INCOMPLETE
         return
     var dst = world.field_descs().unsafe_offset(start)
     var written = PlanarSchema[T].emit_field_descs(dst, n_leaves, UInt32(comp_id), is_cold, is_planar)
@@ -81,7 +81,7 @@ def _attach_schema_fields[T: AnyType](mut world: EcsWorld, comp_id: Int, is_cold
         cd.field_desc_start = UInt16(start)
         cd.field_desc_count = UInt16(written)
         world.comp_descs()[unsafe_offset=comp_id] = cd
-        world.field_desc_count = UInt32(start + written)
+        world.field_desc_count = max(world.field_desc_count, UInt32(start + written))
 
 
 def _populate_planar_layout[T: AnyType](mut world: EcsWorld, comp_id: Int):
@@ -104,6 +104,16 @@ def _populate_planar_layout[T: AnyType](mut world: EcsWorld, comp_id: Int):
         UInt32(1) if PlanarSchema[T].IS_GPU_POD else UInt32(0),
         0, ls, lo,
     )
+
+
+def _is_stored_as[T: AnyType](world: EcsWorld, comp_id: Int, kind: UInt8) -> Bool:
+    """Whether a component that a file described has the size and the leaves of `T`, whose views take both from the type."""
+    var desc = world.comp_descs()[unsafe_offset=comp_id]; var layout = world.comp_planar_layouts()[unsafe_offset=comp_id]
+    var sizes = PlanarSchema[T].leaf_sizes(); var offsets = PlanarSchema[T].leaf_offsets()
+    if desc.storage_kind != kind or Int(desc.size_bytes) != PlanarSchema[T].SIZE_BYTES: return False
+    for k in range(MAX_PLANAR_SOA_LEAVES if kind == STORAGE_TABLE_PLANAR_SOA else 0):  # Both have zeros after the last leaf.
+        if UInt16(layout.leaf_sizes[k]) != sizes[k] or layout.leaf_struct_offsets[k] != offsets[k]: return False
+    return True
 
 
 def ecs_register_typed[T: Copyable & Deinitable](
@@ -134,7 +144,9 @@ def ecs_register_typed[T: Copyable & Deinitable](
     var existing = ecs_find_component_by_hash(world, PlanarSchema[T].SCHEMA_HASH)
     if existing >= 0:
         var ecd = world.comp_descs()[unsafe_offset=existing]
-        if ecd.storage_kind == eff_kind and Int(ecd.size_bytes) == PlanarSchema[T].SIZE_BYTES:
+        var unbound = (ecd.flags & COMP_FLAG_UNBOUND) != 0
+        if _is_stored_as[T](world, existing, eff_kind) if unbound else ecd.storage_kind == eff_kind and Int(ecd.size_bytes) == PlanarSchema[T].SIZE_BYTES:
+            if unbound: _attach_schema_fields[T](world, existing, eff_kind == STORAGE_TABLE_COLD, eff_kind == STORAGE_TABLE_PLANAR_SOA)
             return existing
 
     var cid = ecs_register_component(
@@ -150,7 +162,6 @@ def ecs_register_typed[T: Copyable & Deinitable](
     if cid >= 0:
         if eff_kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](world, cid)
-        world.comp_names()[unsafe_offset=cid] = _short_comp_name_entry(reflect[T].name())
         _attach_schema_fields[T](world, cid, eff_kind == STORAGE_TABLE_COLD, eff_kind == STORAGE_TABLE_PLANAR_SOA)
     return cid
 

@@ -6,7 +6,7 @@ An entity without `WorldBasis` keeps one yaw angle and takes only the position o
 
 from math.vec import TILE_WIDTH, TileF32, Vec3f
 from ecs.archetype import Archetype, entity_index
-from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
+from ecs.planar_meta import PersistedComponent, PlanarSchema, UiReadOnlyTag
 from ecs.query import sincos_tile
 from ecs.row_site import f32_column
 from ecs.slab import (
@@ -18,8 +18,9 @@ from ecs.world_storage import ecs_find_component_by_hash
 
 
 @fieldwise_init
-struct LocalRotation(TrivialRegisterPassable):
+struct LocalRotation(TrivialRegisterPassable, PersistedComponent):
     """Rotation in the parent as a quaternion, of any length. It replaces the yaw of the render component."""
+    comptime COMPONENT_NAME: StaticString = "malphas.LocalRotation"
     var x: Float32
     var y: Float32
     var z: Float32
@@ -28,8 +29,9 @@ struct LocalRotation(TrivialRegisterPassable):
 
 @__annotation(UiReadOnlyTag(1))
 @fieldwise_init
-struct WorldBasis(TrivialRegisterPassable):
+struct WorldBasis(TrivialRegisterPassable, PersistedComponent):
     """Images of the local X, Y and Z axes in the world, scale included. A child inherits them if it has one too."""
+    comptime COMPONENT_NAME: StaticString = "malphas.WorldBasis"
     var xx: Float32
     var xy: Float32
     var xz: Float32
@@ -41,8 +43,9 @@ struct WorldBasis(TrivialRegisterPassable):
     var zz: Float32
 
 
-struct KeepScale(TrivialRegisterPassable):
+struct KeepScale(TrivialRegisterPassable, PersistedComponent):
     """Tag of an entity that takes the rotation of its parent and not its scale."""
+    comptime COMPONENT_NAME: StaticString = "malphas.KeepScale"
     def __init__(out self): pass
 
 

@@ -11,11 +11,12 @@ from ecs.slab import (
     slab_blob_col_addr, slab_col_entity_ids, slab_col_f32, slab_col_u32, slab_has_col, slab_header, slab_mark_row_epoch,
     unpack_mesh_asset_id,
 )
-from ecs.planar_meta import PlanarSchema
+from ecs.planar_meta import PersistedComponent, PlanarSchema
 from ecs.planar_views import planar_gather_uniform_4b
 from math.vec import Vec3f
 from math.xform import Quat
 from ecs.types import AllocPagesFn, FreePagesFn
+from ecs.world_basis import KeepScale, LocalRotation
 from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_is_alive, ecs_register_typed, ecs_set_typed, ecs_spawn_archetype,
@@ -123,8 +124,9 @@ enum PrimitiveKind(TrivialRegisterPassable, Equatable):
 
 
 @fieldwise_init
-struct SceneLight(Copyable, Movable, TrivialRegisterPassable):
+struct SceneLight(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """48-byte Planar SoA light component (Directional, Point, Spot, Area)."""
+    comptime COMPONENT_NAME: StaticString = "malphas.SceneLight"
     var kind: UInt32
     var color_r: Float32
     var color_g: Float32
@@ -175,8 +177,9 @@ struct SceneLight(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct PbrMaterial(Copyable, Movable, TrivialRegisterPassable):
+struct PbrMaterial(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """48-byte Planar SoA PBR material component (metallic-roughness + emissive + clearcoat)."""
+    comptime COMPONENT_NAME: StaticString = "malphas.PbrMaterial"
     var albedo_r: Float32
     var albedo_g: Float32
     var albedo_b: Float32
@@ -202,8 +205,9 @@ struct PbrMaterial(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct MaterialCoverage(Copyable, Movable, TrivialRegisterPassable):
+struct MaterialCoverage(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """Optional instance override. An absent component inherits the asset's alpha settings."""
+    comptime COMPONENT_NAME: StaticString = "malphas.MaterialCoverage"
     var alpha_mode: UInt32
     var opacity: Float32
     var cutoff: Float32
@@ -234,8 +238,9 @@ comptime COLLIDER_HULL: UInt32 = 5
 comptime COLLIDER_TRIMESH: UInt32 = 6
 
 @fieldwise_init
-struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable):
+struct LevelColliderRef(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """Selects a registered convex hull or static triangle mesh in the world's `LevelColliderBank`."""
+    comptime COMPONENT_NAME: StaticString = "malphas.LevelColliderRef"
     var shape_id: UInt32  # 1-based slot in LevelColliderBank (0 = none)
     var flags: UInt32  # LEVEL_REF_FROM_MESH
 
@@ -246,8 +251,9 @@ comptime JOINT_COMP_SLIDER: UInt32 = 3
 comptime JOINT_COMP_FLAG_ENABLED: UInt32 = 1
 
 @fieldwise_init
-struct Joint(Copyable, Movable, TrivialRegisterPassable):
+struct Joint(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """80-byte Planar SoA physics constraint connecting this entity (B) to `target_entity` (A, or 0 for parent/ground)."""
+    comptime COMPONENT_NAME: StaticString = "malphas.Joint"
     var kind: UInt32
     var flags: UInt32
     var target_entity: UInt64
@@ -282,8 +288,9 @@ struct Joint(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct Collider(Copyable, Movable, TrivialRegisterPassable):
+struct Collider(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """How an entity collides while a project runs. Without one it takes the shape of its mesh."""
+    comptime COMPONENT_NAME: StaticString = "malphas.Collider"
     var shape: UInt32  # COLLIDER_*
     var size_x: Float32  # Parts of the size of the entity
     var size_y: Float32
@@ -315,8 +322,9 @@ struct InstanceSurfaces:
 
 
 @fieldwise_init
-struct SceneCamera(Copyable, Movable, TrivialRegisterPassable):
+struct SceneCamera(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """48-byte Planar SoA camera component (Perspective/Orthographic + physical EV100 exposure)."""
+    comptime COMPONENT_NAME: StaticString = "malphas.SceneCamera"
     var proj_kind: UInt32
     var fov_deg: Float32
     var near_z: Float32
@@ -342,11 +350,12 @@ struct SceneCamera(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
+struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """48-byte Planar SoA environment settings (sky model, tone mapper, exposure, fog).
 
     The angles point toward the sun: azimuth from +Z to +X, elevation from the horizon.
     """
+    comptime COMPONENT_NAME: StaticString = "malphas.SceneEnvironment"
     var sky_mode: UInt32
     var sun_azimuth_deg: Float32
     var sun_elevation_deg: Float32
@@ -372,8 +381,9 @@ struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct SceneAnimator(Copyable, Movable, TrivialRegisterPassable):
+struct SceneAnimator(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """64-byte Planar SoA skeletal/morph/IK animation controller attached to ECS entities."""
+    comptime COMPONENT_NAME: StaticString = "malphas.SceneAnimator"
     var skin_slot: UInt32
     var clip_index: UInt32
     var speed: Float32
@@ -485,6 +495,7 @@ def rhi_register_scene_components(
     _ = ecs_register_typed[LevelColliderRef](world.raw_mut(), alloc_fn, free_fn)
     var joint = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
     var acoustic = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
+    _ = world.register[LocalRotation](); _ = world.register[WorldBasis](); _ = world.register[KeepScale]()
     return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic)
 
 

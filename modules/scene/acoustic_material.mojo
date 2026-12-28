@@ -1,5 +1,7 @@
 """Per-entity acoustic impact material component for modal audio synthesis."""
 
+from ecs.planar_meta import PersistedComponent
+
 comptime ACOUSTIC_MAT_METAL: UInt32 = 0
 comptime ACOUSTIC_MAT_STONE: UInt32 = 1
 comptime ACOUSTIC_MAT_WOOD: UInt32 = 2
@@ -7,8 +9,9 @@ comptime ACOUSTIC_MAT_GLASS: UInt32 = 3
 
 
 @fieldwise_init
-struct AcousticMaterial(Copyable, Movable, TrivialRegisterPassable):
+struct AcousticMaterial(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """16-byte Planar SoA component selecting the modal impact bank, gain, and pitch for an entity."""
+    comptime COMPONENT_NAME: StaticString = "malphas.AcousticMaterial"
 
     var material: UInt32   # ACOUSTIC_MAT_* (matches AUDIO_MAT_*)
     var gain: Float32      # Impact velocity multiplier (default 1.0)

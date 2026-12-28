@@ -51,9 +51,20 @@ comptime MAX_PLANAR_SOA_LEAVES: Int = 16
 comptime STORAGE_AUTO: UInt8 = 0xFF
 
 
+trait PersistedComponent:
+    """A component with a name of its own in files, 1 to 31 bytes of printable ASCII. Others use their type name."""
+    comptime COMPONENT_NAME: StaticString
+
+
+trait StorageWrapper:
+    """A type that only chooses the storage of `Value`, whose name and fields it takes."""
+    comptime Value: AnyType
+
+
 @fieldwise_init
-struct Cold[T: Copyable & Deinitable](Copyable):
+struct Cold[T: Copyable & Deinitable](Copyable, StorageWrapper):
     """Zero-cost compile-time wrapper routing component T into STORAGE_TABLE_COLD sibling chunks."""
+    comptime Value: AnyType = Self.T
     var value: Self.T
 
 
@@ -429,21 +440,6 @@ def _append_path_24(
     olen = UInt8(pos)
 
 
-def _fnv_packed_24(w0: UInt64, w1: UInt64, w2: UInt64, nlen: UInt8) -> UInt64:
-    var h: UInt64 = 14695981039346656037
-    var n = Int(nlen)
-    for i in range(n):
-        var c: UInt64
-        if i < 8:
-            c = (w0 >> UInt64(i * 8)) & 0xFF
-        elif i < 16:
-            c = (w1 >> UInt64((i - 8) * 8)) & 0xFF
-        else:
-            c = (w2 >> UInt64((i - 16) * 8)) & 0xFF
-        h = (h ^ c) * 1099511628211
-    return h
-
-
 def _ui_hint_flags_for_leaf(dtype: UInt8, seg: StringSpan) -> UInt32:
     var fl: UInt32 = 0
     if dtype == DTYPE_BOOL:
@@ -495,6 +491,7 @@ def _emit_field_descs_rec[T: AnyType, origin: MutOrigin](
     pw1: UInt64,
     pw2: UInt64,
     plen: UInt8,
+    path_hash: UInt64,
     last_seg: StringSpan,
     mut cursor: Int,
 ):
@@ -502,10 +499,10 @@ def _emit_field_descs_rec[T: AnyType, origin: MutOrigin](
         if cursor < max_out:
             comptime code = leaf_dtype_code[T]()
             var eff_code = code if code != DTYPE_UNKNOWN else DTYPE_OPAQUE_POD
-            var w0 = pw0; var w1 = pw1; var w2 = pw2; var nlen = plen
+            var w0 = pw0; var w1 = pw1; var w2 = pw2; var nlen = plen; var nh = path_hash
             if nlen == 0:
                 _append_path_24(0, 0, 0, 0, last_seg, w0, w1, w2, nlen)
-            var nh = _fnv_packed_24(w0, w1, w2, nlen)
+                nh = _fnv_slice(path_hash, last_seg)
             var ui_fl = _ui_hint_flags_for_leaf(eff_code, last_seg) | _ui_annotation_flags[T]()
             var leaf_bits = UInt32(cursor & 0xFF) << FIELD_LEAF_SHIFT
             out_buf[unsafe_offset=cursor] = FieldDesc(
@@ -518,19 +515,19 @@ def _emit_field_descs_rec[T: AnyType, origin: MutOrigin](
         comptime n = reflect[T].field_count()
         comptime names = reflect[T].field_names()
         comptime types = reflect[T].field_types()
-        comptime is_cold_wrap = is_cold_type[T]()
         comptime vec_flag = FIELD_FLAG_UI_VEC3_GROUP if _is_vec3_struct[T]() else UInt32(0)
         comptime ann_flag = _ui_annotation_flags[T]()
         comptime for i in range(n):
             comptime fnm = names[i]
             comptime F = types[i]
             comptime foff = reflect[T].field_offset[index=i]()
-            var cw0 = pw0; var cw1 = pw1; var cw2 = pw2; var clen = plen
-            comptime if not (is_cold_wrap and fnm == "value"):
+            var cw0 = pw0; var cw1 = pw1; var cw2 = pw2; var clen = plen; var chash = path_hash
+            comptime if not conforms_to(T, StorageWrapper):
                 _append_path_24(pw0, pw1, pw2, plen, fnm, cw0, cw1, cw2, clen)
+                chash = _fnv_slice(_fnv_slice(path_hash, ".") if plen != 0 else path_hash, fnm)
             _emit_field_descs_rec[F](
                 out_buf, max_out, comp_id, base_flags | vec_flag | ann_flag, base_off + foff,
-                cw0, cw1, cw2, clen, fnm, cursor,
+                cw0, cw1, cw2, clen, chash, fnm, cursor,
             )
 
 
@@ -638,6 +635,6 @@ struct PlanarSchema[T: AnyType]:
         var cursor = 0
         _emit_field_descs_rec[Self.T](
             out_buf, max_out, comp_id, cold_bit | pod_bit | planar_bit, 0,
-            0, 0, 0, 0, reflect[Self.T].name(), cursor,
+            0, 0, 0, 0, 14695981039346656037, reflect[Self.T].name(), cursor,
         )
         return cursor

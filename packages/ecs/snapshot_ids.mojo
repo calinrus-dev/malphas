@@ -5,7 +5,7 @@ from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.archetype import MAX_ARCHETYPES
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES
 from ecs.registry import (
-    MAX_COMPONENTS, STORAGE_TABLE_BLOB, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
+    COMP_FLAG_UNBOUND, MAX_COMPONENTS, STORAGE_TABLE_BLOB, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
     CompMask256, CompPlanarLayout,
 )
 from ecs.slab import MAX_BYTES_PER_ENTITY
@@ -20,10 +20,10 @@ from ecs.world_storage import ecs_register_component_at_id
 
 
 def ecs_snapshot_renumber(addr: UInt64, size: UInt64, ids: Pointer[UInt8, ImmAnyOrigin]) -> Bool:
-    """Replaces each component id `i` of a snapshot with `ids[i]`, in place. Ids below 64 are fixed.
+    """Replaces each component id `i` of a snapshot with `ids[i]`, in place. Only a tag can go below 64, and none below 8.
 
     Load the result into a world that registered the same components under other ids. Returns False if a
-    section does not fit in `size` bytes, or if `ids` gives a component in use an id below 64. Writes nothing
+    section does not fit in `size` bytes, or if `ids` gives a component in use another id than that. Writes nothing
     when no id changes.
     """
     if size < 32:
@@ -39,14 +39,15 @@ def ecs_snapshot_renumber(addr: UInt64, size: UInt64, ids: Pointer[UInt8, ImmAny
         if size - off < 48:
             return False
         var at = addr + off
-        var old = CompMask256(0, _read_u64_align4(at + 8), _read_u64_align4(at + 16), _read_u64_align4(at + 24))
-        var mask = CompMask256.zero()
-        for cid in range(64, MAX_COMPONENTS):
+        var old = CompMask256(_read_u64_align4(at), _read_u64_align4(at + 8), _read_u64_align4(at + 16), _read_u64_align4(at + 24))
+        var mask = CompMask256.from_lo(old.w0 & 0xFF)
+        for cid in range(8, MAX_COMPONENTS):
             if old.has(cid):
-                if ids[unsafe_offset=cid] < 64:
+                if ids[unsafe_offset=cid] < 8 or mask.has(Int(ids[unsafe_offset=cid])):
                     return False
                 mask = mask.with_bit(Int(ids[unsafe_offset=cid]))
         if not mask.equals(old):
+            _write_u64_align4(at, mask.w0)
             _write_u64_align4(at + 8, mask.w1)
             _write_u64_align4(at + 16, mask.w2)
             _write_u64_align4(at + 24, mask.w3)
@@ -98,7 +99,7 @@ def ecs_snapshot_renumber(addr: UInt64, size: UInt64, ids: Pointer[UInt8, ImmAny
         var at = addr + off
         var cid = Int(_read_u32(at))
         var bytes = _schema_entry_bytes(at)
-        if cid >= MAX_COMPONENTS or ids[unsafe_offset=cid] < 64 or bytes > size - off:
+        if cid >= MAX_COMPONENTS or ids[unsafe_offset=cid] < 8 or bytes > size - off:
             return False
         if Int(ids[unsafe_offset=cid]) != cid:
             _write_u32(at, UInt32(ids[unsafe_offset=cid]))
@@ -159,7 +160,7 @@ def _schema_entry_is_valid(entry: UInt64) -> Bool:
     var leaves = Int(_read_u8(entry + 17))
     if kind < STORAGE_TABLE_BLOB or kind > STORAGE_TABLE_PLANAR_SOA or size > MAX_BYTES_PER_ENTITY:
         return False
-    if size == 0 and kind != STORAGE_TAG_ZERO:
+    if (size == 0 or _read_u32(entry) < 64) and kind != STORAGE_TAG_ZERO:
         return False
     if leaves > (MAX_PLANAR_SOA_LEAVES if kind == STORAGE_TABLE_PLANAR_SOA else 0):
         return False
@@ -201,7 +202,7 @@ def _snapshot_match_schemas(
         var cid = Int(_read_u32(entry))
         var hash = _read_u64_align4(entry + 4)
         var bytes = _schema_entry_bytes(entry)
-        if cid < 64 or cid >= MAX_COMPONENTS or seen.has(cid) or hash == 0:
+        if cid < 8 or cid >= MAX_COMPONENTS or seen.has(cid) or hash == 0:
             return -3
         if bytes > size - off or not _schema_entry_is_valid(entry):
             return -3
@@ -222,14 +223,12 @@ def _snapshot_match_schemas(
             continue
         # A hash can be registered twice, with two storage kinds
         var found = 0
-        while found < MAX_COMPONENTS and (descs[unsafe_offset=found].name_hash != hash or taken.has(found)):
+        while found < MAX_COMPONENTS and (descs[unsafe_offset=found].name_hash != hash or taken.has(found) or descs[unsafe_offset=found].storage_kind != _read_u8(entry + 16)):
             found += 1
         if found == MAX_COMPONENTS:
             if descs[unsafe_offset=cid].name_hash != 0:
                 return -5
             continue
-        if found < 64:
-            return -5
         id_of[unsafe_offset=cid] = UInt8(found)
         taken = taken.with_bit(found)
         moved = True
@@ -253,12 +252,14 @@ def _snapshot_register_schemas(mut world: EcsWorld, alloc_fn: AllocPagesFn, free
     for _ in range(Int(_read_u32(entry - 4))):
         var cid = Int(_read_u32(entry))
         if world.comp_descs()[unsafe_offset=cid].name_hash == 0:
+            if not _schema_entry_is_valid(entry): return False
             var size = _read_u16(entry + 12)
             if ecs_register_component_at_id(
                 world, alloc_fn, cid, _read_u64_align4(entry + 4), Int(size), Int(_read_u16(entry + 14)),
                 _read_u8(entry + 16), 0, 0, 0, 0, 0, free_fn,
             ) < 0:
                 return False
+            world.comp_descs()[unsafe_offset=cid].flags = COMP_FLAG_UNBOUND
             var lay = CompPlanarLayout.empty()
             lay.leaf_count = _read_u8(entry + 17)
             lay.struct_size = size

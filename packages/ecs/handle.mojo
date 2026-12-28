@@ -12,12 +12,13 @@ from ecs.archetype import (
     CMD_REPARENT, INVALID_ENTITY, entity_generation, entity_index, make_entity_id,
 )
 from ecs.planar_meta import PlanarSchema, assert_pod_component, has_struct_annotation, is_cold_type, schema_hash_of
+from ecs.planar_meta import StorageWrapper
 from ecs.planar_typed import (
-    _attach_schema_fields, _populate_planar_layout, _short_comp_name_entry,
+    _attach_schema_fields, _is_stored_as, _populate_planar_layout,
     ecs_get_planar_fast, ecs_get_sparse_fast, ecs_get_typed, ecs_set_typed,
 )
 from ecs.registry import (
-    EVENT_CHANNEL_CAP, EventRecord, MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_BLOB,
+    COMP_FLAG_UNBOUND, EVENT_CHANNEL_CAP, EventRecord, MAX_COMPONENTS, STORAGE_SPARSE_SET, STORAGE_TABLE_BLOB,
     STORAGE_TABLE_COLD, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
 )
 from ecs.sparse_rel import REL_FLAG_EXCLUSIVE, REL_FLAG_ON_DELETE_CASCADE, REL_FLAG_ON_DELETE_REMOVE
@@ -132,9 +133,10 @@ struct RelationId[R: AnyType](TrivialRegisterPassable, Equatable):
 
 
 @fieldwise_init
-struct Sparse[T: Copyable & Deinitable](Copyable):
+struct Sparse[T: Copyable & Deinitable](Copyable, StorageWrapper):
     """Zero-cost wrapper routing component `T` to non-fragmenting `STORAGE_SPARSE_SET`."""
 
+    comptime Value: AnyType = Self.T
     var value: Self.T
 
 
@@ -377,13 +379,11 @@ def _ensure_comp_id[T: AnyType](
 ) -> Int:
     assert_pod_component[T]()
     var existing = ecs_find_component_by_hash(raw, PlanarSchema[T].SCHEMA_HASH)
-    if existing >= 0:
-        comptime if PlanarSchema[T].LEAF_COUNT > 0:
-            if raw.comp_descs()[unsafe_offset=existing].field_desc_count == 0:
-                _describe_component[T](raw, existing)  # It came with a snapshot, which does not know its fields.
-        return existing
     # Views pick the storage from the type at compile time, so no other class can be honoured.
     var kind = _storage_u8_of[T]()
+    if existing >= 0:
+        if (raw.comp_descs()[unsafe_offset=existing].flags & COMP_FLAG_UNBOUND) == 0: return existing
+        if _is_stored_as[T](raw, existing, kind): _describe_component[T](raw, existing); return existing
     if storage != StorageClass.auto and storage.to_u8() != kind:
         return -1
     var sz = 0 if kind == STORAGE_TAG_ZERO else PlanarSchema[T].SIZE_BYTES
@@ -399,15 +399,14 @@ def _ensure_comp_id[T: AnyType](
 def _describe_component[T: AnyType](mut raw: EcsWorld, cid: Int):
     """Gives a registered component its name and fields, which only the type knows."""
     var kind = _storage_u8_of[T]()
-    raw.comp_names()[unsafe_offset=cid] = _short_comp_name_entry(reflect[T].name())
-    if kind != STORAGE_TAG_ZERO:
-        _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
+    _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
 
 
 @always_inline
 def _owns_cid[T: AnyType](raw: EcsWorld, cid: ComponentId[T]) -> Bool:
     """A `ComponentId` only names `T` in a world that registered `T` under the same id."""
-    return 0 <= cid.raw() < MAX_COMPONENTS and raw.comp_descs()[unsafe_offset=cid.raw()].name_hash == PlanarSchema[T].SCHEMA_HASH
+    if not (0 <= cid.raw() < MAX_COMPONENTS) or raw.comp_descs()[unsafe_offset=cid.raw()].name_hash != PlanarSchema[T].SCHEMA_HASH: return False
+    return (raw.comp_descs()[unsafe_offset=cid.raw()].flags & COMP_FLAG_UNBOUND) == 0 or _is_stored_as[T](raw, cid.raw(), _storage_u8_of[T]())
 
 
 @always_inline
@@ -561,13 +560,13 @@ struct WorldRef(TrivialRegisterPassable):
     def get[T: Copyable & Deinitable](self, e: Entity) -> Optional[T]:
         var wp = world_at[ImmAnyOrigin](self._world_addr)
         var cid = ecs_find_component_by_hash(wp[], PlanarSchema[T].SCHEMA_HASH)
-        return None if cid < 0 else _world_get_by_cid[T](wp[], e, cid)
+        return None if not _owns_cid(wp[], ComponentId[T](Int32(cid))) else _world_get_by_cid[T](wp[], e, cid)
 
     @always_inline
     def set[T: Copyable & Deinitable](mut self, e: Entity, val: T) -> Bool:
         var wp = world_at[MutAnyOrigin](self._world_addr)
         var cid = ecs_find_component_by_hash(wp[], PlanarSchema[T].SCHEMA_HASH)
-        if cid < 0 or wp[].alloc_fn_addr == 0 or wp[].free_fn_addr == 0:
+        if not _owns_cid(wp[], ComponentId[T](Int32(cid))) or wp[].alloc_fn_addr == 0 or wp[].free_fn_addr == 0:
             return False
         var af = Pointer(to=wp[].alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
         var ff = Pointer(to=wp[].free_fn_addr).unsafe_bitcast[FreePagesFn]()[]

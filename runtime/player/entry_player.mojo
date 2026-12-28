@@ -37,11 +37,11 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path, read_project_manifest,
+    HudBuffer, LogText, ProjectIo, ProjectManifest, make_third_person_input_map, project_first_scene_path, read_project_manifest,
     sim_build_physics, sim_joints_refused, sim_load_mscene, sim_mark_synced_positions, sim_motions_overflowed,
     sim_bind_host_swarm_resource, sim_bind_hud_resource, sim_bind_physics_resource, sim_clips, sim_clips_overflowed,
     sim_drain_clips, sim_drop_closed_systems, sim_hud, sim_restart_authored, sim_step_physics_with_audio,
-    sim_tick_project_systems, sim_world_destroy,
+    sim_next_kept, sim_tick_project_systems, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.asset_server import AnyAssetHandle, AssetServer
@@ -52,6 +52,7 @@ from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layo
 comptime PLAYER_SCHEMA_HASH: UInt64 = 0x95A0F92EF020587A
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
+comptime LOG_LEVEL_WARN: UInt32 = 1
 comptime LOG_LEVEL_ERROR: UInt32 = 2
 comptime ACT_TOGGLE_SIM: Int = 0
 comptime ACT_TOGGLE_SIRIUS: Int = 1
@@ -190,8 +191,8 @@ def _make_player_input_map() -> InputActionMap:
     return m^
 
 
-def _log_error(h: Pointer[HostTable, MutUntrackedOrigin], text: StaticString):
-    h[].log_msg_fn(LOG_LEVEL_ERROR, text.unsafe_ptr(), UInt32(text.byte_length()))
+def _log_error(h: Pointer[HostTable, MutUntrackedOrigin], text: StringSpan, level: UInt32 = LOG_LEVEL_ERROR):
+    h[].log_msg_fn(level, text.unsafe_ptr(), UInt32(text.byte_length()))
 
 
 def _player_world(world_addr: UInt64) -> Pointer[PlayerWorldState, MutUntrackedOrigin]:
@@ -209,7 +210,7 @@ def _project_root(service: ProjectIo) -> Pointer[UInt8, ImmAnyOrigin]:
     return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
 
 
-def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin]) -> StaticString:
+def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], mut note: LogText) -> StaticString:
     """Loads the first scene of the project, if the host has one. Returns why it cannot, or an empty string."""
     var fp = h[].frame_state
     guard (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0 else:
@@ -230,7 +231,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var rc = sim_load_mscene(
         wp.ecs, fp[].io_table_ptr, scene_path.unsafe_ptr().as_imm(),
         h[].alloc_pages_fn, h[].free_pages_fn, cam, sirius_flags,
-        wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len,
+        wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len, note,
     )
     keep(scene_path)
     guard rc == VFS_OK else:
@@ -263,6 +264,10 @@ def _tick_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOr
     sim_bind_physics_resource(wp.ecs, wp.physics)
     sim_bind_hud_resource(wp.ecs, wp.hud_buffer, frame.fb_width, frame.fb_height)
     var rc = sim_tick_project_systems(wp.ecs, wp.audio, wp.play_keys, dt, service.tick, h[].dispatch_jobs_fn)
+    while True:
+        var kept = sim_next_kept(wp.ecs, at_load=rc != 0 or service.tick == 0)
+        if not kept: break
+        _log_error(h, kept.value().view(), LOG_LEVEL_WARN)
     var problem: StaticString = ""
     if rc != 0:
         problem = "Incompatible project module"
@@ -370,7 +375,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
     # Hosts announce a project only in their ticks. If it fails here, the first tick tries again and logs why.
-    _ = _try_boot_project(world_ptr[], h)
+    var note = LogText(); _ = _try_boot_project(world_ptr[], h, note)
     h[].frame_state[].request_idle_wait = 0
     h[].frame_state[].ui_primitive_count = 0
     h[].frame_state[].selected_entity_id = 0
@@ -397,10 +402,12 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return 0
 
     if wp[].project_mode == 0 and fp[].frame_index == 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0:
-        var failure = _try_boot_project(wp[], h)
+        var note = LogText(); var failure = _try_boot_project(wp[], h, note); var line = LogText(failure)
         if failure:
-            _log_error(h, failure)
+            if note.view(): line.append(": "); line.append(note.view())
+            _log_error(h, line.view())
             return -3
+        if note.view(): _log_error(h, note.view(), LOG_LEVEL_WARN)
 
     var dt = fp[].dt_seconds
     if not (dt > 0.0 and isfinite(dt)):

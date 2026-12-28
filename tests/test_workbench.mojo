@@ -4,6 +4,7 @@ from test_workbench_play_recovery import main as check_play_recovery
 from test_workbench_impacts import main as check_impacts
 from test_workbench_documents import main as check_documents
 from test_workbench_scene_size import main as check_scene_size
+from test_workbench_scene_fields import main as check_scene_fields
 from test_workbench_recovery import main as check_recovery
 from test_workbench_scene_safety import main as check_scene_safety
 from test_workbench_revisions import main as check_revisions
@@ -36,6 +37,7 @@ def main() raises:
     check_impacts()
     check_documents()
     check_scene_size()
+    check_scene_fields()
     check_recovery()
     check_scene_safety()
     check_revisions()

@@ -181,13 +181,8 @@ def _validate_blob_descs_p1(
         total_ent_bytes += eb
         if total_ent_bytes > MAX_BYTES_PER_ENTITY:
             return False
-        var k_prev = p1_kind[unsafe_offset=cid]
-        if k_prev != 0:
-            if k_prev != expected_kind or Int(p1_size[unsafe_offset=cid]) != eb:
-                return False
-        else:
-            p1_kind[unsafe_offset=cid] = expected_kind
-            p1_size[unsafe_offset=cid] = UInt16(eb)
+        if p1_kind[unsafe_offset=cid] != expected_kind or Int(p1_size[unsafe_offset=cid]) != eb:
+            return False
     return True
 
 

@@ -3,7 +3,7 @@ from std.testing import assert_equal, assert_false, assert_true
 from abi.host import FrameState, HostIoTable
 from ecs import World
 from scene.scene_runtime import scene_world_init
-from sim_runtime import sim_load_mscene
+from sim_runtime import LogText, sim_load_mscene
 from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
 from vfs.scene_fmt import (
     MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_HEADER_BYTES, MsceneOverrideOp, MsceneOverrideTable,
@@ -234,11 +234,12 @@ def check_player_rejects_scene(mut state: EditorWorldState, mut frame: FrameStat
     var snap_ptr = UInt64(0)
     var snap_cap = UInt64(0)
     var snap_len = UInt64(0)
+    var note = LogText()
     var table = io
     var path = dir + "/bad.mscene\0"
     var rc = sim_load_mscene(
         world, UInt64(Int(Pointer(to=table))), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr())),
-        _test_alloc_pages, _test_free_pages, cam, flags, snap_ptr, snap_cap, snap_len,
+        _test_alloc_pages, _test_free_pages, cam, flags, snap_ptr, snap_cap, snap_len, note,
     )
     assert_true(rc != VFS_OK)
     assert_equal(world.entity_count(), before)

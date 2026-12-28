@@ -20,6 +20,7 @@ from workbench.state import (
     EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine, ViewportDrag,
     append_log_line, editor_set_status,
 )
+from workbench.play_session import log_kept
 
 
 def _project_service(frame: FrameState) -> Optional[ProjectIo]:
@@ -175,6 +176,7 @@ def tick_project(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: 
     if rc != 0 and not state.systems_refused:
         state.systems_refused = True
         editor_set_status(state, "Incompatible project module", LOG_ERR)
+    if rc == 0: log_kept(state, False)
     for i in range(sim_drain_clips(state.ecs, state.audio, service.base, _launched_root(service))):
         var path = sim_clips(state.ecs).value()[].requests[i].path
         editor_set_status(state, path, LOG_ERR)

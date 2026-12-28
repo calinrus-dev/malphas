@@ -28,6 +28,7 @@ from vfs.scene_fmt import (
     MSCENE_MAX_SCHEMAS, MSCENE_FLAG_NONE, MSCENE_SIRIUS_GUIDING,
     MSCENE_SIRIUS_SHOW_LOBES, MSCENE_ENV_SKY_ENABLED,
     MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_OVERRIDE_MAGIC, MSCENE_OVERRIDE_HEADER_BYTES,
+    MSCENE_FLAG_FIELD_TABLE, MSCENE_UNKNOWN_FLAGS, MSCENE_MAX_TABLE_BYTES, MSCENE_FIELD_BYTES, mscene_append_fields, mscene_fields_valid,
     MSCENE_OVERRIDE_RECORD_BYTES, MSCENE_MAX_OVERRIDES,
     MsceneOverrideOp, MscenePrefabOverride, MsceneOverrideTable,
     mscene_overrides_required_size, mscene_encode_overrides_span,

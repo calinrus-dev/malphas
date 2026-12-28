@@ -187,10 +187,11 @@ def main() raises:
         assert_true(not document_dirty(state))
         assert_equal(state.document.saved, revisions[step])
         assert_equal(state.document.saved_epoch, epoch)
+        if i == 0:  # The example has no field table yet.
+            saved.resize(Int(track[unsafe_offset=4]), 0)
         assert_equal(track[unsafe_offset=4], UInt64(len(saved)))
-        if i > 0:
-            for j in range(len(saved)):
-                saved[j] = data[unsafe_offset=j]
+        for j in range(len(saved)):
+            saved[j] = data[unsafe_offset=j]
         assert_equal(editor_world_init(reopened, _test_alloc_pages, _test_free_pages), Int32(0))
         assert_true(command(reopened, frame, CMD_LOAD_SCENE) and not document_dirty(reopened))
         assert_true(command(reopened, frame, CMD_SAVE_SCENE))

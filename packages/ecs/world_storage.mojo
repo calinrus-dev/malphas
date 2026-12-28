@@ -4,7 +4,7 @@ from ecs.registry import (
     STORAGE_TABLE_COLD,
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
-    STORAGE_TAG_ZERO,
+    STORAGE_TAG_ZERO, COMP_FLAG_UNBOUND,
     MAX_COMPONENTS,
     MAX_RESOURCES,
     RESOURCE_ARENA_BYTES,
@@ -206,28 +206,41 @@ def ecs_get_comp_name(
     out_ptr: Pointer[UInt8, MutUntrackedOrigin],
     max_len: Int,
 ) -> Int:
-    """Copies registered ASCII component name into out_ptr (null-terminating if space allows); returns length."""
+    """Copies the component name after its last dot into out_ptr (null-terminating if space allows); returns length."""
     if comp_id < 0 or comp_id >= MAX_COMPONENTS or max_len <= 0:
         return 0
     var entry = world.comp_names()[unsafe_offset=comp_id]
-    var n = min(entry.name_len(), max_len)
+    var start = entry.name_len()
+    while start > 0 and entry.name_byte(start - 1) != 46: start -= 1  # '.'
+    var n = min(entry.name_len() - start, max_len)
     for i in range(n):
-        out_ptr[unsafe_offset=i] = entry.name_byte(i)
+        out_ptr[unsafe_offset=i] = entry.name_byte(start + i)
     if n < max_len:
         out_ptr[unsafe_offset=n] = 0
     return n
 
 
 def ecs_find_component_by_hash(world: EcsWorld, schema_hash: UInt64) -> Int:
-    """Cold-plane O(N<=256) lookup returning registered comp_id matching schema_hash, or -1."""
+    """Cold-plane O(N<=256) lookup returning registered comp_id matching schema_hash, or -1. A claimed one comes first."""
     if schema_hash == 0:
         return -1
     var descs = world.comp_descs()
     var lim = min(Int(world.comp_count), MAX_COMPONENTS)
+    var found = -1
     for cid in range(lim):
         if descs[unsafe_offset=cid].name_hash == schema_hash:
-            return cid
-    return -1
+            if (descs[unsafe_offset=cid].flags & COMP_FLAG_UNBOUND) == 0: return cid
+            found = cid
+    return found
+
+
+def ecs_component_rows(world: EcsWorld, comp_id: Int) -> Int:
+    """Number of entities with a component of any storage kind."""
+    var pool = Int(world.comp_descs()[unsafe_offset=comp_id].sparse_pool_idx)
+    var rows = Int(world.sparse_pools()[unsafe_offset=pool].count) if pool >= 0 else 0
+    for a in range(Int(world.archetype_count)):
+        if world.archetypes()[unsafe_offset=a].mask256().has(comp_id): rows += Int(world.archetypes()[unsafe_offset=a].entity_count)
+    return rows
 
 
 # =========================================================================
