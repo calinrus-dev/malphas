@@ -17,7 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from live_requirements import unavailable  # noqa: E402
 from new_project import create_project  # noqa: E402
 from visual_diff import (  # noqa: E402
     GOLDEN_SCALE,
@@ -31,6 +33,9 @@ from visual_diff import (  # noqa: E402
     write_png,
     write_ppm,
 )
+
+
+NOT_BUILT = "build/verify/pal_posix, host-player core, shaders, or showcase.mpak not built"
 
 
 def _make_gradient_image(width: int = 32, height: int = 24) -> PpmImage:
@@ -504,6 +509,8 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
         proc = subprocess.run(
             cmd, env={**os.environ, **env}, capture_output=True, text=True, timeout=180, check=False
         )
+        if proc.returncode != 0 and "requires Vulkan" in proc.stdout + proc.stderr:
+            unavailable("no Vulkan 1.3 device")
         self.assertEqual(proc.returncode, 0, f"{out_ppm.stem} render failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertTrue(out_ppm.is_file(), f"no {out_ppm.name}")
         return read_ppm(out_ppm)
@@ -511,7 +518,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
         assets = _live_render_assets()
         if assets is None:
-            self.skipTest("build/verify/pal_posix, host-player core, shaders, or showcase.mpak not built")
+            unavailable(NOT_BUILT)
         with tempfile.TemporaryDirectory() as tmp:
             img_a, img_b = (
                 self._render(Path(tmp) / f"{label}_{run}.ppm", extra_env, "--pak", str(assets[3])) for run in "ab"
@@ -540,13 +547,13 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
 
     def test_live_headless_vulkan_hardware_or_default(self) -> None:
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         self._run_headless_consistency({}, "default_vk")
 
     def test_live_project_without_built_systems_shows_its_scene_through_its_camera(self) -> None:
         """The field of view and the projection of the `SceneCamera` reach the frame."""
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         flat = {"proj_kind": 1, "ortho_height": 5.8}
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "game"
@@ -573,7 +580,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
     def test_live_project_without_its_scene_stops_the_player(self) -> None:
         assets = _live_render_assets()
         if assets is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         pal, core, shaders, _ = assets
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "game"
@@ -589,7 +596,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
     def test_live_emitter_lights_the_side_of_its_winding(self) -> None:
         """Vertex normals that point to the back, or a mirrored instance, do not turn a light around."""
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         panels = {"plain": (-1.0, False), "normals": (1.0, False), "mirrored": (-1.0, True)}
         with tempfile.TemporaryDirectory() as tmp:
             night = Path(tmp) / "night.hdr"
@@ -612,7 +619,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
 
     def test_live_bounced_light_takes_the_color_of_the_wall(self) -> None:
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         with tempfile.TemporaryDirectory() as tmp:
             night = Path(tmp) / "night.hdr"
             night.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes(4 * 8 * 4))
@@ -633,7 +640,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
 
     def test_live_dim_scene_is_shown_dimmer_and_visible(self) -> None:
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         luma = {}
         with tempfile.TemporaryDirectory() as tmp:
             night = Path(tmp) / "night.hdr"
@@ -656,7 +663,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
     def test_live_closed_room_stays_dark_under_a_bright_sky(self) -> None:
         """Nothing lets the sky or the sun in, whichever way a wall faces, at every edge and on translucent panels."""
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         with tempfile.TemporaryDirectory() as tmp:
             day = Path(tmp) / "day.hdr"
             day.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes([128, 128, 128, 129]) * 32)
@@ -684,7 +691,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
     def test_live_yard_in_one_mesh_is_lit_without_ray_tracing(self) -> None:
         """The box of the mesh covers the yard, and only its distance volume says that the sky gets in."""
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         with tempfile.TemporaryDirectory() as tmp:
             day = Path(tmp) / "day.hdr"
             day.write_bytes(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + bytes([128, 128, 128, 129]) * 32)
@@ -703,10 +710,10 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
 
     def test_live_headless_vulkan_lavapipe(self) -> None:
         if _live_render_assets() is None:
-            self.skipTest("live headless Vulkan artifacts not present in build/")
+            unavailable(NOT_BUILT)
         icd = _find_lavapipe_icd()
         if icd is None:
-            self.skipTest("Lavapipe ICD (/usr/share/vulkan/icd.d/lvp_icd*.json) not installed")
+            unavailable("Lavapipe ICD (/usr/share/vulkan/icd.d/lvp_icd*.json) not installed")
         self._run_headless_consistency(
             {"VK_ICD_FILENAMES": str(icd), "MALPHAS_DISABLE_RT": "1"},
             "lavapipe",

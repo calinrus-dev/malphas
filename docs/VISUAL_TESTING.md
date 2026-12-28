@@ -120,6 +120,8 @@ The limits leave room for driver updates. Mesa 25.2.8 and 26.3.3, 128-bit and 25
 
 ## Automated tests and CI workflow
 
+With `CI=true` or `MALPHAS_STRICT=1`, `test_visual_regression.py`, `test_glb_textures.py`, `test_text_latin1.py` and `test_linux_packaging.py` fail when a build product or a Vulkan driver is missing. Elsewhere they skip the live cases.
+
 Run the full unit and live headless suite locally:
 
 ```bash
@@ -130,4 +132,4 @@ Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/ho
 
 `pixi run test-slice` plays [the vertical slice](../samples/README.md#verify-it) in an Xvfb window with real key events. `pixi run test-journey` creates a project, plays it and breaks it through the `malphas` command, and fails if the host or a core is missing.
 
-The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `samples/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/golden/**`, `tests/test_glb_textures.py`, `tests/test_glb_persist.py`, `tests/test_text_latin1.py`, `tests/test_playable_slice.py`, `tests/test_visual_regression.py`, `tests/test_particles.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.
+The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `samples/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/golden/**`, `tests/live_requirements.py`, `tests/test_glb_textures.py`, `tests/test_glb_persist.py`, `tests/test_text_latin1.py`, `tests/test_playable_slice.py`, `tests/test_visual_regression.py`, `tests/test_particles.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.

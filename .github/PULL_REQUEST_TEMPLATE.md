@@ -7,7 +7,8 @@ For a follow-up, confirm the agreed base is the parent's working branch. -->
 
 <!-- Give the command or steps, platform, and actual result. For a fix, show before and after.
 For documentation, say which steps or links you checked. For performance or visual changes,
-include comparable measurements or captures. List anything skipped and why. -->
+include comparable measurements or captures. List anything skipped and why.
+A feat, fix or perf PR needs one line `Oracle: <command>`, or `Oracle: none (<reason>)`. See docs/CI.md. -->
 
 ## Review
 

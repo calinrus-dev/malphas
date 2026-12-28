@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 sys.path.insert(0, str(ROOT / "scripts"))
 from build_core import check_linux_linkage  # noqa: E402
+from live_requirements import is_strict  # noqa: E402
 
 
 def _isolated_env(home: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -30,6 +31,8 @@ def _isolated_env(home: Path, extra: dict[str, str] | None = None) -> dict[str, 
         "XDG_CACHE_HOME": str(home / "cache"),
         "XDG_RUNTIME_DIR": str(home / "run"),
     }
+    # A software driver outside the default folders, and the switch that keeps ray tracing off on it.
+    env |= {name: os.environ[name] for name in ("VK_ICD_FILENAMES", "MALPHAS_DISABLE_RT") if name in os.environ}
     (home / "cache").mkdir(parents=True, exist_ok=True)
     (home / "run").mkdir(parents=True, exist_ok=True)
     if extra:
@@ -70,7 +73,7 @@ def _ipc_call(sock_path: Path, payload: dict[str, Any], timeout_s: float = 10.0)
     return json.loads(b"".join(chunks).decode("utf-8").strip())
 
 
-def _wait_ipc(sock_path: Path, proc: subprocess.Popen[str], timeout_s: float = 15.0) -> None:
+def _wait_ipc(sock_path: Path, proc: subprocess.Popen[str], timeout_s: float = 60.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -121,7 +124,9 @@ def _chmod_tree_rw(root: Path) -> None:
 
 def _has_vulkan_gpu(pal_bin: Path, env: dict[str, str], cwd: Path) -> bool:
     res = subprocess.run([str(pal_bin), "--headless-check"], cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
-    return res.returncode == 0 and "VK_RC=0" in res.stdout
+    found = res.returncode == 0 and "VK_RC=0" in res.stdout
+    assert found or not is_strict(), f"No Vulkan device for the checks that render. Install Lavapipe.\n{res.stdout}{res.stderr}"
+    return found
 
 
 def _link_commands(broot: Path, links: Path) -> Path:
