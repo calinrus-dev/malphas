@@ -188,7 +188,8 @@ def _decompress_mpak(src_zst: Path, codec: str) -> bytes:
     if codec == "zstd":
         zstd_bin = shutil.which("zstd")
         if zstd_bin:
-            res = subprocess.run([zstd_bin, "-d", "-q", "-c", str(src_zst)], capture_output=True, check=True)
+            with src_zst.open("rb") as fin:
+                res = subprocess.run([zstd_bin, "-d", "-q", "-c"], stdin=fin, capture_output=True, check=True)
             return res.stdout
         from compression import zstd as py_zstd
 
