@@ -21,6 +21,7 @@ from ecs.planar_views import planar_gather_strided, planar_gather_uniform_4b, pl
 from ecs.world_core import EcsWorld, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import (
     ecs_register_component,
+    ecs_component_rows,
     ecs_find_component_by_hash,
     ecs_set_sparse_component,
     sparse_value,
@@ -85,7 +86,8 @@ def _read_type[T: AnyType](mut world: EcsWorld, comp_id: Int) -> StaticString:
 def _bind_component[T: AnyType](mut world: EcsWorld, comp_id: Int, kind: UInt8):
     """Gives a registered component the name and the fields of `T`. `ecs_claim_names` looks for what `T` replaces."""
     _attach_schema_fields[T](world, comp_id, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
-    var former = _read_type[T](world, comp_id); ref desc = world.comp_descs()[unsafe_offset=comp_id]; desc.flags |= COMP_FLAG_PENDING
+    var former = _read_type[T](world, comp_id); ref desc = world.comp_descs()[unsafe_offset=comp_id]
+    if ecs_component_rows(world, comp_id) == 0: desc.flags |= COMP_FLAG_PENDING  # Any that it has came with the file
     if former.byte_length() != 0:
         desc.flags |= COMP_FLAG_RENAMED
         desc.hook_ctx = UInt64(Int(former.as_bytes().unsafe_ptr())) | UInt64(former.byte_length()) << 48

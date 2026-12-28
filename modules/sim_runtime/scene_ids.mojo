@@ -122,8 +122,9 @@ def migrate_scene(mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
     """Moves what a loaded snapshot has of older types to the types of `world`. Those of a project look for more after its
     next tick, when the type with the hash of the snapshot can be there. Returns False without memory."""
     for cid in range(8, Int(world.raw().comp_count)):
+        ref desc = world.raw_mut().comp_descs()[unsafe_offset=cid]
+        desc.flags = (desc.flags & ~COMP_FLAG_PENDING) | (COMP_FLAG_PENDING if ecs_component_rows(world.raw(), cid) == 0 else UInt8(0))
         if world.raw().comp_names()[unsafe_offset=cid].is_engine(): ecs_claim_component(world.raw_mut(), cid)
-        else: world.raw_mut().comp_descs()[unsafe_offset=cid].flags |= COMP_FLAG_PENDING
     ecs_claim_names(world.raw_mut(), engine_only=True)  # The host registers all of those before a scene loads
     return ecs_migrate_components(world.raw_mut(), alloc_fn, free_fn)
 

@@ -2087,6 +2087,34 @@ def test_a_hash_wins_over_a_name() raises:
         assert_equal(w.raw().comp_descs()[unsafe_offset=other].flags & COMP_FLAG_SHARED, UInt8(0))
 
 
+def test_objects_of_the_first_tick_do_not_hold_back_saved_values() raises:
+    """A system adds an object with a type before the claim at the end of the tick."""
+    var source = _empty_world()
+    var saved = source.spawn(_Stats(80.5, 3, -2, True, 9))
+    var w = _reopened(source)
+    var old = w.component_id[_Stats]().raw()
+    var new = w.register[_StatsNow]().raw()
+    _ = w.spawn(_StatsNow())
+    _end_tick(w)
+    assert_equal(w.raw().comp_descs()[unsafe_offset=old].flags & COMP_FLAG_RETIRED, COMP_FLAG_RETIRED)
+    assert_true(ecs_component_rows(w.raw(), old) == 0 and ecs_component_rows(w.raw(), new) == 2)
+    _check_stats(w.get[_StatsNow](saved).value())
+
+    # The type of the saved values is also there, and the one that shares its name registers first.
+    source = _empty_world()
+    var a = source.spawn(_Life(0.5, 2))
+    for both in [False, True]:
+        if both: _ = source.spawn(_OtherLife(7))
+        w = _reopened(source)
+        var b = w.spawn(_OtherLife(9))
+        _ = w.register[_Life]()
+        for _ in range(2):
+            _end_tick(w)
+            assert_equal(w.get[_Life](a).value().points, Float32(0.5))
+            assert_equal(w.get[_OtherLife](b).value().years, UInt32(9))
+            assert_false(w.has[_OtherLife](a))
+
+
 def test_a_current_name_wins_over_a_former_one() raises:
     var source = _empty_world()
     var e = source.spawn(_Vigor(0.5, 2))
