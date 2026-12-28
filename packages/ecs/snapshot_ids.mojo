@@ -2,10 +2,10 @@
 
 from std.bit import pop_count
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.archetype import MAX_ARCHETYPES
+from ecs.archetype import MAX_ARCHETYPES, Archetype
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES
 from ecs.registry import (
-    COMP_FLAG_UNBOUND, MAX_COMPONENTS, STORAGE_TABLE_BLOB, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
+    COMP_FLAG_RETIRED, COMP_FLAG_UNBOUND, MAX_COMPONENTS, STORAGE_TABLE_BLOB, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO,
     CompMask256, CompPlanarLayout,
 )
 from ecs.slab import MAX_BYTES_PER_ENTITY
@@ -107,11 +107,19 @@ def ecs_snapshot_renumber(addr: UInt64, size: UInt64, ids: Pointer[UInt8, ImmAny
     return True
 
 
+def ecs_snapshot_keeps(world: EcsWorld, arch: Archetype) -> Bool:
+    """Whether a snapshot stores an archetype. It leaves out one without objects that has a component of a replaced type."""
+    for cid in range(8, Int(world.comp_count) if arch.entity_count == 0 else 8):
+        if (world.comp_descs()[unsafe_offset=cid].flags & COMP_FLAG_RETIRED) != 0 and arch.mask256().has(cid): return False
+    return True
+
+
 def _snapshot_write_schemas(world: EcsWorld, out_addr: UInt64, buf_bytes: UInt64, mut off: UInt64) -> Bool:
     """Appends the schema section at `off` if the snapshot holds a registered id of 64 or more. False if it does not fit."""
     var used = CompMask256.zero()
     for a in range(Int(world.archetype_count)):
         var arch = world.archetypes()[unsafe_offset=a]
+        if not ecs_snapshot_keeps(world, arch): continue
         used = CompMask256(0, used.w1 | arch.comp_mask_hi, used.w2 | arch.comp_mask_w2, used.w3 | arch.comp_mask_w3)
     var pools = world.sparse_pools()
     for p in range(Int(world.sparse_pool_count)):

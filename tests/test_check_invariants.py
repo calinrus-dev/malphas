@@ -893,15 +893,38 @@ class ContractTest(unittest.TestCase):
 
     def test_saved_components_and_released_hashes_stay(self):
         old = "0xF3C7AA637DE820F1"
-        line = f"        if not described and hash == {old}: hash = schema_hash_of[AuthoredMeshRef]()"
+        line = f'    if hash == {old} or hash == 0x63EBAF2CAFB4482F: return "malphas.AuthoredMeshRef kind:u4 pad0:u4"'
+        acoustic, flags, fov = "modules/scene/acoustic_material.mojo", "    var flags: UInt32\n", "    var fov_deg: Float32\n"
+        def former(name: str, names: str) -> tuple:
+            """Gives FORMER_NAMES to the component of a name."""
+            label = f'    comptime COMPONENT_NAME: StaticString = "{name}"\n'
+            return (SCENE, label, f'{label}    comptime FORMER_NAMES: StaticString = "{names}"\n')
+        joint = (SCENE, '"malphas.Joint"', '"malphas.Constraint"')
         self.check([
-            ("field added", [("modules/scene/acoustic_material.mojo", "    var flags: UInt32\n", "    var flags: UInt32\n    var damping: Float32\n"), FIX], "COMP-001"),
-            ("field renamed", [(SCENE, "    var fov_deg: Float32\n", "    var fov: Float32\n"), FIX], "COMP-001 COMP-002"),
-            ("saved name", [(SCENE, '"malphas.Joint"', '"malphas.Constraint"'), FIX], "COMP-001"),
+            ("field added", [(acoustic, flags, f"{flags}    var damping: Float32\n"), FIX], ""),
+            ("field added without --fix-schema", [(acoustic, flags, f"{flags}    var damping: Float32\n")], "TABLE-001"),
+            ("field removed", [(acoustic, flags, ""), FIX], "COMP-001"),
+            ("fields reordered", [(acoustic, flags, ""), (acoustic, "    var material: UInt32", f"{flags}    var material: UInt32"), FIX], ""),
+            ("field widened", [(acoustic, flags, "    var flags: UInt64\n"), FIX], ""),
+            ("field narrowed", [(acoustic, flags, "    var flags: UInt16\n"), FIX], "COMP-001"),
+            ("field loses its sign", [(acoustic, flags, "    var flags: Int32\n"), FIX], "COMP-001"),
+            ("integer in a float that cannot hold it", [(acoustic, flags, "    var flags: Float32\n"), FIX], "COMP-001"),
+            ("path that grows", [("modules/scene/scene_refs.mojo", "MESH_ASSET_PATH_BYTES: Int = 64", "MESH_ASSET_PATH_BYTES: Int = 128"), FIX], "COMP-001"),
+            ("field renamed", [(SCENE, fov, "    var fov: Float32\n"), FIX], "COMP-001"),
+            ("field renamed with its former name", [(SCENE, fov, "    var fov: Float32\n"), former("malphas.SceneCamera", ".fov_deg=fov"), FIX], ""),
+            ("former name of a field that is gone", [(SCENE, fov, ""), former("malphas.SceneCamera", ".fov_deg=fov"), FIX], "COMP-001"),
+            ("saved name", [joint, FIX], "COMP-001"),
+            ("saved name with its former one", [joint, former("malphas.Constraint", "malphas.Joint"), FIX], ""),
+            ("former name on another type", [joint, former("malphas.Collider", "malphas.Joint"), FIX], "COMP-001"),
             ("released hash gone", [(IDS, old, "0xF3C7AA637DE820F2")], "COMP-002"),
             ("released hash in a comment", [(IDS, line, f"        # {line.strip()}")], "COMP-002"),
             ("released hash behind code", [(IDS, f"hash == {old}", f"hash == 0: pass  # {old}")], "COMP-002"),
         ])
+
+        renamed = [joint, former("malphas.Constraint", "malphas.Joint"), FIX]
+        self.check([
+            ("former name dropped", [(SCENE, '    comptime FORMER_NAMES: StaticString = "malphas.Joint"\n', ""), FIX], "COMP-001"),
+        ], renamed)
 
     def test_formats_and_limits_keep_their_evidence(self):
         header = "    uint32_t joint_count;\n    uint32_t vertex_count;\n"

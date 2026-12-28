@@ -11,6 +11,7 @@ from ecs import Entity
 from ecs.archetype import entity_index
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
+    COMP_FLAGS_REPLACED,
     MAX_COMPONENTS,
     CompMask256,
     FieldDesc,
@@ -84,7 +85,7 @@ from workbench.inspector_fields import (
 )
 from workbench.inspector_values import (
     attachable, attachment_id, has_numeric_defaults, holds_component, inspector_read_field_f32, inspector_write_field_f32,
-    project_component, superseded,
+    project_component,
 )
 from workbench.property_names import inspector_section_title
 from workbench.position import NumericTraversal, cancel_inspector_text
@@ -391,7 +392,7 @@ def draw_inspector_panel(
             for kind in range(1, lim):
                 if kind == 6: continue  # The material section adds it.
                 var cid = attachment_id(state.ecs, eid, cids, UInt32(kind))
-                if cid >= 0 and not mask256.has(cid) and not superseded(state.ecs, cids, cid):
+                if cid >= 0 and not mask256.has(cid) and (state.ecs.raw().comp_descs()[unsafe_offset=cid].flags & COMP_FLAGS_REPLACED) == 0:
                     kinds[offered] = UInt8(kind)
                     offered += 1
             var takes_role = mask256.has(3) and not shows_roles(state, eid)  # A role only finds what is drawn.

@@ -62,15 +62,6 @@ def project_component(world: World, ids: SceneCompIds, cid: Int) -> Bool:
     return raw.comp_names()[unsafe_offset=cid].name_len() != 0
 
 
-def superseded(world: World, ids: SceneCompIds, cid: Int) -> Bool:
-    """Whether a type of the project was registered again, with other fields. Objects can still hold the old one."""
-    var names = world.raw().comp_names()
-    for later in range(cid + 1, Int(world.raw().comp_count)):
-        if of_project(ids, cid) and names[unsafe_offset=later] == names[unsafe_offset=cid]:
-            return True
-    return False
-
-
 def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
     """`ecs_has_component` for sparse components too."""
     return ecs_has_component(world.raw(), eid, cid) or ecs_get_sparse_component(world.raw(), eid, cid) != 0

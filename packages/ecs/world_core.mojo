@@ -31,7 +31,7 @@ from ecs.world_layout import (
     OFF_SPARSE_POOLS, OFF_RESOURCES, OFF_RESOURCE_ARENA, OFF_EVENT_CHANNELS,
     OFF_ARENA_BLOCKS, OFF_QUERY_SCRATCH, OFF_FIELD_DESCS, OFF_WORKER_CMD_COUNTS,
     OFF_DEPTH_LEVEL_PTRS, OFF_DEPTH_LEVEL_CAPS, OFF_DEPTH_COUNTS, OFF_DEPTH_CLEAN,
-    OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES,
+    OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES, OFF_FIELD_DEFAULTS,
     POOL_ARCHETYPES_BYTES, POOL_CMDS_BYTES, POOL_CMD_PAYLOAD_BYTES, POOL_EVENTS_BYTES,
     MAX_SLAB_SCRATCH, SLAB_ARENA_BLOCK_BYTES, MAX_ARENA_BLOCKS,
     EntityTelemetry,
@@ -171,6 +171,10 @@ struct EcsWorld(Movable):
     @always_inline
     def comp_names(self) -> Pointer[CompNameEntry, MutUntrackedOrigin]:
         return self._pool[CompNameEntry](OFF_COMP_NAMES)
+
+    @always_inline
+    def field_defaults(self) -> Pointer[UInt64, MutUntrackedOrigin]:
+        return self._pool[UInt64](OFF_FIELD_DEFAULTS)
 
     @always_inline
     def sparse_pools(self) -> Pointer[SparsePoolHeader, MutUntrackedOrigin]:
@@ -645,5 +649,6 @@ def verify_ecs_layouts():
     comptime assert OFF_FIELD_DESCS + MAX_FIELD_DESCS * size_of[FieldDesc]() <= OFF_WORKER_CMD_COUNTS, "FieldDescs overflow the command counters"
     comptime assert OFF_DEPTH_CLEAN + 64 <= OFF_COMP_PLANAR_LAYOUTS, "Depth clean overflows CompPlanarLayout"
     comptime assert OFF_COMP_PLANAR_LAYOUTS + MAX_COMPONENTS * size_of[CompPlanarLayout]() <= OFF_COMP_NAMES, "CompPlanarLayout overflows CompNameEntry"
-    comptime assert OFF_COMP_NAMES + MAX_COMPONENTS * size_of[CompNameEntry]() <= Int(POOL_ARCHETYPES_BYTES), "CompNameEntry overflows POOL_ARCHETYPES_BYTES"
+    comptime assert OFF_COMP_NAMES + MAX_COMPONENTS * size_of[CompNameEntry]() <= OFF_FIELD_DEFAULTS, "CompNameEntry overflows the field defaults"
+    comptime assert OFF_FIELD_DEFAULTS + MAX_FIELD_DESCS * 8 <= Int(POOL_ARCHETYPES_BYTES), "Field defaults overflow POOL_ARCHETYPES_BYTES"
     comptime assert size_of[EcsWorld]() <= 4096, "EcsWorld header must fit in 4 KiB"

@@ -2,7 +2,7 @@
 
 from ecs import World
 from ecs.archetype import INVALID_ENTITY
-from ecs.registry import MAX_COMPONENTS
+from ecs.registry import COMP_FLAG_UNBOUND, COMP_FLAGS_REPLACED, MAX_COMPONENTS
 from ecs.world import ecs_get_comp_name, ecs_get_component_field_range
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.commands import (
@@ -16,17 +16,19 @@ from workbench.state_fmt import LabelText, bytes_eq
 
 def component_named(world: World, eid: UInt64, name: LabelText[32], first: Int = 0) -> Int:
     """Id, from `first` on, of the component with a type name such as `Joint`, or -1. A project can use a name of the
-    engine, and a type whose fields changed is there twice. The one that the object holds comes first, then that of the
-    engine, then the newest."""
+    engine. The one that the object holds comes first, then that of the engine, then one that a loaded type reads."""
     var ids = rhi_lookup_scene_comp_ids(world)
     var found = -1
+    var best = -1
     for cid in range(first, min(Int(world.raw().comp_count), MAX_COMPONENTS)):
         var own = LabelText[32]()
         own.length = ecs_get_comp_name(world.raw(), cid, own.buffer(), 31)
         if own.length > 0 and own == StringSpan(unsafe_from_utf8=name.span()):
+            var flags = world.raw().comp_descs()[unsafe_offset=cid].flags
             var held = holds_component(world, eid, cid)
-            var other = holds_component(world, eid, found)
-            if held and not other or held == other and (found < 0 or of_project(ids, found)):
+            var rank = 4 * Int(held) + 2 * Int(not of_project(ids, cid)) + Int((flags & COMP_FLAG_UNBOUND) == 0)
+            if rank >= best and (held or (flags & COMP_FLAGS_REPLACED) == 0):
+                best = rank
                 found = cid
     return found
 

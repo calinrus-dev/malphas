@@ -392,6 +392,8 @@ def saved_components(src: Sources) -> dict[str, dict]:
                 "type": f"{path}:{name}", "storage": "planar" if planar else "blob" if fields else "tag",
                 "hash": component_hash(f"{module}.{name}", fields), "fields": src.layout(f"{path}:{name}"),
             }
+            if former := re.search(head + r'(?:(?!^\S).)*?FORMER_NAMES: StaticString = "([^"]*)"', text, re.MULTILINE | re.DOTALL):
+                rows[saved[1]]["former"] = former[1]
     return rows
 
 
@@ -533,13 +535,31 @@ def abi_breaks(old: dict, new: dict) -> list[str]:
     return errors
 
 
+def widens(old: str, new: str) -> bool:
+    """`ecs_field_fits` of packages/ecs/world_migrate.mojo, for the kinds of a contract table."""
+    if old == new or not new or "[" in old + new or old[0] == "f":
+        return old == new
+    bits, wide = int(old[1]) * 8, int(new[1]) * 8
+    return bits <= 24 if new[0] == "f" else wide > bits and (new[0] == "i" or old[0] == "u")
+
+
+def lost_values(name: str, was: dict, rows: dict[str, dict]) -> set[str]:
+    """What the migration cannot carry from a saved component. A current name wins over a former one."""
+    now = rows.get(name) or next((row for row in rows.values() if name in row.get("former", "").split()), None)
+    if now is None:
+        return {"its name"}
+    former, fields = now.get("former", "").split(), dict(re.findall(r"(\S+):(\S+)@", now["fields"]))
+    renamed = dict(word[1:].split("=") for word in former if word[0] == ".")
+    lost = {old for old, kind in re.findall(r"(\S+):(\S+)@", was["fields"]) if not widens(kind, fields.get(old) or fields.get(renamed.get(old), ""))}
+    return lost | set(was.get("former", "").split()) - set(former) | set(was["released"]) - set(now["released"])
+
+
 def lost_promises(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> list[str]:
     """What the tables of the merge base state and these no longer do. A new row is no loss."""
     errors = abi_breaks(old["abi"], new["abi"])
     for name, was in old["components"].items():
-        now = new["components"].get(name, {"released": []})
-        if was | {"released": 0} != now | {"released": 0} or set(was["released"]) - set(now["released"]):
-            errors.append(f"COMP-001 {name}: changed, and saved scenes lose it because no migration exists.")
+        if lost := lost_values(name, was, new["components"]):
+            errors.append(f"COMP-001 {name}: saved scenes lose {', '.join(sorted(lost))}. Keep each field, or name it in FORMER_NAMES.")
     for table in ("formats", "limits"):
         for name, was in old[table].items():
             now = new[table].get(name)

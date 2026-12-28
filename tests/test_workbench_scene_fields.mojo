@@ -33,10 +33,10 @@ from vfs.vfs import (
 )
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
-    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE,
+    CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE, CMD_UNDO,
 )
 from workbench.play_session import scene_load_mscene_path
-from workbench.state import LOG_ERR, LOG_WARN, UNDO_DEFAULT_SNAP_BYTES, EditorWorldState, editor_log_at, editor_log_count
+from workbench.state import LOG_ERR, LOG_INFO, LOG_WARN, UNDO_DEFAULT_SNAP_BYTES, EditorWorldState, editor_log_at, editor_log_count
 
 
 @fieldwise_init
@@ -53,6 +53,40 @@ struct OtherHealth(Copyable, Movable, PersistedComponent):
 
     comptime COMPONENT_NAME: StaticString = "Health"
     var shield: Float64
+
+
+@fieldwise_init
+struct Vitals(TrivialRegisterPassable, PersistedComponent):
+    """A component of the project when it saved its scene."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Vitals"
+    var points: Float32
+    var lives: Int
+    var team: Int32
+    var immortal: Bool
+
+
+struct VitalsNow(TrivialRegisterPassable, Defaultable, PersistedComponent):
+    """The same component in a later build."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Vitals"
+    var points: Float32
+    var armor: Float32
+    var lives: Float32
+    var immortal: Bool
+
+    def __init__(out self):
+        self.points = 0
+        self.armor = 10
+        self.lives = 1
+        self.immortal = False
+
+
+@fieldwise_init
+struct Orphan(Copyable, Movable):
+    """A component that the project no longer has."""
+
+    var weight: Float32
 
 
 @fieldwise_init
@@ -81,6 +115,7 @@ def _reads_other(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) a
     ref w = world_from_hook(world)
     _ = w.register[Marked]()
     _ = w.register[OtherHealth]()
+    _ = w.register[VitalsNow]()
     return 0
 
 
@@ -92,15 +127,16 @@ def _session(dir: String, scene: String) raises -> EditorWorldState:
     return s^
 
 
-def _warnings(s: EditorWorldState) -> List[String]:
+def _warnings(s: EditorWorldState, news: Bool = False) -> List[String]:
+    """The warnings and errors of the console, or with `news` the lines about types that changed without a loss."""
     var out = List[String]()
     for i in range(editor_log_count(s)):
         var line = editor_log_at(s, i)
-        if line.level == LOG_WARN or line.level == LOG_ERR:
+        if line.level == LOG_INFO if news else (line.level == LOG_WARN or line.level == LOG_ERR):
             var text = String("")
             for k in range(Int(line.length)):
                 text += chr(Int(line.text[k]))
-            out.append(text)
+            if not news or text.endswith("updated to the current fields"): out.append(text)
     return out^
 
 
@@ -192,6 +228,8 @@ def check_first_release(mut f: FrameState, dir: String) raises:
     for i in range(view.header.schema_count):
         var entry = view.schema_at(i).value()
         assert_true(entry.comp_id < 8 or entry.schema_hash >= 0x10000)
+    # Nothing is left of the types that moved to another module.
+    assert_true(not _schema(saved, 0xF3C7AA637DE820F1) and not _schema(saved, 0x4588A2E076F373A7))
     assert_equal(_schema(saved, 0x63EBAF2CAFB4482F).value()[2], "malphas.AuthoredMeshRef")
     assert_equal(_schema(saved, 0x6FA9A513A16E1D29).value()[2], "malphas.SceneRoleBindings")
     assert_equal(schema_hash_of[AuthoredMeshRef](), UInt64(0x63EBAF2CAFB4482F))
@@ -309,9 +347,9 @@ def check_kept(mut f: FrameState, dir: String) raises:
     assert_true(run(s, f, CMD_SAVE_SCENE) and disk_read(dir + "/retired.mscene") == saved)
     editor_world_destroy(s, _test_free_pages)
 
-    # A later build of the project has other fields, so its type starts empty beside the old data.
+    # The console waits for the first tick, because the code of the project can still read the component.
     author = _session(dir, "health")
-    _three_with(author, f, "health", Health(80, 3))
+    _three_with(author, f, "health", Orphan(1.5))
     assert_true(run(author, f, CMD_SAVE_SCENE))
     editor_world_destroy(author, _test_free_pages)
     saved = disk_read(dir + "/health.mscene")
@@ -327,9 +365,65 @@ def check_kept(mut f: FrameState, dir: String) raises:
         assert_true(run(s, f, CMD_PLAY_STOP))
         var lines = _warnings(s)
         assert_equal(len(lines), build)
-        assert_equal(lines[build - 1], "Health (objects: 3): kept, no loaded type reads it")
+        assert_equal(lines[build - 1], "Orphan (objects: 3): kept, no loaded type reads it")
     assert_true(run(s, f, CMD_SAVE_SCENE) and disk_read(dir + "/health.mscene") == saved)
     editor_world_destroy(s, _test_free_pages)
+
+
+def _expect_vitals(w: World) raises:
+    for i in range(2, 5):
+        var v = w.get[VitalsNow](Entity.from_raw(make_entity_id(UInt32(i), w.raw().generation_of(i)))).value()
+        assert_true(v.points == 80 and v.armor == 10 and v.lives == 1 and v.immortal)
+
+
+def check_new_fields(mut f: FrameState, dir: String) raises:
+    """The build that reads a scene has other fields. Play, Stop, Undo, Save and a restart in the Player agree."""
+    var author = _session(dir, "vitals")
+    _three_with(author, f, "vitals", Vitals(80, 3, -2, True))
+    assert_true(run(author, f, CMD_SAVE_SCENE))
+    editor_world_destroy(author, _test_free_pages)
+    var saved = disk_read(dir + "/vitals.mscene")
+    var s = _session(dir, "vitals")
+    assert_true(run(s, f, CMD_LOAD_SCENE))
+    for build in range(3, 5):  # `check_kept` used the generations before
+        Pointer[ProjectIo, MutUntrackedOrigin](unsafe_from_address=Int(f.io_table_ptr))[].generation = UInt32(build)
+        assert_true(run(s, f, CMD_PLAY_TOGGLE))
+        for _ in range(3):
+            f.frame_index += 1
+            _send(s, f, EVENT_POINTER_MOV, 0)
+        _expect_vitals(s.ecs)
+        assert_true(run(s, f, CMD_PLAY_STOP))
+        _expect_vitals(s.ecs)
+        assert_equal(_warnings(s), ["game.Vitals.lives (objects: 3): reset, Int64 to Float32", "game.Vitals.team (objects: 3): dropped"])
+        assert_equal(_warnings(s, news=True), ["game.Vitals (objects: 3): updated to the current fields"])
+    assert_true(disk_read(dir + "/vitals.mscene") == saved)
+    # The first step of the history has the old type.
+    assert_true(_tool(s, f, '{"tool":"spawn_primitive","kind":"first"}'))
+    assert_true(run(s, f, CMD_UNDO))
+    assert_equal(s.ecs.entity_count(), 4)
+    _expect_vitals(s.ecs)
+    assert_true(run(s, f, CMD_SAVE_SCENE))
+    editor_world_destroy(s, _test_free_pages)
+    var now = disk_read(dir + "/vitals.mscene")
+    assert_true(not _schema(now, schema_hash_of[Vitals]()) and Bool(_schema(now, schema_hash_of[VitalsNow]())))
+
+    disk_write(dir + "/vitals.mscene", saved)
+    var w = World.empty()
+    var snap: UInt64 = 0
+    var cap: UInt64 = 0
+    var size: UInt64 = 0
+    var note = LogText()
+    assert_equal(_load_player(w, f, dir + "/vitals.mscene", snap, cap, size, note), VFS_OK)
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld()
+    assert_equal(_reads_other(UInt64(Int(Pointer(to=w))), 0, 0, 0), Int32(0))
+    _expect_vitals(w)
+    # The restart has the values before the next tick, from the registry of the running game.
+    assert_true(sim_restart_authored(w, physics, audio, snap, size, MsceneCamera.default(), _test_alloc_pages, _test_free_pages))
+    _expect_vitals(w)
+    physics_world_destroy(physics, _test_free_pages)
+    sim_world_destroy(w, _test_free_pages)
+    _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
 
 
 def check_two_projects(mut f: FrameState, dir: String, other: String) raises:
@@ -353,6 +447,17 @@ def check_two_projects(mut f: FrameState, dir: String, other: String) raises:
     assert_equal(s.ecs.get[OtherHealth](Entity.from_raw(make_entity_id(4, s.ecs.raw().generation_of(4)))).value().shield, 0.25)
     assert_equal(len(_warnings(s)), 0)
     assert_true(run(s, f, CMD_SAVE_SCENE))
+
+    # Back in the first project, the name means its own type again, before and after its code runs.
+    assert_true(_tool(s, f, String('{"tool":"open_project","path":"') + dir + '"}'))
+    assert_equal(ecs_component_rows(s.ecs.raw(), first), 3)
+    for registered in [False, True]:
+        if registered: _ = s.ecs.register[Health]()
+        assert_true(_tool(s, f, '{"tool":"spawn_primitive","kind":"first"}'))
+        assert_true(_tool(s, f, '{"tool":"add_component","component":"Health"}'))
+        assert_equal(ecs_component_rows(s.ecs.raw(), first), 5 if registered else 4)
+        assert_equal(ecs_component_rows(s.ecs.raw(), second), 0)
+    assert_equal(s.ecs.get[Health](Entity.from_raw(make_entity_id(4, s.ecs.raw().generation_of(4)))).value().lives, 3)
     editor_world_destroy(s, _test_free_pages)
     for project in [(dir, "first"), (other, "main")]:
         s = _session(project[0], project[1])
@@ -490,13 +595,17 @@ def main() raises:
     var manifest = List[UInt8]()
     manifest.extend(StaticString("schema=1\nscenes=main\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n").as_bytes())
     disk_write(other + "/malphas.project", manifest)
+    manifest.clear()
+    manifest.extend(StaticString("schema=1\nscenes=first\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n").as_bytes())
+    disk_write(dir + "/malphas.project", manifest)
     check_first_release(f, dir)
     check_deleted_object(f, dir)
     check_keep_scale(f, dir)
     check_kept(f, dir)
+    check_new_fields(f, dir)
     check_two_projects(f, dir, other)
     check_refused(f, dir)
-    disk_remove_dir(dir, ["main.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "first.mscene", "open.mscene"])
+    disk_remove_dir(dir, ["main.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "vitals.mscene", "first.mscene", "open.mscene", "malphas.project"])
     disk_remove_dir(other, ["main.mscene", "malphas.project"])
     _test_free_pages(cells, 16384 * 64)
     keep(root); keep(io)

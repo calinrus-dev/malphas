@@ -116,6 +116,7 @@ from .planar_meta import (
     PersistedComponent,
     PlanarSchema,
     PlanarView,
+    RenamedComponent,
     SoATileView,
 )
 from .planar_typed import (

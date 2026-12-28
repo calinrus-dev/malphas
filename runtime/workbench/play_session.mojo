@@ -4,12 +4,13 @@ from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
-from ecs.registry import COMP_FLAG_INCOMPLETE, MAX_COMPONENTS, STORAGE_TAG_ZERO, CompMask256, FieldDesc
+from ecs.registry import COMP_FLAG_INCOMPLETE, COMP_FLAG_RETIRED, MAX_COMPONENTS, STORAGE_TAG_ZERO, CompMask256, FieldDesc
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
 from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_archetype, ecs_world_snapshot_save
 from ecs.world_memory import free_pages
+from ecs.world_migrate import ecs_copy_registrations
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef
@@ -28,8 +29,9 @@ from physics import (
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
     component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_joints_refused, sim_load_mesh_assets,
-    sim_mark_synced_positions, sim_next_kept, sim_step_physics_with_audio, sim_unbind_project_components, sim_world_destroy,
+    sim_mark_synced_positions, sim_step_physics_with_audio, sim_unbind_project_components, sim_world_destroy,
 )
+from sim_runtime.scene_ids import migrate_scene, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
@@ -72,15 +74,15 @@ from workbench.state import (
     editor_set_status,
 )
 from workbench.hierarchy_move import tree_parent
-from workbench.undo import copy_scene_types, page_span, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
+from workbench.undo import page_span, stage_snapshot, current_revision, undo_push, undo_seal_coalesce
 from workbench.state_fmt import LabelText, text_ptr, text_span
 
 
 def log_kept(mut state: EditorWorldState, at_load: Bool):
     while True:
-        var kept = sim_next_kept(state.ecs, at_load)
-        if not kept: return
-        editor_log(state, LOG_WARN, kept.value().view())
+        var warns = True; var note = sim_next_note(state.ecs, at_load, warns)
+        if not note: return
+        editor_log(state, LOG_WARN if warns else LOG_INFO, note.value().view())
 
 
 def scene_file(state: EditorWorldState) -> LabelText[40]:
@@ -273,7 +275,7 @@ def pie_stop(
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     # + Components offers what the project registered during Play. Without memory for it, the scene is as it was.
-    _ = copy_scene_types(state.ecs, state.pie_authored, alloc_fn, free_fn)
+    _ = ecs_copy_registrations(state.ecs.raw(), state.pie_authored.raw_mut(), alloc_fn, free_fn) and migrate_scene(state.pie_authored, alloc_fn, free_fn)
     sim_world_destroy(state.ecs, free_fn)
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
@@ -373,7 +375,7 @@ def scene_create_empty(
     var incoming = World.empty()
     if scene_world_init(incoming, alloc_fn, 0, Int(state.ecs.raw().max_entities), free_fn) != 0:
         return False
-    if not copy_scene_types(state.ecs, incoming, alloc_fn, free_fn):
+    if not ecs_copy_registrations(state.ecs.raw(), incoming.raw_mut(), alloc_fn, free_fn):
         return False
     var root = ecs_spawn_archetype(
         incoming.raw_mut(), alloc_fn, free_fn, COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY, 0, INVALID_ENTITY, 0, 0, 0,
@@ -475,7 +477,7 @@ def scene_save_mscene_path(
     for cid in range(lim):
         var cd = descs[unsafe_offset=cid]
         # Beyond the core and the first scene components, a scene only lists what it uses.
-        if cid >= 8 and (cid < first or cid >= first + 8) and not named.has(cid) and ecs_component_rows(state.ecs.raw(), cid) == 0:
+        if cid >= 8 and (cid < first or cid >= first + 8) and (not named.has(cid) or (cd.flags & COMP_FLAG_RETIRED) != 0) and ecs_component_rows(state.ecs.raw(), cid) == 0:
             continue
         if cd.name_hash != 0:
             var ne = names[unsafe_offset=cid]
@@ -671,12 +673,15 @@ def open_project(
         if project.scenes[i] == 0 or project.scenes[i] == 44: break
         state.document.name[i] = project.scenes[i]
         state.document.name_len += 1
+    var flags = Array[UInt8, MAX_COMPONENTS](fill=0)
+    for cid in range(MAX_COMPONENTS): flags[cid] = state.ecs.raw().comp_descs()[unsafe_offset=cid].flags
+    if text_span(previous.project.root) != text_span(project.root):
+        sim_unbind_project_components(state.ecs, closed=True)  # Two projects can give one name to different types.
     if scene_load_default(state, frame, alloc_fn, free_fn) != VFS_OK:
         state.document = previous
+        for cid in range(MAX_COMPONENTS): state.ecs.raw_mut().comp_descs()[unsafe_offset=cid].flags = flags[cid]
         return False
     state.undo.entries[Int(state.undo.cursor)].other_document = previous
-    if text_span(previous.project.root) != text_span(project.root):
-        sim_unbind_project_components(state.ecs)  # Two projects can give one name to different types.
     if state.recent_projects.sync(frame.io_table_ptr, project):
         editor_set_status(state, "Project opened")
     else:

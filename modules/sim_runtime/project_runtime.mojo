@@ -15,13 +15,13 @@ from ecs.slab import (
     slab_col_f32, slab_col_u32, slab_has_col, slab_header, unpack_material_id,
 )
 from ecs.planar_meta import schema_hash_of
-from ecs.registry import STORAGE_TAG_ZERO
 from ecs.row_site import f32_column
 from ecs.world_core import ecs_clear_callbacks
 from ecs.world_memory import free_pages
+from ecs.world_migrate import ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
-from ecs.world_storage import ecs_find_component_by_hash, ecs_register_component_at_id
+from ecs.world_storage import ecs_find_component_by_hash
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
@@ -61,7 +61,7 @@ from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_motions, sim_motions
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
-from sim_runtime.scene_ids import LogText, match_scene_components, scene_note, sim_unbind_project_components
+from sim_runtime.scene_ids import LogText, match_scene_components, migrate_scene, scene_note, sim_unbind_project_components
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MSCENE_MAX_TABLE_BYTES, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -641,6 +641,7 @@ def sim_tick_project_systems(
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]
     var dt_bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
     var rc = tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
+    _ = ecs_migrate_components(ecs.raw_mut(), ecs._alloc, ecs._free)  # What a query loop of the tick held in place
     ecs.swap_events()
     _play_cues(ecs, audio)
     return rc
@@ -701,6 +702,7 @@ def sim_load_mscene(
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         out_note = scene_note(VFS_ERR_CORRUPT, view, path_cstr)
         return VFS_ERR_CORRUPT
+    if not migrate_scene(incoming, alloc_fn, free_fn): free_pages(free_fn, alloc_ptr, alloc_bytes); return VFS_ERR_ALLOC
 
     # Retain exact authored snapshot copy for deterministic Stop/Restart. It has the mesh slots of this session, which
     # those of the file are not, so a restart reads no .glb again.
@@ -762,13 +764,10 @@ def sim_restart_authored(
     var fresh = World.empty()
     guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
         return False
+    if not ecs_copy_registrations(ecs.raw(), fresh.raw_mut(), alloc_fn, free_fn): return False  # The snapshot has no names
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
-    if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0:
+    if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0 or not migrate_scene(fresh, alloc_fn, free_fn):
         return False
-    for cid in range(8, Int(ecs.raw().comp_count)):  # The snapshot has neither the tags of the project nor what the log said.
-        var d = ecs.raw().comp_descs()[unsafe_offset=cid]
-        if d.storage_kind == STORAGE_TAG_ZERO and d.name_hash != 0: _ = ecs_register_component_at_id(fresh.raw_mut(), alloc_fn, cid, d.name_hash, 0, 1, d.storage_kind)
-        fresh.raw_mut().comp_descs()[unsafe_offset=cid].flags |= d.flags
     var st = scene_state_get(fresh)
     if fresh.raw().max_entities > 1 and fresh.raw().entities()[unsafe_offset=1].is_alive():
         st.root_entity_id = make_entity_id(UInt32(1), fresh.raw().generation_of(1))

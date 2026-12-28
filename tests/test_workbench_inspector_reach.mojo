@@ -9,10 +9,11 @@ from abi.host import (
 )
 from ecs import Entity
 from ecs.archetype import make_entity_id
+from ecs.planar_meta import schema_hash_of
 from ecs.planar_typed import ecs_register_typed, ecs_set_typed
-from ecs.registry import STORAGE_SPARSE_SET, CompNameEntry
+from ecs.registry import COMP_FLAG_FOREIGN, COMP_FLAG_UNBOUND, STORAGE_SPARSE_SET, CompNameEntry
 from ecs.world import ecs_get_telemetry, ecs_has_component, ecs_set_local_pos
-from ecs.world_storage import ecs_register_component
+from ecs.world_storage import ecs_find_component_by_hash, ecs_register_component
 from scene.acoustic_material import ACOUSTIC_MAT_WOOD, AcousticMaterial
 from scene.gpu_slots import world_from_hook
 from scene.scene_components import JOINT_COMP_HINGE, JOINT_COMP_SLIDER, rhi_lookup_scene_comp_ids
@@ -352,7 +353,9 @@ def check_types(mut s: EditorWorldState, mut f: FrameState) raises:
     for i in range(101):
         assert_equal(ecs_register_component(raw, _test_alloc_pages, 0x50415254 + UInt64(i), 4, 4), newer + i)
         raw.comp_names()[unsafe_offset=newer + i] = CompNameEntry.from_slice(names[i])
-    # The door keeps the old version of its component. Another object gets the new one.
+    # The door keeps the component of a project that closed. Another object gets the one of this project.
+    var closed = ecs_find_component_by_hash(raw, schema_hash_of[Health]())
+    raw.comp_descs()[unsafe_offset=closed].flags = COMP_FLAG_UNBOUND | COMP_FLAG_FOREIGN
     assert_true(_set(s, f, "Health", "points", "70"))
     s.selected_entity_id = _post(s)
     assert_true(_tool(s, f, '{"tool":"add_component","component":"Health"}'))

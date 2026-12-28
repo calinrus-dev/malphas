@@ -1,12 +1,13 @@
 from std.benchmark import keep
 from std.utils import StaticTuple
-from sim_runtime import match_scene_components
+from sim_runtime.scene_ids import match_scene_components, migrate_scene
 from vfs.vfs import VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK, MsceneCamera, MsceneView
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import EcsError, Entity, World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
-from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_register_component_at_id
+from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves
 from ecs.world_memory import free_pages
+from ecs.world_migrate import ecs_copy_registrations
 from scene.gpu_slots import scene_restore_draw_order
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_root, scene_set_camera, scene_set_root, scene_state_get, scene_state_set
@@ -62,37 +63,6 @@ def restore_world_exact_snapshot(mut world: World, buf_ptr: UInt64, byte_len: UI
     return VFS_OK
 
 
-def copy_scene_types(
-    src: World, mut dst: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-) -> Bool:
-    """Registers the components of `src` in `dst`, a new world or the one that `src` is a copy of."""
-    ref src_raw = src.raw()
-    ref dst_raw = dst.raw_mut()
-    # Preserve dynamic field layouts without sharing the sparse pools or live entity storage. The fields go first: without
-    # memory for every component, those already there still find theirs.
-    for i in range(Int(src_raw.field_desc_count)):
-        dst_raw.field_descs()[unsafe_offset=i] = src_raw.field_descs()[unsafe_offset=i]
-    dst_raw.field_desc_count = src_raw.field_desc_count
-    for cid in range(8, Int(src_raw.comp_count)):
-        var d = src_raw.comp_descs()[unsafe_offset=cid]
-        if d.name_hash == 0:
-            continue
-        if dst_raw.comp_descs()[unsafe_offset=cid].name_hash != d.name_hash and ecs_register_component_at_id(
-            dst_raw, alloc_fn, cid, d.name_hash, Int(d.size_bytes), Int(d.align_bytes), d.storage_kind, free_fn=free_fn,
-        ) < 0:
-            return False
-        d.sparse_pool_idx = dst_raw.comp_descs()[unsafe_offset=cid].sparse_pool_idx
-        # The code of a hook belongs to a build of the project's systems, which the host can close.
-        d.on_add_fn = 0
-        d.on_remove_fn = 0
-        d.on_set_fn = 0
-        d.dtor_fn = 0
-        dst_raw.comp_descs()[unsafe_offset=cid] = d
-        dst_raw.comp_names()[unsafe_offset=cid] = src_raw.comp_names()[unsafe_offset=cid]
-        dst_raw.comp_planar_layouts()[unsafe_offset=cid] = src_raw.comp_planar_layouts()[unsafe_offset=cid]
-    return True
-
-
 def restore_draw_order(src: World, mut dst: World) -> Bool:
     return scene_restore_draw_order(src, dst)
 
@@ -104,9 +74,10 @@ def stage_snapshot(
 ) -> Int32:
     if scene_world_init(incoming, alloc_fn, 0, Int(src.raw().max_entities), free_fn) != 0:
         return VFS_ERR_ALLOC
-    var rc = VFS_OK if copy_scene_types(src, incoming, alloc_fn, free_fn) else VFS_ERR_ALLOC
+    var rc = VFS_OK if ecs_copy_registrations(src.raw(), incoming.raw_mut(), alloc_fn, free_fn) else VFS_ERR_ALLOC
     if rc == VFS_OK and Bool(file) and not match_scene_components(incoming, file.value(), alloc_fn, free_fn): rc = VFS_ERR_CORRUPT
     if rc == VFS_OK: rc = restore_world_exact_snapshot(incoming, buf_ptr, byte_len)
+    if rc == VFS_OK and not migrate_scene(incoming, alloc_fn, free_fn): rc = VFS_ERR_ALLOC
     # A file or history entry owns its draw order. Only Play must also
     # match the live world's bindings before stepping the sandbox.
     if rc != VFS_OK or (require_exact_slots and not restore_draw_order(src, incoming)):
