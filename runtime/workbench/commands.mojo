@@ -305,7 +305,7 @@ def editor_dispatch_command(
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STOP:
-        guard pie_stop(state, alloc_fn, free_fn) else:
+        guard pie_stop(state, frame, alloc_fn, free_fn) else:
             return CommandResult.fail()
         state.editor_ids.reconcile(state.ecs)
         return CommandResult.success()

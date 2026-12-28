@@ -39,7 +39,8 @@ from scene.scene_components import (
 )
 from sim_runtime import (
     HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
-    project_first_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
+    project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
+    sim_enter_scene, sim_scene_requested,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     sim_state_refused, sim_step_frame, sim_world_destroy,
 )
@@ -155,7 +156,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var spec = ProjectManifest.empty()
     guard read_project_manifest(spec, fp[].io_table_ptr, root, n) else:
         return "Cannot read malphas.project or unsupported schema"
-    var scene_path = project_first_scene_path(spec)
+    var scene_path = project_scene_path(spec, StringSpan("").as_bytes()).value().copy()
     var cam = MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0)
     var sirius_flags = UInt32(0)
     var rc = sim_load_mscene(
@@ -246,14 +247,16 @@ def _orbit_player_camera(mut ecs: World, dx: Float32, dy: Float32):
     scene_state_set(ecs, st)
 
 
-def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: Bool) -> Bool:
-    """Whether the game has the pointer. A click takes it if the project asked, and Escape or a lost focus give it back."""
-    if scene_state_get(world).capture_pointer == 0:
+def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: Bool, ticks: UInt64) -> Bool:
+    """Whether the game has the pointer. A click takes it if the project asked, and Escape or a lost focus give it back.
+    A scene without ticks has not asked yet, so what the last one held stays."""
+    var asked = scene_state_get(world).capture_pointer != 0
+    if not asked and ticks != 0:
         return False
     var holds = held
     for ev in events[: min(len(events), 64)]:
         if ev.kind == EVENT_POINTER_BTN and (ev.code & MOUSE_RELEASE_BIT) == 0:
-            holds = True
+            holds = holds or asked
         elif ev.kind == EVENT_FOCUS_LOST or (ev.kind == EVENT_KEY and ev.code == KEY_ESC):
             holds = False
     return holds
@@ -425,6 +428,20 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())
+        if sim_scene_requested(wp[].ecs):
+            var note = LogText()
+            var entered = sim_enter_scene(
+                wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[],
+                _project_root(game.service.value()), h[].alloc_pages_fn, h[].free_pages_fn, note,
+            )
+            if entered:  # R starts this scene from now on.
+                free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
+                wp[].authored_snap_ptr = entered.value().ptr
+                wp[].authored_snap_cap = entered.value().cap
+                wp[].authored_snap_len = entered.value().len
+                wp[].authored_cam = entered.value().cam
+            if note.view():
+                _log_error(h, note.view(), LOG_LEVEL_WARN if entered else LOG_LEVEL_ERROR)
     var audio_active = (not restarted and scene_sim_running(wp[].ecs) != 0) or wp[].audio.active_voice_count > 0
     if wp[].project_mode != 0 and (audio_active or wp[].audio.stream_opened != 0):
         var cam_st = scene_state_get(wp[].ecs)
@@ -447,7 +464,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
-    wp[].pointer_held = _holds_pointer(wp[].ecs, events, wp[].pointer_held)
+    wp[].pointer_held = _holds_pointer(wp[].ecs, events, wp[].pointer_held, wp[].clock.ticks)
     if wp[].pointer_held:
         fp[].frame_flags |= FRAME_FLAG_POINTER_CAPTURE
     else:

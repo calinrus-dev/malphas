@@ -9,7 +9,7 @@ from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
-from input import InputActionMap
+from input import MAX_INPUT_ACTIONS, InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
 from renderer.planner import rhi_keep_poses
@@ -24,6 +24,7 @@ from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
+from sim_runtime.scene_request import sim_scene_requested
 
 comptime FIXED_DT: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_SECONDS: Float32 = 0.25
@@ -62,6 +63,13 @@ struct SimClock(Movable):
         var pages = self.blend.entries
         self = Self()
         self.blend.entries = pages
+        self.blend.forget()
+
+    def enter_scene(mut self, mut keys: InputActionMap):
+        """Tick 0 of another world, with the keys that are down but no buffered press."""
+        keys.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
+        self.ticks = 0
+        self.debt = 0.0
         self.blend.forget()
 
     def open_input(mut self, mut keys: InputActionMap, modifiers: UInt32):
@@ -188,6 +196,8 @@ def sim_step_frame(
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)
         ticks += 1
+        if sim_scene_requested(world):  # The rest of the frame belongs to the next scene.
+            break
     if scene_sim_running(world) == 0:  # The last tick stopped it
         clock.debt = 0.0
     elif slack > 0.0:

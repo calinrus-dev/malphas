@@ -18,6 +18,7 @@ from .hud_resource import HudOverlay
 from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
 from .motion_resource import BodyMotion, MotionQueue
+from .scene_request import SceneRequest
 
 
 def _fold[T: AnyType](seed: UInt64) -> UInt64:
@@ -48,6 +49,7 @@ def _shared_types() -> UInt64:
     hash = _fold[HudQuad](hash)
     hash = _fold[MotionQueue](hash)
     hash = _fold[BodyMotion](hash)
+    hash = _fold[SceneRequest](hash)
     hash = _fold[JointBankHandle](hash)
     hash = _fold[SceneJoints](hash)
     hash = _fold[PhysicsJointBank](hash)

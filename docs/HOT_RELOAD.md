@@ -65,7 +65,7 @@ The systems of the new build register their callbacks themselves:
 
 ## State of Project Systems
 
-A resource can own memory, such as a `List` or pages that its `__deinit__` frees. The world destroys it once: when another value replaces it, on Stop, on a restart, when another scene loads and on exit.
+A resource can own memory, such as a `List` or pages that its `__deinit__` frees. The world destroys it once: when another value replaces it, on Stop, on a restart, when another scene loads and on exit. A type with the `SessionState` trait moves to [the next scene of the project](WORKBENCH.md#change-the-scene) instead.
 
 - Plain state, whose type needs no destructor, goes on in the new build if the type name and the fields are the same.
 - State that owns memory, such as a type with a `List`, a `String` or a `__deinit__`, starts anew at every reload, even if its type did not change. The check of the fields does not cover what it points to, such as the elements of a `List`.

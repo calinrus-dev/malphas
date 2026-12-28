@@ -9,6 +9,7 @@ from ecs.registry import (
     MAX_RESOURCES,
     RESOURCE_HASH,
     RESOURCE_HELD,
+    RESOURCE_SESSION,
     MAX_EVENT_CHANNELS,
     EVENT_CHANNEL_CAP,
     ComponentDesc,
@@ -328,6 +329,23 @@ def ecs_hash_resource(world: EcsWorld, res_id: Int) -> UInt64:
         return 0
     var op = Pointer(to=slot.op_fn).unsafe_bitcast[ResourceOpFn]()[]
     return op(slot.block[NoneType, MutUntrackedOrigin](), RESOURCE_HASH, slot.type_hash)
+
+
+def ecs_move_session_resources(mut source: EcsWorld, mut target: EcsWorld):
+    """Gives the `SessionState` values to a world without project resources and with the same allocator. Their blocks change
+    owner and stay where they are. One that finds no slot ends with `source`."""
+    comptime KEPT = RESOURCE_HELD | RESOURCE_SESSION
+    for i in range(Int(source.resource_count)):
+        ref slot = source.resources()[unsafe_offset=i]
+        if (slot.flags & KEPT) != KEPT:
+            continue
+        if target.resource_count == UInt32(MAX_RESOURCES):
+            target.resource_refused = 1
+            return
+        slot.changed_epoch = target.change_epoch
+        target.resources()[unsafe_offset=Int(target.resource_count)] = slot
+        target.resource_count += 1
+        slot = ResourceSlot.empty()
 
 
 def ecs_find_event_channel_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:

@@ -1,0 +1,1 @@
+- Projects: `sim_change_scene(world, "name")` loads another scene of `malphas.project` after the tick, in Workbench Play and the Player. Resources with the `SessionState` trait go on in it. Stop no longer damages the component table of the open scene when Play ends in another one. Rebuild project systems.

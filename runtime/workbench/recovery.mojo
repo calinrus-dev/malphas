@@ -156,13 +156,13 @@ def recovery_tick(
 
 
 def recovery_save_on_shutdown(
-    mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ):
     """Without an approved close, the host stops for SIGTERM, a failed tick or a failed frame. Keep the unsaved edits."""
     if (frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0:
         return
     # `state.ecs` is the disposable world of Play until Stop brings the authored one back.
-    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
+    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, frame, alloc_fn, free_fn):
         return
     _ = recovery_tick(state, frame, alloc_fn, free_fn, force=True)
 

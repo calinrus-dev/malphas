@@ -20,7 +20,7 @@ from ecs.handle import (
     _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
-from ecs.planar_meta import PlanarSchema, resource_name_hash, schema_hash_of
+from ecs.planar_meta import PlanarSchema, SessionState, resource_name_hash, schema_hash_of
 from ecs.planar_typed import _resource_op_of, ecs_get_inherited, ecs_set_typed
 from ecs.query import query_dispatch_arch_slabs
 from ecs.query_cursor import (
@@ -28,7 +28,7 @@ from ecs.query_cursor import (
     _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
 from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter, _Reading
-from ecs.registry import CompMask256, EcsSchedule, EventRecord, RESOURCE_HELD, SystemRunFn, schedule_build
+from ecs.registry import CompMask256, EcsSchedule, EventRecord, RESOURCE_HELD, RESOURCE_SESSION, SystemRunFn, schedule_build
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
@@ -669,7 +669,7 @@ struct World(Movable):
         ref slot = self._raw.resources()[unsafe_offset=rid]
         slot.block[T, MutUntrackedOrigin]().unsafe_write(value^)
         slot.op_fn = _resource_op_of[T]()
-        slot.flags = RESOURCE_HELD
+        slot.flags = RESOURCE_HELD | (RESOURCE_SESSION if conforms_to(T, SessionState) else 0)
         return True
 
     def _resource_id[T: Movable & Deinitable](self) -> Int:

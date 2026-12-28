@@ -41,7 +41,7 @@ POSTS = ((-4.1, -3.0), (0.0, -2.9), (4.1, -2.8))  # systems/drone.mojo, as (x, z
 DRONE_RADIUS, FOLLOW_DISTANCE, TOO_CLOSE = 0.29, 1.8, 1.2
 PILLARS = ((-3.1, -3.4, -2.1, -2.4), (1.4, -3.0, 2.2, -2.2))  # build_scene.py, as (x0, z0, x1, z1).
 SCORE, RESPAWN, STAMINA = (12, 12, 180, 56), (12, 290, 180, 314), (12, 328, 180, 348)  # HUD areas, as (x0, y0, x1, y1).
-RESPAWN_BUTTON, RESPAWN_FILL = (320, 200), (248, 190, 276, 210)  # systems/menu.mojo: its middle, and left of its label.
+RESPAWN_BUTTON, RESPAWN_FILL = (320, 180), (248, 170, 276, 190)  # systems/menu.mojo: its middle, and left of its label.
 TIMEOUT = 40.0  # For all the waits of one test, so the four tests stay under 160 s.
 
 
@@ -514,10 +514,20 @@ class PlayableSliceTest(unittest.TestCase):
         press_until(KEY_ENTER, "resume")
         x11.key(KEY_PRESS, KEY_D)
         player.until("a step after the menu", lambda s: s.gait == "walk")
+        played = player.until("a pickup", lambda s: s.score == 1)
         x11.key(KEY_RELEASE, KEY_D)
+
+        press_until(KEY_P, "open")
+        player.until_menu("focus 1")
+        press_until(KEY_UP, "focus 3")  # From the first button to the last one.
+        press_until(KEY_ENTER, "new game")
+        fresh = player.until("a landing after the new game", lambda s: s.gait == "idle" and s.grounded)
         self.finish()
 
-        print(away, back, sep="\n")
+        print(away, back, played, fresh, sep="\n")
+        self.assertTrue(played.checkpoint)
+        self.assertAlmostEqual(fresh.x, SPAWN_X, delta=0.01)
+        self.assertEqual((fresh.score, fresh.checkpoint), (0, False))
         self.assertEqual(player.bursts.count("checkpoint"), 2)
         self.assertNotIn("jump", [s.gait for s in player.samples])
 
