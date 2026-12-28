@@ -24,6 +24,7 @@ SHARED = {
 class TsanGates(unittest.TestCase):
     def test_plain_access_to_a_shared_index_is_a_race(self) -> None:
         text = SOURCE.read_text(encoding="utf-8")
+        (ROOT / "build").mkdir(exist_ok=True)
         for name, (atomic, plain, count) in SHARED.items():
             sites = list(re.finditer(atomic, text))
             self.assertEqual(len(sites), count, name)

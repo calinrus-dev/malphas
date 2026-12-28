@@ -617,7 +617,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             gates.run([str(exe_android)], env=dict(os.environ, MALPHAS_MAX_THREADS="1"), check=True)
 
         stress_flags = (
-            ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             if platform.system() == "Linux"
             else []
         )

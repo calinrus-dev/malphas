@@ -126,7 +126,9 @@ static int load_pack(const uint8_t* skin, size_t skin_size, const uint8_t* anim,
             CHECK(m->parents[j] >= -1 && m->parents[j] < (int32_t)m->joint_count, "parent out of range");
         }
         for (uint32_t c = 0u; clip && c < clip->channel_count; ++c) {
-            CHECK(malphas_manim_channel_valid(&clip->channels[c], clip->keyframe_count), "channel out of range");
+            const ManimChannel16* ch = &clip->channels[c];
+            CHECK(ch->target_path <= 2u && ch->key_count - 1u < clip->keyframe_count
+                && ch->key_offset <= clip->keyframe_count - ch->key_count, "channel out of range");
         }
         for (uint32_t step = 0u; step < 4u; ++step) {
             skin_eval_palette(m, clip, 0.4f * (float)step, (float*)m->buf_palette[0].mapped);

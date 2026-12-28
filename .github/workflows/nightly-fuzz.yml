@@ -1,0 +1,29 @@
+name: Nightly parser mutation
+
+on:
+  schedule:
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parser-mutation:
+    name: Parser Mutation Tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Run the C gates with a new seed and more mutation rounds
+        env:
+          MALPHAS_MUTATION_SCALE: "50"
+          MALPHAS_MUTATION_SEED: ${{ github.run_id }}
+        run: python3 scripts/verify_abi.py --compile-pal

@@ -19,4 +19,4 @@ paths:
 - State shared with a worker, watcher or audio thread is atomic, guarded or owned by one thread. Name the owner where the field is declared.
 - Linux binaries and bundles carry no `RPATH` or `RUNPATH`.
 
-Check with `python3 scripts/verify_abi.py --compile-pal`. For allocator, job or stream changes, also run `tests/test_pal_stress.c` and `tests/test_pal_stream.c` under TSan.
+Check with `python3 scripts/verify_abi.py --compile-pal`. For allocator, job or stream changes, also run `python3 scripts/verify_abi.py --tsan`.
