@@ -52,13 +52,13 @@ Try it on a committed branch. The base goes to `build/oracle/` with its own subm
 python3 scripts/preflight.py --base origin/main --oracle-only --oracle "python3 -m unittest tests/test_preflight.py"
 ```
 
-[audit_engine.py](../scripts/audit_engine.py) tracks monotonic strictness metrics against [audit_baseline.json](../scripts/audit_baseline.json) and enforces `CATH-001` (rejecting diffs that add more than 40 product lines to a pillar where `rigor` exceeds reach `R` by 4.0 points or more without raising `R`). `rigor` scores `-O3 --Werror` suites, test files, file sizes and raw addresses, not product quality. [Daily Self-Audit](../.github/workflows/self-audit.yml) runs the audit and inspects `nightly-o3.yml`, `macos.yml`, and `visual-ci.yml` on `main`.
+[audit_engine.py](../scripts/audit_engine.py) tracks monotonic strictness metrics against [audit_baseline.json](../scripts/audit_baseline.json) and enforces `CATH-001` (rejecting diffs that add more than 40 product lines to a pillar where `rigor` exceeds reach `R` by 4.0 points or more without raising `R`). `rigor` scores `-O3 --Werror` suites, test files, file sizes and raw addresses, not product quality. [Daily Self-Audit](../.github/workflows/self-audit.yml) runs the audit and inspects `nightly-o3.yml`, `nightly-fuzz.yml`, `macos.yml`, and `visual-ci.yml` on `main`.
 - **Revision check** requires the live destination branch to point at the first parent that was tested. It also checks the PR head and destination name. The event can record an older base after another merge. The Actions summary shows the tested commits, any difference from the recorded base, each job result and the run link. A cancelled run can lack a final report. Missing evidence is a reason to wait.
 
 | Full-suite job ID | What it establishes |
 | --- | --- |
 | `pr-oracle` | The oracle of the PR when it needs a compiler, submodules or built products. Skipped otherwise, in any scope |
-| `verify-abi-and-gates` | Linux C gates, Android SPIR-V tests and an NDK ARM64 cross-build |
+| `verify-abi-and-gates` | Linux C gates, TSan on the stream queue and job pool, Android SPIR-V tests and an NDK ARM64 cross-build |
 | `verify-mojo-tests` | `test-tools`, `test-engine` and `test-standalone`, the three shards of `pixi run test`, on separate machines |
 | `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
 | `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |

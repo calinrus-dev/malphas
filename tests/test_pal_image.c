@@ -4,6 +4,7 @@
  * read past the end.
  */
 #include "pal_image.h"
+#include "mutation.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -358,25 +359,17 @@ static int test_rejected(void) {
     return 0;
 }
 
-static uint32_t random_state = 0x9E3779B9u;
-
-static uint32_t random_below(uint32_t bound) {
-    random_state ^= random_state << 13u;
-    random_state ^= random_state >> 17u;
-    random_state ^= random_state << 5u;
-    return random_state % bound;
-}
-
 static int test_damage(void) {
     const Bytes png = make_huffman_png();
     const struct { const uint8_t* data; uint32_t size; } files[4] = {
         {png.data, png.size}, {baseline_jpeg, sizeof(baseline_jpeg)}, {progressive_jpeg, sizeof(progressive_jpeg)}, {gray_jpeg, sizeof(gray_jpeg)}
     };
     uint8_t  copy[sizeof(png.data)];
+    const uint32_t rounds = MUTATIONS / 4u * mutation_scale();
     uint32_t accepted = 0u;
     PalImage img;
     for (uint32_t f = 0u; f < 4u; ++f) {
-        for (uint32_t i = 0u; i < files[f].size + MUTATIONS / 4u; ++i) {
+        for (uint32_t i = 0u; i < files[f].size + rounds; ++i) {
             const uint32_t size = i < files[f].size ? i : files[f].size; /* every prefix, then the whole file with random bytes */
             memcpy(copy, files[f].data, size);
             for (uint32_t edits = i < files[f].size ? 0u : 1u + random_below(4u); edits > 0u; --edits) {

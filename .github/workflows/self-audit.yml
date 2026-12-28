@@ -37,7 +37,7 @@ jobs:
           cat "$RUNNER_TEMP/audit_check.txt" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           echo "rc=$RC" >> "$GITHUB_OUTPUT"
-      - name: Inspect latest nightly-o3, macos, and visual-ci runs on main
+      - name: Inspect latest nightly-o3, nightly-fuzz, macos, and visual-ci runs on main
         id: workflows
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,7 +46,7 @@ jobs:
           import json, os, subprocess
 
           repo = os.environ["GITHUB_REPOSITORY"]
-          targets = ("nightly-o3.yml", "macos.yml", "visual-ci.yml")
+          targets = ("nightly-o3.yml", "nightly-fuzz.yml", "macos.yml", "visual-ci.yml")
           failed = []
           lines = ["## Scheduled and Platform Workflows (main)", "", "| Workflow | Status | Conclusion | Run |", "| --- | --- | --- | --- |"]
           for wf in targets:

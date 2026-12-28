@@ -617,7 +617,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             gates.run([str(exe_android)], env=dict(os.environ, MALPHAS_MAX_THREADS="1"), check=True)
 
         stress_flags = (
-            ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             if platform.system() == "Linux"
             else []
         )
@@ -818,6 +818,21 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             "-o", str(exe_image),
         ])
         gates.run([str(exe_image)], check=True)
+        exe_mutations = build_dir / "test_asset_mutations"
+        gates.compile([
+            cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DMALPHAS_RG_STANDALONE",
+            *stress_flags,
+            f"-I{ROOT / 'pal'}",
+            f"-I{stolas_pal}",
+            f"-I{phoenix_pal}",
+            str(ROOT / "tests" / "test_asset_mutations.c"),
+            str(ROOT / "pal" / "vk_mesh.c"),
+            str(ROOT / "pal" / "vk_tex.c"),
+            str(stolas_pal / "stolas_vk_alloc.c"),
+            *extra_libs,
+            "-o", str(exe_mutations),
+        ])
+        gates.run([str(exe_mutations)], check=True)
         fixtures = [build_dir / f"pal_reload_fixture_{version}.so" for version in (1, 2)]
         for version, fixture in zip((1, 2), fixtures):
             gates.compile([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", f"-DFIXTURE_VERSION={version}",
@@ -858,6 +873,43 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
     return False
 
 
+def run_tsan_gates(build_dir: Path, stream_source: Path = ROOT / "pal" / "pal_stream.c") -> None:
+    """Runs the stream queue and the job pool under ThreadSanitizer. Raises on a data race.
+
+    `tests/uring_peer.c` stands in for the kernel, whose side of the ring TSan does not see."""
+    stolas_pal = ROOT / "deps" / "stolas" / "pal"
+    flags = [
+        "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=thread",
+        f"-I{ROOT / 'pal'}", f"-I{stolas_pal}",
+    ]
+    gates = GateQueue(build_dir / "objects")
+    exe_stream = build_dir / "test_pal_stream"
+    gates.compile([
+        *flags, "-DMALPHAS_RG_STANDALONE", "-Wl,--wrap=syscall,--wrap=mmap",
+        str(ROOT / "tests" / "test_pal_stream.c"),
+        str(ROOT / "tests" / "uring_peer.c"),
+        str(stream_source),
+        str(ROOT / "pal" / "vk_mesh.c"),
+        "-lm", "-lpthread", "-o", str(exe_stream),
+    ])
+    for fallback in ({}, {"MALPHAS_DISABLE_IO_URING": "1"}):
+        gates.run([str(exe_stream)], env={**os.environ, **fallback}, check=True)
+    exe_stress = build_dir / "test_pal_stress"
+    gates.compile([
+        *flags,
+        str(ROOT / "tests" / "test_pal_stress.c"),
+        str(ROOT / "pal" / "pal_ai.c"),
+        str(ROOT / "pal" / "pal_ai_tools.c"),
+        str(stolas_pal / "stolas_jobs.c"),
+        str(stolas_pal / "stolas_gamepad.c"),
+        str(stolas_pal / "stolas_kgen_shim.c"),
+        "-lm", "-ldl", "-lpthread", "-o", str(exe_stress),
+    ])
+    gates.run([str(exe_stress)], check=True)
+    gates.finish()
+    print("PASS TSAN | stream queue (io_uring peer and POSIX workers), job pool")
+
+
 def check_win32_syntax() -> bool:
     """Parse the `_WIN32` branches of pal/ with clang. Returns False when the host has no Win32 headers."""
     clang = shutil.which("clang")
@@ -890,8 +942,12 @@ def main() -> int:
     parser.add_argument("--host-only", action="store_true", help="Compile only the host PAL binary (skip C gate test suites)")
     parser.add_argument("--force", action="store_true", help="Rebuild host PAL even if content-hash stamp matches")
     parser.add_argument("--require-win32-headers", action="store_true", help="Fail if the Win32 syntax check cannot run")
+    parser.add_argument("--tsan", action="store_true", help="Run only the ThreadSanitizer gates (Linux, clang)")
     args = parser.parse_args()
 
+    if args.tsan:
+        run_tsan_gates(ROOT / "build" / "tsan")
+        return 0
     if not args.host_only:
         verify_editor_isolation()
         verify_header_rules(ROOT)

@@ -4,6 +4,7 @@
  * heap blocks so that ASan reports any read past the end.
  */
 #include "pal_glb.h"
+#include "mutation.h"
 
 #include <float.h>
 #include <math.h>
@@ -536,15 +537,6 @@ static int test_containers(void) {
 
 /* ---- Mutation ---- */
 
-static uint32_t random_state = 0x9E3779B9u;
-
-static uint32_t random_below(uint32_t bound) {
-    random_state ^= random_state << 13u;
-    random_state ^= random_state >> 17u;
-    random_state ^= random_state << 5u;
-    return random_state % bound;
-}
-
 /* The guarantees that pal_glb.h gives for an accepted file. */
 static int scene_is_valid(const PalGlbScene* s, Bytes file) {
     for (uint32_t i = 0u; i < s->primitive_count; ++i) {
@@ -601,14 +593,15 @@ static int mutate(Bytes seed, uint32_t rounds, uint32_t* accepted) {
 static int test_mutations(Bytes asset) {
     const Bin   b        = triangle_bin();
     const Bytes seeds[4] = {make_glb(triangle_json, b.data, b.size), make_cube(2u, 1), make_hierarchy(), make_material()};
+    const uint32_t scale  = mutation_scale();
     uint32_t    accepted = 0u;
     for (uint32_t i = 0u; i < 4u; ++i) {
-        if (mutate(seeds[i], MUTATIONS / 4u, &accepted)) return 1;
+        if (mutate(seeds[i], MUTATIONS / 4u * scale, &accepted)) return 1;
         free(seeds[i].data);
     }
-    if (mutate(asset, ASSET_MUTATIONS, &accepted)) return 1;
+    if (mutate(asset, ASSET_MUTATIONS * scale, &accepted)) return 1;
     free(asset.data);
-    printf("mutations: %u inputs, %u accepted\n", MUTATIONS + ASSET_MUTATIONS, accepted);
+    printf("mutations: %u inputs, %u accepted\n", (MUTATIONS + ASSET_MUTATIONS) * scale, accepted);
     return 0;
 }
 
