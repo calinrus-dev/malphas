@@ -173,6 +173,7 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
     if single: scene_set_sim_running(state.ecs, 1)
     var game = SimHost(
         None, None, state.pie_snapshot_ptr, state.pie_snapshot_cap, state.hud_buffer, frame.vp_w, frame.vp_h,
+        frame.vp_x, frame.vp_y, state.pointer_held or not state.ui_ctx.input.hover_consumed,
         state.materials.published, state.meshes.builtin_pool, state.document.animate_demo, dispatch_jobs,
     )
     var service = current_project_io(state, frame)

@@ -12,13 +12,17 @@ from hud import (
     HudAnchor,
     HudBarStyle,
     HudBlip,
+    HudButton,
     HudCanvas,
     HudDrawList,
+    HudFocus,
+    HudInput,
     HudMinimap,
     HudQuad,
     HudRect,
     HudText,
     draw_bar,
+    draw_button,
     draw_minimap,
     draw_text_ascii,
     draw_world_marker,
@@ -376,6 +380,89 @@ def test_clamps_glyph_bounds_and_tiny_widgets() raises:
     draw_minimap(mm0_l, HudRect(0.0, 0.0, 100.0, 100.0), HudMinimap(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 0.0, -1.0), Float32(0.0)), Span(blips))
     for i in range(mm0_l.count):
         assert_true(mm0_q[i].color != rgba8(255, 0, 0))
+
+
+@fieldwise_init
+struct ButtonTick(TrivialRegisterPassable):
+    var input: HudInput
+    var chosen: UInt32
+    var focused: UInt32
+
+
+def mouse(x: Float32, y: Float32, pressed: Bool = False, released: Bool = False, held: Bool = False) -> HudInput:
+    return HudInput(x, y, True, True, pressed, released, held, 0, False)
+
+
+def click(x: Float32, y: Float32) -> HudInput:
+    return mouse(x, y, pressed=True, released=True)
+
+
+def key(step: Int = 0, accept: Bool = False) -> HudInput:
+    return HudInput(0.0, 0.0, False, False, False, False, False, step, accept)
+
+
+def test_buttons_with_pointer_and_keys() raises:
+    var buttons: List[HudButton] = [
+        HudButton(1, HudRect(0.0, 0.0, 100.0, 20.0), True),
+        HudButton(2, HudRect(0.0, 30.0, 100.0, 20.0), False),
+        HudButton(3, HudRect(0.0, 60.0, 100.0, 20.0), True),
+        HudButton(4, HudRect(50.0, 60.0, 100.0, 20.0), True),
+    ]
+    var rests = HudInput(10.0, 5.0, True, False, False, False, False, 1, False)  # Over button 1, without a move
+    var ticks: List[ButtonTick] = [
+        ButtonTick(key(accept=True), 0, 1),  # The press that opened the menu
+        ButtonTick(click(0.0, 0.0), 1, 1),
+        ButtonTick(click(100.0, 0.0), 0, 1),
+        ButtonTick(click(99.5, 19.5), 1, 1),
+        ButtonTick(click(10.0, 20.0), 0, 1),
+        ButtonTick(click(60.0, 65.0), 4, 4),  # Over 3 and 4
+        ButtonTick(click(10.0, 35.0), 0, 4),  # Disabled
+        ButtonTick(mouse(10.0, 65.0, pressed=True, held=True), 0, 3),
+        ButtonTick(mouse(12.0, 65.0, held=True), 0, 3),
+        ButtonTick(mouse(12.0, 65.0, released=True), 3, 3),
+        ButtonTick(mouse(10.0, 5.0, pressed=True, held=True), 0, 1),
+        ButtonTick(mouse(200.0, 5.0, released=True), 0, 1),  # Released outside
+        ButtonTick(mouse(200.0, 5.0, pressed=True, held=True), 0, 1),
+        ButtonTick(mouse(10.0, 5.0, released=True), 0, 1),  # Pressed outside
+        ButtonTick(key(1), 0, 3),
+        ButtonTick(key(1), 0, 4),
+        ButtonTick(key(1), 0, 1),
+        ButtonTick(key(-1), 0, 4),
+        ButtonTick(key(-1), 0, 3),
+        ButtonTick(key(accept=True), 3, 3),
+        ButtonTick(rests, 0, 4),
+        ButtonTick(key(accept=True), 4, 4),
+    ]
+    var focus = HudFocus.NONE
+    for i in range(len(ticks)):
+        var chosen = focus.update(ticks[i].input, Span(buttons))
+        assert_equal((chosen, focus.focused), (ticks[i].chosen, ticks[i].focused), String("tick ", i))
+
+    _ = buttons.pop()  # The focused button goes away.
+    assert_equal((focus.update(key(accept=True), Span(buttons)), focus.focused), (UInt32(0), UInt32(1)))
+    buttons[0].enabled = False
+    buttons[2].enabled = False
+    assert_equal((focus.update(click(10.0, 5.0), Span(buttons)), focus.focused), (UInt32(0), UInt32(0)))
+    buttons.clear()
+    assert_equal((focus.update(key(1, True), Span(buttons)), focus.focused), (UInt32(0), UInt32(0)))
+
+
+def test_button_drawing() raises:
+    var button = HudButton(1, HudRect(10.0, 10.0, 100.0, 20.0), True)
+    var focus = HudFocus.NONE
+    var fills = List[UInt32]()  # Disabled, plain, under the pointer, pressed
+    for state in range(4):
+        button.enabled = state > 0
+        focus.hovered = 1 if state > 1 else 0
+        focus.pressed = 1 if state > 2 else 0
+        focus.focused = 1 if state > 2 else 0
+        var quads = storage()
+        var list = HudDrawList(Span(quads), SCREEN)
+        draw_button(list, button, "OK", focus, 2.0)
+        assert_equal(list.count, 7 if state > 2 else 3)
+        assert_true(quads[0].color not in fills)
+        fills.append(quads[0].color)
+        assert_rect(rect_of(quads[list.count - 2]), 49.0, 13.0, 10.0, 14.0)  # The O of a label of 22 by 14 pixels
 
 
 def main() raises:

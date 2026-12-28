@@ -414,7 +414,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     if fp[].frame_index == 0: ecs_mark_all_sim_dirty(wp[].ecs.raw_mut())  # Later, `Changed[T]` would see it in tick 2.
     var game = SimHost(
-        None, None, wp[].contact_scratch_ptr, wp[].contact_scratch_cap, wp[].hud_buffer, fb_w, fb_h, False, True,
+        None, None, wp[].contact_scratch_ptr, wp[].contact_scratch_cap, wp[].hud_buffer, fb_w, fb_h, 0, 0, True, False, True,
         wp[].project_mode == 0, h[].dispatch_jobs_fn,
     )
     if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:

@@ -90,6 +90,9 @@ struct SimHost(Copyable, Movable):
     var hud: HudBuffer
     var hud_width: UInt32
     var hud_height: UInt32
+    var hud_x: UInt32  # Where the HUD starts in the window
+    var hud_y: UInt32
+    var hud_pointer: Bool  # The pointer is for the game and not for a panel of the host
     var materials_published: Bool
     var builtin_pool: Bool
     var animate_demo: Bool
@@ -138,7 +141,9 @@ def sim_tick(
         var service = host.service.value()
         sim_bind_host_swarm_resource(world, gpu_telemetry_ptr)
         sim_bind_physics_resource(world, physics)
-        sim_bind_hud_resource(world, host.hud, host.hud_width, host.hud_height)
+        sim_bind_hud_resource(
+            world, host.hud, host.hud_width, host.hud_height, host.hud_x, host.hud_y, host.hud_pointer, keys,
+        )
         clock.refused = sim_tick_project_systems(world, audio, keys, FIXED_DT, service.tick, host.dispatch_jobs) != 0
         for i in range(sim_drain_clips(world, audio, service.base, host.root.value())):
             if clock.failed_clip_count < CLIP_CAPACITY:

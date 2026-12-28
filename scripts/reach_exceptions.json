@@ -117,7 +117,6 @@
       "packages/hud/marker.mojo:edge_ratio",
       "packages/hud/marker.mojo:project_world_marker",
       "packages/hud/marker.mojo:unit_or",
-      "packages/hud/text.mojo:measure_text_ascii",
       "packages/hud/widgets.mojo:HudBlip",
       "packages/hud/widgets.mojo:HudMinimap",
       "packages/hud/widgets.mojo:draw_minimap",
@@ -505,7 +504,6 @@
     "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/input/input.mojo:InputActionMap.action_buffered",
-      "packages/input/input.mojo:InputActionMap.action_just_released",
       "packages/input/input.mojo:InputActionMap.clear_action_bindings",
       "packages/input/input.mojo:InputActionMap.consume_buffered",
       "packages/input/input.mojo:InputActionMap.is_mouse_down",

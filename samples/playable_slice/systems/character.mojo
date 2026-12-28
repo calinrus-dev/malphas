@@ -69,7 +69,7 @@ struct SlicePlayer(Hashable, Movable):
         self.arena.beacons.collected.__hash__(hasher)
 
     def step(
-        mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64, mut cues: CueQueue
+        mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64, mut cues: CueQueue, respawn: Bool
     ):
         """Advances one step, with its bursts, sounds and camera shake. Prints a line when something happens to the player."""
         self.steps += 1
@@ -79,8 +79,8 @@ struct SlicePlayer(Hashable, Movable):
         var s = sin(self.camera.yaw)
         var c = cos(self.camera.yaw)
         self.controller.step(physics, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt)
-        var left_room = max(abs(self.controller.body.position.x), abs(self.controller.body.position.z)) > ROOM_HALF
-        if left_room:
+        var goes_back = respawn or max(abs(self.controller.body.position.x), abs(self.controller.body.position.z)) > ROOM_HALF
+        if goes_back:
             var pose = self.arena.checkpoints.respawn()
             self.controller = ThirdPersonController.spawn(pose.position, grounded=False)
             self.camera.yaw = pose.yaw
@@ -118,7 +118,7 @@ struct SlicePlayer(Hashable, Movable):
         var arm_moved = abs(self.camera.arm_length - self.reported_arm) >= REPORT_ARM
         if (
             self.controller.last_step_emitted_footstep or changed_gait or self.blocked != was_blocked
-            or left_room or touched or settled or arm_moved
+            or goes_back or touched or settled or arm_moved
         ):
             self.reported_arm = self.camera.arm_length
             print(
@@ -139,7 +139,7 @@ def _gait_name(gait: LocomotionState) -> StaticString:
         case LocomotionState.land: return "land"
 
 
-def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
+def tick_character(mut world: World, keys: InputActionMap, dt: Float32, respawn: Bool):
     var physics = sim_physics(world)
     guard physics and sim_cues(world) else:
         return
@@ -163,7 +163,7 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     player.winded = player.stamina == 0.0 or (player.winded and player.stamina < SECOND_WIND)
     player.seconds += dt
     player.respawned = False
-    player.step(physics.value()[], inp, dt, swarm, sim_cues(world).value()[])
+    player.step(physics.value()[], inp, dt, swarm, sim_cues(world).value()[], respawn)
 
     var at = player.controller.body.position
     var eye = player.camera.eye - at

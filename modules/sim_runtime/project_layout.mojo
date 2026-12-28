@@ -7,7 +7,7 @@ from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.registry import ResourceSlot
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from ecs.world_layout import OFF_FIELD_DEFAULTS
-from hud import HudQuad
+from hud import HudFocus, HudInput, HudQuad
 from input import InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
 from physics.joint_bank import JointState
@@ -43,6 +43,8 @@ def _shared_types() -> UInt64:
     hash = _fold[ClipQueue](hash)
     hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)
+    hash = _fold[HudInput](hash)
+    hash = _fold[HudFocus](hash)
     hash = _fold[HudQuad](hash)
     hash = _fold[MotionQueue](hash)
     hash = _fold[BodyMotion](hash)

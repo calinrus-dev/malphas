@@ -93,7 +93,7 @@ def main() raises:
     assert_true(clock.blend.reserve(_alloc))
     var folder = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=Int(scene.as_bytes().unsafe_ptr()))
     var service = ProjectIo(io, UInt64(Int(folder)), UInt64(Int(tick)), 1, 0, StaticTuple[UInt8, 80](fill=0))
-    var host = SimHost(service, folder, UInt64(Int(scratch)), SCRATCH_BYTES, HudBuffer(), 0, 0, False, True, False, None)
+    var host = SimHost(service, folder, UInt64(Int(scratch)), SCRATCH_BYTES, HudBuffer(), 0, 0, 0, 0, True, False, True, False, None)
 
     var keys = make_third_person_input_map()
     var start = ecs_get_telemetry(world.raw(), AVATAR)

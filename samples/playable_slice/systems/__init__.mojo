@@ -4,8 +4,11 @@ from ecs import World
 from input import InputActionMap
 
 from .character import tick_character
+from .menu import tick_menu
 
 
 def tick(mut world: World, keys: InputActionMap, dt: Float32):
     if dt > 0:
-        tick_character(world, keys, dt)
+        var respawn = tick_menu(world, keys)
+        if respawn:
+            tick_character(world, keys, dt, respawn.value())

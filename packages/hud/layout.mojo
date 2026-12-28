@@ -58,6 +58,10 @@ struct HudRect(Equatable, TrivialRegisterPassable):
     def inset(self, by: Float32) -> Self:
         return Self(self.x + by, self.y + by, self.w - by - by, self.h - by - by)
 
+    def contains(self, x: Float32, y: Float32) -> Bool:
+        """The left and top edges are inside, and the right and bottom ones are not."""
+        return x >= self.x and x < self.x + self.w and y >= self.y and y < self.y + self.h
+
     def intersect(self, other: Self) -> Self:
         """Common area. Its size is zero when the rects are apart."""
         var x0 = max(self.x, other.x)

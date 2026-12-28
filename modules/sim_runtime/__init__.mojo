@@ -20,6 +20,11 @@ from .frame_step import FIXED_DT, SimClock, SimHost, sim_step_frame, sim_tick
 from .gameplay import (
     GAMEPLAY_ACTION_JUMP,
     GAMEPLAY_ACTION_SPRINT,
+    HUD_ACTION_ACCEPT,
+    HUD_ACTION_NEXT,
+    HUD_ACTION_PRESS,
+    HUD_ACTION_PREVIOUS,
+    HUD_AXIS_STICK,
     LocomotionState,
     ThirdPersonConfig,
     ThirdPersonController,

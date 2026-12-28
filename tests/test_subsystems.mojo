@@ -1635,7 +1635,7 @@ def test_scene_physics_keeps_real_time_at_any_frame_rate() raises:
         scene_set_sim_running(w, 1)
         var clock = SimClock()
         assert_true(clock.blend.reserve(_tracked_alloc))
-        var host = SimHost(None, None, sp, 64, HudBuffer(), 0, 0, False, True, False, None)
+        var host = SimHost(None, None, sp, 64, HudBuffer(), 0, 0, 0, 0, True, False, True, False, None)
         var ticks = 0
         for _ in range(fps):
             ticks += sim_step_frame(w, physics, audio, skin, keys, clock, frame, host, Float32(1.0) / Float32(fps))

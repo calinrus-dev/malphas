@@ -2,7 +2,8 @@
 
 from std.math import atan2, sqrt
 from input import (
-    INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A,
+    INPUT_KEY_DOWN, INPUT_KEY_ENTER, INPUT_KEY_LEFT, INPUT_KEY_RIGHT, INPUT_KEY_SPACE, INPUT_KEY_TAB, INPUT_KEY_UP,
+    INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A,
     INPUT_PAD_BTN_DOWN, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_UP, InputActionMap,
 )
 from math.vec import Vec3f
@@ -10,6 +11,11 @@ from physics import INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld,
 
 comptime GAMEPLAY_ACTION_JUMP: Int = 0
 comptime GAMEPLAY_ACTION_SPRINT: Int = 1
+comptime HUD_ACTION_ACCEPT: Int = 28
+comptime HUD_ACTION_NEXT: Int = 29
+comptime HUD_ACTION_PREVIOUS: Int = 30
+comptime HUD_ACTION_PRESS: Int = 31
+comptime HUD_AXIS_STICK: Int = 15
 
 
 enum LocomotionState(Copyable, Movable, Equatable):
@@ -27,8 +33,24 @@ def make_third_person_input_map() -> InputActionMap:
     """Builds the input map of every project, in Workbench Play and in the Player.
 
     Axes 0 and 1 move with WASD, the left stick or the D-pad. Space, J or gamepad A jumps, and Shift or Q sprints.
+    The `HUD_*` actions and axis move through the buttons of `HudOverlay.choose`.
     """
     var m = InputActionMap.empty()
+    # First and without consuming: the jump takes gamepad A from the bindings after it.
+    _ = m.bind_key_action(HUD_ACTION_ACCEPT, INPUT_KEY_ENTER, consume=False)
+    _ = m.bind_gamepad_action(HUD_ACTION_ACCEPT, INPUT_PAD_BTN_A, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_NEXT, INPUT_KEY_TAB, forbid_mods=INPUT_MOD_SHIFT, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_PREVIOUS, INPUT_KEY_TAB, req_mods=INPUT_MOD_SHIFT, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_NEXT, INPUT_KEY_DOWN, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_NEXT, INPUT_KEY_RIGHT, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_PREVIOUS, INPUT_KEY_UP, consume=False)
+    _ = m.bind_key_action(HUD_ACTION_PREVIOUS, INPUT_KEY_LEFT, consume=False)
+    _ = m.bind_gamepad_action(HUD_ACTION_NEXT, INPUT_PAD_BTN_DOWN, consume=False)
+    _ = m.bind_gamepad_action(HUD_ACTION_NEXT, INPUT_PAD_BTN_RIGHT, consume=False)
+    _ = m.bind_gamepad_action(HUD_ACTION_PREVIOUS, INPUT_PAD_BTN_UP, consume=False)
+    _ = m.bind_gamepad_action(HUD_ACTION_PREVIOUS, INPUT_PAD_BTN_LEFT, consume=False)
+    _ = m.bind_mouse_action(HUD_ACTION_PRESS, INPUT_MOUSE_LEFT, consume=False)
+    _ = m.bind_gamepad_axis(HUD_AXIS_STICK, INPUT_PAD_AXIS_LY, deadzone=0.3)
     _ = m.bind_key_axis(0, UInt32(ord("D")), UInt32(ord("A")))
     _ = m.bind_key_axis(1, UInt32(ord("W")), UInt32(ord("S")))
     _ = m.bind_gamepad_axis(0, INPUT_PAD_AXIS_LX)
