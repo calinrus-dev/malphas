@@ -31,7 +31,8 @@ comptime OFF_DEPTH_COUNTS: Int = 772736                            #   32 * 4   
 comptime OFF_DEPTH_CLEAN: Int = 772864                             #   32 * 1   =      32 B
 comptime OFF_COMP_PLANAR_LAYOUTS: Int = 772928                     #  256 * 64  =  16,384 B
 comptime OFF_COMP_NAMES: Int = 789312                              #  256 * 32  =   8,192 B
-comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (793,664 B used)
+comptime OFF_FIELD_DEFAULTS: Int = 797504                          # 1024 * 8   =   8,192 B
+comptime POOL_ARCHETYPES_BYTES: UInt64 = 819200                    # 800 KiB (805,696 B used)
 
 comptime POOL_CMDS_BYTES: UInt64 = UInt64(MAX_WORKERS * CMDS_PER_WORKER * 48)
 comptime POOL_CMD_PAYLOAD_BYTES: UInt64 = UInt64(MAX_WORKERS * CMD_PAYLOAD_BYTES_PER_WORKER)

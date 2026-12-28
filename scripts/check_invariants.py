@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -102,6 +103,7 @@ SCALARS = {
 # DTYPE_* of packages/ecs/registry.mojo, with DTYPE_BYTES for an array.
 FIELD_CODES = {"f4": 1, "i4": 3, "u4": 4, "i8": 5, "u8": 6, "u2": 8, "u1": 10, "[]": 11}
 POINTER_RE = re.compile(r".*\*.*|(?:Optional \[ )?(?:Opaque)?Pointer\b.*")
+MAX_SCHEMA_LEAVES = 32  # Of packages/ecs/planar_meta.mojo. Beyond it, a component is `COMP_FLAG_INCOMPLETE`.
 ARRAY_RE = re.compile(r"(?:Array|StaticTuple) \[ (.+) , ([^,]+) \]|(\w+) \[ ([^]]+) \](.*)")
 PYTHON_CONSTANT_RE = re.compile(r"^(\w+) = ([^#\n]+)", re.MULTILINE)
 # Without macros that expand to a compiler attribute.
@@ -352,6 +354,12 @@ class Sources(dict[str, Source]):
         path, name = site.split(":")
         return " ".join(f"{field}:{kind}@{at}" for field, (at, kind) in self.fields(name, path).items())
 
+    def leaves(self, text: str, path: str) -> int:
+        """`_count_leaves` of packages/ecs/planar_meta.mojo, where an array is one leaf."""
+        if text in SCALARS or POINTER_RE.fullmatch(text) or ARRAY_RE.fullmatch(text):
+            return 1
+        return sum(self.leaves(member[1], path) for member in self.members(text, path))
+
     def signature(self, site: str) -> str:
         path, name = site.split(":")
         if name not in self[path].callbacks:
@@ -392,6 +400,10 @@ def saved_components(src: Sources) -> dict[str, dict]:
                 "type": f"{path}:{name}", "storage": "planar" if planar else "blob" if fields else "tag",
                 "hash": component_hash(f"{module}.{name}", fields), "fields": src.layout(f"{path}:{name}"),
             }
+            if former := re.search(head + r'(?:(?!^\S).)*?FORMER_NAMES: StaticString = "([^"]*)"', text, re.MULTILINE | re.DOTALL):
+                rows[saved[1]]["former"] = former[1]
+            if (leaves := src.leaves(name, path)) > MAX_SCHEMA_LEAVES:
+                rows[saved[1]]["leaves"] = leaves
     return rows
 
 
@@ -533,13 +545,38 @@ def abi_breaks(old: dict, new: dict) -> list[str]:
     return errors
 
 
+def widens(old: str, new: str) -> bool:
+    """`ecs_field_fits` of packages/ecs/world_migrate.mojo, for the kinds of a contract table."""
+    if old == new or not new or "[" in old + new or old[0] == "f":
+        return old == new
+    bits, wide = int(old[1]) * 8, int(new[1]) * 8
+    return bits <= 24 if new[0] == "f" else wide > bits and (new[0] == "i" or old[0] == "u")
+
+
+def lost_values(name: str, was: dict, rows: dict[str, dict]) -> set[str]:
+    """What the migration cannot carry from a saved component. A current name wins over a former one."""
+    now = rows.get(name) or next((row for row in rows.values() if name in row.get("former", "").split()), None)
+    if now is None:
+        return {"its name"}
+    former, fields = now.get("former", "").split(), dict(re.findall(r"(\S+):(\S+)@", now["fields"]))
+    if was["hash"] != now["hash"] and ("leaves" in was or "leaves" in now):
+        return {f"every field, because a type with over {MAX_SCHEMA_LEAVES} leaves does not migrate"}
+    kinds, renamed = dict(re.findall(r"(\S+):(\S+)@", was["fields"])), {}
+    for old, new in (word[1:].split("=") for word in former if word[0] == "."):
+        if old in kinds and new not in kinds and new not in renamed.values():  # `_rename_field` keeps the field that has the name
+            renamed[old] = new
+    lost = {old for old, kind in kinds.items() if not widens(kind, fields.get(old) or fields.get(renamed.get(old), ""))}
+    return lost | set(was.get("former", "").split()) - set(former) | set(was["released"]) - set(now["released"])
+
+
 def lost_promises(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> list[str]:
     """What the tables of the merge base state and these no longer do. A new row is no loss."""
     errors = abi_breaks(old["abi"], new["abi"])
     for name, was in old["components"].items():
-        now = new["components"].get(name, {"released": []})
-        if was | {"released": 0} != now | {"released": 0} or set(was["released"]) - set(now["released"]):
-            errors.append(f"COMP-001 {name}: changed, and saved scenes lose it because no migration exists.")
+        if lost := lost_values(name, was, new["components"]):
+            errors.append(f"COMP-001 {name}: saved scenes lose {', '.join(sorted(lost))}. Keep each field, or name it in FORMER_NAMES.")
+    claims = Counter(word for row in new["components"].values() for word in {*row.get("former", "").split()} if word[0] != ".")
+    errors += [f"COMP-001 {name}: {count} types have it in FORMER_NAMES. Keep it in one." for name, count in claims.items() if count > 1]
     for table in ("formats", "limits"):
         for name, was in old[table].items():
             now = new[table].get(name)

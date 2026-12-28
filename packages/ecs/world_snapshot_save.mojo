@@ -5,7 +5,7 @@ from ecs.registry import CompPlanarLayout
 from ecs.slab import align_up_64, slab_header, slab_col_entity_ids, slab_blob_col_addr, cold_slab_col_addr
 from ecs.archetype import entity_index
 from ecs.world_core import SNAPSHOT_MAGIC, EcsWorld, _copy_raw_bytes, _zero_raw_bytes
-from ecs.snapshot_ids import _snapshot_write_schemas
+from ecs.snapshot_ids import _snapshot_write_schemas, ecs_snapshot_keeps
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS,
@@ -48,6 +48,8 @@ def ecs_world_snapshot_save(
     var section_flags: UInt32 = SNAP_FLAG_EXACT_HANDLES if exact_handles else UInt32(0)
     if exact_handles and world.next_entity_index > 1 and world.alive_entity_count < world.next_entity_index - 1:
         section_flags |= SNAP_FLAG_HAS_GENERATIONS
+    var saved_archs: UInt32 = 0
+    for a in range(arch_cnt): saved_archs += UInt32(Int(ecs_snapshot_keeps(world, archs[unsafe_offset=a])))
     for a in range(arch_cnt):
         var arch = archs[unsafe_offset=a]
         if arch.blob_col_count > 0 or arch.cold_blob_col_count > 0:
@@ -75,7 +77,7 @@ def ecs_world_snapshot_save(
     # 32B File Header
     _write_u64_align4(out_buf_addr, SNAPSHOT_MAGIC)
     _write_u32(out_buf_addr + 8, SNAPSHOT_VERSION)
-    _write_u32(out_buf_addr + 12, UInt32(arch_cnt))
+    _write_u32(out_buf_addr + 12, saved_archs)
     _write_u32(out_buf_addr + 16, world.alive_entity_count)
     _write_u32(out_buf_addr + 20, world.change_epoch)
     _write_u32(out_buf_addr + 24, section_flags)
@@ -85,6 +87,7 @@ def ecs_world_snapshot_save(
     # Section 1: Archetypes (48B header + descriptors + optional entity indices + column-major planar/hot/cold)
     for a in range(arch_cnt):
         var arch = archs[unsafe_offset=a]
+        if not ecs_snapshot_keeps(world, arch): continue
         var h_blobs = Int(arch.blob_col_count)
         var c_blobs = Int(arch.cold_blob_col_count)
         var hdr_need = UInt64(48 + (h_blobs + c_blobs) * 4)

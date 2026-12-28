@@ -14,7 +14,7 @@ from ecs.archetype import (
 from ecs.planar_meta import PlanarSchema, assert_pod_component, has_struct_annotation, is_cold_type, schema_hash_of
 from ecs.planar_meta import StorageWrapper
 from ecs.planar_typed import (
-    _attach_schema_fields, _is_stored_as, _populate_planar_layout,
+    _bind_component, _is_stored_as, _populate_planar_layout,
     ecs_get_planar_fast, ecs_get_sparse_fast, ecs_get_typed, ecs_set_typed,
 )
 from ecs.registry import (
@@ -383,7 +383,7 @@ def _ensure_comp_id[T: AnyType](
     var kind = _storage_u8_of[T]()
     if existing >= 0:
         if (raw.comp_descs()[unsafe_offset=existing].flags & COMP_FLAG_UNBOUND) == 0: return existing
-        if _is_stored_as[T](raw, existing, kind): _describe_component[T](raw, existing); return existing
+        if _is_stored_as[T](raw, existing, kind): _bind_component[T](raw, existing, kind); return existing
     if storage != StorageClass.auto and storage.to_u8() != kind:
         return -1
     var sz = 0 if kind == STORAGE_TAG_ZERO else PlanarSchema[T].SIZE_BYTES
@@ -392,14 +392,8 @@ def _ensure_comp_id[T: AnyType](
     if cid >= 0:
         if kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](raw, cid)
-        _describe_component[T](raw, cid)
+        _bind_component[T](raw, cid, kind)
     return cid
-
-
-def _describe_component[T: AnyType](mut raw: EcsWorld, cid: Int):
-    """Gives a registered component its name and fields, which only the type knows."""
-    var kind = _storage_u8_of[T]()
-    _attach_schema_fields[T](raw, cid, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
 
 
 @always_inline

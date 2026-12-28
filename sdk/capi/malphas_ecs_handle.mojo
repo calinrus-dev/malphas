@@ -30,7 +30,6 @@ from ecs.world_core import EcsWorld, ecs_is_alive
 from ecs.world_storage import (
     ecs_get_sparse_component,
     ecs_register_component,
-    ecs_register_component_at_id,
     ecs_remove_sparse_component,
     ecs_set_sparse_component,
 )
@@ -568,21 +567,3 @@ def find_component(w: EcsWorld, hash: UInt64) -> Int:
         if descs[unsafe_offset=cid].name_hash == hash:
             return cid
     return -1
-
-
-def copy_registrations(w: EcsWorld, mut fresh: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
-    """Gives a new world the runtime components of `w`, at the same ids."""
-    var descs = w.comp_descs()
-    for cid in range(8, MAX_COMPONENTS):
-        var d = descs[unsafe_offset=cid]
-        if d.name_hash == 0:
-            continue
-        var got = ecs_register_component_at_id(
-            fresh, alloc_fn, cid, d.name_hash, value_bytes(w, cid), Int(d.align_bytes), d.storage_kind,
-            0, 0, 0, 0, 0, free_fn,
-        )
-        if got != cid:
-            return False
-        fresh.comp_names()[unsafe_offset=cid] = w.comp_names()[unsafe_offset=cid]
-        fresh.comp_planar_layouts()[unsafe_offset=cid] = w.comp_planar_layouts()[unsafe_offset=cid]
-    return True

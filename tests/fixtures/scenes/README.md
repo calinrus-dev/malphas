@@ -1,6 +1,6 @@
 # Released scene files
 
-Each file was written by the scene writer of its release tag, compiled with Mojo 1.3.0 from the sources of that tag. No later build writes such a file, so do not regenerate them. `tests/test_workbench_scene_fields.mojo` opens them.
+Each file was written by the scene writer of its release tag, compiled with Mojo 1.3.0 from the sources of that tag. No later build writes such a file, so do not regenerate them. `tests/test_workbench_scene_fields.mojo` opens them, and `tests/test_scene_compat.py` counts their objects and checks their hashes against the table of `modules/sim_runtime/scene_ids.mojo`.
 
 | File | SHA-256 | Tag and release archive |
 | --- | --- | --- |

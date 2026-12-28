@@ -26,6 +26,7 @@ from ecs.slab_ops import slab_slot_changed_mask, slab_slot_mark_all
 from ecs.sparse_rel import RelationEdge, RelationTypeDesc
 from ecs.world import ecs_despawn, ecs_despawn_recursive
 from ecs.world_core import EcsWorld, ecs_is_alive, ecs_world_destroy, ecs_world_init
+from ecs.world_migrate import ecs_copy_registrations
 from ecs.world_storage import (
     ecs_add_relation,
     ecs_find_relation_by_hash,
@@ -55,7 +56,6 @@ from malphas_ecs_handle import (
     builtin_column,
     builtin_lanes,
     copy_bytes,
-    copy_registrations,
     ensure_hierarchy,
     entity_mask,
     name_hash_of,
@@ -515,7 +515,7 @@ def snapshot_load(h: Handle, in_addr: UInt64, buf_bytes: UInt64) -> Int32:
     var fresh = EcsWorld.empty()
     if ecs_world_init(fresh, h[].alloc_fn, Int(h[].world.max_entities), h[].free_fn) != 0:
         return MECS_ERR_OUT_OF_MEMORY
-    var ok = copy_registrations(h[].world, fresh, h[].alloc_fn, h[].free_fn)
+    var ok = ecs_copy_registrations(h[].world, fresh, h[].alloc_fn, h[].free_fn)
     if ok and h[].world.relations.edges_ptr != 0:
         var types = Pointer[RelationTypeDesc, MutUntrackedOrigin](unsafe_from_address=Int(h[].world.relations.types_ptr))
         for t in range(Int(FIRST_USER_RELATION) - 1, Int(h[].world.relations.type_count)):

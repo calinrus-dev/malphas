@@ -5,6 +5,7 @@ from std.sys import size_of
 from ecs import World
 from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.world import ECS_WORLD_SCHEMA_HASH
+from ecs.world_layout import OFF_FIELD_DEFAULTS
 from hud import HudQuad
 from input import InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
@@ -32,6 +33,7 @@ def _fold[T: AnyType](seed: UInt64) -> UInt64:
 def _shared_types() -> UInt64:
     var hash: UInt64 = 0xCBF29CE484222325
     hash = _fnv_u64(hash, ECS_WORLD_SCHEMA_HASH)
+    hash = _fnv_u64(hash, UInt64(OFF_FIELD_DEFAULTS))
     hash = _fnv_u64(hash, PHYSICS_WORLD_SCHEMA_HASH)
     hash = _fold[World](hash)
     hash = _fold[InputActionMap](hash)

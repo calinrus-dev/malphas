@@ -9,8 +9,8 @@ from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true, assert_almost_equal, TestSuite
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
-from ecs.planar_meta import EcsColdTag, PersistedComponent, PlanarView, has_struct_annotation
-from ecs.registry import COMP_FLAG_UNBOUND
+from ecs.planar_meta import EcsColdTag, PersistedComponent, PlanarView, RenamedComponent, has_struct_annotation
+from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND
 from ecs.typed_views import (
     EcsStatus,
     StorageClass,
@@ -106,7 +106,9 @@ from ecs.query import (
     system_integrate_velocity_parallel,
 )
 from ecs.world_core import ecs_register_observer_comp_id
+from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
+from ecs.world_storage import ecs_component_rows
 from ecs.access import (
     CoreTransform,
     CoreVelocity,
@@ -1710,7 +1712,7 @@ def test_component_names_and_claims() raises:
     assert_equal(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(1))
     assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, COMP_FLAG_UNBOUND)
     assert_equal(ecs_register_typed[_Slots[4]](fresh, _standalone_alloc, _standalone_free), slots)
-    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, UInt8(0))
+    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags & COMP_FLAG_UNBOUND, UInt8(0))
     assert_equal(_field_name(fresh, slots, 0), "used")
 
     # Without the schema section, as v0.1.0 saved it, nothing describes the column.
@@ -1778,6 +1780,473 @@ def test_a_type_claims_only_its_own_leaves() raises:
             assert_equal(w.get[PrefabStats](ents[i]).value().faction, ~UInt64(0))
             var next = w.get[Vec3Pod](ents[i]).value()  # Its columns follow those of `PrefabStats`.
             assert_true(next.x == Float32(i) and next.y == 5.0 and next.z == 6.0)
+
+
+@fieldwise_init
+struct _Stats(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Stats"
+    var points: Float32
+    var lives: Int64
+    var team: Int16
+    var alive: Bool
+    var gone: UInt32
+
+
+struct _StatsNow(TrivialRegisterPassable, Defaultable, PersistedComponent, RenamedComponent):
+    """`_Stats` in another order, with a field more, one less, one renamed, two wider and one that cannot keep its value."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Stats"
+    comptime FORMER_NAMES: StaticString = ".team=side"
+    var alive: Bool
+    var side: Int32
+    var armor: Float32
+    var lives: Float32
+    var points: Float64
+
+    def __init__(out self):
+        self.alive = False
+        self.side = 0
+        self.armor = 10
+        self.lives = 1
+        self.points = 0
+
+
+@fieldwise_init
+struct _Vigor(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Vigor"
+    var hp: Float32
+    var limit: Float32
+
+
+@fieldwise_init
+struct _Life(TrivialRegisterPassable, PersistedComponent, RenamedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Life"
+    comptime FORMER_NAMES: StaticString = "game.Vigor .hp=points"
+    var points: Float32
+    var limit: Float32
+
+
+@fieldwise_init
+struct _Being(TrivialRegisterPassable, PersistedComponent, RenamedComponent):
+    """`_Life` with its former names in the other order."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Being"
+    comptime FORMER_NAMES: StaticString = ".hp=points game.Vigor"
+    var points: Float32
+    var limit: Float32
+
+
+@fieldwise_init
+struct _OtherLife(TrivialRegisterPassable, PersistedComponent):
+    """Another type that uses the name of `_Life`."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Life"
+    var years: UInt32
+
+
+@fieldwise_init
+struct _Narrow(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Grid"
+    var a: RigidState
+    var last: UInt32
+
+
+@fieldwise_init
+struct _Wide(TrivialRegisterPassable, PersistedComponent):
+    """21 leaves, too many for planar columns."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Grid"
+    var last: UInt32
+    var b: RigidState
+    var a: RigidState
+
+
+@fieldwise_init
+struct _Aim(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Aim"
+    var turn: SIMD[DType.float32, 4]
+    var near: SIMD[DType.float32, 2]
+
+
+@fieldwise_init
+struct _AimNow(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Aim"
+    var near: SIMD[DType.float32, 4]
+    var turn: SIMD[DType.float32, 4]
+
+
+struct _Marked(TrivialRegisterPassable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Marked"
+
+    def __init__(out self): pass
+
+
+struct _Tagged(TrivialRegisterPassable, PersistedComponent, RenamedComponent):
+    comptime COMPONENT_NAME: StaticString = "game.Tagged"
+    comptime FORMER_NAMES: StaticString = "game.Marked"
+
+    def __init__(out self): pass
+
+
+def _empty_world() raises -> World:
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _standalone_alloc, 128, _standalone_free), Int32(0))
+    return World.from_raw(raw^)
+
+
+def _reopened(source: World) raises -> World:
+    """The world of `source` in a session that has its registry, but no type for its components."""
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _standalone_alloc, 128, _standalone_free), Int32(0))
+    assert_true(ecs_copy_registrations(source.raw(), raw, _standalone_alloc, _standalone_free))
+    for cid in range(8, Int(raw.comp_count)):
+        raw.comp_descs()[unsafe_offset=cid].flags |= COMP_FLAG_UNBOUND
+    var snap = List[UInt8](length=1 << 18, fill=0)
+    var size = source.save_snapshot(snap, exact_handles=True)
+    assert_true(size > 0)
+    assert_true(ecs_world_snapshot_load(raw, _standalone_alloc, _standalone_free, UInt64(Int(snap.unsafe_ptr())), UInt64(size)) > 0)
+    keep(snap)
+    return World.from_raw(raw^)
+
+
+def _end_tick(mut w: World) raises:
+    """What the host does after the types of the project registered."""
+    ecs_claim_names(w.raw_mut())
+    assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
+
+
+def _evolved[Old: Copyable & Deinitable, New: Copyable & Deinitable](value: Old) raises -> New:
+    """The value of `New` on an object that was saved with `Old`."""
+    var source = _empty_world()
+    var ents = List[Entity]()
+    for _ in range(20):
+        ents.append(source.spawn(value.copy()))
+    var w = _reopened(source)
+    var old = w.component_id[Old]().raw()
+    var new = w.register[New]().raw()
+    _end_tick(w)
+    assert_true(new != old)
+    assert_equal(ecs_component_rows(w.raw(), old), 0)
+    assert_equal(ecs_component_rows(w.raw(), new), 20)
+    assert_equal(w.raw().comp_descs()[unsafe_offset=old].flags & COMP_FLAG_RETIRED, COMP_FLAG_RETIRED)
+    # The next snapshot has nothing of the old type.
+    var again = _reopened(w)
+    for a in range(again.archetype_count()):
+        assert_false(again.raw().archetypes()[unsafe_offset=a].mask256().has(old))
+    return w.get[New](ents[13]).value().copy()
+
+
+def _check_stats(s: _StatsNow) raises:
+    assert_true(s.alive)
+    assert_equal(s.side, Int32(-2))
+    assert_equal(s.armor, Float32(10))
+    assert_equal(s.lives, Float32(1))
+    assert_equal(s.points, Float64(80.5))
+
+
+def test_values_move_to_the_current_type() raises:
+    var s = _Stats(80.5, 3, -2, True, 9)
+    _check_stats(_evolved[_Stats, _StatsNow](s))
+    _check_stats(_evolved[Cold[_Stats], Cold[_StatsNow]](Cold(s)).value)
+    _check_stats(_evolved[Sparse[_Stats], Sparse[_StatsNow]](Sparse(s)).value)
+    # Another storage class goes through the struct.
+    _check_stats(_evolved[_Stats, Cold[_StatsNow]](s).value)
+    _check_stats(_evolved[Cold[_Stats], Sparse[_StatsNow]](Cold(s)).value)
+    _check_stats(_evolved[Sparse[_Stats], _StatsNow](Sparse(s)))
+
+    var state = RigidState(Vec3Pod(1, 2, 3), Vec3Pod(4, 5, 6), 7, 8, 9, True)
+    var wide = _evolved[_Narrow, _Wide](_Narrow(state, 11))
+    assert_true(wide.last == 11 and wide.a.vel.z == 6 and wide.a.mass == 8 and wide.a.active)
+    assert_true(wide.b.vel.z == 0 and wide.b.mass == 0 and not wide.b.active)
+    var narrow = _evolved[_Wide, _Narrow](_Wide(11, state, state))
+    assert_true(narrow.last == 11 and narrow.a.pos.y == 2 and narrow.a.flags == 9)
+    # An opaque leaf keeps its bytes at one size, and starts from zero at another.
+    var aim = _evolved[_Aim, _AimNow](_Aim(SIMD[DType.float32, 4](1, 2, 3, 4), SIMD[DType.float32, 2](5, 6)))
+    assert_true(aim.turn[3] == 4 and aim.near[0] == 0 and aim.near[1] == 0)
+
+    var life = _evolved[_Vigor, _Life](_Vigor(0.5, 2))
+    assert_true(life.points == 0.5 and life.limit == 2)
+    var being = _evolved[_Vigor, _Being](_Vigor(0.5, 2))
+    assert_true(being.points == 0.5 and being.limit == 2)
+
+
+def test_what_the_host_moves_without_the_type() raises:
+    """Stop, Undo and a restart move values with the registry alone."""
+    var authored = _empty_world()
+    var e = authored.spawn(_Vigor(0.5, 2))
+    var s = authored.spawn(_Stats(80.5, 3, -2, True, 9))
+    var tagged = authored.spawn(_Vigor(1, 1))
+    assert_true(authored.add_tag[_Marked](tagged))
+    var before = List[UInt8](length=1 << 18, fill=0)
+    var size = authored.save_snapshot(before, exact_handles=True)
+    var played = _reopened(authored)
+    var life = played.register[_Life]().raw()
+    var stats = played.register[_StatsNow]().raw()
+    var tag = played.register[_Tagged]().raw()
+    _end_tick(played)
+    assert_true(played.has[_Tagged](tagged) and not played.has[_Tagged](e))
+    assert_true(ecs_copy_registrations(played.raw(), authored.raw_mut(), _standalone_alloc, _standalone_free))
+    for _ in range(2):
+        # Without memory nothing moves, and nothing is lost.
+        var vigor = authored.component_id[_Vigor]().raw()
+        assert_false(ecs_migrate_components(authored.raw_mut(), _no_pages, _standalone_free))
+        assert_equal(ecs_component_rows(authored.raw(), vigor), 2)
+        assert_true(ecs_migrate_components(authored.raw_mut(), _standalone_alloc, _standalone_free))
+        assert_equal(ecs_component_rows(authored.raw(), vigor), 0)
+        assert_equal(ecs_component_rows(authored.raw(), life), 2)
+        assert_equal(ecs_component_rows(authored.raw(), stats), 1)
+        assert_equal(ecs_component_rows(authored.raw(), tag), 1)
+        assert_equal(authored.get[_Life](e).value().points, Float32(0.5))
+        _check_stats(authored.get[_StatsNow](s).value())
+        # A snapshot of before has the hashes of the types that are gone.
+        assert_true(ecs_world_snapshot_load(
+            authored.raw_mut(), _standalone_alloc, _standalone_free, UInt64(Int(before.unsafe_ptr())), UInt64(size), 0, True,
+        ) == 3)
+    keep(before)
+
+
+def _no_pages(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    return None
+
+
+def test_a_name_that_two_use_moves_nothing() raises:
+    var source = _empty_world()
+    var e = source.spawn(_Vigor(0.5, 2))
+    var both = source.spawn(_Vigor(3, 4), _Life(7, 8))
+    var w = _reopened(source)
+    var vigor = w.component_id[_Vigor]().raw()
+    # An object that already has the current type keeps it.
+    _ = w.register[_Life]()
+    _end_tick(w)
+    assert_equal(ecs_component_rows(w.raw(), vigor), 0)
+    assert_equal(w.get[_Life](both).value().points, Float32(7))
+    assert_equal(w.get[_Life](e).value().points, Float32(0.5))
+    assert_equal(w.raw().comp_descs()[unsafe_offset=vigor].hook_ctx >> 16, UInt64(1) | UInt64(2) << 24)
+
+    # Two types of the session have the name of what the file left.
+    w = _empty_world()
+    _ = w.register[_Life]()
+    _ = w.register[_OtherLife]()
+    var left = ecs_register_component(w.raw_mut(), _standalone_alloc, 0x1234567, 4, 4)
+    w.raw_mut().comp_names()[unsafe_offset=left] = CompNameEntry.from_slice("game.Life")
+    ref desc = w.raw_mut().comp_descs()[unsafe_offset=left]
+    desc.field_desc_start = w.raw().comp_descs()[unsafe_offset=w.component_id[_OtherLife]().raw()].field_desc_start
+    desc.field_desc_count = 1
+    desc.flags = COMP_FLAG_UNBOUND
+    for cid in range(8, Int(w.raw().comp_count)):
+        ecs_claim_component(w.raw_mut(), cid)
+    assert_equal(w.raw().comp_descs()[unsafe_offset=left].flags, COMP_FLAG_UNBOUND)
+
+    # Values wait for the end of a query loop.
+    w = _reopened(source)
+    vigor = w.component_id[_Vigor]().raw()
+    w.raw_mut().readers = 1
+    _ = w.register[_Life]()
+    ecs_claim_names(w.raw_mut())
+    assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
+    assert_equal(ecs_component_rows(w.raw(), vigor), 2)
+    w.raw_mut().readers = 0
+    assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
+    assert_equal(ecs_component_rows(w.raw(), vigor), 0)
+
+
+def test_two_saved_types_of_one_name_keep_their_values() raises:
+    var source = _empty_world()
+    var a = source.spawn(_Life(0.5, 2))
+    var b = source.spawn(_OtherLife(7))
+    for life_first in [True, False]:
+        var w = _reopened(source)
+        var life = w.component_id[_Life]().raw()
+        var other = w.component_id[_OtherLife]().raw()
+        if life_first: _ = w.register[_Life]()
+        else: _ = w.register[_OtherLife]()
+        # Stop can come before the second one registers.
+        _end_tick(w)
+        assert_true(ecs_component_rows(w.raw(), life) == 1 and ecs_component_rows(w.raw(), other) == 1)
+        _ = w.register[_Life]()
+        _ = w.register[_OtherLife]()
+        _end_tick(w)
+        assert_equal(w.get[_Life](a).value().points, Float32(0.5))
+        assert_equal(w.get[_OtherLife](b).value().years, UInt32(7))
+        assert_true(not w.has[_OtherLife](a) and not w.has[_Life](b))
+
+
+def test_a_hash_wins_over_a_name() raises:
+    """The file has one of two types with the same name, and the other one registers first."""
+    var source = _empty_world()
+    var e = source.spawn(_Life(0.5, 2))
+    var w = _reopened(source)
+    var other = w.register[_OtherLife]().raw()
+    var life = w.register[_Life]().raw()
+    for _ in range(2):
+        _end_tick(w)
+        assert_true(ecs_component_rows(w.raw(), life) == 1 and ecs_component_rows(w.raw(), other) == 0)
+        assert_equal(w.get[_Life](e).value().points, Float32(0.5))
+        # The log says of these values: kept, two types use this name.
+        assert_equal(w.raw().comp_descs()[unsafe_offset=life].flags & (COMP_FLAG_SHARED | COMP_FLAG_RETIRED), COMP_FLAG_SHARED)
+        assert_equal(w.raw().comp_descs()[unsafe_offset=other].flags & COMP_FLAG_SHARED, UInt8(0))
+
+
+def test_objects_of_the_first_tick_do_not_hold_back_saved_values() raises:
+    """A system adds an object with a type before the claim at the end of the tick."""
+    var source = _empty_world()
+    var saved = source.spawn(_Stats(80.5, 3, -2, True, 9))
+    var w = _reopened(source)
+    var old = w.component_id[_Stats]().raw()
+    var new = w.register[_StatsNow]().raw()
+    _ = w.spawn(_StatsNow())
+    _end_tick(w)
+    assert_equal(w.raw().comp_descs()[unsafe_offset=old].flags & COMP_FLAG_RETIRED, COMP_FLAG_RETIRED)
+    assert_true(ecs_component_rows(w.raw(), old) == 0 and ecs_component_rows(w.raw(), new) == 2)
+    _check_stats(w.get[_StatsNow](saved).value())
+
+    # The type of the saved values is also there, and the one that shares its name registers first.
+    source = _empty_world()
+    var a = source.spawn(_Life(0.5, 2))
+    for both in [False, True]:
+        if both: _ = source.spawn(_OtherLife(7))
+        w = _reopened(source)
+        var b = w.spawn(_OtherLife(9))
+        _ = w.register[_Life]()
+        for _ in range(2):
+            _end_tick(w)
+            assert_equal(w.get[_Life](a).value().points, Float32(0.5))
+            assert_equal(w.get[_OtherLife](b).value().years, UInt32(9))
+            assert_false(w.has[_OtherLife](a))
+
+
+def test_a_current_name_wins_over_a_former_one() raises:
+    var source = _empty_world()
+    var e = source.spawn(_Vigor(0.5, 2))
+    for life_first in [True, False]:
+        var w = _reopened(source)
+        if life_first: _ = w.register[_Life]()
+        _ = w.register[_Vigor]()
+        _ = w.register[_Life]()
+        _end_tick(w)
+        assert_equal(w.get[_Vigor](e).value().hp, Float32(0.5))
+        assert_false(w.has[_Life](e))
+
+
+def _dtype_bytes(dtype: Int) -> Int:
+    var bytes: List[Int] = [0, 4, 8, 4, 4, 8, 8, 2, 2, 1, 1, 0, 1]
+    return bytes[dtype]
+
+
+def _put(at: UInt64, dtype: Int, value: Int):
+    var a = Int(at)
+    if dtype == 1: Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=a)[] = Float32(value)
+    elif dtype == 2: Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=a)[] = Float64(value)
+    elif _dtype_bytes(dtype) == 8: Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[] = Int64(value)
+    elif _dtype_bytes(dtype) == 4: Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[] = Int32(value)
+    elif _dtype_bytes(dtype) == 2: Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=a)[] = Int16(value)
+    else: Pointer[Int8, MutUntrackedOrigin](unsafe_from_address=a)[] = Int8(value)
+
+
+def _take(at: UInt64, dtype: Int) -> Int:
+    var a = Int(at)
+    if dtype == 1: return Int(Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=a)[])
+    if dtype == 2: return Int(Pointer[Float64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    if _dtype_bytes(dtype) == 8: return Int(Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=a)[])
+    if _dtype_bytes(dtype) == 4: return Int(Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=a)[])
+    if _dtype_bytes(dtype) == 2: return Int(Pointer[Int16, MutUntrackedOrigin](unsafe_from_address=a)[])
+    return Int(Pointer[Int8, MutUntrackedOrigin](unsafe_from_address=a)[])
+
+
+def _register_fields(mut w: EcsWorld, seed: Int, kind: UInt8, names: List[Int], dtypes: List[Int], mut offsets: List[Int]) raises -> Int:
+    """A component of a list of scalars, each with the default 9. Its name is that of the seed."""
+    var size = 0
+    for dtype in dtypes:
+        var bytes = _dtype_bytes(dtype)
+        size = (size + bytes - 1) // bytes * bytes
+        offsets.append(size)
+        size += bytes
+    var cid = ecs_register_component(
+        w, _standalone_alloc, UInt64(0x700000 + Int(w.comp_count)), (size + 7) // 8 * 8, 8, kind, free_fn=_standalone_free,
+    )
+    assert_true(cid >= 64)
+    w.comp_names()[unsafe_offset=cid] = CompNameEntry.from_slice(String("List") + String(seed))
+    var layout = CompPlanarLayout.empty()
+    layout.leaf_count = UInt8(len(names))
+    layout.max_leaf_bytes = 8
+    layout.struct_size = UInt16((size + 7) // 8 * 8)
+    ref desc = w.comp_descs()[unsafe_offset=cid]
+    desc.field_desc_start = UInt16(w.field_desc_count)
+    desc.field_desc_count = UInt16(len(names))
+    for i in range(len(names)):
+        var at = Int(w.field_desc_count)
+        var bytes = _dtype_bytes(dtypes[i])
+        w.field_descs()[unsafe_offset=at] = FieldDesc(
+            UInt64(names[i] + 100), UInt64(97 + names[i]), 0, 0, UInt16(offsets[i]), UInt16(bytes), UInt16(bytes),
+            UInt8(dtypes[i]), 1, 0, UInt32(cid),
+        )
+        _put(UInt64(Int(w.field_defaults().unsafe_offset(at))), dtypes[i], 1 if dtypes[i] == 12 else 9)
+        layout.leaf_sizes[i] = UInt8(bytes)
+        layout.leaf_struct_offsets[i] = UInt16(offsets[i])
+        w.field_desc_count += 1
+    w.comp_planar_layouts()[unsafe_offset=cid] = layout
+    return cid
+
+
+def test_random_field_lists() raises:
+    """256 pairs of lists under one name. The expected values come from the lists and the widening table of the contract."""
+    var wider: List[List[Int]] = [
+        [], [2], [], [5, 2], [6, 5, 2], [], [], [3, 5, 1, 2], [4, 6, 3, 5, 1, 2], [7, 3, 5, 1, 2], [8, 4, 6, 7, 3, 5, 1, 2], [],
+        [10, 8, 4, 6, 9, 7, 3, 5, 1, 2],
+    ]
+    var state = UInt64(0x9E3779B97F4A7C15)
+    def roll(mut state: UInt64, sides: Int) -> Int:
+        state = state * 6364136223846793005 + 1442695040888963407
+        return Int((state >> 33) % UInt64(sides))
+    var kinds: List[UInt8] = [STORAGE_TABLE_PLANAR_SOA, STORAGE_TABLE_BLOB, STORAGE_TABLE_COLD]
+    var block = _standalone_alloc(256, 64).value()
+    var at = UInt64(Int(block))
+    for batch in range(8):
+        var w = EcsWorld.empty()
+        assert_equal(ecs_world_init(w, _standalone_alloc, 128, _standalone_free), Int32(0))
+        for case_ in range(32):
+            var seed = batch * 32 + case_
+            var names = [List[Int](), List[Int]()]
+            var dtypes = [List[Int](), List[Int]()]
+            var offsets = [List[Int](), List[Int]()]
+            var cids = List[Int]()
+            for side in range(2):
+                var first = roll(state, 12)
+                for k in range(1 + roll(state, 12)):  # Steps of 5 give each of the 12 names once, in another order.
+                    names[side].append((first + k * (5 if side == 0 else 7)) % 12)
+                    var dtype = 1 + roll(state, 11)
+                    dtypes[side].append(12 if dtype == 11 else dtype)
+                var kind = STORAGE_SPARSE_SET if case_ % 8 == side * 4 else kinds[roll(state, 3)]
+                cids.append(_register_fields(w, seed, kind, names[side], dtypes[side], offsets[side]))
+            var ents = List[UInt64]()
+            for row in range(3):
+                var e = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0, 0, 0)
+                for i in range(len(names[0])):
+                    var signed = dtypes[0][i] % 2 == 1 or dtypes[0][i] == 2
+                    _put(at + UInt64(offsets[0][i]), dtypes[0][i], (row + i) % 2 if dtypes[0][i] == 12 else -5 - row - i if signed else 20 + row + i)
+                if w.comp_descs()[unsafe_offset=cids[0]].storage_kind == STORAGE_SPARSE_SET:
+                    assert_true(ecs_set_sparse_component(w, _standalone_alloc, _standalone_free, e, cids[0], at))
+                else:
+                    assert_true(ecs_set_dynamic_blob(w, _standalone_alloc, _standalone_free, e, cids[0], at, 256))
+                ents.append(e)
+            w.comp_descs()[unsafe_offset=cids[0]].flags = COMP_FLAG_UNBOUND
+            ecs_claim_component(w, cids[1])
+            assert_true(ecs_migrate_components(w, _standalone_alloc, _standalone_free))
+            assert_equal(ecs_component_rows(w, cids[0]), 0)
+            assert_equal(ecs_component_rows(w, cids[1]), 3)
+            for row in range(3):
+                _read_struct(w, ents[row], cids[1], at)
+                for i in range(len(names[1])):
+                    var to = dtypes[1][i]
+                    var expected = 1 if to == 12 else 9
+                    for k in range(len(names[0])):
+                        var source = dtypes[0][k]
+                        if names[0][k] == names[1][i] and (source == to or to in wider[source]):
+                            var signed = source % 2 == 1 or source == 2
+                            expected = (row + k) % 2 if source == 12 else -5 - row - k if signed else 20 + row + k
+                    assert_equal(_take(at + UInt64(offsets[1][i]), to), expected, String("seed ", seed, " field ", names[1][i]))
+        ecs_world_destroy(w, _standalone_free)
+    _standalone_free(block, 256)
 
 
 def main() raises:

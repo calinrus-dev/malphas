@@ -11,7 +11,7 @@ from ecs.registry import (
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
-    MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_UNBOUND,
+    MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_PENDING, COMP_FLAG_RENAMED, COMP_FLAG_UNBOUND, DTYPE_OPAQUE_POD,
     CompPlanarLayout,
     CompNameEntry,
 )
@@ -21,6 +21,7 @@ from ecs.planar_views import planar_gather_strided, planar_gather_uniform_4b, pl
 from ecs.world_core import EcsWorld, _copy_raw_bytes, ecs_is_alive
 from ecs.world_storage import (
     ecs_register_component,
+    ecs_component_rows,
     ecs_find_component_by_hash,
     ecs_set_sparse_component,
     sparse_value,
@@ -31,7 +32,7 @@ from ecs.planar_meta import (
     MAX_SCHEMA_LEAVES,
     MAX_PLANAR_SOA_LEAVES,
     STORAGE_AUTO,
-    PlanarSchema, PersistedComponent, StorageWrapper,
+    PlanarSchema, PersistedComponent, RenamedComponent, StorageWrapper,
     assert_pod_component,
 )
 
@@ -60,6 +61,36 @@ def component_name[T: AnyType]() -> CompNameEntry:
     else:
         comptime assert _is_component_name(_declared_name[T]()), "A component needs a COMPONENT_NAME of 1 to 31 printable ASCII bytes"
         return CompNameEntry.from_slice(_declared_name[T]())
+
+
+def _read_type[T: AnyType](mut world: EcsWorld, comp_id: Int) -> StaticString:
+    """Returns `FORMER_NAMES`, and keeps the scalars of `T()`, or zeros, for a host that lacks the code of the type."""
+    comptime if conforms_to(T, StorageWrapper):
+        return _read_type[downcast[T, StorageWrapper].Value](world, comp_id)
+    else:
+        var desc = world.comp_descs()[unsafe_offset=comp_id]; var start = Int(desc.field_desc_start)
+        for i in range(start, start + Int(desc.field_desc_count)): world.field_defaults()[unsafe_offset=i] = 0
+        comptime if conforms_to(T, Defaultable):
+            var value = downcast[T, Defaultable & Deinitable]()
+            for i in range(start, start + Int(desc.field_desc_count)):
+                var field = world.field_descs()[unsafe_offset=i]; var place = UInt64(Int(world.field_defaults().unsafe_offset(i)))
+                if field.dtype_code != DTYPE_OPAQUE_POD:
+                    _copy_raw_bytes(place, UInt64(Int(Pointer(to=value))) + UInt64(field.byte_offset), Int(field.byte_size))
+            keep(value)
+        comptime if conforms_to(T, RenamedComponent):
+            return downcast[T, RenamedComponent].FORMER_NAMES
+        else:
+            return ""
+
+
+def _bind_component[T: AnyType](mut world: EcsWorld, comp_id: Int, kind: UInt8):
+    """Gives a registered component the name and the fields of `T`. `ecs_claim_names` looks for what `T` replaces."""
+    _attach_schema_fields[T](world, comp_id, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
+    var former = _read_type[T](world, comp_id); ref desc = world.comp_descs()[unsafe_offset=comp_id]
+    if ecs_component_rows(world, comp_id) == 0: desc.flags |= COMP_FLAG_PENDING  # Any that it has came with the file
+    if former.byte_length() != 0:
+        desc.flags |= COMP_FLAG_RENAMED
+        desc.hook_ctx = UInt64(Int(former.as_bytes().unsafe_ptr())) | UInt64(former.byte_length()) << 48
 
 
 def _attach_schema_fields[T: AnyType](mut world: EcsWorld, comp_id: Int, is_cold: Bool, is_planar: Bool):
@@ -146,7 +177,7 @@ def ecs_register_typed[T: Copyable & Deinitable](
         var ecd = world.comp_descs()[unsafe_offset=existing]
         var unbound = (ecd.flags & COMP_FLAG_UNBOUND) != 0
         if _is_stored_as[T](world, existing, eff_kind) if unbound else ecd.storage_kind == eff_kind and Int(ecd.size_bytes) == PlanarSchema[T].SIZE_BYTES:
-            if unbound: _attach_schema_fields[T](world, existing, eff_kind == STORAGE_TABLE_COLD, eff_kind == STORAGE_TABLE_PLANAR_SOA)
+            if unbound: _bind_component[T](world, existing, eff_kind)
             return existing
 
     var cid = ecs_register_component(
@@ -162,7 +193,7 @@ def ecs_register_typed[T: Copyable & Deinitable](
     if cid >= 0:
         if eff_kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](world, cid)
-        _attach_schema_fields[T](world, cid, eff_kind == STORAGE_TABLE_COLD, eff_kind == STORAGE_TABLE_PLANAR_SOA)
+        _bind_component[T](world, cid, eff_kind)
     return cid
 
 

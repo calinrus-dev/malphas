@@ -56,6 +56,12 @@ trait PersistedComponent:
     comptime COMPONENT_NAME: StaticString
 
 
+trait RenamedComponent:
+    """A component whose type or fields had other names: `"Health .hp=points"` was `Health`, with `points` called `hp`.
+    Another type can be called `Health` now, so a former type gives its values at the end of the first tick that succeeds."""
+    comptime FORMER_NAMES: StaticString
+
+
 trait StorageWrapper:
     """A type that only chooses the storage of `Value`, whose name and fields it takes."""
     comptime Value: AnyType
