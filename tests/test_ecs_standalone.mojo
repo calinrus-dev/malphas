@@ -10,7 +10,7 @@ from std.testing import assert_equal, assert_false, assert_true, assert_almost_e
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
 from ecs.planar_meta import EcsColdTag, PersistedComponent, PlanarView, RenamedComponent, has_struct_annotation
-from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_UNBOUND
+from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND
 from ecs.typed_views import (
     EcsStatus,
     StorageClass,
@@ -106,7 +106,7 @@ from ecs.query import (
     system_integrate_velocity_parallel,
 )
 from ecs.world_core import ecs_register_observer_comp_id
-from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_claim_former_names, ecs_copy_registrations, ecs_migrate_components
+from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_storage import ecs_component_rows
 from ecs.access import (
@@ -1712,7 +1712,7 @@ def test_component_names_and_claims() raises:
     assert_equal(ecs_world_snapshot_load(fresh, _standalone_alloc, _standalone_free, UInt64(Int(buf)), size), Int32(1))
     assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, COMP_FLAG_UNBOUND)
     assert_equal(ecs_register_typed[_Slots[4]](fresh, _standalone_alloc, _standalone_free), slots)
-    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags, UInt8(0))
+    assert_equal(fresh.comp_descs()[unsafe_offset=slots].flags & COMP_FLAG_UNBOUND, UInt8(0))
     assert_equal(_field_name(fresh, slots, 0), "used")
 
     # Without the schema section, as v0.1.0 saved it, nothing describes the column.
@@ -1911,7 +1911,7 @@ def _reopened(source: World) raises -> World:
 
 def _end_tick(mut w: World) raises:
     """What the host does after the types of the project registered."""
-    ecs_claim_former_names(w.raw_mut())
+    ecs_claim_names(w.raw_mut())
     assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
 
 
@@ -2042,7 +2042,7 @@ def test_a_name_that_two_use_moves_nothing() raises:
     vigor = w.component_id[_Vigor]().raw()
     w.raw_mut().readers = 1
     _ = w.register[_Life]()
-    ecs_claim_former_names(w.raw_mut())
+    ecs_claim_names(w.raw_mut())
     assert_true(ecs_migrate_components(w.raw_mut(), _standalone_alloc, _standalone_free))
     assert_equal(ecs_component_rows(w.raw(), vigor), 2)
     w.raw_mut().readers = 0
@@ -2069,6 +2069,22 @@ def test_two_saved_types_of_one_name_keep_their_values() raises:
         assert_equal(w.get[_Life](a).value().points, Float32(0.5))
         assert_equal(w.get[_OtherLife](b).value().years, UInt32(7))
         assert_true(not w.has[_OtherLife](a) and not w.has[_Life](b))
+
+
+def test_a_hash_wins_over_a_name() raises:
+    """The file has one of two types with the same name, and the other one registers first."""
+    var source = _empty_world()
+    var e = source.spawn(_Life(0.5, 2))
+    var w = _reopened(source)
+    var other = w.register[_OtherLife]().raw()
+    var life = w.register[_Life]().raw()
+    for _ in range(2):
+        _end_tick(w)
+        assert_true(ecs_component_rows(w.raw(), life) == 1 and ecs_component_rows(w.raw(), other) == 0)
+        assert_equal(w.get[_Life](e).value().points, Float32(0.5))
+        # The log says of these values: kept, two types use this name.
+        assert_equal(w.raw().comp_descs()[unsafe_offset=life].flags & (COMP_FLAG_SHARED | COMP_FLAG_RETIRED), COMP_FLAG_SHARED)
+        assert_equal(w.raw().comp_descs()[unsafe_offset=other].flags & COMP_FLAG_SHARED, UInt8(0))
 
 
 def test_a_current_name_wins_over_a_former_one() raises:

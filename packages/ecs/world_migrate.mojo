@@ -4,7 +4,7 @@ from std.memory import bitcast
 from ecs.archetype import make_entity_id
 from ecs.planar_meta import _fnv_slice
 from ecs.registry import (
-    COMP_FLAG_FOREIGN, COMP_FLAG_INCOMPLETE, COMP_FLAG_RENAMED, COMP_FLAG_REPORTED, COMP_FLAG_RETIRED, COMP_FLAG_UNBOUND, DTYPE_BOOL, DTYPE_F32, DTYPE_F64,
+    COMP_FLAG_FOREIGN, COMP_FLAG_INCOMPLETE, COMP_FLAG_PENDING, COMP_FLAG_RENAMED, COMP_FLAG_REPORTED, COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND, DTYPE_BOOL, DTYPE_F32, DTYPE_F64,
     DTYPE_OPAQUE_POD, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA, STORAGE_TAG_ZERO, CompMask256, CompNameEntry, FieldDesc,
 )
 from ecs.slab import align_up_64
@@ -99,7 +99,10 @@ def _claim_name(mut world: EcsWorld, cid: Int, name: CompNameEntry):
         var desc = descs[unsafe_offset=other]
         if names[unsafe_offset=other] != name: continue
         if other == cid: held += Int(ecs_component_rows(world, cid) != 0); continue  # Only for its current name
-        if (desc.flags & COMP_FLAG_UNBOUND) == 0: return
+        if (desc.flags & COMP_FLAG_UNBOUND) == 0:
+            if names[unsafe_offset=cid] == name and ecs_component_rows(world, cid) == 0 and ecs_component_rows(world, other) != 0:
+                descs[unsafe_offset=other].flags |= COMP_FLAG_SHARED
+            return
         if desc.field_desc_count == 0 and desc.storage_kind != STORAGE_TAG_ZERO or (desc.flags & (COMP_FLAG_INCOMPLETE | COMP_FLAG_FOREIGN)) != 0: continue
         left = left.with_bit(other)
         if (desc.flags & COMP_FLAG_RETIRED) == 0 and ecs_component_rows(world, other) != 0: held += 1
@@ -132,9 +135,14 @@ def ecs_claim_component(mut world: EcsWorld, cid: Int):
     _apply_former(world, cid, types=False)
 
 
-def ecs_claim_former_names(mut world: EcsWorld, engine_only: Bool = False):
-    """`ecs_claim_component` for the former names of the bound types. A current name wins over a former one, so the types
-    with those have to be registered before this. Then call `ecs_migrate_components`."""
+def ecs_claim_names(mut world: EcsWorld, engine_only: Bool = False):
+    """`ecs_claim_component` for the types bound since the last call, and then for their former names. A hash wins over a
+    name, and a current name over a former one, so call it once all of those types are registered. One that registers later
+    looks like a type that moved to another module, unless it has its own `COMPONENT_NAME`. Then call `ecs_migrate_components`."""
+    for cid in range(8, Int(world.comp_count) if not engine_only else 8):
+        if (world.comp_descs()[unsafe_offset=cid].flags & (COMP_FLAG_PENDING | COMP_FLAG_UNBOUND)) != COMP_FLAG_PENDING: continue
+        ecs_claim_component(world, cid)
+        world.comp_descs()[unsafe_offset=cid].flags &= ~COMP_FLAG_PENDING
     for cid in range(8, Int(world.comp_count)):
         var flags = world.comp_descs()[unsafe_offset=cid].flags
         if (flags & (COMP_FLAG_RENAMED | COMP_FLAG_UNBOUND | COMP_FLAG_INCOMPLETE)) != COMP_FLAG_RENAMED: continue

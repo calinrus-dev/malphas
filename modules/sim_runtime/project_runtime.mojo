@@ -18,7 +18,7 @@ from ecs.planar_meta import schema_hash_of
 from ecs.row_site import f32_column
 from ecs.world_core import ecs_clear_callbacks
 from ecs.world_memory import free_pages
-from ecs.world_migrate import ecs_claim_former_names, ecs_copy_registrations, ecs_migrate_components
+from ecs.world_migrate import ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash
@@ -641,7 +641,7 @@ def sim_tick_project_systems(
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]
     var dt_bits = Pointer(to=dt).unsafe_bitcast[UInt32]()[]
     var rc = tick(UInt64(Int(Pointer(to=ecs))), UInt64(Int(Pointer(to=keys))), dt_bits, project_layout_hash())
-    if rc == 0: ecs_claim_former_names(ecs.raw_mut())  # The types of the project are registered by now
+    if rc == 0: ecs_claim_names(ecs.raw_mut())  # The types of the project are registered by now
     _ = ecs_migrate_components(ecs.raw_mut(), ecs._alloc, ecs._free)  # What a query loop of the tick held in place
     ecs.swap_events()
     _play_cues(ecs, audio)

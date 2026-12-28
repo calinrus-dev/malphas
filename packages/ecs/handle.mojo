@@ -383,7 +383,7 @@ def _ensure_comp_id[T: AnyType](
     var kind = _storage_u8_of[T]()
     if existing >= 0:
         if (raw.comp_descs()[unsafe_offset=existing].flags & COMP_FLAG_UNBOUND) == 0: return existing
-        if _is_stored_as[T](raw, existing, kind): _bind_component[T](raw, alloc_fn, free_fn, existing, kind); return existing
+        if _is_stored_as[T](raw, existing, kind): _bind_component[T](raw, existing, kind); return existing
     if storage != StorageClass.auto and storage.to_u8() != kind:
         return -1
     var sz = 0 if kind == STORAGE_TAG_ZERO else PlanarSchema[T].SIZE_BYTES
@@ -392,7 +392,7 @@ def _ensure_comp_id[T: AnyType](
     if cid >= 0:
         if kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](raw, cid)
-        _bind_component[T](raw, alloc_fn, free_fn, cid, kind)
+        _bind_component[T](raw, cid, kind)
     return cid
 
 

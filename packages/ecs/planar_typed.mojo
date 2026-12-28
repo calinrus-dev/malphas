@@ -11,7 +11,7 @@ from ecs.registry import (
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
-    MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_RENAMED, COMP_FLAG_UNBOUND, DTYPE_OPAQUE_POD,
+    MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_PENDING, COMP_FLAG_RENAMED, COMP_FLAG_UNBOUND, DTYPE_OPAQUE_POD,
     CompPlanarLayout,
     CompNameEntry,
 )
@@ -26,7 +26,6 @@ from ecs.world_storage import (
     sparse_value,
     _find_isa_target,
 )
-from ecs.world_migrate import ecs_claim_component, ecs_migrate_components
 from ecs.world_mutate import ecs_set_dynamic_blob, ecs_get_dynamic_blob
 from ecs.planar_meta import (
     MAX_SCHEMA_LEAVES,
@@ -83,15 +82,13 @@ def _read_type[T: AnyType](mut world: EcsWorld, comp_id: Int) -> StaticString:
             return ""
 
 
-def _bind_component[T: AnyType](mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: Optional[FreePagesFn], comp_id: Int, kind: UInt8):
-    """Gives a registered component the name and the fields of `T`, and the values of the types that `T` replaces."""
+def _bind_component[T: AnyType](mut world: EcsWorld, comp_id: Int, kind: UInt8):
+    """Gives a registered component the name and the fields of `T`. `ecs_claim_names` looks for what `T` replaces."""
     _attach_schema_fields[T](world, comp_id, kind == STORAGE_TABLE_COLD, kind == STORAGE_TABLE_PLANAR_SOA)
-    var former = _read_type[T](world, comp_id)
+    var former = _read_type[T](world, comp_id); ref desc = world.comp_descs()[unsafe_offset=comp_id]; desc.flags |= COMP_FLAG_PENDING
     if former.byte_length() != 0:
-        ref desc = world.comp_descs()[unsafe_offset=comp_id]; desc.flags |= COMP_FLAG_RENAMED
+        desc.flags |= COMP_FLAG_RENAMED
         desc.hook_ctx = UInt64(Int(former.as_bytes().unsafe_ptr())) | UInt64(former.byte_length()) << 48
-    ecs_claim_component(world, comp_id)
-    if free_fn: _ = ecs_migrate_components(world, alloc_fn, free_fn.value())
 
 
 def _attach_schema_fields[T: AnyType](mut world: EcsWorld, comp_id: Int, is_cold: Bool, is_planar: Bool):
@@ -178,7 +175,7 @@ def ecs_register_typed[T: Copyable & Deinitable](
         var ecd = world.comp_descs()[unsafe_offset=existing]
         var unbound = (ecd.flags & COMP_FLAG_UNBOUND) != 0
         if _is_stored_as[T](world, existing, eff_kind) if unbound else ecd.storage_kind == eff_kind and Int(ecd.size_bytes) == PlanarSchema[T].SIZE_BYTES:
-            if unbound: _bind_component[T](world, alloc_fn, free_fn, existing, eff_kind)
+            if unbound: _bind_component[T](world, existing, eff_kind)
             return existing
 
     var cid = ecs_register_component(
@@ -194,7 +191,7 @@ def ecs_register_typed[T: Copyable & Deinitable](
     if cid >= 0:
         if eff_kind == STORAGE_TABLE_PLANAR_SOA:
             _populate_planar_layout[T](world, cid)
-        _bind_component[T](world, alloc_fn, free_fn, cid, eff_kind)
+        _bind_component[T](world, cid, eff_kind)
     return cid
 
 

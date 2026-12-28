@@ -12,6 +12,7 @@ from ecs.planar_meta import schema_hash_of
 from ecs.registry import COMP_FLAG_FOREIGN, COMP_FLAG_UNBOUND
 from ecs.world import ecs_propagate_waves
 from ecs.world_basis import KeepScale, WorldBasis
+from ecs.world_migrate import ecs_claim_names, ecs_migrate_components
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
 from physics import PhysicsWorld, physics_world_destroy
 from scene.gpu_slots import world_from_hook
@@ -121,6 +122,13 @@ def _reads_other(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) a
 
 def _reads_first(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
     _ = world_from_hook(world).register[Health]()
+    return 0
+
+
+def _reads_both(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    ref w = world_from_hook(world)
+    _ = w.register[OtherHealth]()
+    _ = w.register[Health]()
     return 0
 
 
@@ -422,6 +430,8 @@ def check_new_fields(mut f: FrameState, dir: String) raises:
     var physics = PhysicsWorld.empty()
     var audio = MalphasAudioWorld()
     assert_equal(_reads_other(UInt64(Int(Pointer(to=w))), 0, 0, 0), Int32(0))
+    ecs_claim_names(w.raw_mut())  # As at the end of a tick
+    assert_true(ecs_migrate_components(w.raw_mut(), _test_alloc_pages, _test_free_pages))
     _expect_vitals(w)
     # The restart has the values before the next tick, from the registry of the running game.
     assert_true(sim_restart_authored(w, physics, audio, snap, size, MsceneCamera.default(), _test_alloc_pages, _test_free_pages))
@@ -509,6 +519,32 @@ def check_history_between_projects(mut f: FrameState, dir: String, other: String
     editor_world_destroy(s, _test_free_pages)
     var saved = disk_read(other + "/main.mscene")
     assert_true(Bool(_schema(saved, schema_hash_of[OtherHealth]())) and not _schema(saved, schema_hash_of[Health]()))
+
+
+def check_one_of_two_types(mut f: FrameState, dir: String) raises:
+    """The scene has one of two types with the same name, and the other one is in the session before it."""
+    var s = _session(dir, "first")
+    var other = s.ecs.register[OtherHealth]().raw()
+    assert_true(run(s, f, CMD_LOAD_SCENE))
+    var health = ecs_find_component_by_hash(s.ecs.raw(), schema_hash_of[Health]())
+    assert_true(ecs_component_rows(s.ecs.raw(), health) == 3 and ecs_component_rows(s.ecs.raw(), other) == 0)
+    var systems: SystemsTick = _reads_both
+    ref io = Pointer[ProjectIo, MutUntrackedOrigin](unsafe_from_address=Int(f.io_table_ptr))[]
+    var tick = io.tick
+    io.tick = Pointer(to=systems).unsafe_bitcast[UInt64]()[]
+    for _ in range(2):
+        assert_true(run(s, f, CMD_PLAY_TOGGLE))
+        for _ in range(3):
+            f.frame_index += 1
+            _send(s, f, EVENT_POINTER_MOV, 0)
+        assert_true(run(s, f, CMD_PLAY_STOP))
+        assert_true(ecs_component_rows(s.ecs.raw(), health) == 3 and ecs_component_rows(s.ecs.raw(), other) == 0)
+        assert_equal(_warnings(s), ["Health (objects: 3): kept, two types use this name"])
+    io.tick = tick
+    assert_true(run(s, f, CMD_SAVE_SCENE))
+    editor_world_destroy(s, _test_free_pages)
+    var saved = disk_read(dir + "/first.mscene")
+    assert_true(Bool(_schema(saved, schema_hash_of[Health]())) and not _schema(saved, schema_hash_of[OtherHealth]()))
 
 
 def _without_a_page(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -646,6 +682,7 @@ def main() raises:
     check_new_fields(f, dir)
     check_two_projects(f, dir, other)
     check_history_between_projects(f, dir, other)
+    check_one_of_two_types(f, dir)
     check_refused(f, dir)
     disk_remove_dir(dir, ["main.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "vitals.mscene", "first.mscene", "open.mscene", "malphas.project"])
     disk_remove_dir(other, ["main.mscene", "malphas.project"])
