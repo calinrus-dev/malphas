@@ -221,7 +221,7 @@ def build_linux_sdk_bundle() -> Path:
 
 
 def _stage_project_build(share: Path) -> None:
-    """Copies what `malphas build` and `malphas play` read, in the layout of a checkout so that the scripts find it."""
+    """Copies what the project commands of `malphas` read, in the layout of a checkout so that the scripts find it."""
     for folder in MOJO_SOURCE_FOLDERS:
         base = ROOT / ("runtime/abi" if folder == "runtime" else folder)  # Projects never import a host entry point.
         for source in base.rglob("*.mojo"):
@@ -229,7 +229,10 @@ def _stage_project_build(share: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
     (share / "scripts").mkdir()
-    for script in ("new_project.py", "project_update.py", "project_build.py", "build_core.py", "project_module.mojo"):
+    for script in (
+        "new_project.py", "project_update.py", "project_build.py", "build_core.py", "project_module.mojo", "project_editor.py",
+        "playtest_runner.py", "malphas_ctl.py", "pack_project.py", "package_common.py", "malphas_baker.py",
+    ):
         shutil.copy2(ROOT / "scripts" / script, share / "scripts" / script)
     for name in ("pixi.toml", "pixi.lock"):  # Pixi installs the pinned compiler from these if PATH has none.
         shutil.copy2(ROOT / name, share / name)

@@ -43,7 +43,7 @@ malphas check    # build, load the first scene and run one tick, with --json for
 malphas pack . --profile release --out dist/game
 ```
 
-Run them in this folder. `malphas play` and `check` compile the systems with the Mojo version that built the engine, from PATH or through Pixi. `malphas pack`, and `malphas dev` with live systems, need a source checkout of Malphas, where `malphas` is `python3 scripts/malphas_cli.py`.
+Run them in this folder. They compile the systems with the Mojo version that built the engine, from PATH or through Pixi. In a source checkout of Malphas, `malphas` is `python3 scripts/malphas_cli.py`.
 """
 
 BLANK_README = f"""# Malphas Project

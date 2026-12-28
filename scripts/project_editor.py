@@ -13,10 +13,9 @@ import tempfile
 from threading import Thread
 
 from build_core import (
-    build_project_systems, fingerprint, host_core_ext, host_core_lib, parse_diagnostics, project_paths,
+    build_project_systems, fingerprint, host_core_ext, host_core_lib, parse_diagnostics, project_paths, release_root,
 )
 from project_update import _scene_pack, read_manifest
-from workbench_updates import serve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +24,9 @@ MESSAGE_CHARS = 79  # ProjectIo.message in pal/pal_project.h, without its termin
 
 
 def editor_command(system: str | None = None) -> list[str]:
+    if release := release_root():
+        return [str(release / "libexec" / "malphas_pal"), "--core", str(release / "lib" / f"libmalphas_editor{host_core_ext()}"),
+                "--shaders", str(ROOT / "shaders"), "--pak", "@builtin"]
     return [
         "./build/verify/pal_posix",
         "--core",
@@ -59,7 +61,7 @@ def build(stage: Path, generation: int) -> None:
     try:
         job = build_project_systems(stage, staged_library(stage, generation))
         status, output = 0 if job.returncode == 0 else -1, job.stderr or job.stdout
-    except OSError as error:
+    except (OSError, ValueError) as error:
         status, output = -1, f"error: {error}"
     if output:
         print(project_paths(output, stage), file=sys.stderr, flush=True)
@@ -91,12 +93,17 @@ def run_editor(folder: Path, stage: Path, scene_pack: str | None, host_args: Seq
     cmd = [*EDITOR, "--project", str(folder), "--systems-stage", str(stage)]
     if scene_pack:
         cmd += ["--pak", str(folder / scene_pack)]  # The host keeps the last one.
-    # The host runs in the checkout, which has the font of Workbench and keeps its layout.
     cmd += [os.path.abspath(arg) if option in FILE_OPTIONS and arg != "@builtin" else arg
             for option, arg in zip(["", *host_args], host_args)]
+    if release_root():  # It can be read-only, so the project keeps the layout. The update panel needs a Git checkout.
+        with subprocess.Popen(cmd, cwd=folder, env={**os.environ, "MALPHAS_RESOURCE_DIR": str(ROOT)}) as editor:
+            return rebuild_until_exit(editor, stage)
+    # The host runs in the checkout, which has the font of Workbench and keeps its layout.
     if platform.system() == "Darwin":  # Its local sockets have no SOCK_SEQPACKET, so the update panel stays out.
         with subprocess.Popen(cmd, cwd=ROOT) as editor:
             return rebuild_until_exit(editor, stage)
+    from workbench_updates import serve
+
     launcher, native = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     cmd += ["--updates-fd", str(native.fileno())]
     with launcher, native, subprocess.Popen(cmd, cwd=ROOT, pass_fds=(native.fileno(),)) as editor:

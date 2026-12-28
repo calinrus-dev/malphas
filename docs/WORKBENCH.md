@@ -341,7 +341,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 
 ### Test a project with a script
 
-`malphas playtest walk.json` builds the project in the current folder and runs the script in a headless Workbench. It exits with 0 if every step passes and with 1 otherwise. A second argument selects another project folder, and `--json` prints the result as JSON. It needs Linux and a checkout with the PAL, the shaders and the editor core built.
+`malphas playtest walk.json` builds the project in the current folder and runs the script in a headless Workbench. It exits with 0 if every step passes and with 1 otherwise. A second argument selects another project folder, and `--json` prints the result as JSON. It needs Linux, and a release archive or a checkout with the PAL, the shaders and the editor core built.
 
 ```json
 {"scene": "main", "steps": [

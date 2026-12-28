@@ -117,7 +117,7 @@ malphas playtest walk.json    # builds, then runs a scripted playtest without a 
 
 Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
 
-The systems compile against the engine sources, which release archives ship after v0.2.1. There, `malphas play`, `build` and `check` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` from a release opens the scene of a project without running its code. That and `malphas playtest` need a [source checkout](SETUP.md) that has built the PAL, shaders and cores. If you have both, set `MALPHAS_HOME` to the checkout.
+The systems compile against the engine sources, which release archives ship after v0.2.1. There, all these commands and `malphas pack` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` still opens the scene then, and shows the error in the Console. From a release it keeps the layout of Workbench in the `.malphas` folder of the project and has no [Update panel](WORKBENCH_UPDATE.md). `malphas playtest` needs Linux. To use a [source checkout](SETUP.md) instead, build its PAL, shaders and cores and set `MALPHAS_HOME` to it.
 
 A build error names the file and line in the project, in the terminal and in the Console of Workbench. `malphas play`, `build` and `check` keep the last four libraries in `.malphas/systems`, one for each version of the project, the engine and the compiler. `build --json` and `check --json` print the result for tools:
 
@@ -159,20 +159,17 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
 
 ## 5. Package for Distribution (`malphas pack`)
 
-Build a verified, zero-editor standalone Player bundle from your project. The release bundle does not include the packer, so run it from a source checkout that has built the PAL, shaders and Player:
+Build a verified, zero-editor standalone Player bundle from your project. It needs `llvm-nm` or `nm` on `PATH` to check the bundle for editor code:
 
 ```bash
-pixi install --locked
-pixi run --frozen build-pal
-pixi run --frozen build-shaders
-pixi run --frozen build-player
-
 # Fast debug bundle (loose assets, O1 systems)
-pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
+malphas pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
 
 # Shipping release bundle (assets in a compressed MPAK archive, O3 systems, SHA256SUMS)
-pixi run --frozen python3 scripts/malphas_cli.py pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
+malphas pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
 ```
+
+In a source checkout, build the PAL, shaders and Player first, and run `pixi run --frozen python3 scripts/malphas_cli.py pack` with the same arguments.
 
 `--out` must be a new or empty directory, or an earlier bundle, which is replaced.
 
