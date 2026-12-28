@@ -3,6 +3,7 @@ and what a frame shows between two ticks."""
 
 from std.benchmark import keep
 from std.ffi import external_call
+from std.hash import Hasher
 from std.math import atan2, cos, sin
 from std.memory import OpaquePointer
 from std.sys import argv
@@ -42,11 +43,12 @@ from ecs.slab import (
 )
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_add_relation, ecs_despawn, ecs_find_component_by_hash, ecs_get_dynamic_blob,
-    ecs_get_planar_leaf_ptr, ecs_get_sparse_component, ecs_get_telemetry, ecs_get_typed, ecs_propagate_waves,
+    ecs_get_planar_leaf_ptr, ecs_get_resource, ecs_get_sparse_component, ecs_get_telemetry, ecs_get_typed, ecs_propagate_waves,
     ecs_register_relation, ecs_register_world_hook, ecs_reparent, ecs_set_local_pos, ecs_set_rotation, ecs_set_typed,
     ecs_spawn_archetype,
 )
 from ecs.world_core import ecs_register_observer_comp_id
+from ecs.world_storage import ecs_find_resource_by_hash
 from input import (
     INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
     InputActionMap,
@@ -145,6 +147,11 @@ def _logged() -> Pointer[UInt64, MutUntrackedOrigin]:
     return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 64)
 
 
+def _ended() -> Pointer[UInt64, MutUntrackedOrigin]:
+    """How many `Savings` were destroyed. It sits behind `_logged`."""
+    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 72)
+
+
 def _count_log(level: UInt32, msg: Pointer[UInt8, ImmAnyOrigin], length: UInt32) abi("C"):
     _logged()[] += 1
 
@@ -154,7 +161,7 @@ def _refuse(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C
 
 
 def _close_systems(mut world: World, mut service: ProjectIo) raises:
-    """Publishes another build, as the host does once it has closed a library with an observer and a hook in the world."""
+    """Publishes another build, as the host does once it has replaced a library with an observer and a hook in the world."""
     var gone = UInt64(0x10)  # Holds no code, so a call faults.
     assert_true(ecs_register_observer_comp_id(world.raw_mut(), 0, OBS_ON_SET, gone) >= 0)
     assert_true(ecs_register_world_hook(world.raw_mut(), gone, gone, gone, gone) >= 0)
@@ -278,7 +285,7 @@ def _shove(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C"
     var rows = 0
     for _ in watch.changed.read_iter(w):
         rows += 1
-    _ = w.insert_resource(watch)
+    _ = w.insert_resource(watch^)
     var ball = ecs_resolve_role(w, ROLE_MOVE)
     var at = ecs_get_telemetry(w.raw(), ball)
     ecs_set_local_pos(w.raw_mut(), ball, at.local_x + 0.01, at.local_y, at.local_z + 0.0001 * Float32(rows))
@@ -635,6 +642,50 @@ def _shout(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C"
     return 0
 
 
+struct Savings(Hashable, Movable):
+    """State of 24,576 bytes that also owns a page. The first word counts its ticks."""
+
+    var page: OpaquePointer[MutUntrackedOrigin]
+    var words: Array[UInt64, 3071]
+
+    def __init__(out self):
+        self.page = _test_alloc_pages(4096, 64).value()
+        self.words = Array[UInt64, 3071](fill=0)
+
+    def __deinit__(deinit self):
+        _test_free_pages(self.page, 4096)
+        _ended()[] += 1
+
+    def __hash__(self, mut hasher: Some[Hasher]):
+        self.words.__hash__(hasher)
+
+
+def _save(world: UInt64, keys: UInt64, extra: UInt64):
+    """Takes the state out, changes it by the input and the tick, and puts it back. Tick 60 adds `extra`."""
+    ref w = world_from_hook(world)
+    ref held = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[]
+    var kept = w.take_resource[Savings]()
+    if not kept:
+        kept = Savings()
+    var savings = kept.take()
+    savings.words[0] += 1
+    var tick = savings.words[0]
+    savings.words[Int(tick)] = tick * 2 + UInt64(Int(held.action_down(GAMEPLAY_ACTION_JUMP)))
+    if tick == 60:
+        savings.words[3070] += extra
+    _ = w.insert_resource(savings^)
+
+
+def _save_same(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _save(world, keys, 0)
+    return 0
+
+
+def _save_more(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _save(world, keys, 1)
+    return 0
+
+
 comptime RING_PACKETS: Int = 4096
 comptime RING_BYTES: UInt64 = UInt64(RING_PACKETS * 80 + 4096)
 comptime GUARD: UInt32 = 0x5A5A5A5A
@@ -827,6 +878,55 @@ def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64, mock: Int) rai
             var turn = rig.world()[].get[LocalRotation](Entity.from_raw(UInt64(BOX))).value()
             assert_true(abs(turn.x / turn.w - 0.2) > 0.01)
             rig.close()
+
+
+def _state_notes(mut rig: Rig, fps: Int) raises -> List[UInt64]:
+    """The hash of the game, then that of its entities, after ticks 1, 60 and 120 with the jump key held."""
+    rig.send(EVENT_KEY, INPUT_KEY_SPACE)
+    var notes = List[UInt64]()
+    for tick in [1, 60, 120]:
+        if tick < 120:
+            rig.draw(FIXED_DT)  # Twice, so that 30 FPS goes on from tick 2 and stops at 60 and 120
+        while rig.clock()[].ticks < UInt64(tick):
+            rig.draw(Float32(1.0) / Float32(fps))
+        assert_equal(rig.clock()[].ticks, UInt64(tick))
+        notes.append(rig.hash())
+        notes.append(ecs_world_state_hash_fnv64(rig.world()[]))
+    return notes^
+
+
+def check_project_state(mut pio: ProjectIo, stage: Stage) raises:
+    """A state that owns memory is the same in Play, a second Play, the Player and the Player after R, and each of those
+    ends destroys it once."""
+    var expected = List[UInt64]()
+    for player in [False, True]:
+        for fps in [30, 60, 144]:
+            _use(pio, _save_same)
+            _ended()[] = 0
+            var rig = Rig(stage, player)
+            for session in range(2):
+                if session == 1 and player:
+                    rig.send(EVENT_KEY, UInt32(ord("R")))  # The next frame restarts and runs tick 1.
+                elif session == 1:
+                    rig.command(CMD_PLAY_STOP)
+                    assert_equal(_ended()[], UInt64(1))
+                    rig.command(CMD_PLAY_TOGGLE)
+                var notes = _state_notes(rig, fps)
+                if len(expected) == 0:
+                    expected = notes.copy()
+                for i in range(6):
+                    assert_equal(notes[i], expected[i], String("player ", player, " fps ", fps, " session ", session, " note ", i))
+                assert_equal(_ended()[], UInt64(session))
+            rig.close()
+            assert_equal(_ended()[], UInt64(2))
+
+    # Another state in the Player from tick 60 on, while the entities still agree
+    _use(pio, _save_more)
+    var rig = Rig(stage, True)
+    var notes = _state_notes(rig, 60)
+    for i in range(6):
+        assert_equal(notes[i] == expected[i], i % 2 == 1 or i == 0, String("note ", i))
+    rig.close()
 
 
 def check_clip_queue(mut pio: ProjectIo, stage: Stage) raises:
@@ -1293,6 +1393,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_input(pio, stage)
     check_clock(pio, stage)
     check_clip_queue(pio, stage)
+    check_project_state(pio, stage)
     check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))), mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)
@@ -1325,6 +1426,16 @@ struct Marked(TrivialRegisterPassable):
     pass
 
 
+@fieldwise_init
+struct Purse[pocket: Int](Hashable, Movable):
+    var coins: UInt64
+
+
+@fieldwise_init
+struct Secret(Movable):
+    var coins: UInt64
+
+
 def _dress(mut world: World, backwards: Bool) raises -> Array[UInt64, 3]:
     """A parent, its falling child with a component of each storage kind, and an entity with the mesh of a file."""
     assert_equal(scene_world_init(world, _test_alloc_pages, 1, 64, _test_free_pages), Int32(0))
@@ -1343,6 +1454,9 @@ def _dress(mut world: World, backwards: Bool) raises -> Array[UInt64, 3]:
         elif kind == 1: assert_true(world.insert(child, Cold(Hoard(7, 2.5))))
         elif kind == 2: assert_true(world.insert(child, Sparse(Charm(0.25, 9))))
         else: assert_true(world.add_tag[Marked](child))
+        if kind == 0: assert_true(world.insert_resource(Purse[0](5)))
+        elif kind == 1: assert_true(world.insert_resource(Purse[1](6)))
+        elif kind == 2: assert_true(world.insert_resource(Secret(7)))
     _ = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
     assert_true(ecs_set_rotation(world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[1], Quat(0.2, 0.1, 0.3, 1.0)))
     var asset_cid = ecs_ensure_mesh_asset_cid(world, _test_alloc_pages, _test_free_pages)
@@ -1357,6 +1471,10 @@ def _cid[T: AnyType](world: World) -> Int:
     return ecs_find_component_by_hash(world.raw(), schema_hash_of[T]())
 
 
+def _resource_at[T: AnyType](world: World) -> UInt64:
+    return ecs_get_resource(world.raw(), ecs_find_resource_by_hash(world.raw(), schema_hash_of[T]()))
+
+
 def check_hash_coverage() raises:
     """One changed bit of any covered field changes the hash. The slots and epochs of a session do not enter it."""
     var world = World.empty()
@@ -1365,6 +1483,10 @@ def check_hash_coverage() raises:
     _ = _dress(other, backwards=True)
     assert_true(_cid[Worn](world) != _cid[Worn](other))
     assert_equal(ecs_world_state_hash_fnv64(world), ecs_world_state_hash_fnv64(other))
+    assert_equal(
+        sim_state_hash(world, PhysicsWorld.empty(), SkinRuntime.empty(), 5),
+        sim_state_hash(other, PhysicsWorld.empty(), SkinRuntime.empty(), 5),
+    )
     other^.destroy()
 
     var mock = _make_mock_state()
@@ -1386,12 +1508,14 @@ def check_hash_coverage() raises:
         ecs_get_sparse_component(world.raw(), child, _cid[Sparse[Charm]](world)),
         UInt64(Int(physics.f32_col(physics.off_wx).unsafe_offset(body))),
         UInt64(Int(physics.f32_col(physics.off_sleep_timer).unsafe_offset(body))),
+        _resource_at[Purse[0]](world),
     ]
     for i in range(Int(world.raw().relations.edge_used)):
         var edge = world.raw().relations.edges().unsafe_offset(i)
         if edge[].payload_u32 == 7:
             places.append(UInt64(Int(Pointer(to=edge[].payload_u32))))
-    assert_equal(len(places), 8)
+    assert_equal(len(places), 9)
+    places.append(_resource_at[Secret](world))  # Not `Hashable`
     var rec = world.raw().entities()[unsafe_offset=Int(entity_index(ids[2]))]
     var row = Int(rec.row_in_slab)
     places.append(UInt64(Int(slab_col_u32(rec.slab_ptr, COL_GPU_SLOT).unsafe_offset(row))))
@@ -1400,7 +1524,7 @@ def check_hash_coverage() raises:
         assert_true(places[i] != 0)
         var byte = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(places[i]))
         byte[] ^= 1
-        assert_equal(sim_state_hash(world, physics, skin, 5) != base, i < 8, String("place ", i))
+        assert_equal(sim_state_hash(world, physics, skin, 5) != base, i < 9, String("place ", i))
         byte[] ^= 1
         assert_equal(sim_state_hash(world, physics, skin, 5), base)
     for i in range(4):  # The material slot of a session, the object, the path, and the first value again

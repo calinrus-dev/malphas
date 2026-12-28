@@ -54,16 +54,26 @@ A change to a scene or a source asset wakes the editor and does nothing else. Op
 
 ## Observers and Hooks of Project Systems
 
-`world.observe`, `ecs_register_world_hook` and the lifecycle functions of `ecs_register_component` put addresses of the systems library into the world. The host closes that library as soon as the next build has loaded. In the tick that follows, Workbench and the Player first clear every observer, world hook and component hook of the running world, and call none of them. They then attach the hooks of the engine again, which live in the core and keep the GPU instance slots and the scene state. A build that fails changes nothing, because the previous library stays open.
+`world.observe`, `ecs_register_world_hook` and the lifecycle functions of `ecs_register_component` put addresses of the systems library into the world. In the first tick after the next build has loaded, Workbench and the Player first clear every observer, world hook and component hook of the running world, and call none of them. They then attach the hooks of the engine again, which live in the core and keep the GPU instance slots and the scene state. A build that fails changes nothing.
 
 The systems of the new build register their callbacks themselves:
 
 - Call `world.observe` in every tick. It does not add a callback twice, and after a reload it adds the one of the new build. `ecs_register_world_hook` replaces the hook with the same tag.
 - Do not skip the call because a resource says that it was made. The resource survives the reload and the callback does not.
 - Use observers instead of lifecycle functions. A component keeps its id through a reload, and nothing can register functions for it a second time.
-- Store no other address of the library in a component, a resource or an event, such as a function or a `StaticString`. Everything else in the world survives, queries and event readers in resources included.
+- Store no other address of the library in a component or an event, such as a function or a `StaticString`. It would go on pointing into the old build. Everything else in the world survives, queries and event readers in resources included.
 
-On exit, the host closes the library after the core has destroyed the world. A project can free its own memory in the `on_destroy` function of a world hook. A reload does not call it.
+## State of Project Systems
+
+A resource can own memory, such as a `List` or pages that its `__deinit__` frees. The world destroys it once: when another value replaces it, on Stop, on a restart, when another scene loads and on exit.
+
+- With the same type name and the same fields, the value goes on in the new build.
+- With other fields, the new build does not find it. Its first `insert_resource` of that type destroys the old value with the code of the old build and takes its slot.
+- After a rename, the old value stays until the world ends and counts as one of the 64 types that a world can hold.
+
+The code of the old build has to be there for this, so a host closes no library that a new one replaces. Each reload leaves one more library mapped until the process ends.
+
+On exit, the host closes the live library after the core has destroyed the world.
 
 ## Verification
 

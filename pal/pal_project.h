@@ -106,7 +106,6 @@ static void project_refresh(ProjectIo* io, const char* stage, void** active, Mal
         dlclose(next);
         return;
     }
-    if (*active) dlclose(*active);
     *active = next;
     io->tick = tick;
     io->status = 0;
@@ -136,7 +135,6 @@ static int project_load_library(ProjectIo* io, const char* lib_path, void** acti
         dlclose(next);
         return -2;
     }
-    if (*active) dlclose(*active);
     *active = next;
     io->tick = tick;
     io->status = 0;
@@ -145,8 +143,8 @@ static int project_load_library(ProjectIo* io, const char* lib_path, void** acti
 
 /* Ticks the core. With --project, the core sees the project table during the tick, and systems that changed are loaded
  * first. `changed` reports a file event. A host without a file watch passes 0 and still finds a new build in the stage
- * every 12 frames and after an idle wait. Loading a build closes the library before it, whose callbacks are still in the
- * world. The core clears them at the start of the tick, so nothing may use the world between the two. */
+ * every 12 frames and after an idle wait. The build that a new one replaces stays open until the process ends, because
+ * state in the world can need its code to free what it owns. */
 static int32_t project_tick(ProjectHost* p, MalphasTickFn tick, MalphasHostTable* host, uint32_t changed) {
     if (!p->io.root) return tick(host);
     MalphasFrameState* frame = host->frame_state;

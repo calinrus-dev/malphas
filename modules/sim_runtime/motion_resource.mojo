@@ -57,7 +57,7 @@ struct MotionQueue(Copyable, Movable):
 def sim_bind_motion_resource(mut ecs: World):
     """Publishes an empty queue in a world without one. `sim_tick_project_systems` binds it before each tick."""
     if not sim_motions(ecs):
-        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_MOTIONS_HASH, size_of[MotionQueue]())
+        if ecs_register_resource(ecs.raw_mut(), RESOURCE_MOTIONS_HASH, size_of[MotionQueue]()) < 0: return  # No memory
         sim_motions(ecs).value()[] = MotionQueue()
 
 

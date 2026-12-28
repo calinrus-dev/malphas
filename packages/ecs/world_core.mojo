@@ -2,9 +2,10 @@ from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn, verify_types_layouts
 from ecs.registry import (
-    COMP_FLAG_RETIRED, MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, EVENT_CHANNEL_CAP,
+    COMP_FLAG_RETIRED, MAX_COMPONENTS, MAX_FIELD_DESCS, MAX_EVENT_CHANNELS, MAX_RESOURCES, EVENT_CHANNEL_CAP, RESOURCE_DROP,
+    RESOURCE_HELD,
     CompMask256, LifecycleFn, FieldDesc, CompPlanarLayout, CompNameEntry,
-    ComponentDesc, ResourceSlot, EventChannel, EventRecord, verify_registry_layouts,
+    ComponentDesc, ResourceOpFn, ResourceSlot, EventChannel, EventRecord, verify_registry_layouts,
 )
 from ecs.sparse_rel import (
     SparsePoolHeader, RelationStore, sparse_pool_destroy, relation_store_destroy, verify_sparse_rel_layouts,
@@ -28,7 +29,7 @@ from ecs.query import IntegrateJobCtx
 from ecs.world_layout import (
     ECS_WORLD_SCHEMA_HASH, SNAPSHOT_MAGIC,
     OFF_ARCHETYPES, OFF_ARCH_HASH, OFF_WORLD_HOOKS, OFF_OBSERVERS, OFF_COMP_REGISTRY,
-    OFF_SPARSE_POOLS, OFF_RESOURCES, OFF_RESOURCE_ARENA, OFF_EVENT_CHANNELS,
+    OFF_SPARSE_POOLS, OFF_RESOURCES, OFF_EVENT_CHANNELS,
     OFF_ARENA_BLOCKS, OFF_QUERY_SCRATCH, OFF_FIELD_DESCS, OFF_WORKER_CMD_COUNTS,
     OFF_DEPTH_LEVEL_PTRS, OFF_DEPTH_LEVEL_CAPS, OFF_DEPTH_COUNTS, OFF_DEPTH_CLEAN,
     OFF_COMP_PLANAR_LAYOUTS, OFF_COMP_NAMES, OFF_FIELD_DEFAULTS,
@@ -76,7 +77,7 @@ struct EcsWorld(Movable):
     var field_desc_count: UInt32
     var sparse_pool_count: UInt32
     var resource_count: UInt32
-    var resource_arena_used: UInt32
+    var resource_refused: UInt32  # 1 once a value found no block or slot, 2 once the host has logged it
     var event_channel_count: UInt32
     var world_hook_count: UInt32
     var observer_count: UInt32
@@ -183,10 +184,6 @@ struct EcsWorld(Movable):
     @always_inline
     def resources(self) -> Pointer[ResourceSlot, MutUntrackedOrigin]:
         return self._pool[ResourceSlot](OFF_RESOURCES)
-
-    @always_inline
-    def resource_arena_addr(self) -> UInt64:
-        return self.archetypes_ptr + UInt64(OFF_RESOURCE_ARENA)
 
     @always_inline
     def event_channels(self) -> Pointer[EventChannel, MutUntrackedOrigin]:
@@ -433,9 +430,21 @@ def _release_chunks(mut world: EcsWorld, free_fn: FreePagesFn):
         caps[unsafe_offset=d] = 0
 
 
+def ecs_drop_resource(world: EcsWorld, res_id: Int):
+    """Destroys the value in a slot, if it holds one. The block stays."""
+    ref slot = world.resources()[unsafe_offset=res_id]
+    if (slot.flags & RESOURCE_HELD) != 0 and slot.op_fn != 0:
+        var op = Pointer(to=slot.op_fn).unsafe_bitcast[ResourceOpFn]()[]
+        _ = op(slot.block[NoneType, MutUntrackedOrigin](), RESOURCE_DROP, 0)
+    slot.flags &= ~RESOURCE_HELD
+
+
 def ecs_world_destroy(mut world: EcsWorld, free_fn: FreePagesFn):
     if world.archetypes_ptr != 0:
-        _fire_world_hooks_destroy(world, free_fn)
+        _fire_world_hooks_destroy(world, free_fn)  # They can still read resources
+        for i in range(Int(world.resource_count)):
+            ecs_drop_resource(world, i)
+            free_pages(free_fn, world.resources()[unsafe_offset=i].address, UInt64(world.resources()[unsafe_offset=i].size_bytes))
         _release_chunks(world, free_fn)
         var pools = world.sparse_pools()
         for sp in range(Int(world.sparse_pool_count)):
@@ -647,6 +656,7 @@ def verify_ecs_layouts():
     verify_slab_layouts()
     verify_archetype_layouts()
     comptime assert size_of[Archetype]() * MAX_ARCHETYPES <= OFF_ARCH_HASH, "Archetypes overflow hash table offset"
+    comptime assert OFF_RESOURCES + MAX_RESOURCES * size_of[ResourceSlot]() <= OFF_EVENT_CHANNELS, "ResourceSlots overflow the event channels"
     comptime assert OFF_FIELD_DESCS + MAX_FIELD_DESCS * size_of[FieldDesc]() <= OFF_WORKER_CMD_COUNTS, "FieldDescs overflow the command counters"
     comptime assert OFF_DEPTH_CLEAN + 64 <= OFF_COMP_PLANAR_LAYOUTS, "Depth clean overflows CompPlanarLayout"
     comptime assert OFF_COMP_PLANAR_LAYOUTS + MAX_COMPONENTS * size_of[CompPlanarLayout]() <= OFF_COMP_NAMES, "CompPlanarLayout overflows CompNameEntry"

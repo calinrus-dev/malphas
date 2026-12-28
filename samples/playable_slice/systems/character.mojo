@@ -1,5 +1,6 @@
 """The player: WASD, sprint and jump drive a capsule through the physics world, and the camera follows it on a spring arm."""
 
+from std.hash import Hasher
 from std.math import cos, sin, sqrt
 from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs import World
@@ -32,7 +33,7 @@ comptime HIDDEN_Y: Float32 = -10.0  # Where the avatar waits while the camera is
 comptime REPORT_ARM: Float32 = 0.15  # Print a line whenever the camera arm changes by this much.
 
 
-struct SlicePlayer(Copyable, Movable):
+struct SlicePlayer(Hashable, Movable):
     """What the player keeps between ticks. It is a resource of the world, so a restart clears it."""
 
     var controller: ThirdPersonController
@@ -61,6 +62,11 @@ struct SlicePlayer(Copyable, Movable):
         self.respawned = False
         self.seconds = 0.0
         self.steps = 0
+
+    def __hash__(self, mut hasher: Some[Hasher]):
+        """For `sim_state_hash`. Two runs that differ here may not show it for a while."""
+        self.stamina.__hash__(hasher); self.seconds.__hash__(hasher); self.steps.__hash__(hasher)
+        self.arena.beacons.collected.__hash__(hasher)
 
     def step(
         mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64, mut cues: CueQueue
@@ -140,11 +146,11 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     var avatar = find_role(world, "move")
     guard avatar else:
         return
-    if not world.resource[SlicePlayer]():
-        _ = world.insert_resource(SlicePlayer(world, get_position(world, avatar.value()).value()))
+    var kept = world.take_resource[SlicePlayer]()
+    if not kept:
+        kept = SlicePlayer(world, get_position(world, avatar.value()).value())
         scene_capture_pointer(world, True)
-
-    var player = world.resource[SlicePlayer]().value().get().copy()
+    var player = kept.take()
     var inp = third_person_input_from_map(keys)
     inp.jump_pressed = inp.jump_pressed and not player.jump_held  # X11 repeats a held key as a release and a press.
     player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
@@ -173,4 +179,4 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     ))
     var focus, distance = player.camera.orbit_view()
     scene_set_camera(world, player.camera.view_yaw, player.camera.view_pitch, distance, focus.x, focus.y, focus.z)
-    _ = world.insert_resource(player)
+    _ = world.insert_resource(player^)

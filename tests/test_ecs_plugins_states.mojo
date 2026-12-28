@@ -269,7 +269,7 @@ def _receive(mut world: World):
     var inbox = world.resource[Inbox]().value().get().copy()
     for _ in inbox.reader.read(world):
         inbox.received += 1
-    _ = world.insert_resource(inbox)
+    _ = world.insert_resource(inbox^)
 
 
 def _setup_inbox(mut app: App) raises AppError:

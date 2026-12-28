@@ -2,8 +2,11 @@
 
 from std.benchmark import keep
 from std.builtin.rebind import downcast
+from std.hash import DefaultComptimeHasher, Hashable
+from std.memory import OpaquePointer
 from std.reflection import reflect
 from std.sys import size_of
+from std.traits import is_trivially_deinitable
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
@@ -12,8 +15,11 @@ from ecs.registry import (
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
     MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_PENDING, COMP_FLAG_RENAMED, COMP_FLAG_UNBOUND, DTYPE_OPAQUE_POD,
+    RESOURCE_DROP,
+    RESOURCE_HASH,
     CompPlanarLayout,
     CompNameEntry,
+    ResourceOpFn,
 )
 from ecs.slab import align_up_64, slab_header, slab_blob_col_addr
 from ecs.archetype import INVALID_ENTITY, entity_generation, entity_index
@@ -393,3 +399,26 @@ def ecs_get_inherited[T: Copyable & Deinitable](
             return False
         cur = nxt
     return False
+
+
+def _resource_op[T: Movable & Deinitable](value: OpaquePointer[MutUntrackedOrigin], op: UInt64, arg: UInt64) abi("C") -> UInt64:
+    """What the world can ask of a value when only the code of a project knows its type. An operation without an answer is 0."""
+    var place = value.unsafe_bitcast[T]()
+    if op == RESOURCE_DROP:
+        place.unsafe_deinit_pointee()
+    elif op == RESOURCE_HASH:
+        comptime if conforms_to(T, Hashable):
+            var hasher = DefaultComptimeHasher()
+            arg.__hash__(hasher)
+            place[].__hash__(hasher)
+            return hasher.finish()
+    return 0
+
+
+def _resource_op_of[T: Movable & Deinitable]() -> UInt64:
+    """0 for a type that needs no code to be destroyed and is not `Hashable`."""
+    comptime if is_trivially_deinitable[T] and not conforms_to(T, Hashable):
+        return 0
+    else:
+        var op: ResourceOpFn = _resource_op[T]
+        return Pointer(to=op).unsafe_bitcast[UInt64]()[]

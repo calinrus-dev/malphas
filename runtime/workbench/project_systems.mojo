@@ -11,7 +11,7 @@ from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
     FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
-    sim_motions_overflowed, sim_step_frame,
+    sim_motions_overflowed, sim_state_refused, sim_step_frame,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -188,6 +188,8 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
     if ticks == 0: return
     if sim_joints_refused(state.ecs):
         editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
+    if sim_state_refused(state.ecs):
+        editor_set_status(state, "No room for a resource: out of memory, or over 64 types", LOG_ERR)
     if not game.service: return
     # It refuses every tick. One line per tick would push all others out of the console.
     if state.clock.refused and not refused:

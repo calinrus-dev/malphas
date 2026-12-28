@@ -21,7 +21,7 @@ from ecs.world_memory import free_pages
 from ecs.world_migrate import ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
-from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
@@ -574,24 +574,20 @@ def sim_bind_host_swarm_resource(mut ecs: World, gpu_telemetry_ptr: UInt64):
     """Publishes the host MalphasSwarmTable address as a generic ECS resource for project systems."""
     var telemetry = GpuTelemetry.at(gpu_telemetry_ptr)
     var swarm_addr = telemetry.value().swarm_table_ptr if telemetry else UInt64(0)
-    var rid = -1
     ref raw = ecs.raw_mut()
-    var slots = raw.resources()
-    for i in range(Int(raw.resource_count)):
-        var slot = slots[unsafe_offset=i]
-        if slot.active != 0 and slot.type_hash == RESOURCE_HOST_SWARM_HASH:
-            rid = i
-            break
+    var rid = ecs_find_resource_by_hash(raw, RESOURCE_HOST_SWARM_HASH)
     if rid < 0:
         rid = ecs_register_resource(raw, RESOURCE_HOST_SWARM_HASH, 8, 8)
-    if rid >= 0:
-        var val = swarm_addr
-        _ = ecs_set_resource(raw, rid, UInt64(Int(Pointer(to=val))), 8)
-        keep(val)
+    var val = swarm_addr
+    _ = ecs_set_resource(raw, rid, UInt64(Int(Pointer(to=val))), 8)  # A slot below 0 takes nothing
+    keep(val)
 
 
 def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
-    ref queue = sim_cues(ecs).value()[]
+    var found = sim_cues(ecs)
+    if not found:
+        return
+    ref queue = found.value()[]
     for i in range(queue.count):
         var cue = queue.cues[i]
         var at = Vec3f(cue.x, cue.y, cue.z)
@@ -602,10 +598,10 @@ def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
 
 
 def sim_drop_closed_systems(mut ecs: World, service: ProjectIo, seen: UInt32):
-    """Forgets the callbacks of a systems library that the host has closed. Call it before anything else in a tick.
+    """Forgets the callbacks of a systems library that a new one has replaced. Call it before anything else in a tick.
 
-    A good build after generation `seen` means that the host closed the library before it. The observers and hooks that
-    its systems registered now point to code that is gone. Those of the engine are attached again.
+    A good build after generation `seen` registers its own observers and hooks. Those of the engine are attached again. State
+    stays, and with it the code of the old library that can destroy it: the host closes no library before the world ends.
     """
     if service.status == 0 and service.generation != seen:
         ecs_clear_callbacks(ecs.raw_mut())
@@ -639,6 +635,15 @@ def sim_tick_project_systems(
     ecs.swap_events()
     _play_cues(ecs, audio)
     return rc
+
+
+def sim_state_refused(mut ecs: World) -> Bool:
+    """Whether a resource was not stored: there was no memory, or the world has `MAX_RESOURCES` of them. True once per world,
+    so that the host logs it once."""
+    if ecs.raw().resource_refused != 1:
+        return False
+    ecs.raw_mut().resource_refused = 2
+    return True
 
 
 def sim_world_destroy(mut ecs: World, free_fn: FreePagesFn):

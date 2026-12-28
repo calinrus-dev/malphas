@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "malphas_abi.h"
 #include "pal_asset_reload.h"
@@ -86,6 +87,7 @@ typedef struct Win32ProjectOps {
 } Win32ProjectOps;
 
 typedef struct Win32ProjectSystems {
+    struct Win32ProjectSystems* older; /* The build that this one replaced */
     void*    handle;
     uint64_t mtime;
     uint64_t file_size;
@@ -97,18 +99,21 @@ static inline void win32_project_unload(
     Win32ProjectIo* io, Win32ProjectSystems* sys, const Win32ProjectOps* ops, void* ops_ctx
 ) {
     if (sys) {
+        Win32ProjectSystems* older = sys->older;
         if (ops && ops->unload_module && (sys->handle || sys->staged_path[0] != '\0')) {
             ops->unload_module(ops_ctx, sys->handle, sys->staged_path);
         }
         memset(sys, 0, sizeof(*sys));
+        if (older) win32_project_unload(NULL, older, ops, ops_ctx);
+        free(older);
     }
     if (io) io->tick = NULL;
 }
 
 /*
  * Loads and validates a replacement project systems DLL (malphas_reload + malphas_system_tick)
- * BEFORE unloading the currently active systems DLL. The callbacks of the old one are still in the
- * world. The core clears them at the start of its next tick, so nothing may use the world before that.
+ * and keeps the one that it replaces open until win32_project_unload, because state in the world can
+ * need its code to free what it owns.
  */
 static inline int32_t win32_project_load_library(
     Win32ProjectIo*        io,
@@ -158,8 +163,10 @@ static inline int32_t win32_project_load_library(
         return -4;
     }
 
-    if (sys->handle || sys->staged_path[0] != '\0') {
-        ops->unload_module(ops_ctx, sys->handle, sys->staged_path);
+    if (sys->handle) {
+        Win32ProjectSystems* older = (Win32ProjectSystems*)malloc(sizeof(*older));
+        if (older) *older = *sys; /* Without memory, the DLL stays open and its copy on disk */
+        sys->older = older;
     }
     sys->handle    = next_handle;
     sys->mtime     = mtime;

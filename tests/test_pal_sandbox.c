@@ -20,7 +20,7 @@ void malphas_shutdown(MalphasHostTable* host) {
     host->frame_state->world_state_ptr = 0u;
 }
 #else
-#define _DEFAULT_SOURCE
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,13 +149,17 @@ int main(int argc, char** argv) {
     MalphasHostTable host = { .frame_state = &frame };
     ProjectIo io = {0};
     void* active = NULL;
+    void* replaced = NULL; /* Tick of the first build */
     for (int version = 1; version <= 2; ++version) {
         CHECK(copy_file(argv[version], "next.so") && rename("next.so", "lib.so") == 0, "publish project library");
         char lib[256];
         snprintf(lib, sizeof(lib), "%s/lib.so", ws);
         CHECK(project_load_library(&io, lib, &active, &host) == 0, "load project library");
         CHECK(io.tick && io.tick(0u, 0u, 0u, 0u) == version, "reload runs the new project code");
+        if (version == 1) memcpy(&replaced, &io.tick, sizeof(replaced));
     }
+    Dl_info mapped;
+    CHECK(dladdr(replaced, &mapped) != 0, "a replaced build stays open");
     if (active) dlclose(active);
     unlink("lib.so");
 

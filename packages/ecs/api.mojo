@@ -19,15 +19,15 @@ from ecs.handle import (
     _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
-from ecs.planar_meta import PlanarSchema, assert_pod_component, schema_hash_of
-from ecs.planar_typed import ecs_get_inherited, ecs_set_typed
+from ecs.planar_meta import PlanarSchema, resource_name_hash, schema_hash_of
+from ecs.planar_typed import _resource_op_of, ecs_get_inherited, ecs_set_typed
 from ecs.query import query_dispatch_arch_slabs
 from ecs.query_cursor import (
     _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_change_column, _has_sparse_filter,
     _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
 from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter, _Reading
-from ecs.registry import CompMask256, EcsSchedule, EventRecord, SystemRunFn, schedule_build
+from ecs.registry import CompMask256, EcsSchedule, EventRecord, RESOURCE_HELD, SystemRunFn, schedule_build
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
@@ -48,11 +48,11 @@ from ecs.world_spawn import (
     ecs_spawn_planar_arch_1, ecs_spawn_planar_arch_2, ecs_spawn_planar_arch_3,
 )
 from ecs.world_storage import (
-    ecs_add_relation, ecs_events_swap_frame, ecs_find_component_by_hash,
+    ecs_add_relation, ecs_claim_resource, ecs_events_swap_frame, ecs_find_component_by_hash,
     ecs_find_event_channel_by_hash, ecs_find_relation_by_hash, ecs_find_resource_by_hash,
-    ecs_get_resource, ecs_get_sparse_component, ecs_has_relation, ecs_query_relation_sources,
+    ecs_get_sparse_component, ecs_has_relation, ecs_query_relation_sources,
     ecs_query_relation_targets, ecs_register_event_channel, ecs_register_relation,
-    ecs_register_resource, ecs_remove_relation, ecs_remove_sparse_component, ecs_set_resource,
+    ecs_remove_relation, ecs_remove_sparse_component,
 )
 
 
@@ -656,41 +656,42 @@ struct World(Movable):
     @always_inline
     def flush_commands(mut self) -> UInt32: return ecs_cmd_flush(self._raw, self._alloc, self._free)
 
-    def insert_resource[T: Copyable & Deinitable](mut self, val: T) -> Bool:
-        assert_pod_component[T]()
-        var h = schema_hash_of[T]()
-        var rid = ecs_find_resource_by_hash(self._raw, h)
+    def insert_resource[T: Movable & Deinitable](mut self, var value: T) -> Bool:
+        """Gives `value` to the world in place of the one of its type, which is destroyed. It does not move again until
+        `take_resource`. False, and the end of `value`, without memory or with `MAX_RESOURCES` other types in the world."""
+        comptime assert align_of[T]() <= 64, "The host aligns blocks to 64 bytes"
+        var rid = ecs_claim_resource(self._raw, resource_name_hash[T](), schema_hash_of[T](), size_of[T]())
         if rid < 0:
-            rid = ecs_register_resource(self._raw, h, size_of[T](), align_of[T]())
-            if rid < 0:
-                return False
-        var copy_v = val.copy()
-        var ok = ecs_set_resource(self._raw, rid, UInt64(Int(Pointer(to=copy_v))), size_of[T]())
-        keep(copy_v)
-        return ok
+            return False
+        ref slot = self._raw.resources()[unsafe_offset=rid]
+        slot.block[T, MutUntrackedOrigin]().unsafe_write(value^)
+        slot.op_fn = _resource_op_of[T]()
+        slot.flags = RESOURCE_HELD
+        return True
 
-    @always_inline
-    def _resource_value[T: AnyType, origin: Origin](self, rid: Int) -> Optional[Pointer[T, origin]]:
-        var addr = ecs_get_resource(self._raw, rid)
-        if addr == 0:
+    def take_resource[T: Movable & Deinitable](mut self) -> Optional[T]:
+        """Moves the value out, for a system that changes it and the world. `insert_resource` puts it back in its block."""
+        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        if rid < 0:
             return None
-        return Pointer[T, origin](unsafe_from_address=Int(addr))
+        ref slot = self._raw.resources()[unsafe_offset=rid]
+        slot.flags = 0
+        return slot.block[T, MutUntrackedOrigin]().unsafe_take_pointee()
 
     def resource[T: AnyType](self) -> Optional[Res[T, origin_of(self)]]:
         var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
-        var value = self._resource_value[T, origin_of(self)](rid)
-        if not value:
+        if rid < 0:
             return None
-        return Res[T, origin_of(self)](value.value(), self._raw.resources()[unsafe_offset=rid].changed_epoch)
+        ref slot = self._raw.resources()[unsafe_offset=rid]
+        return Res(slot.block[T, origin_of(self)](), slot.changed_epoch)
 
-    def resource_mut[T: AnyType](mut self) -> Optional[ResMut[T, origin_of(self._raw.resource_arena_used)]]:
+    def resource_mut[T: Movable & Deinitable](mut self) -> Optional[ResMut[T, origin_of(self._raw.resource_refused)]]:
         var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
-        var value = self._resource_value[T, origin_of(self._raw.resource_arena_used)](rid)
-        if not value:
+        if rid < 0:
             return None
-        var slots = self._raw.resources(); var slot = slots[unsafe_offset=rid]
-        slot.changed_epoch = self._raw.change_epoch; slots[unsafe_offset=rid] = slot
-        return ResMut(value.value())
+        ref slot = self._raw.resources()[unsafe_offset=rid]
+        slot.changed_epoch = self._raw.change_epoch; slot.op_fn = _resource_op_of[T]()
+        return ResMut(slot.block[T, origin_of(self._raw.resource_refused)]())
 
     def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw.events_ptr)]:
         comptime assert size_of[E]() <= size_of[EventRecord](), "Event type must fit in 32-byte EventRecord"

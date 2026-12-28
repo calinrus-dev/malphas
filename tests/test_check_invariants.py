@@ -936,7 +936,7 @@ class ContractTest(unittest.TestCase):
         baker = "scripts/baker/constants.py"
         assets = [("pal/vk_mesh.h", "MALPHAS_ASSET_VERSION_U32 1u", "MALPHAS_ASSET_VERSION_U32 2u"), (VFS, "MPAK_VERSION: UInt32 = 1", "MPAK_VERSION: UInt32 = 2"),
                   (baker, "MPAK_VERSION = 1", "MPAK_VERSION = 2"), (baker, "\nASSET_VERSION = 1", "\nASSET_VERSION = 2")]
-        arena, no_arena = (REGISTRY, "comptime RESOURCE_ARENA_BYTES: Int = 16384\n", ""), table(LIMITS_JSON, lambda t: t.pop("resource_bytes"))
+        slots, no_slots = (REGISTRY, "comptime MAX_RESOURCES: Int = 64 ", "comptime SLOTS: Int = 64 "), table(LIMITS_JSON, lambda t: t.pop("resources"))
         fixture = "tests/fixtures/scenes/v0.1.0.mscene"
         self.check([
             ("layout", [reordered, FIX], "DATA-004"),
@@ -951,9 +951,9 @@ class ContractTest(unittest.TestCase):
             ("format dropped", [table(FORMATS_JSON, lambda t: t.pop("mbak"))], "DATA-005"),
             ("test renamed", [("tests/test_vfs_standalone.mojo", "def test_mscene_field_table()", "def test_mscene_fields()")], "DATA-003"),
             ("test dropped from a live limit", [table(LIMITS_JSON, lambda t: t["materials"]["evidence"].update(edge=None))], "DATA-005"),
-            ("row of a live limit dropped", [no_arena], "DATA-005"),
-            ("limit removed from the sources and the table", [arena, no_arena], ""),
-            ("limit removed from the sources only", [arena, FIX], "DATA-001"),
+            ("row of a live limit dropped", [no_slots], "DATA-005"),
+            ("limit removed from the sources and the table", [slots, no_slots], ""),
+            ("limit removed from the sources only", [slots, FIX], "DATA-001"),
         ])
         file = self.root / fixture
         file.write_bytes(file.read_bytes()[:-1])

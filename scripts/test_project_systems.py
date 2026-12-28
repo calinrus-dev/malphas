@@ -12,6 +12,7 @@ from project_editor import ROOT, build, fingerprint, staged_library
 # A type that the host and the systems read in place, by its file, and two of its fields that have one size.
 SHARED_FIELDS = (
     ("packages/ecs/api.mojo", "var _alloc: AllocPagesFn", "var _free: FreePagesFn"),
+    ("packages/ecs/registry.mojo", "var address: UInt64", "var op_fn: UInt64"),
     ("packages/physics/hull.mojo", "var nx: Array", "var ny: Array"),
     ("packages/physics/mesh.mojo", "var triangle_count: Int", "var node_count: Int"),
     ("packages/physics/joint_bank.mojo", "var stiffness: Float32", "var damping: Float32"),

@@ -83,7 +83,8 @@ from animation.curves import (
 )
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
-from ecs.registry import FIELD_FLAG_UI_READONLY
+from ecs.planar_meta import resource_name_hash, schema_hash_of
+from ecs.registry import FIELD_FLAG_UI_READONLY, MAX_RESOURCES
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB,
     COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32, slab_col_u32, unpack_material_id,
@@ -98,6 +99,7 @@ from ecs.world import (
     ecs_get_component_field_range,
     ecs_get_planar_fast,
     ecs_get_planar_leaf_ptr,
+    ecs_get_resource,
     ecs_get_rotation,
     ecs_get_telemetry,
     ecs_has_component,
@@ -114,6 +116,8 @@ from ecs.world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
+from ecs.world_memory import _no_alloc
+from ecs.world_storage import ecs_claim_resource, ecs_find_resource_by_hash
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_refs import (
     ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid,
@@ -185,6 +189,7 @@ from sim_runtime import (
     MOTION_CAPACITY,
     SimClock,
     SimHost,
+    SystemsTick,
     find_role,
     get_position,
     mesh_asset_path_valid,
@@ -196,6 +201,7 @@ from sim_runtime import (
     sim_bind_motion_resource,
     sim_body_of,
     sim_build_physics,
+    sim_cues,
     sim_joint_travel,
     sim_joints_destroy,
     sim_joints_refused,
@@ -209,9 +215,11 @@ from sim_runtime import (
     sim_set_joint,
     sim_set_level_collider,
     sim_set_velocity,
+    sim_state_refused,
     sim_step_frame,
     sim_step_physics_with_audio,
     sim_sync_joints,
+    sim_tick_project_systems,
     sim_world_destroy,
     translate,
 )
@@ -2812,6 +2820,159 @@ def test_motion_queue_refuses_what_does_not_fit_and_forgets_old_bodies() raises:
     _tracked_free(pages, 65536)
     physics_world_destroy(physics, _tracked_free)
     sim_world_destroy(w, _tracked_free)
+
+
+struct Words[count: Int](Movable):
+    """Plain state of `count` words. The last one is not 0."""
+
+    var data: Array[UInt64, Self.count]
+
+    def __init__(out self, last: UInt64):
+        self.data = Array[UInt64, Self.count](fill=0)
+        self.data[Self.count - 1] = last
+
+
+struct Ledger[count: Int](Movable):
+    """State that owns a page and counts in `ended` how often one is destroyed."""
+
+    var page: OpaquePointer[MutUntrackedOrigin]
+    var ended: Pointer[UInt64, MutUntrackedOrigin]
+    var data: Array[UInt64, Self.count]
+
+    def __init__(out self, ended: Pointer[UInt64, MutUntrackedOrigin]):
+        self.page = _tracked_alloc(4096, 64).value()
+        self.ended = ended
+        self.data = Array[UInt64, Self.count](fill=0)
+
+    def __deinit__(deinit self):
+        _tracked_free(self.page, 4096)
+        self.ended[] += 1
+
+
+def _block_of[T: AnyType](w: World) -> UInt64:
+    return ecs_get_resource(w.raw(), ecs_find_resource_by_hash(w.raw(), schema_hash_of[T]()))
+
+
+def _refuse_memory(mut w: World):
+    var nothing: AllocPagesFn = _no_alloc
+    w.raw_mut().alloc_fn_addr = Pointer(to=nothing).unsafe_bitcast[UInt64]()[]
+
+
+def _idle(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    return 0
+
+
+def test_project_state_has_no_shared_cap() raises:
+    var w = _tracked_world(64)
+    var audio = MalphasAudioWorld.empty()
+    var idle: SystemsTick = _idle
+    var tick = Pointer(to=idle).unsafe_bitcast[UInt64]()[]
+    assert_equal(sim_tick_project_systems(w, audio, InputActionMap.empty(), 1.0 / 60.0, tick), Int32(0))  # Binds three queues
+    assert_true(w.insert_resource(Words[2500](7)))  # 20,000 bytes
+    assert_true(w.insert_resource(Words[131072](9)))  # 1 MiB
+    var small = _block_of[Words[2500]](w)
+    var large = _block_of[Words[131072]](w)
+    assert_equal((small % 64, large % 64), (UInt64(0), UInt64(0)))
+    comptime for i in range(20):
+        assert_true(w.insert_resource(Words[i + 1](1)))
+    var kept = w.take_resource[Words[2500]]()
+    assert_false(Bool(w.resource[Words[2500]]()))
+    assert_true(w.insert_resource(kept.take()))
+    assert_equal((_block_of[Words[2500]](w), _block_of[Words[131072]](w)), (small, large))
+    assert_equal(w.resource[Words[2500]]().value().get().data[2499], UInt64(7))
+    assert_equal(w.resource[Words[131072]]().value().get().data[131071], UInt64(9))
+    w^.destroy()
+
+
+def test_fifty_layouts_of_a_state_share_one_slot() raises:
+    """Each edit of the fields gives the type another hash and size. The name stays."""
+    var tr = _tracker_begin()
+    var w = _tracked_world(64)
+    assert_equal(ecs_claim_resource(w.raw_mut(), 1, 1000, 3576), 0)
+    var blocks = tr[] - tr[unsafe_offset=1]
+    var bytes = tr[unsafe_offset=2]
+    for i in range(1, 50):
+        assert_equal(ecs_claim_resource(w.raw_mut(), 1, UInt64(1000 + i), 3576 + 8 * i), 0)
+        assert_equal(w.raw().resource_count, UInt32(1))
+        assert_equal((tr[] - tr[unsafe_offset=1], tr[unsafe_offset=2]), (blocks, bytes + UInt64(8 * i)))
+    w^.destroy()
+    assert_equal((tr[] - tr[unsafe_offset=1], tr[unsafe_offset=2]), (UInt64(0), UInt64(0)))
+    _tracker_end(tr)
+
+
+def test_state_that_owns_memory_is_destroyed_once() raises:
+    var tr = _tracker_begin()
+    var ended = tr.unsafe_offset(3)
+    var w = World.empty()
+    _ = _box_on_ice(w, 1.0)
+    var pages = _tracked_alloc(65536, 64).value()
+    var authored = UInt64(Int(pages))
+    var size = UInt64(w.save_snapshot(Span(unsafe_ptr=pages.unsafe_bitcast[UInt8](), length=65536), exact_handles=True))
+    assert_true(size > 0)
+
+    assert_true(w.insert_resource(Ledger[1](ended)))
+    assert_equal(ended[], UInt64(0))
+    assert_true(w.insert_resource(Ledger[1](ended)))
+    assert_equal(ended[], UInt64(1), "replaced")
+    assert_true(ecs_world_snapshot_load(w.raw_mut(), _tracked_alloc, _tracked_free, authored, size) > 0)
+    var kept = w.take_resource[Ledger[1]]()
+    assert_true(w.insert_resource(kept.take()))
+    assert_equal(ended[], UInt64(1), "kept by a snapshot, taken and put back")
+    _ = w.take_resource[Ledger[1]]()
+    assert_equal(ended[], UInt64(2), "taken and dropped")
+    assert_true(w.insert_resource(Ledger[1](ended)))
+    assert_true(ecs_claim_resource(w.raw_mut(), resource_name_hash[Ledger[1]](), 1, 8) >= 0)
+    assert_equal(ended[], UInt64(3), "replaced by another layout")
+
+    assert_true(w.insert_resource(Ledger[1](ended)))
+    var granted = w.raw().alloc_fn_addr
+    _refuse_memory(w)
+    assert_false(w.insert_resource(Ledger[2](ended)))
+    assert_equal(ended[], UInt64(4), "refused")
+    w.raw_mut().alloc_fn_addr = granted
+    assert_true(Bool(w.resource[Ledger[1]]()))
+
+    var physics = PhysicsWorld.empty()
+    var audio = MalphasAudioWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    assert_true(sim_restart_authored(
+        w, physics, audio, authored, size, MsceneCamera.default(), _tracked_alloc, _tracked_free,
+    ))
+    assert_equal(ended[], UInt64(5), "restart")
+    assert_true(w.insert_resource(Ledger[1](ended)))
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(ended[], UInt64(6), "end of the world")
+    physics_world_destroy(physics, _tracked_free)
+    _tracked_free(pages, 65536)
+    assert_equal((tr[] - tr[unsafe_offset=1], tr[unsafe_offset=2]), (UInt64(0), UInt64(0)))
+    _tracker_end(tr)
+
+
+def test_a_full_world_refuses_a_resource_and_says_so_once() raises:
+    var w = _tracked_world(64)
+    comptime for i in range(MAX_RESOURCES):
+        assert_true(w.insert_resource(Words[i + 1](UInt64(i + 1))))
+    assert_false(sim_state_refused(w))
+    assert_false(w.insert_resource(Words[MAX_RESOURCES + 1](1)))
+    assert_true(sim_state_refused(w))
+    assert_false(w.insert_resource(Words[MAX_RESOURCES + 1](1)))
+    assert_false(sim_state_refused(w))
+    comptime for i in range(MAX_RESOURCES):
+        assert_equal(w.resource[Words[i + 1]]().value().get().data[i], UInt64(i + 1))
+    w^.destroy()
+
+    # A host out of memory plays on without the queues.
+    var poor = _tracked_world(64)
+    _refuse_memory(poor)
+    var audio = MalphasAudioWorld.empty()
+    var idle: SystemsTick = _idle
+    var tick = Pointer(to=idle).unsafe_bitcast[UInt64]()[]
+    for _ in range(3):
+        assert_equal(sim_tick_project_systems(poor, audio, InputActionMap.empty(), 1.0 / 60.0, tick), Int32(0))
+    assert_false(Bool(sim_cues(poor)))
+    assert_true(sim_state_refused(poor))
+    assert_false(sim_state_refused(poor))
+    poor^.destroy()
 
 
 def main() raises:

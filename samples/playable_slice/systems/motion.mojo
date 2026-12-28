@@ -16,7 +16,7 @@ struct BeaconPose(TrivialRegisterPassable):
     var size: Float32
 
 
-struct SliceMotion(Copyable, Movable):
+struct SliceMotion(Movable):
     """It is a resource of the world, so a restart clears it."""
 
     var pool: TweenPool[16]

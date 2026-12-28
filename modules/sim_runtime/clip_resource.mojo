@@ -97,7 +97,7 @@ struct ClipQueue(Copyable, Movable):
 def sim_bind_clip_resource(mut ecs: World):
     """Publishes an empty queue. `sim_tick_project_systems` binds it before each tick, and the host drains it after."""
     if not sim_clips(ecs):
-        _ = ecs_register_resource(ecs.raw_mut(), RESOURCE_CLIPS_HASH, size_of[ClipQueue]())
+        if ecs_register_resource(ecs.raw_mut(), RESOURCE_CLIPS_HASH, size_of[ClipQueue]()) < 0: return  # No memory
         sim_clips(ecs).value()[] = ClipQueue()
     sim_clips(ecs).value()[].count = 0
 

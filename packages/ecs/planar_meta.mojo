@@ -201,10 +201,10 @@ def _name_contains_ptr_or_str(s: StringSpan) -> Bool:
 
 @always_inline
 def assert_pod_component[T: AnyType]():
-    """Components and resources are stored as bytes, so a `T` that owns memory would be read after it is freed."""
+    """Components are stored as bytes, so a `T` that owns memory would be read after it is freed."""
     # Zero-size tags need not be `Copyable`: nothing of them is stored.
     comptime assert size_of[T]() == 0 or (is_trivially_copyable[T] and is_trivially_deinitable[T]), (
-        "ECS components and resources are copied as bytes: the type must have a trivial copy and destructor, "
+        "ECS components are copied as bytes: the type must have a trivial copy and destructor, "
         "so it cannot own memory"
     )
 
@@ -390,6 +390,11 @@ def schema_hash_of[T: AnyType]() -> UInt64:
         h = _fnv_slice(h, reflect[T].name())
         h = _hash_leaves[T](h, 0)
         return h | 1
+
+
+def resource_name_hash[T: AnyType]() -> UInt64:
+    """The part of `schema_hash_of` that stays when the fields of a type change."""
+    return _fnv_slice(14695981039346656037, reflect[T].name()) | 1
 
 
 def _fill_leaf_meta[T: AnyType](

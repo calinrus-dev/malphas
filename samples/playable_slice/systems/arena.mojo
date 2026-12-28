@@ -20,7 +20,7 @@ comptime PAD_STRIKE: Float32 = 0.9  # m/s
 comptime BEACON_SIZE: Float32 = 0.4  # As in build_scene.py.
 
 
-struct SliceArena(Copyable, Movable):
+struct SliceArena(Movable):
     """Triggers of the room, one per entry of `ROLES`, and what the player has reached."""
 
     var triggers: TriggerSystem
@@ -66,7 +66,7 @@ struct SliceArena(Copyable, Movable):
 
         Returns how strongly the HUD flashes for the score and for a respawn."""
         if not world.resource[SliceMotion]():
-            _ = world.insert_resource(SliceMotion())
+            if not world.insert_resource(SliceMotion()): return (0.0, 0.0)  # The host logs it. The beacons stand still
             _ = world.insert(_entity(world, PAD), AcousticMaterial.metal())
         ref motion = world.resource_mut[SliceMotion]().value().get()
         var poses = Array[BeaconPose, BEACONS](fill=BeaconPose(0.0, 0.0))

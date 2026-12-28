@@ -94,6 +94,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
         core_bytes += raw.wave_plan_bytes
     if raw.archetypes_ptr != 0:
         core_bytes += POOL_ARCHETYPES_BYTES
+        for i in range(Int(raw.resource_count)): core_bytes += UInt64(raw.resources()[unsafe_offset=i].size_bytes)
     if raw.cmds_ptr != 0:
         core_bytes += POOL_CMDS_BYTES
     if raw.cmd_payload_ptr != 0:
