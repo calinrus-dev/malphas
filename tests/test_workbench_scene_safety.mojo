@@ -59,7 +59,7 @@ def cue_tags(world: World, owner: UInt64) -> String:
 
 def assert_saved_animation(world: World, owner: UInt64) raises:
     """The 32 cues and two weights that `check_anim_cues` authors."""
-    var cues = world.get[AnimCues](Entity.from_raw(owner)).value()
+    var cues = world.get[AnimCues](Entity.from_raw(owner)).value().copy()
     assert_equal(cues.count, UInt32(SCENE_CUE_CAPACITY))
     for i in range(SCENE_CUE_CAPACITY):
         var n = SCENE_CUE_CAPACITY - i  # Added from the last to the first
