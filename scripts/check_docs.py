@@ -23,8 +23,8 @@ SHELL = {"sh", "bash", "shell", "console", "zsh", "powershell", "pwsh"}
 # These tools can be present in Pixi or on another target but absent on a CI host.
 TOOLS = {"bash", "sh", "mojo", "python", "python3", "clang", "cc",
          "rustc", "slangc", "spirv-opt", "spirv-val"}
-# History, generated reports, and historical check logs are excluded from live-truth DOCS-001 checks.
-DOCS_TRUTH_EXCLUDED = frozenset({"CHANGELOG.md", "docs/MIGRATION.md", "docs/REPO_FOOTPRINT.md"})
+# History and historical check logs are excluded from live-truth DOCS-001 checks.
+DOCS_TRUTH_EXCLUDED = frozenset({"CHANGELOG.md", "docs/MIGRATION.md"})
 REPO_PATH_PREFIXES = (
     "packages/", "modules/", "runtime/", "pal/", "shaders/", "scripts/", "tests/",
     "samples/", "examples/", "docs/", "sdk/", "bench/", "assets/", ".github/",

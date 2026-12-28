@@ -17,7 +17,7 @@
 | Question | Command |
 | --- | --- |
 | Names, layers, file sizes, doc links | `pixi run test-hygiene` |
-| Tracked-file inventory (after adding, removing or resizing files: `pixi run update-footprint`) | `pixi run test-footprint` |
+| Disk and token weight of tracked files, written to `build/repo_footprint/` | `pixi run update-footprint` |
 | C and Mojo ABI, PAL build, C tests under ASan and UBSan | `python3 scripts/verify_abi.py --compile-pal` |
 | Package isolation (`16/16`) | `python3 scripts/check_standalone_packages.py` |
 | README status table and evidence probes | `python3 scripts/update_status_charts.py --check` |

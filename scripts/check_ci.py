@@ -19,7 +19,6 @@ GUIDES = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", ".github/PULL_REQUEST_T
 GATE_FILES = frozenset({
     "CHANGELOG.md",
     "README.md",
-    "docs/assets/repo_footprint.svg",
     "docs/maturity.json",
     "scripts/api_surface.py",
     "scripts/audit_baseline.json",
@@ -28,7 +27,6 @@ GATE_FILES = frozenset({
     "scripts/check_hygiene.py",
     "scripts/check_invariants.py",
     "scripts/check_pr_text.py",
-    "scripts/mutation_check.py",
     "scripts/preflight.py",
     "scripts/reach_exceptions.json",
     "scripts/repo_footprint.py",
@@ -43,7 +41,6 @@ GATE_FILES = frozenset({
     "tests/test_contribution_pr_text.py",
     "tests/test_contribution_toolchain.py",
     "tests/test_hygiene_metrics.py",
-    "tests/test_mutation_check.py",
     "tests/test_preflight.py",
     "tests/test_repo_footprint.py",
     "tests/test_status_charts.py",

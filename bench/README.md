@@ -278,8 +278,8 @@ For a single-scene investigation after the builds, call the
 `--out-json PATH` to save data. Omit `--write-md` to preserve the tracked
 report. Bistro and Sponza also capture images under the scene's
 `captures/` directory unless you add `--no-captures`. The
-[Bistro Colab script](colab_l4_bistro.sh) and [three-scene script](colab_l4_aaa_suite.sh)
-install dependencies and write individual reports. Review them before use.
+[three-scene Colab script](colab_l4_aaa_suite.sh) installs dependencies and
+writes individual reports. Review it before use.
 
 ## Compare runs
 

@@ -20,10 +20,8 @@ python3 -m unittest discover -s tests -p test_compare_traces.py
 python3 -m unittest discover -s tests -p test_native_core_launch.py
 python3 -m unittest discover -s tests -p test_malphas_cli.py
 python3 -m unittest discover -s tests -p test_playtest_runner.py
-python3 -m unittest discover -s tests -p test_mutation_check.py
 python3 scripts/update_status_charts.py --check
 python3 -m unittest discover -s tests -p test_status_charts.py
-python3 scripts/repo_footprint.py --check
 python3 -m unittest discover -s tests -p test_repo_footprint.py
 python3 scripts/audit_engine.py --check
 python3 -m unittest discover -s tests -p test_audit_engine.py
@@ -38,22 +36,13 @@ Hygiene checks source budgets, import direction, freestanding code, names and do
 
 The [offline checker](../scripts/check_docs.py) reads root Markdown and guides under `docs/`, `bench/`, `sdk/` and `.github/`. It checks local destinations, ATX heading fragments, HTML anchors and simple `pixi run` examples in inline code and shell blocks. It skips external URLs, absent submodule contents, generated benchmark caches and commands for another manifest. It never runs examples. Follow the edited instructions yourself, including the first recovery step. Initialize submodules before checking links into their contents.
 
-To see whether a test covers the lines you changed, commit them and run the mutation check with that test. It is not a CI gate.
-
-```bash
-python3 scripts/mutation_check.py --base origin/main \
-  --test-cmd "python3 -m unittest discover -s tests -p test_pack_project.py"
-```
-
-It changes up to ten added lines, one at a time, in temporary clones of `HEAD` and prints the `file:line` of each change the test misses. Some survivors are equivalent code. `--min-kill-rate 80` turns the result into an exit code; mutants that do not fit in `--budget`, or whose run something else ends with SIGKILL, count against it. Submodules and `.pixi` are linked into the clones, so do not pass a command that writes to them.
-
 ## Which checks should run?
 
 [CI](../.github/workflows/ci.yml) checks a PR on open, push, reopen and transition to ready for review. A newer run on the same PR cancels superseded work. Pushes to `main` always run the full suite.
 
-- **Contribution checks** verifies that the [GitHub test merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) matches the run SHA and its second parent matches the proposed commit. It compares the merge with its first parent, checks added whitespace, runs `scripts/check_pr_text.py --ci` on PR titles, bodies, commits, and diff comments, and runs the fast checks. The change set includes deleted paths and both sides of renames. [PR text hygiene](../.github/workflows/pr-hygiene.yml) also runs `scripts/check_pr_text.py --ci` on PR edits (`edited`) without re-running full builds.
+- **Contribution checks** verifies that the [GitHub test merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) matches the run SHA and its second parent matches the proposed commit. It compares the merge with its first parent, checks added whitespace, runs `scripts/check_pr_text.py --ci` on PR titles, bodies, commits, and diff comments, and runs the fast checks. It also adds the [footprint](../scripts/repo_footprint.py) of the tracked files to the run summary and uploads it as the `repo-footprint` artifact. The change set includes deleted paths and both sides of renames. [PR text hygiene](../.github/workflows/pr-hygiene.yml) also runs `scripts/check_pr_text.py --ci` on PR edits (`edited`) without re-running full builds.
 - **Documentation only** means every change is a Markdown file under `docs/` or `bench/`, or one of `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md` and `.github/PULL_REQUEST_TEMPLATE.md`. Expect four skipped build jobs.
-- **Gates only** (`gates`) means every change is in the documentation set above or in the closed gate allowlist in [check_ci.py](../scripts/check_ci.py) (`scripts/check_docs.py`, `scripts/check_hygiene.py`, `scripts/check_invariants.py`, `scripts/check_pr_text.py`, `scripts/api_surface.py`, `scripts/audit_engine.py`, `scripts/audit_baseline.json`, `scripts/symbol_reach.py`, `scripts/repo_footprint.py`, `scripts/update_status_charts.py`, `scripts/mutation_check.py`, `scripts/reach_exceptions.json`, `docs/maturity.json`, `docs/assets/repo_footprint.svg`, `README.md`, `CHANGELOG.md`, and their unit tests), all verified directly by **Contribution checks**. Expect four skipped build jobs and no Lavapipe run. Changing `scripts/check_ci.py`, `sdk/README.md`, a workflow, or any engine source requires the full suite.
+- **Gates only** (`gates`) means every change is in the documentation set above or in the closed gate allowlist in [check_ci.py](../scripts/check_ci.py) (`scripts/check_docs.py`, `scripts/check_hygiene.py`, `scripts/check_invariants.py`, `scripts/check_pr_text.py`, `scripts/api_surface.py`, `scripts/audit_engine.py`, `scripts/audit_baseline.json`, `scripts/symbol_reach.py`, `scripts/repo_footprint.py`, `scripts/update_status_charts.py`, `scripts/reach_exceptions.json`, `docs/maturity.json`, `README.md`, `CHANGELOG.md`, and their unit tests), all verified directly by **Contribution checks**. Expect four skipped build jobs and no Lavapipe run. Changing `scripts/check_ci.py`, `sdk/README.md`, a workflow, or any engine source requires the full suite.
 
 A `feat`, `fix` or `perf` PR that changes product files must have one `Oracle: <command>` line in its description, or `Oracle: none (<reason>)` when no behavior changes, as in a deletion. [preflight.py](../scripts/preflight.py) accepts `python3 -m unittest tests/test_<name>.py`, `mojo run [-O<n>] [--Werror] [-I <dir>] tests/test_<name>.mojo`, `pixi run --frozen <task>` and a closed list of scripts. It runs the command three times. The clean base must pass, the base with the tests of the PR must fail, and `HEAD` must pass with at least one test run and without skipping the test that failed. A missing module, tool or submodule on the base is not a failing test. A test that does not compile there counts only if the compiler names something the PR adds. If the PR changes no test, the clean base itself must fail. Commands that need only Python run in **Contribution checks**, the rest in `pr-oracle`.
 
@@ -63,7 +52,7 @@ Try it on a committed branch. The base goes to `build/oracle/` with its own subm
 python3 scripts/preflight.py --base origin/main --oracle-only --oracle "python3 -m unittest tests/test_preflight.py"
 ```
 
-[audit_engine.py](../scripts/audit_engine.py) tracks monotonic strictness metrics against [audit_baseline.json](../scripts/audit_baseline.json) and enforces `CATH-001` (rejecting diffs that add more than 40 product lines to a pillar where quality `Q` exceeds reach `R` by 4.0 points or more without raising `R`). [Daily Self-Audit](../.github/workflows/self-audit.yml) runs the audit and inspects `nightly-o3.yml`, `macos.yml`, and `visual-ci.yml` on `main`.
+[audit_engine.py](../scripts/audit_engine.py) tracks monotonic strictness metrics against [audit_baseline.json](../scripts/audit_baseline.json) and enforces `CATH-001` (rejecting diffs that add more than 40 product lines to a pillar where `rigor` exceeds reach `R` by 4.0 points or more without raising `R`). `rigor` scores `-O3 --Werror` suites, test files, file sizes and raw addresses, not product quality. [Daily Self-Audit](../.github/workflows/self-audit.yml) runs the audit and inspects `nightly-o3.yml`, `macos.yml`, and `visual-ci.yml` on `main`.
 - **Revision check** requires the live destination branch to point at the first parent that was tested. It also checks the PR head and destination name. The event can record an older base after another merge. The Actions summary shows the tested commits, any difference from the recorded base, each job result and the run link. A cancelled run can lack a final report. Missing evidence is a reason to wait.
 
 | Full-suite job ID | What it establishes |

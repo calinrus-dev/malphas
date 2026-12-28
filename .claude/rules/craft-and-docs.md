@@ -19,7 +19,7 @@ paths:
 - Names follow `docs/NAMING_GUIDE.md`. Replace in place: no internal version labels, milestone labels or `_new` and `_old` siblings.
 - Every number has a command, a revision and hardware behind it. Give tolerances instead of "identical", "exact" or "zero overhead" unless a test proves them.
 - Update a doc when its behavior changes, and delete the sentence that stopped being true. After the last edit, compare counts, file lists and claims with the final diff.
-- `docs/REPO_FOOTPRINT.md`, `docs/assets/repo_footprint.svg` and the marked README Status table are generated. Edit `docs/maturity.json` or the script, then run `pixi run update-status-charts` or `pixi run update-footprint`.
+- The marked README Status table is generated. Edit `docs/maturity.json` or the script, then run `pixi run update-status-charts`.
 
 ## Tests
 

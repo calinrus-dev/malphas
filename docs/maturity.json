@@ -315,7 +315,7 @@
         "ci_gate": [
           "check_hygiene.py",
           "update_status_charts.py --check",
-          "repo_footprint.py --check"
+          "repo_footprint.py --update"
         ]
       }
     },
