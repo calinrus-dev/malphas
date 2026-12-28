@@ -5,7 +5,7 @@ from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 
 from math import Quat, Vec3f
-from physics.broadphase import find_pairs
+from physics.broadphase import sort_pairs, sweep_pairs
 from physics.character import physics_sweep_capsule
 from physics.queries import (
     TriMeshTriangle, physics_raycast, physics_spherecast, physics_trimesh_raycast, physics_trimesh_resolve_sphere,
@@ -113,7 +113,8 @@ def _reference_pairs(w: PhysicsWorld) -> List[UInt64]:
 def _check_pairs(w: PhysicsWorld) raises:
     var want = _reference_pairs(w)
     var dropped = UInt32(0)
-    var count = find_pairs(w, dropped)
+    var count = sweep_pairs(w, dropped)
+    sort_pairs(w, count)
     assert_equal(count + Int(dropped), len(want))
     if dropped == 0:
         var got = w.u64_col(w.arrays.pairs)

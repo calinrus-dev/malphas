@@ -10,30 +10,33 @@ swept against the scene.
 from std.bit import pop_count
 from std.math import ceil
 from std.memory import pack_bits
+from std.sys import size_of
 from math.vec import TILE_WIDTH, Vec3f
 from .box_contact import CLIP_SLACK, GRAZE
 from .bounds import pair_margin, settle_bounds, stretch_bounds
-from .broadphase import find_pairs
+from .broadphase import sort_pairs, sweep_pairs
 from .ccd import keep_start_positions, stop_fast_bodies
-from .coloring import GROUPS, MARK_CONSTRAINED, GroupStarts, color_patches
+from .coloring import GROUPS, MARK_CONSTRAINED, SERIAL_GROUP, color_patches
 from .contact import ContactPatch, ContactSet, PatchF32
 from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches, was_pressed
 from .contact_solver import solve_contacts, warm_start_contacts
-from .contact_tiles import prepare_tiles, store_patches
+from .contact_tiles import close_contacts, prepare_tiles, store_patches
 from .dynamics import (
     body_tiles, fly_free_bodies, integrate_positions, integrate_velocities, load_bodies, store_bodies,
 )
 from .impacts import resolve_impacts
 from .islands import update_sleep
 from .jobs import (
-    BODIES_PER_JOB, BODY_GRAIN, JOINTS_PER_JOB, MAX_JOBS, PAIR_GRAIN, PATCHES_PER_JOB, TILE_GRAIN, CrewPtr, DispatchJobsFn, LoopArgs,
-    StepCrew, block_end, end_step, flush_subnormals, help_step, leads, run_crew, run_loop, set_float_mode,
+    BODIES_PER_JOB, BODY_GRAIN, JOINTS_PER_JOB, PAIR_GRAIN, PATCHES_PER_JOB, PATCH_GRAIN, TILE_GRAIN, CrewPtr,
+    DispatchJobsFn, LoopArgs, StepCrew, block_end, dismiss, flush_subnormals, gather, jobs_worth, run_loop,
+    set_float_mode,
 )
 from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
 from .joint_tiles import keep_tile_impulses
 from .joints import joints_prepare, joints_solve, joints_warm_start
 from .mesh_contact import MeshContacts, repeat_mesh_pairs
 from .narrowphase import collide_bodies
+from .storage import CONTACT_TILE_ROWS
 from .tree_contact import solve_tree_contacts
 from .tree_order import fill_tile, find_free_trees, is_in_free_tree, list_tree_runs
 from .tree_steps import step_free_trees
@@ -42,6 +45,17 @@ from .world import PhysicsWorld, _wake_index, body_inv_inertia, load_vec3
 
 comptime MIN_STEP: Float32 = 1e-4
 comptime MAX_STEP: Float32 = 0.05  # Longer steps are cut to this one
+
+# Stages of a step. Each starts with work for one thread.
+comptime FIND_PAIRS: Int = 0
+comptime SORT_PAIRS: Int = 1
+comptime COLLIDE: Int = 2
+comptime ORDER_SOLVE: Int = 3
+comptime MOVE: Int = 4
+comptime LOOPS_DONE: Int = 5
+comptime STEP_DONE: Int = 6  # Nothing moves
+
+comptime LONG_STAGE: Int = 49152  # Contacts that one thread colors in about 800 us
 
 # Waking an island changes the pairs, so they are found again. A sleeping island touches nothing
 # outside itself, and the second pass is almost always the last.
@@ -141,9 +155,10 @@ def _start_patch(
 
 def _collide_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Writes the contacts of a block of pairs one after another, from the slot of its first pair on,
-    and leaves their number in `pairs_tmp`."""
+    and leaves their number in `pairs_tmp`. The first block writes to `cache_b`, where its contacts stay. Those
+    of the others wait in the tiles for `_close_blocks`."""
     var keys = world.u64_col(world.arrays.pairs)
-    var out = patches_at(world, world.arrays.cache_b).unsafe_offset(args.at + begin)
+    var out = patches_at(world, world.arrays.cache_b if begin == 0 else world.arrays.tiles).unsafe_offset(args.at + begin)
     var contact = ContactSet.empty()
     var mesh = MeshContacts()
     var found = 0
@@ -157,6 +172,19 @@ def _collide_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) ->
         found += one
     world.u64_col(world.arrays.pairs_tmp)[unsafe_offset=begin // PAIR_GRAIN] = UInt64(found & (PAIR_ASLEEP - 1))
     return found
+
+
+def _close_blocks(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Moves the contacts of some blocks of pairs to `cache_b`. `pairs_tmp` has their slot and their number."""
+    comptime assert size_of[ContactPatch]() <= CONTACT_TILE_ROWS * 4, "a tile has room for the patches of its lanes"
+    var places = world.u64_col(world.arrays.pairs_tmp)
+    for block in range(max(begin, 1), end):
+        var place = places[unsafe_offset=block]
+        var from_ = patches_at(world, world.arrays.tiles).unsafe_offset(args.at + block * PAIR_GRAIN)
+        var to = patches_at(world, world.arrays.cache_b).unsafe_offset(Int(place >> 32))
+        for i in range(Int(place & 0xFFFFFFFF)):
+            to[unsafe_offset=i] = from_[unsafe_offset=i]
+    return 0
 
 
 def _wake_touched(mut world: PhysicsWorld, i: Int, dt: Float32, mut mesh: MeshContacts) -> Bool:
@@ -177,9 +205,14 @@ def _wake_touched(mut world: PhysicsWorld, i: Int, dt: Float32, mut mesh: MeshCo
     return True
 
 
-def _build_patches(
-    crew: CrewPtr, mut world: PhysicsWorld, pairs: Int, dt: Float32, scale: Float32, wake: Bool, mut woke: Bool
-) -> Int:
+@always_inline
+def _contact_jobs(patches: Int) -> Int:
+    """Threads for a number of contacts. Beyond eight each has to bring 512 more: they wait for each other at the end
+    of every short loop, and for milliseconds if the system puts two of them on one processor."""
+    return min(patches // PATCHES_PER_JOB, max(8, patches // 512))
+
+
+def _build_patches(crew: CrewPtr, pairs: Int, dt: Float32, scale: Float32, wake: Bool, mut woke: Bool) -> Int:
     """Fills `cache_b` with the contacts of the candidate pairs, in pair order.
 
     Every block of pairs starts at a slot of its own, and the gaps between them are closed up
@@ -187,10 +220,11 @@ def _build_patches(
     woken. When the array is full, contacts with fixed bodies replace those between dynamic ones, so a
     crowded world loses neighbors before it loses its floor.
     """
+    ref world = crew[].world()[]
     var inv_m = world.f32_col(world.off_inv_mass)
     var mesh = MeshContacts()
     var out = patches_at(world, world.arrays.cache_b)
-    var sizes = world.u64_col(world.arrays.pairs_tmp)
+    var places = world.u64_col(world.arrays.pairs_tmp)
     var mask = index_cache(world)
     var cap = world.arrays.patch_cap
     var count = 0
@@ -198,15 +232,20 @@ def _build_patches(
     while next < pairs and count < cap:
         var slots = min(pairs - next, cap - count)
         var first = count
-        var found = run_loop[_collide_block](crew, world, slots, PAIR_GRAIN, LoopArgs(scale, next, first, mask))
+        var args = LoopArgs(scale, next, first, mask)
+        var jobs = _contact_jobs(min(world.arrays.patch_count, slots))
+        var found = run_loop[_collide_block](crew, world, slots, PAIR_GRAIN, args, jobs)
         if wake and found >= PAIR_ASLEEP:
             for i in range(next, next + slots):
                 woke = _wake_touched(world, i, dt, mesh) or woke
-        count += Int(sizes[])
-        for at in range(PAIR_GRAIN, block_end(crew, slots), PAIR_GRAIN):
-            for i in range(first + at, first + at + Int(sizes[unsafe_offset=at // PAIR_GRAIN])):
-                out[unsafe_offset=count] = out[unsafe_offset=i]
-                count += 1
+        count += Int(places[])
+        var blocks = (block_end(crew, slots) + PAIR_GRAIN - 1) // PAIR_GRAIN
+        for block in range(1, blocks):
+            var size = places[unsafe_offset=block]
+            places[unsafe_offset=block] = UInt64(count) << 32 | size
+            count += Int(size)
+        # The thread that colors them next wants few contacts in its own cache.
+        _ = run_loop[_close_blocks](crew, world, blocks, 64, args, jobs)
         next += slots
     var keys = world.u64_col(world.arrays.pairs)
     var contact = ContactSet.empty()
@@ -247,10 +286,49 @@ def _list_active(world: PhysicsWorld, bank: PhysicsJointBank) -> Int:
     return fill_tile(world, n, UInt32(world.capacity))
 
 
-def _solve(
-    crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank, patches: Int, h: Float32, substeps: Int
-):
-    """Moves the bodies of contacts and joints through the step."""
+def _find_pairs(crew: CrewPtr):
+    ref world = crew[].world()[]
+    ref plan = crew[].plan
+    wake_joined_bodies(world, crew[].bank()[])
+    plan.moving = run_loop[stretch_bounds](crew, world, body_tiles(world), BODY_GRAIN, LoopArgs.of(plan.dt))
+    if plan.moving == 0:
+        plan.stage = STEP_DONE
+        return
+    var dropped = UInt32(0)
+    plan.pairs = sweep_pairs(world, dropped, crew)
+    world.stats.dropped_pairs = dropped
+    plan.stage = SORT_PAIRS
+
+
+def _sort_pairs(crew: CrewPtr):
+    ref world = crew[].world()[]
+    ref plan = crew[].plan
+    sort_pairs(world, plan.pairs)
+    plan.pairs = drop_joined_pairs(world, crew[].bank()[], plan.pairs)
+    world.stats.broadphase_pairs = UInt32(plan.pairs)
+    if world.mesh_count > 0:
+        plan.pairs = repeat_mesh_pairs(world, plan.pairs)
+    if world.arrays.thaw:
+        thaw_patches(world)
+    plan.stage = COLLIDE
+
+
+def _collide(crew: CrewPtr):
+    ref world = crew[].world()[]
+    ref plan = crew[].plan
+    var scale = plan.h / world.arrays.last_h if world.arrays.last_h > Float32(0.0) else Float32(0.0)
+    var woke = False
+    plan.wake_passes += 1
+    plan.patches = _build_patches(crew, plan.pairs, plan.dt, scale, plan.wake_passes < WAKE_PASSES, woke)
+    plan.stage = FIND_PAIRS if woke else ORDER_SOLVE
+
+
+def _order_solve(crew: CrewPtr):
+    """Decides what the solver takes together, and on how many threads."""
+    ref world = crew[].world()[]
+    ref bank = crew[].bank()[]
+    ref plan = crew[].plan
+    keep_start_positions(world)
     var mark = world.u32_col(world.arrays.mark)
     for i in range(world.high_water):
         mark[unsafe_offset=i] = 0
@@ -263,45 +341,76 @@ def _solve(
             mark[unsafe_offset=b] |= MARK_CONSTRAINED
             joints += 1
     if joints > 0:
-        joints_prepare(world, bank, h)
+        joints_prepare(world, bank, plan.h)
     else:
         bank.loose_trees = 0
         bank.tile_link = 0
-    var starts = GroupStarts(fill=0)
-    color_patches(world, bank, patches_at(world, world.arrays.cache_b), patches, starts)
-    var joined = joints > find_free_trees(world, bank)
+    color_patches(world, bank, patches_at(world, world.arrays.cache_b), plan.patches, plan.starts)
+    var free_joints = find_free_trees(world, bank)
+    plan.joined = joints > free_joints
+    # A sweep waits at the end of each color. As many threads as the widest one has blocks would find none in most
+    # others, so the crew goes halfway to an average color.
+    var widest = 0
+    var colors = 0
+    for c in range(SERIAL_GROUP):
+        widest = max(widest, plan.starts[c + 1] - plan.starts[c])
+        colors += Int(plan.starts[c + 1] > plan.starts[c])
+    var width = (widest + plan.starts[SERIAL_GROUP] // max(colors, 1)) // 2
+    var sweep_jobs = min(_contact_jobs(plan.patches), (width + TILE_GRAIN - 1) // TILE_GRAIN)
+    # In contacts, which take one thread half a microsecond each in a step
+    var shared = plan.starts[SERIAL_GROUP] * TILE_WIDTH + 16 * free_joints + plan.moving // 8
+    var alone = (joints - bank.tile_link) // 2 + 20 * (bank.tile_link - free_joints)
+    plan.jobs = min(
+        max(sweep_jobs, free_joints // JOINTS_PER_JOB, plan.moving // BODIES_PER_JOB), jobs_worth(shared, alone)
+    )
+    dismiss(crew, plan.jobs)
+    plan.stage = MOVE
+
+
+def _move(crew: CrewPtr):
+    """Moves the bodies through the step: those of contacts and joints by substeps, the others at once."""
+    ref world = crew[].world()[]
+    ref bank = crew[].bank()[]
+    ref plan = crew[].plan
+    var h = plan.h
+    var joined = plan.joined
     var active = _list_active(world, bank) // TILE_WIDTH
     var runs = 0
     var all = list_tree_runs(world, bank, active * TILE_WIDTH, runs) // TILE_WIDTH
     var args = LoopArgs.of(h)
     _ = run_loop[load_bodies](crew, world, all, BODY_GRAIN, args)
-    var bouncy = run_loop[prepare_tiles](crew, world, starts[GROUPS], 2 * TILE_GRAIN, args) > 0
+    var bouncy = run_loop[prepare_tiles](crew, world, plan.starts[GROUPS], 2 * TILE_GRAIN, args) > 0
     # The marks of the listed bodies become the times of their last blow, before any at 1
+    var mark = world.u32_col(world.arrays.mark)
     var listed = world.u32_col(world.arrays.active)
     for i in range(active * TILE_WIDTH):
         mark[unsafe_offset=Int(listed[unsafe_offset=i])] = 1
+    var free_jobs = max(runs, max(plan.moving - all * TILE_WIDTH, 0) // BODIES_PER_JOB)
     var clock = UInt32(1)
-    for _ in range(substeps):
+    for _ in range(plan.substeps if active > 0 else 0):
         if bouncy:
-            resolve_impacts(crew, world, bank, starts, active, h, joined, clock)
+            resolve_impacts(crew, world, bank, plan.starts, active, h, joined, clock, free_jobs)
         _ = run_loop[integrate_velocities](crew, world, active, BODY_GRAIN, args)
         if joined:
             joints_warm_start(world, bank, h)
-        warm_start_contacts(crew, world, starts, h)
+        warm_start_contacts(crew, world, plan.starts, h)
         if joined:
             joints_solve(world, bank, h, True)
-        solve_contacts[True](crew, world, starts, h)
-        solve_tree_contacts[True](world, bank, starts, h)
+        solve_contacts[True](crew, world, plan.starts, h)
+        solve_tree_contacts[True](world, bank, plan.starts, h)
         _ = run_loop[integrate_positions](crew, world, active, BODY_GRAIN, args)
         if joined:
             joints_solve(world, bank, h, False)
-        solve_contacts[False](crew, world, starts, h)
-        solve_tree_contacts[False](world, bank, starts, h)
+        solve_contacts[False](crew, world, plan.starts, h)
+        solve_tree_contacts[False](world, bank, plan.starts, h)
     if joined:
         keep_tile_impulses(bank)
-    _ = run_loop[step_free_trees](crew, world, runs, 1, LoopArgs.of(h, substeps, Int(crew[].bank_address)))
-    store_patches(crew, world, patches)
+    _ = run_loop[step_free_trees](crew, world, runs, 1, LoopArgs.of(h, plan.substeps, Int(crew[].bank_address)))
+    world.stats.contact_count = UInt32(run_loop[store_patches](crew, world, plan.patches, PATCH_GRAIN, LoopArgs.of()))
+    plan.contact_end = block_end(crew, plan.patches)
     _ = run_loop[store_bodies](crew, world, all, BODY_GRAIN, args)
+    fly_free_bodies(world, crew, plan.dt, plan.substeps)
+    plan.stage = LOOPS_DONE
 
 
 def _count_bodies(mut world: PhysicsWorld):
@@ -319,53 +428,62 @@ def _count_bodies(mut world: PhysicsWorld):
     world.stats.sleeping_count = UInt32(asleep)
 
 
-def _advance(crew: CrewPtr, mut world: PhysicsWorld, mut bank: PhysicsJointBank, step: Float32):
-    # Contacts sink by the square of the substep length, so a long step takes more substeps.
-    var substeps = max(Int(ceil(step * Float32(60 * world.solver_substeps) - Float32(0.01))), 1)
-    var h = step / Float32(substeps)
-    var scale = h / world.arrays.last_h if world.arrays.last_h > Float32(0.0) else Float32(0.0)
-    var bodies = body_tiles(world)
+def _is_long(crew: CrewPtr) -> Bool:
+    """Whether the next stage starts with more than about 800 us of work for one thread. For less the others stay. In
+    the job pool they spin for the first 100 us as well, and sixteen that wake at once can find two on the same
+    processor, which holds up all of them for milliseconds."""
+    ref world = crew[].world()[]
+    ref plan = crew[].plan
+    if plan.stage == FIND_PAIRS:
+        return 2 * world.body_count > LONG_STAGE
+    if plan.stage == SORT_PAIRS:
+        return plan.pairs // 2 > LONG_STAGE
+    if plan.stage == COLLIDE:
+        return world.arrays.patch_count > LONG_STAGE
+    return plan.stage == ORDER_SOLVE and plan.patches + 4 * crew[].bank()[].joint_count > LONG_STAGE
 
-    var pairs = 0
-    var patches = 0
-    for attempt in range(WAKE_PASSES):
-        wake_joined_bodies(world, bank)
-        if run_loop[stretch_bounds](crew, world, bodies, BODY_GRAIN, LoopArgs.of(step)) == 0:
-            _count_bodies(world)
+
+def _run_stages(crew: CrewPtr):
+    """Runs the next stage, and with other threads around all up to the next long one."""
+    ref plan = crew[].plan
+    while True:
+        if plan.stage == FIND_PAIRS:
+            _find_pairs(crew)
+        elif plan.stage == SORT_PAIRS:
+            _sort_pairs(crew)
+        elif plan.stage == COLLIDE:
+            _collide(crew)
+        elif plan.stage == ORDER_SOLVE:
+            _order_solve(crew)
+        else:
+            _move(crew)
+        if not crew[].gathered or plan.stage >= LOOPS_DONE or _is_long(crew):
             return
-        var dropped = UInt32(0)
-        pairs = drop_joined_pairs(world, bank, find_pairs(world, dropped, crew))
-        world.stats.broadphase_pairs = UInt32(pairs)
-        world.stats.dropped_pairs = dropped
-        if world.mesh_count > 0:
-            pairs = repeat_mesh_pairs(world, pairs)
-        if world.arrays.thaw:
-            thaw_patches(world)
-        var woke = False
-        patches = _build_patches(crew, world, pairs, step, scale, attempt + 1 < WAKE_PASSES, woke)
-        if not woke:
-            break
-    keep_start_positions(world)
-    _solve(crew, world, bank, patches, h, substeps)
-    fly_free_bodies(world, crew, step, substeps)
-    stop_fast_bodies(world, bank, step)
-    _ = run_loop[settle_bounds](crew, world, bodies, BODY_GRAIN, LoopArgs.of())
-    swap(world.arrays.cache_a, world.arrays.cache_b)
-    world.arrays.patch_count = patches
-    world.arrays.last_h = h
-    update_sleep(world, bank, step)
+
+
+def _advance(crew: CrewPtr, step: Float32):
+    ref world = crew[].world()[]
+    ref bank = crew[].bank()[]
+    ref plan = crew[].plan
+    # Contacts sink by the square of the substep length, so a long step takes more substeps.
+    plan.dt = step
+    plan.substeps = max(Int(ceil(step * Float32(60 * world.solver_substeps) - Float32(0.01))), 1)
+    plan.h = step / Float32(plan.substeps)
+    # Until the contacts are known, those of the last step tell how much there is to do.
+    plan.jobs = max(
+        _contact_jobs(world.arrays.patch_count), world.body_count // BODIES_PER_JOB, bank.tile_link // JOINTS_PER_JOB
+    )
+    while plan.stage < LOOPS_DONE:
+        gather[_run_stages](crew, 1 if _is_long(crew) else plan.jobs)
+    if plan.stage == LOOPS_DONE:
+        close_contacts(world, plan.contact_end)
+        stop_fast_bodies(world, bank, step)
+        _ = settle_bounds(world, LoopArgs.of(), 0, body_tiles(world))
+        swap(world.arrays.cache_a, world.arrays.cache_b)
+        world.arrays.patch_count = plan.patches
+        world.arrays.last_h = plan.h
+        update_sleep(world, bank, step)
     _count_bodies(world)
-
-
-def _step_job(crew_address: UInt64, begin: UInt32, end: UInt32, worker: UInt32) abi("C"):
-    var crew = CrewPtr(unsafe_from_address=Int(crew_address))
-    var mode = flush_subnormals()
-    if leads(crew):
-        _advance(crew, crew[].world()[], crew[].bank()[], crew[].dt)
-        end_step(crew)
-    else:
-        help_step(crew)
-    set_float_mode(mode)
 
 
 def physics_step(
@@ -374,7 +492,9 @@ def physics_step(
     """Advances the world and the joints of `bank` by `dt` seconds, clamped to 0.1 ms .. 50 ms.
 
     `dispatch_jobs(function, context, items, grain)` calls `function(context, begin, end, worker)` for
-    all items, on any threads, and returns when they are done. The result has the same bits without it.
+    all items, on any threads, and returns when they are done. With a grain of 0 every thread gets one share of the
+    items. A host that makes the calls one after another starts with the first item, because the others wait for the
+    loops of that one. The result has the same bits without `dispatch_jobs`.
     """
     world.stats.broadphase_pairs = 0
     world.stats.contact_count = 0
@@ -382,19 +502,10 @@ def physics_step(
     world.stats.ccd_hits = 0
     if world.storage_ptr == 0 or world.body_count == 0 or not _f32_finite(dt) or dt <= Float32(0.0):
         return
-    var step = min(max(dt, MIN_STEP), MAX_STEP)
-    # Of the joints, only those that trees solved in the last step. One thread sweeps those of loops.
-    var work = world.arrays.patch_count // PATCHES_PER_JOB + world.body_count // BODIES_PER_JOB + bank.tile_link // JOINTS_PER_JOB
-    var jobs = min(work, MAX_JOBS)
-    var alone = jobs < 2 or not dispatch_jobs
-    var crew = StepCrew(world, bank, step, alone)
-    var at: CrewPtr = Pointer(to=crew)
-    if alone:
-        var mode = flush_subnormals()
-        _advance(at, world, bank, step)
-        set_float_mode(mode)
-    else:
-        run_crew(at, dispatch_jobs.value(), _step_job, jobs)
+    var crew = StepCrew(world, bank, dispatch_jobs)
+    var mode = flush_subnormals()
+    _advance(Pointer(to=crew), min(max(dt, MIN_STEP), MAX_STEP))
+    set_float_mode(mode)
     _ = crew^
 
 

@@ -1,6 +1,8 @@
 /* Runs the same scenes on several physics engines and prints a table.
  *
- *     scenes [-t threads] [-e effort] [-r rounds] [-l seconds] [-s words of a row] ENGINE.so ...
+ *     scenes [-t threads] [-e effort] [-r rounds] [-l seconds] [-s words of a row] [-c] ENGINE.so ...
+ *
+ * -c counts the processor time of all threads instead of the time that passes.
  *
  * Every cell runs in a process of its own: an engine that crashes, or takes longer than the limit, loses a cell and
  * leaves no threads behind. */
@@ -32,6 +34,7 @@ static void (*read_state)(void *, int32_t, BodyState *);
 static void (*destroy)(void *);
 
 static int threads = 1, effort = 0, limit = 60;
+static clockid_t watch = CLOCK_MONOTONIC;
 static void *world;
 static BodySetup made[MAX_BODIES]; /* As it was created */
 static Joint joints[MAX_JOINTS];
@@ -149,7 +152,7 @@ static Vec momentum(int body, double *energy)
 static double now_ms(void)
 {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    clock_gettime(watch, &t);
     return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
 }
 
@@ -215,6 +218,19 @@ static void build_net(void)
     }
 }
 
+/* Chains on end that fall over each other */
+static void build_heap(void)
+{
+    open_world(G, 0.6f, 0);
+    ground();
+    for (int k = 0; k < 100; k++)
+        for (int i = 0; i < 6; i++) {
+            float x = 0.7f * (k % 10) + 0.02f * (i % 2), z = 0.7f * (k / 10);
+            int link = put(SHAPE_CAPSULE, x, 0.3f + 0.5f * i, z, 0.1f, 0.13f, 0, 1);
+            if (i > 0) join(link - 1, link, x, 0.05f + 0.5f * i, z);
+        }
+}
+
 static void build_apart(void)
 {
     open_world(0, 0.6f, 0);
@@ -229,6 +245,7 @@ static double pyramid_ms(void) { build_pyramid(); return step_ms(60, 60); }
 static double pile_ms(void) { build_pile(); return step_ms(120, 40); }
 static double pit_ms(void) { build_pit(); return step_ms(300, 60); }
 static double net_ms(void) { build_net(); return step_ms(60, 60); }
+static double heap_ms(void) { build_heap(); return step_ms(60, 60); }
 static double apart_ms(void) { build_apart(); return step_ms(10, 60); }
 static double block_drift(void) { build_block(); run(300); return drift_mm(); }
 static double pyramid_drift(void) { build_pyramid(); run(300); return drift_mm(); }
@@ -436,6 +453,7 @@ static const Row rows[] = {
     {"2000 mixed bodies in a pit, ms", "", pit_ms, 1},
     {"Their worst step as they fall in, ms", "", pit_worst_ms, 1},
     {"Net of 870 balls and 1711 joints, ms", "", net_ms, 1},
+    {"Heap of 100 chains of 6 capsules, ms", "", heap_ms, 1},
     {"4096 boxes that touch nothing, ms", "", apart_ms, 1},
     {"Drift of the block in 5 s, mm", "0", block_drift, 0},
     {"Drift of the pyramid in 5 s, mm", "0", pyramid_drift, 0},
@@ -507,12 +525,13 @@ int main(int argc, char **argv)
 {
     int rounds = 5, option;
     const char *only = "";
-    while ((option = getopt(argc, argv, "t:e:r:l:s:")) != -1) {
+    while ((option = getopt(argc, argv, "t:e:r:l:s:c")) != -1) {
         if (option == 't') threads = atoi(optarg);
         else if (option == 'e') effort = atoi(optarg);
         else if (option == 'r') rounds = atoi(optarg);
         else if (option == 'l') limit = atoi(optarg);
         else if (option == 's') only = optarg;
+        else if (option == 'c') watch = CLOCK_PROCESS_CPUTIME_ID;
         else return 2;
     }
     int engines = argc - optind;
@@ -531,7 +550,10 @@ int main(int argc, char **argv)
         double best[32];
         for (int i = 0; i < engines; i++) best[i] = NAN;
         for (int round = 0; round < (rows[r].timed ? rounds : 1); round++)
-            for (int i = 0; i < engines; i++) best[i] = fmin(best[i], cell(engine[i], &rows[r], NULL));
+            for (int k = 0; k < engines; k++) {
+                int i = round % 2 ? engines - 1 - k : k; /* The first one of a round finds the processor cooler */
+                best[i] = fmin(best[i], cell(engine[i], &rows[r], NULL));
+            }
         printf("| %s | %s |", rows[r].name, rows[r].best);
         for (int i = 0; i < engines; i++) printf(isnan(best[i]) ? " - |" : " %.*f |", fabs(best[i]) < 10 ? 3 : fabs(best[i]) < 1000 ? 1 : 0, best[i]);
         printf("\n");

@@ -1,19 +1,19 @@
 # Physics engines on the same scenes
 
-One program builds 25 scenes on each engine through the seven calls of [backend.h](physics/backend.h) and prints a table. Seven rows time a step. The others measure an answer that is known: how far a box slides, what a chain stretches, what a collision leaves.
+One program builds 26 scenes on each engine through the seven calls of [backend.h](physics/backend.h) and prints a table. Eight rows time a step. The others measure an answer that is known: how far a box slides, what a chain stretches, what a collision leaves.
 
 ```sh
 bash bench/physics/build.sh
 bench/build/physics/scenes -r 3 bench/build/physics/{malphas,box3d,jolt,rapier,physx,mujoco}.so
 ```
 
-`build.sh` fetches the engines at fixed revisions and needs CMake, a C++ compiler, Cargo for Rapier and Mojo for Malphas. `-t 8` gives every engine eight threads, `-e 8` the same number of substeps or iterations, and `-s` runs the rows whose name holds some words.
+`build.sh` fetches the engines at fixed revisions and needs CMake, a C++ compiler, Cargo for Rapier and Mojo for Malphas. `-t 8` gives every engine eight threads, `-e 8` the same number of substeps or iterations, `-s` runs the rows whose name holds some words, and `-c` counts the processor time of all threads instead of the time that passes.
 
 ## Method
 
 - All bodies start from the same numbers, step by 1/60 s, have no damping and never sleep. Friction 0.6 and restitution 0 unless the row says otherwise.
 - Each engine keeps its own defaults for solver effort: Malphas 8 substeps, Box3D 4, Jolt 10 velocity and 2 position iterations, Rapier 4 iterations, PhysX 4 of its TGS solver. MuJoCo runs 8 substeps, as its default step is 2 ms.
-- Every cell runs in a process of its own. A time is the best of three rounds, taken in turns.
+- Every cell runs in a process of its own. A time is the best of three rounds, taken in turns. Every other round runs the engines in reverse, since the first one finds the processor cooler. The two tables of engines were recorded before that.
 - Built with `-O3` or the release build of the engine for `x86-64-v3`.
 
 ## Results
@@ -77,6 +77,35 @@ bash bench/physics/build.sh malphas box3d jolt rapier
 cd bench/build/physics
 taskset -c 4 ./scenes -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
 taskset -c 0-11 ./scenes -t 8 -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
+```
+
+## Processor time of the threads
+
+A thread that waits for the next loop of a step spins. It costs the renderer, the audio and the battery as much as one that works, and `-c` counts it: the processor time of all threads per step. Each cell has Malphas at `0ae0a1c9`, whose threads stayed for the whole step, and the commit that added this section. Recorded on 28 December 2026 on the i7-12700H of the last section, pinned as there, the best of ten rounds (four with one thread) on a warm machine. The sixteen threads, the number the Player takes there, run on all twenty hardware threads.
+
+| | 1 thread | 8 threads | Processor time of 8 | 16 threads | Processor time of 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Block of 1000 boxes, ms | 2.869 / 2.979 | 1.200 / 1.261 | 10.4 / 10.5 | 1.518 / 1.386 | 25.8 / 13.0 |
+| Pyramid of 465 boxes, ms | 1.096 / 1.057 | 0.585 / 0.574 | 4.659 / 4.282 | 0.815 / 0.691 | 12.1 / 8.113 |
+| Pile of 4096 balls, ms | 6.953 / 6.898 | 3.691 / 3.590 | 30.5 / 29.8 | 3.576 / 3.607 | 57.6 / 56.7 |
+| 2000 mixed bodies in a pit, ms | 3.849 / 3.875 | 2.075 / 1.979 | 16.5 / 16.1 | 2.140 / 2.184 | 32.9 / 23.6 |
+| Their worst step as they fall in, ms | 5.461 / 4.958 | 2.369 / 2.282 | 23.2 / 23.1 | 2.792 / 2.841 | 47.4 / 32.6 |
+| Net of 870 balls and 1711 joints, ms | 0.767 / 0.765 | 0.761 / 0.759 | 0.767 / 0.769 | 0.769 / 0.763 | 0.768 / 0.768 |
+| Heap of 100 chains of 6 capsules, ms | 4.736 / 4.736 | 5.623 / 4.739 | 41.9 / 6.944 | 6.336 / 4.976 | 106.7 / 8.808 |
+| 4096 boxes that touch nothing, ms | 0.550 / 0.548 | 0.228 / 0.218 | 1.853 / 1.729 | 0.248 / 0.237 | 3.050 / 3.727 |
+
+The solver now keeps only the threads that find something to do. In the heap of chains, whose joints and contacts are work for one thread, the others used to spin next to it and slowed it down. With sixteen threads the block, the pyramid and the pit keep seven or eight, or eleven, and lose nothing. With eight threads most of their processor time goes into waiting for each other at the end of 160 or more short loops per step, which has not changed. The net runs on one thread before and after.
+
+Before the sorting or the coloring of a very large step the threads leave too. A pile of 27,000 balls, which is not among the scenes, went from 37.3 to 32.7 ms with eight threads and from 297 to 207 ms of processor time. Below about 800 us of work for one thread they stay, because the job pool wakes all of its threads at once.
+
+```sh
+bash bench/physics/build.sh malphas
+cd bench/build/physics
+taskset -c 4 ./scenes -r 4 -s ms ./malphas.so
+taskset -c 0-11 ./scenes -t 8 -r 10 -s ms ./malphas.so
+taskset -c 0-11 ./scenes -t 8 -r 10 -s ms -c ./malphas.so
+./scenes -t 16 -r 10 -s ms ./malphas.so
+./scenes -t 16 -r 10 -s ms -c ./malphas.so
 ```
 
 ## Limits

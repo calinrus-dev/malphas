@@ -1,14 +1,17 @@
 """A step split over threads gives the bits of a step on one."""
 from std.ffi import external_call
 from std.memory import OpaquePointer
-from std.testing import assert_equal, assert_false, assert_true, TestSuite
+from std.sys import CompilationTarget
+from std.testing import assert_equal, assert_true, TestSuite
 
 from math import Quat, Vec3f
 from physics import *
-from physics.broadphase import find_pairs
-from physics.jobs import CrewPtr, JobFn, StepCrew, end_step, help_step, leads, run_crew
+from physics.broadphase import sort_pairs, sweep_pairs
+from physics.jobs import CrewPtr, JobFn, StepCrew
 
 comptime DT: Float32 = 1.0 / 60.0
+comptime PROCESS_TIME: Int32 = 12 if CompilationTarget.is_macos() else 2
+comptime THREAD_TIME: Int32 = 16 if CompilationTarget.is_macos() else 3
 
 
 def alloc(n: UInt64, a: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -32,44 +35,60 @@ def used_memory(n: UInt64, a: UInt32) abi("C") -> Optional[OpaquePointer[MutUntr
 
 
 @fieldwise_init
-struct Item(TrivialRegisterPassable):
+struct Share(TrivialRegisterPassable):
     var function: UInt64
     var context: UInt64
-    var index: UInt32
+    var begin: UInt32
     var end: UInt32
+    var worker: UInt32
 
 
-def run_item(arg: UInt64) abi("C") -> UInt64:
-    var item = Pointer[Item, MutUntrackedOrigin](unsafe_from_address=Int(arg))[]
-    var function = Pointer(to=item.function).unsafe_bitcast[JobFn]()[]
-    function(item.context, item.index, item.end, 0)
+def run_share(arg: UInt64) abi("C") -> UInt64:
+    var share = Pointer[Share, MutUntrackedOrigin](unsafe_from_address=Int(arg))[]
+    var function = Pointer(to=share.function).unsafe_bitcast[JobFn]()[]
+    function(share.context, share.begin, share.end, share.worker)
     return 0
 
 
-def in_one_call(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
+def in_turn(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
     """A host without threads."""
     var job = Pointer(to=function).unsafe_bitcast[JobFn]()[]
-    job(context, 0, items, 0)
+    for i in range(items):
+        job(context, i, i + 1, i)
 
 
 def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
-    """A host of `N` threads: one more for each of the first `N - 1` items, and the caller for the rest."""
-    var list = Array[Item, 16](fill=Item(function, context, 0, 0))
-    var ids = Array[UInt64, 16](fill=0)
-    var run: def(UInt64) thin abi("C") -> UInt64 = run_item
+    """A host of `N` threads that each take a share of the items, the caller the first one."""
+    var shares = Array[Share, N](fill=Share(function, context, 0, 0, 0))
+    var ids = Array[UInt64, N](fill=0)
+    var run: def(UInt64) thin abi("C") -> UInt64 = run_share
     var job = Pointer(to=function).unsafe_bitcast[JobFn]()[]
-    for i in range(Int(items)):
-        list[i] = Item(function, context, UInt32(i), UInt32(i + 1))
-        var arg = UInt64(Int(Pointer(to=list[i])))
-        if i < N - 1:
-            _ = external_call["pthread_create", Int32](
-                UInt64(Int(Pointer(to=ids[i]))), UInt64(0), Pointer(to=run).unsafe_bitcast[UInt64]()[], arg
-            )
-        else:
-            job(context, UInt32(i), UInt32(i + 1), 0)
-    for i in range(min(N - 1, Int(items))):
+    for i in range(1, N):
+        shares[i] = Share(function, context, items * UInt32(i) // UInt32(N), items * UInt32(i + 1) // UInt32(N), UInt32(i))
+        _ = external_call["pthread_create", Int32](
+            UInt64(Int(Pointer(to=ids[i]))), UInt64(0), Pointer(to=run).unsafe_bitcast[UInt64]()[],
+            UInt64(Int(Pointer(to=shares[i]))),
+        )
+    job(context, 0, items // UInt32(N), 0)
+    for i in range(1, N):
         _ = external_call["pthread_join", Int32](ids[i], UInt64(0))
-    _ = list[0].end
+    _ = shares[0].end
+
+
+comptime CALLED: UInt32 = 1 << 20
+
+
+def counted(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
+    """A host without threads that counts its calls in the statistics of the world."""
+    CrewPtr(unsafe_from_address=Int(context))[].world()[].stats.ccd_hits += CALLED
+    in_turn(function, context, items, grain)
+
+
+def calls_for_threads(mut w: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
+    """Makes a step and returns how many times it asked for threads."""
+    var host: DispatchJobsFn = counted
+    physics_step(w, bank, DT, host)
+    return Int(w.stats.ccd_hits // CALLED)
 
 
 def free(ptr: OpaquePointer[MutUntrackedOrigin], n: UInt64) abi("C") -> None:
@@ -95,10 +114,10 @@ def uneven_field(mut mesh: PhysicsMesh) raises:
 
 
 def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, mesh: PhysicsMesh, memory: PhysicsAllocFn) raises:
-    """A pit that fills with bouncing bodies, a plate under many of them, six chains, a bullet, a trigger
-    and a pile that falls asleep."""
-    _ = physics_world_init(w, memory, 400)
-    _ = physics_joint_bank_init(bank, memory, 48, 4096)
+    """A pit that fills with bouncing bodies, a plate under many of them, six chains that hang free and one that
+    falls on a mesh, a net, a bullet, a trigger and a pile that falls asleep."""
+    _ = physics_world_init(w, memory, 500)
+    _ = physics_joint_bank_init(bank, memory, 120, 4096)
     w.sleep_delay_sec = 0.3
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0.5, 0.6))
     for side in [Vec3f(2, 0, 0), Vec3f(-2, 0, 0), Vec3f(0, 0, 2), Vec3f(0, 0, -2)]:
@@ -131,6 +150,18 @@ def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, mesh: PhysicsMesh, me
     for i in range(50):
         var p = Vec3f(40.5 + 0.5 * Float32(i % 5), 2.4 + 0.5 * Float32(i // 25), 0.5 + 0.5 * Float32(i // 5 % 5))
         _ = physics_spawn_body(w, BodyDesc.dynamic_box(p, Vec3f(0.2, 0.1, 0.15), 1) if i % 2 == 0 else BodyDesc.dynamic_capsule(p, 0.1, 0.1, 1))
+    drop_chain(w, bank, Vec3f(40.6, 3.6, 1.2))
+    hang_strings(w, bank, 60, 6, True)
+
+
+def drop_chain(mut w: PhysicsWorld, mut bank: PhysicsJointBank, at: Vec3f):
+    """Six capsules on end, tied to each other."""
+    var link = UInt64(0)
+    for i in range(6):
+        var next = physics_spawn_body(w, BodyDesc.dynamic_capsule(at + Vec3f(0.01 * Float32(i % 2), 0.5 * Float32(i), 0), 0.1, 0.13, 1))
+        if i > 0:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, link, next, Vec3f(0, 0.25, 0), Vec3f(0, -0.25, 0))
+        link = next
 
 
 def digest(w: PhysicsWorld, bank: PhysicsJointBank) -> UInt64:
@@ -152,19 +183,23 @@ def digest(w: PhysicsWorld, bank: PhysicsJointBank) -> UInt64:
 
 
 def test_any_number_of_threads_gives_the_same_bits() raises:
-    var serial: DispatchJobsFn = in_one_call
+    var serial: DispatchJobsFn = in_turn
     var two: DispatchJobsFn = on_threads[2]
-    var five: DispatchJobsFn = on_threads[5]
+    var eight: DispatchJobsFn = on_threads[8]
     var sixteen: DispatchJobsFn = on_threads[16]
+    var twenty: DispatchJobsFn = on_threads[20]
     var mesh = PhysicsMesh.empty()
     uneven_field(mesh)
     var expected = List[UInt64]()
-    for host in [Optional[DispatchJobsFn](None), Optional(serial), Optional(two), Optional(five), Optional(sixteen)]:
+    for host in [
+        Optional[DispatchJobsFn](None), Optional(serial), Optional(two), Optional(eight), Optional(sixteen),
+        Optional(twenty),
+    ]:
         var w = PhysicsWorld.empty()
         var bank = PhysicsJointBank.empty()
         scene(w, bank, mesh, alloc)
         var stepper = PhysicsFixedStepper.empty()
-        _ = physics_stepper_init(stepper, alloc, 400)
+        _ = physics_stepper_init(stepper, alloc, 500)
         var stopped = UInt32(0)
         for i in range(60):
             assert_equal(physics_step_fixed(w, stepper, bank, DT, host), 1)
@@ -178,28 +213,16 @@ def test_any_number_of_threads_gives_the_same_bits() raises:
     physics_mesh_destroy(mesh, free)
 
 
-def nobody(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
-    """A host that runs nothing: a step that asks it for threads leaves the world where it was."""
-    pass
-
-
-def hang_strings(mut w: PhysicsWorld, mut bank: PhysicsJointBank, x: Float32, tied: Bool):
-    """16 strings of 8 balls that swing down. Tied to each other they are a net, whose joints all close loops."""
+def hang_strings(mut w: PhysicsWorld, mut bank: PhysicsJointBank, x: Float32, side: Int, tied: Bool):
+    """Strings of balls that swing down. Tied to each other they are a net, whose joints all close loops."""
     var ids = List[UInt64]()
-    for i in range(144):
-        var p = Vec3f(x + Float32(i % 16), 0, Float32(i // 16))
-        ids.append(physics_spawn_body(w, BodyDesc.static_sphere(p, 0.25) if i < 16 else BodyDesc.dynamic_sphere(p, 0.25)))
-        if i >= 16:
-            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 16], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5))
-            if tied and i % 16 > 0:
+    for i in range(side * (side // 2 + 1)):
+        var p = Vec3f(x + Float32(i % side), 0, Float32(i // side)) + Vec3f(0, 9, 0)
+        ids.append(physics_spawn_body(w, BodyDesc.static_sphere(p, 0.25) if i < side else BodyDesc.dynamic_sphere(p, 0.25)))
+        if i >= side:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - side], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5))
+            if tied and i % side > 0:
                 _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 1], ids[i], Vec3f(0.5, 0, 0), Vec3f(-0.5, 0, 0))
-
-
-def asks_for_threads(mut w: PhysicsWorld, mut bank: PhysicsJointBank) -> Bool:
-    var host: DispatchJobsFn = nobody
-    var before = digest(w, bank)
-    physics_step(w, bank, DT, host)
-    return digest(w, bank) == before
 
 
 def test_joints_ask_for_threads_only_in_trees() raises:
@@ -212,28 +235,59 @@ def test_joints_ask_for_threads_only_in_trees() raises:
             _ = physics_world_init(w, alloc, 300)
             _ = physics_joint_bank_init(bank, alloc, 400, 16)
             if scene != 1:
-                hang_strings(w, bank, 0, False)
+                hang_strings(w, bank, 0, 16, False)
             if scene != 0:
-                hang_strings(w, bank, 40, True)
+                hang_strings(w, bank, 40, 16, True)
             for _ in range(60):
                 physics_step(w, bank, DT, host)
             if host:
                 assert_equal(digest(w, bank), expected)
             expected = digest(w, bank)
-            assert_equal(asks_for_threads(w, bank), scene != 1)
+            assert_equal(calls_for_threads(w, bank) > 0, scene != 1)
             if scene == 0:
                 # Joints that went with their bodies count no longer.
                 for i in range(16, 144):
                     _ = physics_despawn_body(w, body_handle_make(UInt32(i), w.u32_col(w.off_gen)[unsafe_offset=i]))
                 _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0, 9, 0), 0.25))
                 physics_step(w, bank, DT)
-                assert_false(asks_for_threads(w, bank))
+                assert_equal(calls_for_threads(w, bank), 0)
 
 
-def crowd(mut w: PhysicsWorld, side: Int, gap: Float32):
+def processor_time(clock: Int32) -> Int:
+    var t = SIMD[DType.int64, 2](0)
+    _ = external_call["clock_gettime", Int32](clock, Pointer(to=t))
+    return Int(t[0]) * 1_000_000_000 + Int(t[1])
+
+
+def test_threads_leave_while_one_solves_joints() raises:
+    """Chains in a heap give one thread most of a step. A second one that waited for its next loop would take as much
+    processor time as the first, and the same goes for the fifteen of a full crew."""
+    var two: DispatchJobsFn = on_threads[2]
+    var w = PhysicsWorld.empty()
+    var bank = PhysicsJointBank.empty()
+    _ = physics_world_init(w, alloc, 200)
+    _ = physics_joint_bank_init(bank, alloc, 200, 16)
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+    for i in range(25):
+        drop_chain(w, bank, Vec3f(0.5 * Float32(i % 5), 0.3, 0.5 * Float32(i // 5)))
+    for _ in range(30):
+        physics_step(w, bank, DT)
+    assert_true(calls_for_threads(w, bank) > 0)
+    var least = 1.0
+    for _ in range(10):
+        var own = processor_time(THREAD_TIME)
+        var all = processor_time(PROCESS_TIME)
+        physics_step(w, bank, DT, two)
+        all = processor_time(PROCESS_TIME) - all
+        own = processor_time(THREAD_TIME) - own
+        least = min(least, Float64(all - own) / Float64(own))
+    assert_true(least < 0.5, String("share of the second thread: ", least))
+
+
+def crowd(mut w: PhysicsWorld, side: Int, gap: Float32, room: Int = 1300):
     """1280 boxes and balls, one in seven of them fixed, in layers of `side` by `side` that overlap. The floor is there
     three times, as two planes and a slab, whose pairs come before and after those of the sweep."""
-    _ = physics_world_init(w, alloc, 1300)
+    _ = physics_world_init(w, alloc, room)
     for _ in range(2):
         _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
     _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(17, -0.1, 17), Vec3f(40, 0.1, 40)))
@@ -252,52 +306,41 @@ def pairs_digest(w: PhysicsWorld) -> UInt64:
     return h
 
 
-def find_job(context: UInt64, begin: UInt32, end: UInt32, worker: UInt32) abi("C"):
-    """A step that ends once it has its pairs."""
-    var crew = CrewPtr(unsafe_from_address=Int(context))
-    if leads(crew):
-        ref w = crew[].world()[]
-        var dropped = UInt32(0)
-        w.stats.broadphase_pairs = UInt32(find_pairs(w, dropped, crew))
-        w.stats.dropped_pairs = dropped
-        end_step(crew)
-    else:
-        help_step(crew)
-
-
-def find_on(host: DispatchJobsFn, mut w: PhysicsWorld) -> Int:
-    """Finds the pairs on the threads of a host. Returns how many chunks the sweep had, or 0 if it was not split."""
+def find_on(host: Optional[DispatchJobsFn], mut w: PhysicsWorld) -> Bool:
+    """Finds the pairs on the threads of a host. Returns whether they shared the sweep."""
     for i in range(w.arrays.pair_cap):
         w.u64_col(w.arrays.pairs)[unsafe_offset=i] = 0
     var bank = PhysicsJointBank.empty()
-    var crew = StepCrew(w, bank, DT, False)
+    var crew = StepCrew(w, bank, host)
     var at: CrewPtr = Pointer(to=crew)
-    run_crew(at, host, find_job, 16)
-    var chunks = at[].count
+    var dropped = UInt32(0)
+    var count = sweep_pairs(w, dropped, at)
+    sort_pairs(w, count)
+    w.stats.broadphase_pairs = UInt32(count)
+    w.stats.dropped_pairs = dropped
+    var shared = at[].split
     _ = crew^
-    return chunks
+    return shared
 
 
 def test_a_split_sweep_finds_and_drops_the_pairs_of_a_single_one() raises:
     """The array of pairs has room to spare, then for all of them and no more, where a chunk of the dense crowd still
     overflows, then too little for those with the slab, for those of the sweep, and for any chunk."""
-    var serial: DispatchJobsFn = in_one_call
+    var serial: DispatchJobsFn = in_turn
     var two: DispatchJobsFn = on_threads[2]
     var sixteen: DispatchJobsFn = on_threads[16]
     for side, gap in [(16, Float32(0.5)), (18, Float32(2.0))]:
         var w = PhysicsWorld.empty()
         crowd(w, side, gap)
-        var dropped = UInt32(0)
-        var total = find_pairs(w, dropped)
+        _ = find_on(None, w)
+        var total = Int(w.stats.broadphase_pairs)
         for cap in [w.arrays.pair_cap, total, total - 64, total * 5 // 6, 64]:
             w.arrays.pair_cap = cap
-            dropped = 0
-            w.stats.broadphase_pairs = UInt32(find_pairs(w, dropped))
-            w.stats.dropped_pairs = dropped
-            assert_equal(Int(dropped), total - min(total, cap))
+            assert_equal(find_on(None, w), False)
+            assert_equal(Int(w.stats.dropped_pairs), total - min(total, cap))
             var expected = pairs_digest(w)
             for host in [Optional(serial), Optional(two), Optional(sixteen)]:
-                assert_equal(find_on(host.value(), w) > 1, cap > 64)
+                assert_equal(find_on(host, w), cap > 64)
                 assert_equal(pairs_digest(w), expected)
         physics_world_destroy(w, free)
 
@@ -319,8 +362,28 @@ def test_a_crowd_steps_to_the_same_bits_on_any_number_of_threads() raises:
                     expected.append(digest(w, bank) ^ pairs_digest(w))
                 else:
                     assert_equal(digest(w, bank) ^ pairs_digest(w), expected[i])
+            assert_equal(calls_for_threads(w, bank), 1)
             physics_joint_bank_destroy(bank, free)
             physics_world_destroy(w, free)
+
+
+def test_threads_leave_while_one_sorts_many_pairs() raises:
+    """The bodies of a crowd lie so close that their pairs take one thread long to sort. The others come back for the
+    contacts and change no bit."""
+    var eight: DispatchJobsFn = on_threads[8]
+    var expected = UInt64(0)
+    for host in [Optional[DispatchJobsFn](None), Optional(eight)]:
+        var w = PhysicsWorld.empty()
+        var bank = PhysicsJointBank.empty()
+        crowd(w, 16, 0.1, 6500)
+        _ = physics_joint_bank_init(bank, alloc, 16, 16)
+        for _ in range(2):
+            physics_step(w, bank, DT, host)
+        if host:
+            assert_equal(digest(w, bank) ^ pairs_digest(w), expected)
+            assert_true(calls_for_threads(w, bank) > 1)
+        expected = digest(w, bank) ^ pairs_digest(w)
+        physics_world_destroy(w, free)
 
 
 def test_what_the_memory_held_before_changes_nothing() raises:
