@@ -1,4 +1,4 @@
-"""Verify the async streaming host bridge wired through AssetServer and PakStreamCache."""
+"""Verify the async streaming host bridge through the Mojo StreamTable."""
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
@@ -8,10 +8,6 @@ from abi.host import (
     HostIoTable, MALPHAS_ABI_VERSION, STREAM_BACKEND_NONE,
     StreamCompletion, StreamReadDesc, verify_abi_sizes,
 )
-from vfs.archive import VfsStatus
-from vfs.asset_server import AssetEventKind, AssetServer, LoadState
-from vfs.handles import AssetKind
-from vfs.pak_stream import PakStreamCache, StreamCacheStatus, StreamPageHandle, StreamPageKey
 
 
 def _noop_read(
@@ -58,13 +54,7 @@ def main() raises:
     assert_equal(tbl.ring_depth, UInt32(16))
     assert_true(tbl.backend_kind != STREAM_BACKEND_NONE)
 
-    # 1. Drive AssetServer pending load over pal_stream.
-    var server = AssetServer[16, 32, 16]()
-    var h = server.load(0xA11CE001, AssetKind.raw)
-    assert_true(not h.is_null())
-    var req = server.pop_pending_load()
-    assert_true(Bool(req))
-
+    # 1. Read a whole file.
     var asset_buf = List[UInt8](length=256, fill=0)
     var desc0 = StreamReadDesc(
         UInt64(Int(path_ptr)),
@@ -80,20 +70,10 @@ def main() raises:
     assert_equal(comps[0].status, Int32(0))
     assert_equal(comps[0].bytes_read, UInt64(256))
     assert_equal(comps[0].user_tag, UInt64(0x101))
-    assert_true(server.complete_load(req.value().handle, 0xBEEF, comps[0].bytes_read) == VfsStatus.ok)
-    assert_true(server.state(h) == LoadState.ready)
-    var ev = server.pop_event()
-    assert_true(Bool(ev) and ev.value().kind == AssetEventKind.loaded)
     for i in range(256):
         assert_equal(asset_buf[i], payload[i])
 
-    # 2. Drive PakStreamCache page miss over pal_stream.
-    var cache = PakStreamCache[8](1024)
-    var page_h = StreamPageHandle.invalid()
-    assert_true(cache.request_page(StreamPageKey(1, 0), 128, page_h) == StreamCacheStatus.pending)
-    var io_req = cache.pop_io_request()
-    assert_true(Bool(io_req))
-
+    # 2. Read a range at an offset.
     var page_buf = List[UInt8](length=128, fill=0)
     var desc1 = StreamReadDesc(
         UInt64(Int(path_ptr)),
@@ -108,12 +88,9 @@ def main() raises:
     assert_equal(comps[0].status, Int32(0))
     assert_equal(comps[0].bytes_read, UInt64(128))
     assert_equal(comps[0].user_tag, UInt64(0x202))
-    assert_true(cache.complete_page_io(io_req.value().handle, comps[0].bytes_read) == StreamCacheStatus.ok)
-    assert_true(cache.pin(page_h) == StreamCacheStatus.ok)
     for i in range(128):
         assert_equal(page_buf[i], payload[64 + i])
-    assert_true(cache.unpin(page_h) == StreamCacheStatus.ok)
 
     remove(path_str)
     external_call["pal_stream_detach", NoneType](stream_host)
-    print("PASS STREAM HOST | ABI=", MALPHAS_ABI_VERSION, " backend=", tbl.backend_kind, " AssetServer+PakStreamCache ok", sep="")
+    print("PASS STREAM HOST | ABI=", MALPHAS_ABI_VERSION, " backend=", tbl.backend_kind, sep="")

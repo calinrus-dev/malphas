@@ -42,8 +42,3 @@ enum AssetKind(TrivialRegisterPassable, Equatable):
             case 7: return AssetKind.audio
             case 8: return AssetKind.raw
             case _: return AssetKind.none
-
-
-def _hash_mix(h: UInt64) -> UInt64:
-    var x = (h ^ (h >> 33)) * 0xFF51AFD7ED558CCD
-    return x ^ (x >> 33)

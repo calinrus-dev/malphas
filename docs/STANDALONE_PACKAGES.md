@@ -12,7 +12,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | --- | --- | --- | --- | --- | --- |
 | `malphas_math` (`math`) | [`packages/math/`](../packages/math/) | none | [README](../packages/math/README.md) | Mojo | Vectors, quaternions, `Mat3x4`, `Mat4f`, 8-lane SIMD tiles, octahedral/RGB9E5 packing |
 | `malphas_ecs` (`ecs`) | [`packages/ecs/`](../packages/ecs/) | `math` | [README](../packages/ecs/README.md) | Mojo, C11, Python, Rust, WASM | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, DAG schedules, plugins/states, snapshots |
-| `malphas_vfs` (`vfs`) | [`packages/vfs/`](../packages/vfs/) | none | [README](../packages/vfs/README.md) | Mojo | MPAK archives, binary `.mscene` scenes and prefab overrides, typed `AssetServer` |
+| `malphas_vfs` (`vfs`) | [`packages/vfs/`](../packages/vfs/) | none | [README](../packages/vfs/README.md) | Mojo | MPAK archives, binary `.mscene` scenes and prefab overrides |
 | `malphas_input` (`input`) | [`packages/input/`](../packages/input/) | none | [`packages/input/`](../packages/input/) | Mojo | Actions, modifier chords, context priority, axes, deterministic FNV-64 `ReplayStream` |
 
 ### Simulation, Navigation and Gameplay
@@ -52,7 +52,7 @@ Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen`, `NavCrowd` (inside `nav`) and `AssetServer` (inside `vfs`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net`, `procgen` and `NavCrowd` (inside `nav`) are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
 
 ## Consuming Packages
 

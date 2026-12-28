@@ -254,10 +254,7 @@ class StandalonePackage:
 
 PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("malphas_math", "math", ("math",), None),
-    StandalonePackage(
-        "malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo",
-        more_tests=("tests/test_vfs_asset_server.mojo", "tests/test_vfs_pak_stream.mojo"),
-    ),
+    StandalonePackage("malphas_vfs", "vfs", ("vfs",), "tests/test_vfs_standalone.mojo"),
     StandalonePackage("malphas_input", "input", ("input",), "tests/test_input_standalone.mojo"),
     StandalonePackage("stolas_ui", "ui", ("ui",), "deps/stolas/tests/test_ui_standalone.mojo", "deps/stolas/src"),
     StandalonePackage("phoenix_audio", "phx_audio", ("phx_audio",), "deps/phoenix/tests/test_audio.mojo", "deps/phoenix/src"),

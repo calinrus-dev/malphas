@@ -1,11 +1,10 @@
 from std.benchmark import keep
-from std.memory import OpaquePointer
 from std.math import sqrt
 from std.sys import size_of
 from std.utils.numerics import isfinite
 from abi.host import (
-    AllocPagesFn, ComponentSchema, FrameState, FreePagesFn, HostTable, InputEvent, MALPHAS_ABI_VERSION,
-    StreamCompletion, CURSOR_DEFAULT, EVENT_FOCUS_LOST, EVENT_KEY, EVENT_POINTER_BTN, FRAME_FLAG_CLOSE_APPROVED,
+    ComponentSchema, FrameState, HostTable, InputEvent, MALPHAS_ABI_VERSION,
+    CURSOR_DEFAULT, EVENT_FOCUS_LOST, EVENT_KEY, EVENT_POINTER_BTN, FRAME_FLAG_CLOSE_APPROVED,
     FRAME_FLAG_CLOSE_REQUEST, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_SHOW_GUIDES_OVERLAY,
     FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_ESC, KEY_F11, MOUSE_RELEASE_BIT, verify_abi_sizes,
 )
@@ -46,12 +45,10 @@ from sim_runtime import (
     sim_step_frame, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
-from vfs.asset_server import AnyAssetHandle, AssetServer
-from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x32E61A231D96BC18
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x92A768E06AFCBB1D
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -72,73 +69,6 @@ comptime AXIS_ZOOM: Int = 5
 comptime AXIS_DRAG_X: Int = 6  # Pixels the mouse moved in the frame, used while a button drags
 comptime AXIS_DRAG_Y: Int = 7
 comptime PAD_LOOK_PX_PER_SEC: Float32 = 300.0  # Mouse speed that a stick at full travel stands for
-
-
-comptime PLAYER_STREAM_TAG_ASSET: UInt64 = 1 << 62
-comptime PLAYER_STREAM_TAG_PAGE: UInt64 = 2 << 62
-
-
-struct _PlayerStreamState(Movable):
-    var server: AssetServer[16, 32, 16]
-    var cache: PakStreamCache[16]
-    var inflight_assets: Array[AnyAssetHandle, 16]
-    var inflight_pages: Array[StreamPageHandle, 16]
-    var completions: Array[StreamCompletion, 16]
-
-    def __init__(out self, cache_budget_bytes: UInt64 = 4 * 1024 * 1024):
-        self.server = AssetServer[16, 32, 16]()
-        self.cache = PakStreamCache[16](cache_budget_bytes)
-        self.inflight_assets = Array[AnyAssetHandle, 16](fill=AnyAssetHandle.invalid())
-        self.inflight_pages = Array[StreamPageHandle, 16](fill=StreamPageHandle.invalid())
-        self.completions = Array[StreamCompletion, 16](fill=StreamCompletion.empty())
-
-
-def _player_stream_init(alloc_fn: AllocPagesFn) -> Optional[OpaquePointer[MutUntrackedOrigin]]:
-    var mem = alloc_fn(UInt64(size_of[_PlayerStreamState]()), 64)
-    if not mem:
-        return None
-    var ptr = mem.value().unsafe_bitcast[_PlayerStreamState]()
-    ptr[] = _PlayerStreamState()
-    return mem
-
-
-def _player_stream_pump(mut wp: PlayerWorldState, frame: FrameState):
-    if not wp.stream:
-        return
-    var io = frame.io_table()
-    if not io:
-        return
-    var tbl = io.value().stream_table()
-    if not tbl:
-        return
-    var st = wp.stream.value().unsafe_bitcast[_PlayerStreamState]()
-    var n = Int(tbl.value().poll(Span(st[].completions)))
-    for i in range(n):
-        var c = st[].completions[i]
-        var slot = Int(c.user_tag & 0xF)
-        var kind = c.user_tag & (3 << 62)
-        if kind == PLAYER_STREAM_TAG_ASSET:
-            var h = st[].inflight_assets[slot]
-            if c.status == 0:
-                _ = st[].server.complete_load(h, c.user_tag, c.bytes_read)
-            else:
-                _ = st[].server.fail_load(h, c.status)
-            st[].inflight_assets[slot] = AnyAssetHandle.invalid()
-        elif kind == PLAYER_STREAM_TAG_PAGE:
-            var ph = st[].inflight_pages[slot]
-            if c.status == 0:
-                _ = st[].cache.complete_page_io(ph, c.bytes_read)
-            else:
-                _ = st[].cache.fail_page_io(ph)
-            st[].inflight_pages[slot] = StreamPageHandle.invalid()
-
-
-def _player_stream_destroy(mut wp: PlayerWorldState, free_fn: FreePagesFn):
-    if not wp.stream:
-        return
-    var mem = wp.stream.value()
-    free_fn(mem, UInt64(size_of[_PlayerStreamState]()))
-    wp.stream = None
 
 
 @fieldwise_init
@@ -164,7 +94,6 @@ struct PlayerWorldState(Movable):
     var systems_failed: UInt8
     var pointer_held: Bool
     var hud_buffer: HudBuffer
-    var stream: Optional[OpaquePointer[MutUntrackedOrigin]]
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -372,7 +301,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), SlotCues(), clock^,
         0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
-        _player_stream_init(h[].alloc_pages_fn),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
@@ -513,7 +441,6 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var cam_h = Float32(fb_h) if fb_h > 0 else Float32(1.0)
     rhi_sync_scene(wp[].ecs, fp[], cam_w, cam_h, wp[].clock.blend, wp[].clock.alpha(), SceneView.game)
     rhi_sync_frame_inputs(wp[].ecs, fp[])
-    _player_stream_pump(wp[], fp[])
     var skin_animated = skin_runtime_show(wp[].skin, fp[], wp[].clock.alpha())
 
     if wp[].show_guides != 0:
@@ -579,7 +506,6 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
         free_pages(h[].free_pages_fn, wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         wp[].hud_buffer.release(h[].free_pages_fn)
         wp[].clock.blend.release(h[].free_pages_fn)
-        _player_stream_destroy(wp[], h[].free_pages_fn)
         sim_world_destroy(wp[].ecs, h[].free_pages_fn)
         free_pages(h[].free_pages_fn, ptr, PLAYER_PAGE_BYTES)
         h[].frame_state[].world_state_ptr = 0
