@@ -192,7 +192,7 @@ Copy the folder to Windows and start `bin\malphas-project-player.bat`. The comma
 
 A release holds the host only if its build had one. Otherwise, put it there. Take it from the same revision as the core.
 
-The systems link without a C runtime, so a project whose systems allocate with `List`, `Dict` or `String` fails to link for Windows. CI checks the core of a packed project on Windows, not its systems, and nobody has played one on a Windows GPU yet.
+The systems link without a C runtime, so any runtime or libm symbol that the freestanding shim does not provide fails to link for Windows. Examples are heap allocation, which `List`, `Dict` and `String` use, and `tan`. CI checks the core of a packed project on Windows, not its systems, and nobody has played one on a Windows GPU yet.
 
 ---
 

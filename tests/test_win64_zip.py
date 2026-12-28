@@ -180,11 +180,12 @@ class Win64ProjectBundleTest(unittest.TestCase):
                 path.write_bytes(b"MZ-systems-stub")
             return subprocess.CompletedProcess([], 0, "", "")
 
+        (self.build / "win64-player" / "malphas_core.obj").write_bytes(b"obj-stub")
         for profile in pack_project.PROFILES:
             with self.subTest(profile=profile), patch.object(pack_project, "build_project_systems", systems), \
                     patch.object(pack_project, "_assert_zero_editor_symbols") as symbols:
                 manifest = self._pack(profile, skip_systems_build=False)
-                self.assertIn("systems.obj", [call.args[0].name for call in symbols.call_args_list])
+                self.assertLessEqual({"systems.obj", "malphas_core.obj"}, {call.args[0].name for call in symbols.call_args_list})
                 self.assertEqual(manifest["platform"], "win64-x86_64")
                 files = self._files()
                 self.assertLessEqual({

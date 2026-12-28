@@ -75,7 +75,7 @@ def _compile_project_systems(
     systems_name: str,
     profile: str,
     out_lib: Path,
-    target: str,
+    target: str = "host",
 ) -> None:
     """Compiles trusted project Mojo systems with profile optimization (-O1 debug, -O3 release)."""
     opt_flag = "-O1" if profile == "debug" else "-O3"
@@ -359,6 +359,9 @@ def pack_project(
     if player_lib.stat().st_size == 0:
         raise RuntimeError(f"Player core library is empty: {player_lib}")
     _assert_zero_editor_symbols(player_lib)
+    player_obj = player_lib.with_suffix(".obj")  # Beside a Win64 core in a checkout, but not in a release.
+    if player_obj.is_file():
+        _assert_zero_editor_symbols(player_obj)
 
     spv_files = sorted(shaders_dir.glob("*.spv"))
     if not spv_files:

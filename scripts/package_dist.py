@@ -308,6 +308,8 @@ def build_release_bundle() -> tuple[Path, Path]:
     cross_included: list[str] = []
     for src_c, dst_name in cross_candidates:
         if src_c.is_file():
+            if dst_name == "malphas_core_win64_player.dll":
+                _assert_zero_editor_symbols(src_c.with_suffix(".obj"))
             (stage / "share" / "malphas" / "cross").mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_c, stage / "share" / "malphas" / "cross" / dst_name)
             cross_included.append(dst_name)

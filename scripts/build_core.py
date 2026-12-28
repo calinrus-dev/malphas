@@ -157,7 +157,13 @@ def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3", target: 
     if job.returncode and "error:" not in job.stderr + job.stdout:  # The system killed it, for example without memory.
         job.stderr += f"error: mojo exited with code {job.returncode}\n"
     if clang and not job.returncode:
-        link_win64_dll(clang, built, out_lib, SYSTEMS_EXPORTS, opt_level=opt)
+        try:
+            link_win64_dll(clang, built, out_lib, SYSTEMS_EXPORTS, opt_level=opt)
+        except (RuntimeError, subprocess.CalledProcessError) as exc:  # the symbol check, or clang and lld
+            raise RuntimeError(
+                f"Win64 project systems did not link: {exc}\nThey cannot call runtime or libc symbols that the freestanding "
+                "shim lacks, such as heap allocation, tanf, powf, fmodf or atan2f."
+            ) from exc
     return job
 
 

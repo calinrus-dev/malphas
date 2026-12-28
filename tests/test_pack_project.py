@@ -445,6 +445,15 @@ define i32 @malphas_system_tick(i64 %world, i64 %keys, i32 %dt, i64 %layout) {
         self.assertIn("Format: COFF-x86-64", report)
         self.assertEqual(re.findall(r"Name: (\S+)", report), ["malphas_reload", "malphas_system_tick"])  # and no imports
 
+        dll.unlink()
+        linked = ir
+        for symbol in ("tanf", "atan2f"):  # The symbol check refuses the first and lld-link the second.
+            ir = linked.replace("@sinf", f"@{symbol}")
+            with self.subTest(symbol=symbol), patch.object(build_core, "run_mojo", mojo), \
+                    self.assertRaisesRegex(RuntimeError, "freestanding shim lacks"):
+                pack_project._compile_project_systems(self.project_dir, "systems", "debug", dll, "win64")
+            self.assertFalse(dll.exists())
+
     def test_out_directory_that_is_not_a_bundle_is_left_alone(self) -> None:
         def pack(out_dir: Path) -> None:
             pack_project.pack_project(

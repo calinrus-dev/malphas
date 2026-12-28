@@ -109,7 +109,8 @@ def _make_executable(path: Path) -> None:
 
 def _assert_zero_editor_symbols(player_lib: Path) -> None:
     """Verifies with llvm-nm that the player shared library links zero runtime/workbench/ symbols."""
-    if player_lib.suffix == ".dll":  # A linked DLL has no symbol table. Editor code leaves the paths of its sources in it.
+    # A DLL has no symbol table, and a release ships it without its .obj. This finds only editor code that left a source path.
+    if player_lib.suffix == ".dll":
         if b"runtime/workbench/" in player_lib.read_bytes():
             raise RuntimeError(f"Editor code leaked into player shipping library: {player_lib.name}")
         return
