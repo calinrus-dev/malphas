@@ -18,8 +18,8 @@ from scene.scene_components import PRIM_EMPTY_GROUP, PRIM_PLANE, PRIM_CUBE, PRIM
 from scene.scene_refs import ecs_get_authored_mesh
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_root, scene_set_root, scene_state_get, scene_state_set
-from sim_runtime import sim_load_mscene
-from vfs.vfs import MsceneCamera
+from sim_runtime import LogText, sim_load_mscene
+from vfs.vfs import VFS_ERR_CORRUPT, MsceneCamera
 from workbench.play_session import scene_load_default, scene_load_mscene_path, scene_save_mscene_path
 from workbench.hierarchy_move import tree_parent, can_reparent
 from workbench.inspector import inspector_read_field_f32
@@ -384,8 +384,9 @@ def check_reopened_scene() raises:
         var snap: UInt64 = 0
         var cap: UInt64 = 0
         var size: UInt64 = 0
+        var note = LogText()
         assert_equal(
-            sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size), Int32(0)
+            sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note), Int32(0)
         )
         var kinds: List[UInt32] = [0, PRIM_CUBE, PRIM_SPHERE]
         assert_equal(w.entity_count(), 3)
@@ -393,7 +394,7 @@ def check_reopened_scene() raises:
             assert_equal(ecs_get_authored_mesh(w, make_entity_id(UInt32(i + 1), w.raw().generation_of(i + 1))), kinds[i])
         if shifted:
             var kept: UInt32 = 0
-            var cid = rhi_lookup_scene_comp_ids(w).light_cid + 13  # The first id after the scene components
+            var cid = rhi_lookup_scene_comp_ids(w).light_cid + 15  # The first id after the scene components
             assert_true(ecs_get_typed(w.raw(), scene_root(w), cid, kept))
             assert_equal(kept, UInt32(77))
         _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
@@ -885,7 +886,7 @@ def main() raises:
     var old = v[]
     v[] = 0xFFFF
     var incoming = World.empty()
-    assert_true(not stage_snapshot(state.ecs, incoming, _test_alloc_pages, _test_free_pages, e.buf_ptr, e.byte_len))
+    assert_equal(stage_snapshot(state.ecs, incoming, _test_alloc_pages, _test_free_pages, e.buf_ptr, e.byte_len), VFS_ERR_CORRUPT)
     v[] = old
     assert_equal(state.ecs.raw().entities_ptr, original)
     assert_equal(ecs_get_telemetry(state.ecs.raw(), eid).local_x, Float32(38))

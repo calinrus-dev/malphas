@@ -296,7 +296,7 @@ A scene holds eight roles and stores only their hashes. One that this session ha
 
 ### Components of a project
 
-After the first Play, **+ Components** also lists the components that the project registered, under the names of their structs. A new one starts with every field at zero. The Inspector and `set_field` edit its `Float32`, `Bool`, `Int`, `Int32` and `UInt32` fields, whole numbers up to 2^24. The scene stores the component, and a system reads it with `world.get[Health](entity)`. In a new session its section has no fields until the first Play.
+After the first Play, **+ Components** also lists the components that the project registered, under the names of their structs. A new one starts with every field at zero. The Inspector and `set_field` edit its `Float32`, `Bool`, `Int`, `Int32` and `UInt32` fields, whole numbers up to 2^24. The scene stores the component, and a system reads it with `world.get[Health](entity)`. The scene keeps the names of its fields too, so a new session shows them before the first Play.
 
 A struct whose fields change is another component. The scene keeps the old one until you remove it, and **+ Components** offers the new one. For an agent the name means the one that the object has, and the new one in `add_component`. Tags and components with sparse or cold storage are not listed.
 
@@ -318,11 +318,13 @@ Agents can send `{"tool":"save_scene","name":"hall"}` or `{"tool":"load_scene","
 
 ### What survives a save
 
-- **On disk** · A `.mscene` stores the Planar ECS snapshot and component schemas, editor camera and Sirius GI flags. Moving the orbit can mark a document modified even if no object moved. A camera component belongs to its entity, and in Play and the Player it draws the view in place of that orbit.
+- **On disk** · A `.mscene` stores the Planar ECS snapshot, the name and fields of each component, editor camera and Sirius GI flags. Moving the orbit can mark a document modified even if no object moved. A camera component belongs to its entity, and in Play and the Player it draws the view in place of that orbit.
 - **In memory** · Undo history and the Play world live in the current session. A successful Open stages the incoming world and a history entry before replacing the current world. Undo can return to the previous document while its entry remains available. It cannot reverse a disk replacement.
 - **Outside the scene** · Keep the project manifest, systems sources and matching asset pack alongside your scene backups. Saving the scene does not bundle them or create a standalone Player build.
 
-Save and Open allow up to 4 MiB for the ECS snapshot. The 96-byte header and up to 256 schema entries of 48 bytes each are counted separately. A valid scene file can therefore exceed 4 MiB. If **Load failed: snapshot overflow** appears, the snapshot itself exceeds the limit. The current scene stays open.
+Save and Open allow up to 4 MiB for the ECS snapshot. The 96-byte header, up to 256 schema entries and up to 1024 field records of 48 bytes each are counted separately. A valid scene file can therefore exceed 4 MiB. If the Console says that a scene **is too large**, its snapshot exceeds the limit. The current scene stays open.
+
+A component that no loaded type reads stays on its objects and in every later save. The Console names it once, such as `Health (objects: 3): kept, no loaded type reads it`: when the scene opens for a type of the engine, and after the first tick of Play for one of the project. `saved without field names` marks a component that a later build can only recognize while its struct does not change.
 
 ### Check a Play session
 
@@ -389,7 +391,8 @@ Opening a scene that has a copy from an earlier run shows **Recover** and **Disc
 | **Stop playback first** or **Save changes before changing documents** | Stop even if paused. Commit the current field, finish any drag, then save the document. Check whether orbit or guiding changes explain a remaining asterisk. |
 | Save As appears to do nothing | The first confirmation shows a replacement warning for any destination. Review the basename. Choose **Save** only when the target is correct. If **Continue** is missing, check the name rules. |
 | **Save failed** or **Save failed: snapshot overflow** | Keep the editor open. Check the destination directory, write access and disk space. Try a fresh basename for an I/O failure. A new name cannot increase snapshot capacity. Preserve the last known-good file and avoid reloading over unsaved work. |
-| **Load failed (missing/corrupt)** or **Load failed: invalid snapshot** | Check the active project, basename, file size and engine compatibility. The existing world stays in place if staging fails. Preserve the suspect file and try a separate known-good copy. |
+| **Cannot read main.mscene** or **main.mscene is damaged** | Check the active project, basename and file size. The open scene stays in place. Preserve the suspect file and try a separate known-good copy. |
+| **main.mscene needs a newer Malphas** | A later release saved it. The parentheses give the format, flags or snapshot version that this build does not know. Open it with that release. |
 | **Edit applied without history. Save to keep it** | The change is live. Save a separate copy before undoing. The next Undo can return to the last complete snapshot and skip the unrecorded change. |
 | **Play failed. Scene unchanged** or **PIE: Snapshot OOM** | The editor needs the authored world, a snapshot and the disposable world at the same time. Save in Edit. Try the small template to distinguish a scene-size problem from a launcher problem. |
 | **Data only** after reopening the project | Launch the trusted folder explicitly. The systems loader compares the active project path byte for byte with the absolute launch path. A relative path to the same folder can give a different result. |

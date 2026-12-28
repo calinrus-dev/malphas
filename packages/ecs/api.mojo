@@ -172,6 +172,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         comptime for i in range(N):
             comptime k = Self.Ts[i].ACCESS_KIND
             var cid = Self.Ts[i].BUILTIN_CID if Self.Ts[i].BUILTIN_CID >= 0 else ecs_find_component_by_hash(world._raw, Self.Ts[i].TARGET_HASH)
+            comptime if Self.Ts[i].BUILTIN_CID < 0 and k != ACCESS_READ_RES and k != ACCESS_MUT_RES: cid = cid if _owns_cid(world._raw, ComponentId[Self.Ts[i].Target](Int32(cid))) else -1
             self._comp_ids[i] = Int16(cid)
             if cid < 0:
                 self._synced_world = 0      # another world: look again, it may register the type later
@@ -579,8 +580,7 @@ struct World(Movable):
     def despawn_recursive(mut self, e: Entity) -> Int: return Int(ecs_despawn_recursive(self._raw, e.raw()))
     @always_inline
     def get[T: Copyable & Deinitable](self, e: Entity) -> Optional[T]:
-        var cid = ecs_find_component_by_hash(self._raw, PlanarSchema[T].SCHEMA_HASH)
-        return None if cid < 0 else _world_get_by_cid[T](self._raw, e, cid)
+        return self.get(e, self.component_id[T]())
     @always_inline
     def get[T: Copyable & Deinitable](self, e: Entity, cid: ComponentId[T]) -> Optional[T]:
         return None if not _owns_cid(self._raw, cid) else _world_get_by_cid[T](self._raw, e, cid.raw())
@@ -728,7 +728,8 @@ struct World(Movable):
         world: the first read sees every row without stamps. Code that reads stamps through `raw()` does not count."""
         var lcid = ecs_find_component_by_hash(self._raw, PlanarSchema[LocalT].SCHEMA_HASH)
         var wcid = ecs_find_component_by_hash(self._raw, PlanarSchema[WorldT].SCHEMA_HASH)
-        return 0 if (lcid < 0 or wcid < 0) else ecs_propagate_planar_3f(self._raw, lcid, wcid, mark_moved=self._watched.has(wcid))
+        if not (_owns_cid(self._raw, self.component_id[LocalT]()) and _owns_cid(self._raw, self.component_id[WorldT]())): return 0
+        return ecs_propagate_planar_3f(self._raw, lcid, wcid, mark_moved=self._watched.has(wcid))
 
     def add_relation[R: AnyType](mut self, src: Entity, dst: Entity, policy: OnDeletePolicy = OnDeletePolicy.remove, payload: UInt32 = 0) -> Bool:
         comptime if _is_child_of[R]():
@@ -793,6 +794,7 @@ struct World(Movable):
         if len(data) == 0:
             raise EcsError.corrupt_snapshot
         var rc = ecs_world_snapshot_load(self._raw, self._alloc, self._free, UInt64(Int(data.unsafe_ptr())), UInt64(len(data)), 0, replace_existing)
+        if rc == -4: raise EcsError.out_of_memory
         if rc < 0:
             raise EcsError.corrupt_snapshot
         return Int(rc)

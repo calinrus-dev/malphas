@@ -160,8 +160,8 @@ def vfs_wr_u32_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt3
 def vfs_wr_u64_le(base: Pointer[UInt8, MutUntrackedOrigin], off: Int, val: UInt64):
     base.unsafe_store(off, bitcast[DType.uint8, 8](val))
 @always_inline
-def vfs_fnv1a_64_bytes[o: Origin](ptr: Pointer[UInt8, o], byte_len: Int) -> UInt64:
-    var h: UInt64 = 0xCBF29CE484222325
+def vfs_fnv1a_64_bytes[o: Origin](ptr: Pointer[UInt8, o], byte_len: Int, seed: UInt64 = 0xCBF29CE484222325) -> UInt64:
+    var h = seed
     for i in range(byte_len):
         h ^= UInt64(ptr[unsafe_offset=i]); h *= 0x00000100000001B3
     return h

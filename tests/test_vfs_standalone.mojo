@@ -5,7 +5,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuit
 from vfs.vfs import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
-    VFS_ERR_DUPLICATE,
+    VFS_ERR_DUPLICATE, VFS_ERR_IO,
     VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode, AssetKind,
     MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
@@ -24,6 +24,7 @@ from vfs.vfs import (
     MsceneOverrideOp, MscenePrefabOverride, MsceneOverrideTable,
     mscene_overrides_required_size, mscene_encode_overrides_span,
     mscene_open_overrides_span, mscene_load_overrides_span,
+    MSCENE_FLAG_FIELD_TABLE, mscene_append_fields,
 )
 from vfs.archive import vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes
 
@@ -150,13 +151,13 @@ def _mock_read(
     var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
     var src_addr = blk[unsafe_offset=4]
     var sz = blk[unsafe_offset=6]
+    out_size[] = sz
     if src_addr == 0 or sz > max_bytes:
         return -2
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
     var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(src_addr))
     for i in range(Int(sz)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
-    out_size[] = sz
     return 0
 
 
@@ -704,6 +705,169 @@ def test_mscene_corrupt_override_rejection() raises:
     var small = List[UInt8](length=len(section) - 1, fill=0)
     assert_true(mscene_encode_overrides_span(Span(records), Span(small), size) == VfsStatus.capacity)
     assert_equal(size, UInt64(0))
+
+
+def _field(comp: UInt32, index: Int, name: StaticString, offset: Int, size: Int, dtype: UInt8) -> List[UInt8]:
+    """A record of the field table, as `ecs.registry.FieldDesc` lays it out."""
+    var out = List[UInt8](length=48, fill=0)
+    var bytes = name.as_bytes()
+    _ = vfs_wr_u64_span(Span(out), 0, vfs_fnv1a_64_span(bytes))
+    for i in range(len(bytes)):
+        out[8 + i] = bytes[i]
+    _ = vfs_wr_u32_span(Span(out), 32, UInt32(offset | size << 16))
+    out[36] = UInt8(min(size, 8))
+    out[38] = dtype
+    out[39] = UInt8(len(bytes))
+    _ = vfs_wr_u32_span(Span(out), 40, UInt32(index << 16))
+    _ = vfs_wr_u32_span(Span(out), 44, comp)
+    return out^
+
+
+def _fields_scene(fields: List[UInt8], payload: Span[UInt8, ImmAnyOrigin]) raises -> List[UInt8]:
+    var schemas = [
+        MsceneSchemaEntry.from_name(64, 16, 5, 0xA1, String("Health")), MsceneSchemaEntry.from_name(70, 4, 5, 0xB2, String("Ammo")),
+    ]
+    var file = List[UInt8](length=2048, fill=0xEE)
+    var written: UInt64 = 0
+    assert_true(mscene_save_span(MsceneCamera.default(), 1, 1, Span(schemas), payload, Span(file), written).is_ok())
+    var out = file.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    mscene_append_fields(out, Span(fields).as_imm(), written)
+    file.resize(Int(written), 0)
+    return file^
+
+
+def _load(file: List[UInt8], mut view: MsceneView) -> Int32:
+    return mscene_load(file.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt64(len(file)), view)
+
+
+def _sealed(file: List[UInt8], at: Int, value: UInt32) -> List[UInt8]:
+    """The file with four other bytes, and with both checksums right."""
+    var out = file.copy()
+    _ = vfs_wr_u32_span(Span(out), at, value)
+    var end = Int(vfs_rd_u64_span(Span(file), 72).value() + vfs_rd_u64_span(Span(file), 80).value())
+    _ = vfs_wr_u64_span(Span(out), 88, vfs_fnv1a_64_span(Span(out)[96:end].as_imm()))
+    var covered = out.copy()
+    covered.resize(96, 0)
+    covered.extend(Span(out)[(end + 7) & ~7 : len(out) - 8])
+    _ = vfs_wr_u64_span(Span(out), len(out) - 8, vfs_fnv1a_64_span(Span(covered).as_imm()))
+    return out^
+
+
+def test_mscene_field_table() raises:
+    var fields = List[UInt8]()
+    fields.extend(_field(64, 0, "points", 0, 4, 1))
+    fields.extend(_field(64, 1, "lives", 8, 8, 5))
+    fields.extend(_field(70, 0, "count", 0, 4, 4))
+    # A payload that starts like an ECS snapshot, of 37 bytes so that padding follows it.
+    var payload = List[UInt8](length=37, fill=0)
+    _ = vfs_wr_u64_span(Span(payload), 0, 0x4D414C50534E4150)
+    _ = vfs_wr_u32_span(Span(payload), 8, 2)
+    var good = _fields_scene(fields, Span(payload).as_imm())
+    var view = MsceneView.empty()
+    assert_equal(_load(good, view), VFS_OK)
+    assert_equal(view.header.flags, MSCENE_FLAG_FIELD_TABLE)
+    assert_equal(view.header.field_count, UInt32(3))
+    var table_at = Int(view.fields_ptr - view.base_ptr)
+    assert_equal(table_at, (Int(view.header.payload_offset) + 37 + 7) & ~7)
+    assert_equal(len(good), table_at + 3 * 48 + 8)
+    assert_true(Span(good)[table_at : table_at + 144] == Span(fields))
+    var none = _fields_scene(List[UInt8](), _bytes("ECS!"))
+    assert_equal(_load(none, view), VFS_OK)
+    assert_equal(view.header.field_count, UInt32(0))
+
+    # No single bit can change without an error.
+    for bit in range(len(good) * 8):
+        var bad = good.copy()
+        bad[bit >> 3] ^= UInt8(1) << UInt8(bit & 7)
+        assert_true(_load(bad, view) != VFS_OK, String("bit ", bit))
+
+    var payload_at = 192
+    # (byte offset, u32 value, code). The checksums are right, so each row reaches its own check.
+    var cases: List[Tuple[Int, UInt32, Int32]] = [
+        (0, UInt32(0), VFS_ERR_MAGIC), (8, UInt32(0), VFS_ERR_CORRUPT), (8, UInt32(65536), VFS_ERR_CORRUPT), (8, UInt32(2), VFS_ERR_VERSION),
+        (8, UInt32(65535), VFS_ERR_VERSION), (12, UInt32(6), VFS_ERR_VERSION), (12, UInt32(0), VFS_ERR_CORRUPT), (12, UInt32(65538), VFS_OK),
+        (64, UInt32(257), VFS_ERR_CORRUPT), (68, UInt32(1025), VFS_ERR_CORRUPT), (68, UInt32(4), VFS_ERR_TRUNCATED), (68, UInt32(2), VFS_ERR_CORRUPT),
+        (72, UInt32(100), VFS_ERR_CORRUPT), (72, UInt32(4096), VFS_ERR_TRUNCATED), (80, UInt32(4096), VFS_ERR_TRUNCATED),
+        (payload_at + 8, UInt32(3), VFS_ERR_VERSION), (payload_at + 24, UInt32(64), VFS_ERR_VERSION), (payload_at + 37 - 1, UInt32(0x100), VFS_ERR_CORRUPT),
+        (table_at + 32, UInt32(0x40002), VFS_ERR_CORRUPT),      # offset 2 is not a multiple of 4
+        (table_at + 32, UInt32(0x20000), VFS_ERR_CORRUPT),      # a Float32 of 2 bytes
+        (table_at + 36, UInt32(0x06010003), VFS_ERR_CORRUPT),   # alignment 3
+        (table_at + 36, UInt32(0x060D0004), VFS_ERR_CORRUPT),   # unknown dtype
+        (table_at + 36, UInt32(0x19010004), VFS_ERR_CORRUPT),   # 25 name bytes
+        (table_at + 36, UInt32(0x05010004), VFS_ERR_CORRUPT),   # a name byte in the padding
+        (table_at + 8, UInt32(0x6E696F22), VFS_ERR_CORRUPT),    # a quote in the name
+        (table_at + 40, UInt32(0x10000), VFS_ERR_CORRUPT),      # leaf index
+        (table_at + 44, UInt32(7), VFS_ERR_CORRUPT), (table_at + 44, UInt32(65), VFS_ERR_CORRUPT), (table_at + 44, UInt32(70), VFS_ERR_CORRUPT),
+        (table_at + 48 + 32, UInt32(0x80000), VFS_ERR_CORRUPT), # overlaps `points`
+        (table_at + 96 + 32, UInt32(0x40004), VFS_ERR_CORRUPT), # past the end of `Ammo`
+    ]
+    for case_ in cases:
+        assert_equal(_load(_sealed(good, case_[0], case_[1]), view), case_[2], String("offset ", case_[0], " value ", case_[1]))
+    var twice = List[UInt8]()
+    twice.extend(_field(64, 0, "points", 0, 4, 1))
+    twice.extend(_field(64, 1, "points", 4, 4, 1))
+    assert_equal(_load(_fields_scene(twice, _bytes("ECS!")), view), VFS_ERR_CORRUPT)
+
+    # What a log line needs of a newer file.
+    assert_equal(_load(_sealed(good, 12, 6), view), VFS_ERR_VERSION)
+    assert_equal(view.header.flags, UInt32(6))
+    assert_equal(_load(_sealed(good, payload_at + 8, 3), view), VFS_ERR_VERSION)
+    assert_equal(view.snapshot_version, UInt32(3))
+
+    # Every shorter file is cut, and a longer one is damaged. So is a file without a table but with its count or flags.
+    for n in range(8, len(good)):
+        var cut = good.copy()
+        cut.resize(n, 0)
+        assert_equal(_load(cut, view), VFS_ERR_TRUNCATED, String("length ", n))
+    var longer = good.copy()
+    longer.append(0)
+    assert_equal(_load(longer, view), VFS_ERR_CORRUPT)
+    var plain = good.copy()
+    plain.resize(payload_at + 37, 0)
+    _ = vfs_wr_u32_span(Span(plain), 12, 0)
+    assert_equal(_load(plain, view), VFS_ERR_CORRUPT)
+    _ = vfs_wr_u32_span(Span(plain), 68, 0)
+    assert_equal(_load(plain, view), VFS_OK)
+    for flag in [UInt32(4), UInt32(65536)]:
+        _ = vfs_wr_u32_span(Span(plain), 12, flag)
+        assert_equal(_load(plain, view), VFS_ERR_CORRUPT)
+
+    # Only overrides go between the schemas and the payload, in blocks of 16 bytes. The checksum covers the gap.
+    var gaps: List[Tuple[Int, UInt32, Int32]] = [
+        (0, UInt32(0), VFS_OK), (16, UInt32(0), VFS_ERR_CORRUPT), (8, UInt32(1), VFS_ERR_CORRUPT), (16, UInt32(1), VFS_OK),
+    ]
+    for case_ in gaps:
+        var file = plain.copy()
+        file.resize(payload_at + case_[0], 0)
+        for i in range(payload_at, len(file)): file[i] = 0
+        file.extend(Span(plain)[payload_at:])
+        _ = vfs_wr_u32_span(Span(file), 12, case_[1])
+        _ = vfs_wr_u64_span(Span(file), 72, UInt64(payload_at + case_[0]))
+        _ = vfs_wr_u64_span(Span(file), 88, vfs_fnv1a_64_span(Span(file)[96:].as_imm()))
+        assert_equal(_load(file, view), case_[2], String("gap ", case_[0], " flags ", case_[1]))
+
+
+def test_mscene_load_io_errors() raises:
+    var blk = _tracker_begin()
+    var file = List[UInt8](length=4096, fill=0)
+    blk[unsafe_offset=4] = UInt64(Int(file.unsafe_ptr()))
+    blk[unsafe_offset=5] = 4096
+    var path = StaticString("main.mscene").unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
+    var view = MsceneView.empty()
+    var ptr: UInt64 = 0
+    var size: UInt64 = 0
+    blk[unsafe_offset=6] = 4000
+    assert_equal(mscene_load_io(_mock_read, _mock_alloc, _mock_free, path, 1024, view, ptr, size), VFS_ERR_OVERFLOW)
+    assert_equal(mscene_load_io(_missing, _mock_alloc, _mock_free, path, 1024, view, ptr, size), VFS_ERR_IO)
+    assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
+    keep(file)
+    _tracker_end(blk)
+
+
+def _missing(
+    path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[MutUntrackedOrigin], cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    return -1
 
 
 def main() raises:

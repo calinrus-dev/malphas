@@ -317,7 +317,7 @@ def check_project_component(
     _expect_same_file(ui, f1, agent, f2, dir)
     assert_equal(_play_once(ui, f1), Float32(80))
 
-    # A new session has the name from the file, and the fields once the project has run.
+    # A new session has the name and the fields from the file, before the project runs.
     var saved = disk_read(dir + "/ui.mscene")
     var fresh = EditorWorldState()
     assert_equal(editor_world_init(fresh, _test_alloc_pages, _test_free_pages), Int32(0))
@@ -325,12 +325,13 @@ def check_project_component(
     name_scene(fresh, "ui")
     assert_true(run(fresh, f1, CMD_LOAD_SCENE))
     fresh.selected_entity_id = _door(fresh)
-    _check(fresh, f1, '{"tool":"inspect_entity","component":"Health"}', '"fields":{}}]}')
+    var stored: StaticString = '"fields":{"points":80.0000,"lives":3,"team":-2,"immortal":true}'
+    _check(fresh, f1, '{"tool":"inspect_entity","component":"Health"}', stored)
     _send(fresh, f1, EVENT_POINTER_MOV, 0)
-    _ = _label_y(fresh, f1, "Play once to see its fields")
+    _ = _label_y(fresh, f1, "Points")
     assert_true(run(fresh, f1, CMD_SAVE_SCENE) and disk_read(dir + "/ui.mscene") == saved)
     assert_equal(_play_once(fresh, f1), Float32(80))
-    _check(fresh, f1, '{"tool":"inspect_entity","component":"Health"}', '"fields":{"points":80.0000,"lives":3,"team":-2,"immortal":true}')
+    _check(fresh, f1, '{"tool":"inspect_entity","component":"Health"}', stored)
     check_types(fresh, f1)
     editor_world_destroy(fresh, _test_free_pages)
 

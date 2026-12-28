@@ -71,4 +71,4 @@ from .project_runtime import (
     sim_tick_project_systems,
     sim_world_destroy,
 )
-from .scene_ids import match_scene_components
+from .scene_ids import LogText, component_note, match_scene_components, scene_note, sim_next_kept, sim_unbind_project_components

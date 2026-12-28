@@ -4,13 +4,13 @@ from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
-from ecs.registry import STORAGE_SPARSE_SET, CompNameEntry, MAX_COMPONENTS
+from ecs.registry import COMP_FLAG_INCOMPLETE, MAX_COMPONENTS, STORAGE_TAG_ZERO, CompMask256, FieldDesc
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
 from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_archetype, ecs_world_snapshot_save
 from ecs.world_memory import free_pages
-from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef
 from scene.scene_runtime import scene_world_init
@@ -27,13 +27,14 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    make_third_person_input_map, match_scene_components, sim_build_physics, sim_joints_refused, sim_load_mesh_assets,
-    sim_mark_synced_positions, sim_step_physics_with_audio, sim_world_destroy,
+    component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_joints_refused, sim_load_mesh_assets,
+    sim_mark_synced_positions, sim_next_kept, sim_step_physics_with_audio, sim_unbind_project_components, sim_world_destroy,
 )
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
     MSCENE_MAX_SCHEMAS,
+    MSCENE_FIELD_BYTES, MSCENE_MAX_TABLE_BYTES, mscene_fields_valid, mscene_open_overrides_span,
     MSCENE_SIRIUS_GUIDING,
     MSCENE_SIRIUS_SHOW_LOBES,
     MsceneCamera,
@@ -48,7 +49,6 @@ from vfs.vfs import (
     VFS_OK,
     mscene_load_io,
     mscene_load_overrides_span,
-    mscene_read_schema,
     mscene_required_size,
     mscene_save_io,
 )
@@ -67,6 +67,7 @@ from workbench.state import (
     WORKBENCH_MAX_OVERRIDE_BYTES,
     EditorWorldState, SceneDocument, SceneOverrideBuffer,
     editor_overrides_clear,
+    editor_log,
     editor_overrides_span,
     editor_set_status,
 )
@@ -75,14 +76,11 @@ from workbench.undo import copy_scene_types, page_span, stage_snapshot, current_
 from workbench.state_fmt import LabelText, text_ptr, text_span
 
 
-def _in_use(world: World, cid: Int) -> Bool:
-    if world.raw().comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_SPARSE_SET:
-        return True  # The archetypes do not know these.
-    for i in range(world.archetype_count()):
-        var arch = world.raw().archetypes()[unsafe_offset=i]
-        if arch.entity_count != 0 and arch.mask256().has(cid):
-            return True
-    return False
+def log_kept(mut state: EditorWorldState, at_load: Bool):
+    while True:
+        var kept = sim_next_kept(state.ecs, at_load)
+        if not kept: return
+        editor_log(state, LOG_WARN, kept.value().view())
 
 
 def scene_file(state: EditorWorldState) -> LabelText[40]:
@@ -220,7 +218,7 @@ def pie_enter(
     # Stage a disposable world. Keep ownership of the original until Stop, even
     # if the simulation deletes entities or the host runs out of memory.
     var sandbox = World.empty()
-    if not stage_snapshot(state.ecs, sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written, True):
+    if stage_snapshot(state.ecs, sandbox, alloc_fn, free_fn, state.pie_snapshot_ptr, written, True) != VFS_OK:
         editor_set_status(state, "Play failed. Scene unchanged", LOG_ERR)
         return False
     # The restored world already has its hierarchy propagated. Leave the authored one untouched.
@@ -344,7 +342,7 @@ def read_file_hash(
     var io = HostIoTable.at(io_addr)
     if not io:
         return 0
-    var cap = (mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES) + 4095) & ~UInt64(4095)
+    var cap = (mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES) + MSCENE_MAX_TABLE_BYTES + 4095) & ~UInt64(4095)
     var mem = alloc_fn(cap, 64)
     if not mem:
         return 0
@@ -457,7 +455,7 @@ def scene_save_mscene_path(
         return VFS_ERR_CORRUPT
 
     # Build MsceneSchemaEntry table from registered ECS schemas & CompNameEntry
-    var schema_bytes: UInt64 = 16384  # 256 * 48 = 12288 <= 16384 (4 pages)
+    var schema_bytes: UInt64 = 65536  # 256 entries and 1024 field records of 48 bytes
     var schema_mem = alloc_fn(schema_bytes, 64)
     if not schema_mem:
         free_fn(snap.value(), snap_cap)
@@ -466,13 +464,18 @@ def scene_save_mscene_path(
     var s_arr = schema_mem.value().unsafe_bitcast[MsceneSchemaEntry]()
     var descs = state.ecs.raw().comp_descs()
     var names = state.ecs.raw().comp_names()
+    var f_arr = schema_mem.value().unsafe_bitcast[FieldDesc]().unsafe_offset(MAX_COMPONENTS); var f_cnt = 0
+    var overrides = MsceneOverrideTable(editor_overrides_span(state), 0); _ = mscene_open_overrides_span(editor_overrides_span(state), overrides)
+    var named = CompMask256.zero()  # The snapshot also stores the archetypes that no object uses any more.
+    for a in range(state.ecs.archetype_count()): named = named.union(state.ecs.raw().archetypes()[unsafe_offset=a].mask256())
+    for i in range(overrides.count): named = named.with_bit(max(ecs_find_component_by_hash(state.ecs.raw(), overrides.at(i).value().schema_hash), 0))
     var s_cnt: UInt32 = 0
     var lim = min(Int(state.ecs.raw().comp_count), min(MAX_COMPONENTS, Int(MSCENE_MAX_SCHEMAS)))
     var first = rhi_lookup_scene_comp_ids(state.ecs).light_cid
     for cid in range(lim):
         var cd = descs[unsafe_offset=cid]
         # Beyond the core and the first scene components, a scene only lists what it uses.
-        if cid >= 8 and (cid < first or cid >= first + 8) and not _in_use(state.ecs, cid):
+        if cid >= 8 and (cid < first or cid >= first + 8) and not named.has(cid) and ecs_component_rows(state.ecs.raw(), cid) == 0:
             continue
         if cd.name_hash != 0:
             var ne = names[unsafe_offset=cid]
@@ -481,6 +484,13 @@ def scene_save_mscene_path(
                 ne.w0, ne.w1, ne.w2, ne.w3 & 0x00FFFFFFFFFFFFFF,
             )
             s_cnt += 1
+            var fields = state.ecs.raw().field_descs().unsafe_offset(Int(cd.field_desc_start))
+            var count = Int(cd.field_desc_count) if cid >= 8 and (cd.flags & COMP_FLAG_INCOMPLETE) == 0 else 0
+            if count != 0 and mscene_fields_valid(fields.unsafe_bitcast[UInt8]().as_imm(), count, Int(cd.size_bytes)):
+                for i in range(count): f_arr[unsafe_offset=f_cnt + i] = fields[unsafe_offset=i]
+                f_cnt += count
+            elif cid >= 8 and not recovery:
+                editor_log(state, LOG_INFO if cd.storage_kind == STORAGE_TAG_ZERO else LOG_WARN, component_note(state.ecs, cid, "saved without field names").view())
 
     state.document.guiding = frame.sirius_guiding_enabled
     var sirius_flags = state.document.flags()
@@ -492,6 +502,7 @@ def scene_save_mscene_path(
         build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
         s_opt, s_cnt, p_opt, snap_len, create_only,
         overrides=editor_overrides_span(state),
+        fields=page_span(UInt64(Int(f_arr)), UInt64(f_cnt * MSCENE_FIELD_BYTES)),
     )
     free_fn(schema_mem.value(), schema_bytes)
     free_fn(snap.value(), snap_cap)
@@ -502,23 +513,6 @@ def scene_save_mscene_path(
             _mark_saved(state, epoch)
         editor_set_status(state, "Scene saved" if rc == VFS_OK else "Save failed", LOG_INFO if rc == VFS_OK else LOG_ERR)
     return rc
-
-
-def _name_components(mut world: World, view: MsceneView):
-    """Names the components of a scene that no code has registered yet, such as those of its project."""
-    for i in range(view.header.schema_count):
-        var entry = MsceneSchemaEntry.empty()
-        _ = mscene_read_schema(view, i, entry)
-        var cid = ecs_find_component_by_hash(world.raw(), entry.schema_hash)
-        if cid < 0 or world.raw().comp_names()[unsafe_offset=cid].name_len() != 0:
-            continue
-        var words: Array[UInt64, 4] = [entry.name0, entry.name1, entry.name2, entry.name3 & 0x00FFFFFFFFFFFFFF]
-        var length = 0
-        while length < 31 and 32 < (words[length >> 3] >> UInt64((length & 7) * 8)) & 0xFF < 127:
-            length += 1
-        world.raw_mut().comp_names()[unsafe_offset=cid] = CompNameEntry(
-            words[0], words[1], words[2], words[3] | (UInt64(length) << 56),
-        )
 
 
 def scene_load_mscene_path(
@@ -540,26 +534,26 @@ def scene_load_mscene_path(
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
         io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
-        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES),
+        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES) + MSCENE_MAX_TABLE_BYTES,
         view, alloc_ptr, alloc_bytes,
     )
     if rc != VFS_OK:
-        editor_set_status(state, "Load failed (missing/corrupt)", LOG_WARN)
+        editor_set_status(state, scene_note(rc, view, path_cstr).view(), LOG_ERR)
         return rc
     # The scene container also holds the camera, component schemas, and optional prefab overrides.
     if view.payload_size > UNDO_MAX_SNAP_BYTES:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
-        editor_set_status(state, "Load failed: snapshot overflow", LOG_ERR)
+        editor_set_status(state, scene_note(VFS_ERR_OVERFLOW, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_OVERFLOW
     var file_span = page_span(alloc_ptr, view.header.payload_offset)
     var ovr_table = MsceneOverrideTable(file_span, 0)
     if not mscene_load_overrides_span(file_span, view, ovr_table).is_ok():
         free_pages(free_fn, alloc_ptr, alloc_bytes)
-        editor_set_status(state, "Load failed: invalid prefab overrides", LOG_ERR)
+        editor_set_status(state, scene_note(VFS_ERR_CORRUPT, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_CORRUPT
     if UInt64(len(ovr_table.section)) > WORKBENCH_MAX_OVERRIDE_BYTES:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
-        editor_set_status(state, "Load failed: prefab overrides overflow", LOG_ERR)
+        editor_set_status(state, scene_note(VFS_ERR_OVERFLOW, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_OVERFLOW
 
     if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
@@ -572,12 +566,9 @@ def scene_load_mscene_path(
     var ok = staged_overrides.set(alloc_fn, free_fn, ovr_table.section)
     var incoming = World.empty()
     if ok:
-        ok = match_scene_components(state.ecs, view) and stage_snapshot(
-            state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size
-        )
+        rc = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size, file=view); ok = rc == VFS_OK
     var lost = Optional[MeshAssetRef](None)
     if ok:
-        _name_components(incoming, view)
         _ = rebind_scene_meshes(incoming, state.meshes)
         lost = sim_load_mesh_assets(incoming, frame.render_table(), path_cstr, alloc_fn, free_fn)[1]
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
@@ -603,6 +594,9 @@ def scene_load_mscene_path(
             _mark_saved(state, state.ecs.epoch())
         state.layout_dirty = 1
         editor_set_status(state, "Scene opened")
+        var note = scene_note(VFS_OK, view, path_cstr)
+        if note.view(): editor_log(state, LOG_WARN, note.view())
+        log_kept(state, True)
         if lost:
             var text = LabelText[120]()
             text.text("Objects missing from ")
@@ -611,10 +605,11 @@ def scene_load_mscene_path(
             editor_set_status(state, StringSpan(unsafe_from_utf8=text.span()), LOG_ERR)
     else:
         staged_overrides.release(free_fn)
-        editor_set_status(state, "Load failed: invalid snapshot", LOG_ERR)
+        if rc == VFS_OK: rc = VFS_ERR_ALLOC  # The overrides or the undo entry found no memory.
+        editor_set_status(state, scene_note(rc, view, path_cstr).view(), LOG_ERR)
 
     free_pages(free_fn, alloc_ptr, alloc_bytes)
-    return VFS_OK if ok else VFS_ERR_CORRUPT
+    return rc
 
 
 def scene_save_default(
@@ -680,6 +675,8 @@ def open_project(
         state.document = previous
         return False
     state.undo.entries[Int(state.undo.cursor)].other_document = previous
+    if text_span(previous.project.root) != text_span(project.root):
+        sim_unbind_project_components(state.ecs)  # Two projects can give one name to different types.
     if state.recent_projects.sync(frame.io_table_ptr, project):
         editor_set_status(state, "Project opened")
     else:

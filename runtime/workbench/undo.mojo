@@ -1,8 +1,9 @@
 from std.benchmark import keep
 from std.utils import StaticTuple
-from vfs.vfs import MsceneCamera
+from sim_runtime import match_scene_components
+from vfs.vfs import VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK, MsceneCamera, MsceneView
 from abi.host import AllocPagesFn, FreePagesFn
-from ecs import Entity, World
+from ecs import EcsError, Entity, World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_register_component_at_id
 from ecs.world_memory import free_pages
@@ -48,19 +49,17 @@ def page_span(addr: UInt64, length: UInt64) -> Span[UInt8, ImmAnyOrigin]:
     return Span(unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(addr)), length=Int(length))
 
 
-def restore_world_exact_snapshot(mut world: World, buf_ptr: UInt64, byte_len: UInt64) -> Bool:
+def restore_world_exact_snapshot(mut world: World, buf_ptr: UInt64, byte_len: UInt64) -> Int32:
     """Losslessly resets the world and restores exact (index, generation) handles from binary snapshot."""
-    if buf_ptr == 0 or byte_len < 64:
-        return False
     try:
         # The ECS validates schema, handles and bounds before replacing a live world.
         _ = world.load_snapshot(page_span(buf_ptr, byte_len), replace_existing=world.entity_count() != 0)
-    except:
-        return False
+    except err:
+        return VFS_ERR_ALLOC if err == EcsError.out_of_memory else VFS_ERR_CORRUPT
     scene_set_root(world, _find_restored_root(world))
     _ = ecs_propagate_waves(world.raw_mut(), True)
     ecs_mark_all_sim_dirty(world.raw_mut())
-    return True
+    return VFS_OK
 
 
 def copy_scene_types(
@@ -101,17 +100,18 @@ def restore_draw_order(src: World, mut dst: World) -> Bool:
 def stage_snapshot(
     src: World, mut incoming: World, alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn, buf_ptr: UInt64, byte_len: UInt64, require_exact_slots: Bool = False,
-) -> Bool:
+    file: Optional[MsceneView] = None,  # The scene that holds the snapshot
+) -> Int32:
     if scene_world_init(incoming, alloc_fn, 0, Int(src.raw().max_entities), free_fn) != 0:
-        return False
-    if not copy_scene_types(src, incoming, alloc_fn, free_fn) or not restore_world_exact_snapshot(incoming, buf_ptr, byte_len):
-        incoming.destroy_in_place()
-        return False
+        return VFS_ERR_ALLOC
+    var rc = VFS_OK if copy_scene_types(src, incoming, alloc_fn, free_fn) else VFS_ERR_ALLOC
+    if rc == VFS_OK and Bool(file) and not match_scene_components(incoming, file.value(), alloc_fn, free_fn): rc = VFS_ERR_CORRUPT
+    if rc == VFS_OK: rc = restore_world_exact_snapshot(incoming, buf_ptr, byte_len)
     # A file or history entry owns its draw order. Only Play must also
     # match the live world's bindings before stepping the sandbox.
-    if require_exact_slots and not restore_draw_order(src, incoming):
+    if rc != VFS_OK or (require_exact_slots and not restore_draw_order(src, incoming)):
         incoming.destroy_in_place()
-        return False
+        return rc if rc != VFS_OK else VFS_ERR_CORRUPT
     var src_st = scene_state_get(src)
     var dst_st = scene_state_get(incoming)
     dst_st.cam_yaw = src_st.cam_yaw
@@ -121,7 +121,7 @@ def stage_snapshot(
     dst_st.cam_target_y = src_st.cam_target_y
     dst_st.cam_target_z = src_st.cam_target_z
     scene_state_set(incoming, dst_st)
-    return True
+    return VFS_OK
 
 
 def restore_history(
@@ -129,7 +129,7 @@ def restore_history(
     ptr: UInt64, n: UInt64,
 ) -> Bool:
     var incoming = World.empty()
-    if not stage_snapshot(world, incoming, alloc_fn, free_fn, ptr, n):
+    if stage_snapshot(world, incoming, alloc_fn, free_fn, ptr, n) != VFS_OK:
         return False
     world = incoming^
     return True

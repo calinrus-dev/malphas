@@ -1,3 +1,4 @@
+from std.reflection import reflect
 from std.sys import size_of
 from ecs.types import DispatchJobsFn
 
@@ -35,6 +36,9 @@ comptime FIELD_FLAG_UI_VEC3_GROUP: UInt32 = 1 << 7
 comptime FIELD_FLAG_UI_CHECKBOX: UInt32 = 1 << 8
 comptime FIELD_LEAF_SHIFT: UInt32 = 16         # bits 16..23: planar leaf_idx or built-in COL_* index
 
+comptime COMP_FLAG_UNBOUND: UInt8 = 1 << 0     # In `ComponentDesc.flags`: a file gave it, and no compiled type has claimed it
+comptime COMP_FLAG_INCOMPLETE: UInt8 = 1 << 1  # Some of its fields are not in the table
+comptime COMP_FLAG_REPORTED: UInt8 = 1 << 2    # The log has said that no loaded type reads it
 comptime MAX_COMPONENTS: Int = 256       # 256-bit CompMask256 (w0:0..63, w1:64..127, w2:128..191, w3:192..255)
 comptime MAX_FIELD_DESCS: Int = 1024     # Runtime FieldDesc introspection table entries
 comptime MAX_RESOURCES: Int = 64
@@ -237,6 +241,10 @@ struct CompNameEntry(TrivialRegisterPassable, Equatable):
         if idx < 24:
             return UInt8((self.w2 >> UInt64((idx - 16) * 8)) & 0xFF)
         return UInt8((self.w3 >> UInt64((idx - 24) * 8)) & 0xFF)
+
+    def is_engine(self) -> Bool:
+        """Whether the name starts with `malphas.`, which is reserved for the types of the engine."""
+        return self.w0 == 0x2E736168706C616D
 
     @staticmethod
     def from_slice(s: StringSpan) -> Self:
@@ -496,6 +504,9 @@ def schedule_build(mut sched: EcsSchedule) -> UInt32:
 def verify_registry_layouts():
     comptime assert size_of[CompMask256]() == 32, "CompMask256 must be 32 bytes"
     comptime assert size_of[FieldDesc]() == 48, "FieldDesc must be 48 bytes"
+    comptime FIELD_OFFSETS: Array[Int, 11] = [0, 8, 16, 24, 32, 34, 36, 38, 39, 40, 44]
+    comptime for i in range(11):
+        comptime assert reflect[FieldDesc].field_offset[index=i]() == FIELD_OFFSETS[i], "Scene files store FieldDesc as it is"
     comptime assert size_of[CompPlanarLayout]() == 64, "CompPlanarLayout must be 64 bytes"
     comptime assert size_of[CompNameEntry]() == 32, "CompNameEntry must be 32 bytes"
     comptime assert size_of[ComponentDesc]() == 64, "ComponentDesc must be 64 bytes"

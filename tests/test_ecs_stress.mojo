@@ -1772,6 +1772,21 @@ struct StressVec3(Copyable, Movable, TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct FloatBox(TrivialRegisterPassable):
+    var value: Float32
+
+
+@fieldwise_init
+struct ByteBox(TrivialRegisterPassable):
+    var value: UInt8
+
+
+@fieldwise_init
+struct ShortBox(TrivialRegisterPassable):
+    var value: UInt16
+
+
+@fieldwise_init
 struct StressKinematics(Copyable, Movable, TrivialRegisterPassable):
     var pos: StressVec3
     var speed: Float32
@@ -2629,28 +2644,28 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     # ---------------------------------------------------------------------
     var w_b4 = EcsWorld.empty()
     assert_equal(ecs_world_init(w_b4, _stress_alloc, 1024, _stress_free), Int32(0))
-    var cid_f32 = ecs_register_typed[Float32](w_b4, _stress_alloc, _stress_free)
-    var cid_u8_sp = ecs_register_typed[UInt8](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
-    var cid_u16_sp = ecs_register_typed[UInt16](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
+    var cid_f32 = ecs_register_typed[FloatBox](w_b4, _stress_alloc, _stress_free)
+    var cid_u8_sp = ecs_register_typed[ByteBox](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
+    var cid_u16_sp = ecs_register_typed[ShortBox](w_b4, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
     assert_equal(w_b4.comp_descs()[unsafe_offset=cid_u8_sp].size_bytes, UInt16(1))
     assert_equal(w_b4.sparse_pools()[unsafe_offset=Int(w_b4.comp_descs()[unsafe_offset=cid_u8_sp].sparse_pool_idx)].elem_bytes, UInt16(1))
     assert_equal(w_b4.comp_descs()[unsafe_offset=cid_u16_sp].size_bytes, UInt16(2))
     assert_equal(w_b4.sparse_pools()[unsafe_offset=Int(w_b4.comp_descs()[unsafe_offset=cid_u16_sp].sparse_pool_idx)].elem_bytes, UInt16(2))
 
     var e4 = ecs_spawn_archetype(w_b4, _stress_alloc, _stress_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 4.0, 5.0, 6.0)
-    assert_true(ecs_set_typed[Float32](w_b4, _stress_alloc, _stress_free, e4, cid_f32, Float32(3.25)))
+    assert_true(ecs_set_typed[FloatBox](w_b4, _stress_alloc, _stress_free, e4, cid_f32, FloatBox(3.25)))
     var wrong_big = StressKinematics(StressVec3(0.0, 0.0, 0.0), 0.0, 0, 0, 0, 0)
     # Wrong type size (24B vs 4B) MUST fail cleanly on both set and get!
     assert_true(not ecs_set_typed[StressKinematics](w_b4, _stress_alloc, _stress_free, e4, cid_f32, wrong_big))
     assert_true(not ecs_get_typed[StressKinematics](w_b4, e4, cid_f32, wrong_big))
-    assert_true(ecs_set_typed[UInt8](w_b4, _stress_alloc, _stress_free, e4, cid_u8_sp, UInt8(0xA7)))
-    assert_true(ecs_set_typed[UInt16](w_b4, _stress_alloc, _stress_free, e4, cid_u16_sp, UInt16(0xBEEF)))
-    var out_u8: UInt8 = 0
-    var out_u16: UInt16 = 0
-    assert_true(ecs_get_typed[UInt8](w_b4, e4, cid_u8_sp, out_u8))
-    assert_true(ecs_get_typed[UInt16](w_b4, e4, cid_u16_sp, out_u16))
-    assert_equal(out_u8, UInt8(0xA7))
-    assert_equal(out_u16, UInt16(0xBEEF))
+    assert_true(ecs_set_typed[ByteBox](w_b4, _stress_alloc, _stress_free, e4, cid_u8_sp, ByteBox(0xA7)))
+    assert_true(ecs_set_typed[ShortBox](w_b4, _stress_alloc, _stress_free, e4, cid_u16_sp, ShortBox(0xBEEF)))
+    var out_u8 = ByteBox(0)
+    var out_u16 = ShortBox(0)
+    assert_true(ecs_get_typed[ByteBox](w_b4, e4, cid_u8_sp, out_u8))
+    assert_true(ecs_get_typed[ShortBox](w_b4, e4, cid_u16_sp, out_u16))
+    assert_equal(out_u8.value, UInt8(0xA7))
+    assert_equal(out_u16.value, UInt16(0xBEEF))
 
     # Roundtrip <4B sparse components through binary snapshot into pre-registered AND fresh worlds!
     var b4_snap = _stress_alloc(65536, 64).value()
@@ -2658,21 +2673,21 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
     assert_true(b4_len > 64)
     var w_b4_pre = EcsWorld.empty()
     assert_equal(ecs_world_init(w_b4_pre, _stress_alloc, 1024, _stress_free), Int32(0))
-    _ = ecs_register_typed[Float32](w_b4_pre, _stress_alloc, _stress_free)
-    var cid_u8_pre = ecs_register_typed[UInt8](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
-    var cid_u16_pre = ecs_register_typed[UInt16](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
+    _ = ecs_register_typed[FloatBox](w_b4_pre, _stress_alloc, _stress_free)
+    var cid_u8_pre = ecs_register_typed[ByteBox](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
+    var cid_u16_pre = ecs_register_typed[ShortBox](w_b4_pre, _stress_alloc, _stress_free, STORAGE_SPARSE_SET)
     assert_equal(cid_u8_pre, cid_u8_sp)
     assert_equal(cid_u16_pre, cid_u16_sp)
     assert_equal(ecs_world_snapshot_load(w_b4_pre, _stress_alloc, _stress_free, UInt64(Int(b4_snap)), b4_len), Int32(1))
     var e4_dst = Pointer[UInt64, MutUntrackedOrigin](
         unsafe_from_address=Int(w_b4_pre.archetypes()[unsafe_offset=0].head_slab_ptr) + 128 + Int(slab_header(w_b4_pre.archetypes()[unsafe_offset=0].head_slab_ptr)[].epoch_col_bytes)
     )[]
-    var dst_u8: UInt8 = 0
-    var dst_u16: UInt16 = 0
-    assert_true(ecs_get_typed[UInt8](w_b4_pre, e4_dst, cid_u8_pre, dst_u8))
-    assert_true(ecs_get_typed[UInt16](w_b4_pre, e4_dst, cid_u16_pre, dst_u16))
-    assert_equal(dst_u8, UInt8(0xA7))
-    assert_equal(dst_u16, UInt16(0xBEEF))
+    var dst_u8 = ByteBox(0)
+    var dst_u16 = ShortBox(0)
+    assert_true(ecs_get_typed[ByteBox](w_b4_pre, e4_dst, cid_u8_pre, dst_u8))
+    assert_true(ecs_get_typed[ShortBox](w_b4_pre, e4_dst, cid_u16_pre, dst_u16))
+    assert_equal(dst_u8.value, UInt8(0xA7))
+    assert_equal(dst_u16.value, UInt16(0xBEEF))
     _stress_free(b4_snap, 65536)
     ecs_world_destroy(w_b4_pre, _stress_free)
     ecs_world_destroy(w_b4, _stress_free)

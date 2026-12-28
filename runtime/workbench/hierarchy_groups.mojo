@@ -152,7 +152,7 @@ def scene_group(
         editor_set_status(state, "Could not snapshot the scene", LOG_ERR)
         return False
     var candidate = World.empty()
-    var ready = stage_snapshot(state.ecs, candidate, alloc_fn, free_fn, ptr, length)
+    var ready = stage_snapshot(state.ecs, candidate, alloc_fn, free_fn, ptr, length) == 0
     free_pages(free_fn, ptr, cap)
     if not ready:
         editor_set_status(state, "Could not stage group edit", LOG_ERR)

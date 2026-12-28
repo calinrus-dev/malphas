@@ -4,7 +4,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 from ecs import World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
-from ecs.planar_meta import PlanarSchema, UiReadOnlyTag
+from ecs.planar_meta import PersistedComponent, PlanarSchema, UiReadOnlyTag
 from ecs.planar_typed import ecs_get_planar_fast, ecs_get_typed, ecs_register_typed, ecs_set_typed
 from ecs.registry import MAX_COMPONENTS, STORAGE_TABLE_PLANAR_SOA
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_header
@@ -21,8 +21,9 @@ comptime MESH_ASSET_PATH_BYTES: Int = 64
 
 @__annotation(UiReadOnlyTag(1))
 @fieldwise_init
-struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
+struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """Semantic authored mesh kind (1=Cube..6=Plane) independent of catalog slot ordering."""
+    comptime COMPONENT_NAME: StaticString = "malphas.AuthoredMeshRef"
 
     var kind: UInt32
     var pad0: UInt32
@@ -35,9 +36,10 @@ struct AuthoredMeshRef(Copyable, Movable, TrivialRegisterPassable):
 
 @__annotation(UiReadOnlyTag(1))
 @fieldwise_init
-struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable):
+struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """The object of a .glb that an entity shows. Loading the scene finds its mesh and material again, which have other
     slots in each session."""
+    comptime COMPONENT_NAME: StaticString = "malphas.MeshAssetRef"
 
     var path: StaticTuple[UInt8, MESH_ASSET_PATH_BYTES]
     """From the folder of the scene, padded with zeros. Empty for a file that no project holds."""
@@ -61,8 +63,9 @@ struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable):
 
 @__annotation(UiReadOnlyTag(1))
 @fieldwise_init
-struct SceneRoleBindings(Copyable, Movable, TrivialRegisterPassable):
+struct SceneRoleBindings(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     """8-slot generation-safe role->entity table attached to the scene root (128B Planar SoA)."""
+    comptime COMPONENT_NAME: StaticString = "malphas.SceneRoleBindings"
 
     var r0: UInt64
     var t0: UInt64
