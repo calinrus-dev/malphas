@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_shaders  # noqa: E402
+import new_project  # noqa: E402
+import pack_project  # noqa: E402
 import package_dist  # noqa: E402
 
 
@@ -144,6 +148,105 @@ class Win64ZipPackagingTest(unittest.TestCase):
         self.assertIn("build/assets/showcase.mpak", ci_text)
         self.assertIn("needs: [contributions, verify-mojo-shaders-and-dist]", ci_text)
         self.assertIn("test_win64_zip.py", ci_text)
+
+
+class Win64ProjectBundleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="malphas_win64_pack_")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        _stage_complete_win64_inputs(self.tmp)
+        self.build = self.tmp / "build"
+        self.project = self.tmp / "game"
+        new_project.create_project(self.project)
+        manifest = self.project / "malphas.project"
+        manifest.write_bytes(manifest.read_bytes() + b"pak=level\n")
+        (self.project / "assets").mkdir(exist_ok=True)
+        (self.project / "assets" / "level.mpak").write_bytes(b"MPAK0001 level")
+        (self.project / "assets" / "rules.json").write_text("{}", encoding="utf-8")
+        self.out = self.tmp / "out"
+
+    def _pack(self, profile: str = "release", **options: object) -> dict[str, object]:
+        options = {"build_dir": self.build, "skip_systems_build": True, "target": "win64", **options}
+        return pack_project.pack_project(self.project, profile, self.out, **options)
+
+    def _files(self) -> set[str]:
+        return {path.relative_to(self.out).as_posix() for path in self.out.rglob("*") if path.is_file()}
+
+    def test_bundle_holds_the_windows_player_and_a_launcher_for_the_project(self) -> None:
+        def systems(_stage: Path, out_lib: Path, _opt: str, target: str) -> subprocess.CompletedProcess[str]:
+            self.assertEqual((target, out_lib.suffix), ("win64", ".dll"))
+            for path in (out_lib, out_lib.with_suffix(".obj")):
+                path.write_bytes(b"MZ-systems-stub")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        for profile in pack_project.PROFILES:
+            with self.subTest(profile=profile), patch.object(pack_project, "build_project_systems", systems), \
+                    patch.object(pack_project, "_assert_zero_editor_symbols") as symbols:
+                manifest = self._pack(profile, skip_systems_build=False)
+                self.assertIn("systems.obj", [call.args[0].name for call in symbols.call_args_list])
+                self.assertEqual(manifest["platform"], "win64-x86_64")
+                files = self._files()
+                self.assertLessEqual({
+                    "bin/malphas-project-player.bat", "libexec/pal_win32.exe", "lib/libmalphas_player.dll",
+                    "lib/libmalphas_project_systems.dll", "share/malphas/project/main.mscene",
+                    "share/malphas/project/assets/level.mpak", "share/malphas/shaders/visibility_resolve.frag.spv",
+                    "share/malphas/assets/acoustics/phoenix_fem_modal_72.bin",
+                }, files)
+                self.assertFalse([name for name in files if name.endswith((".so", ".dylib", "/malphas_pal"))])
+
+                raw = (self.out / "bin" / "malphas-project-player.bat").read_bytes()
+                self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+                # Every path in the launcher must name something that the bundle holds.
+                words = re.findall(r'(?:(--[a-z-]+) )?"%~dp0\.\.\\([^"]+)"', raw.decode("ascii"))
+                self.assertEqual([option for option, _ in words], [
+                    "", "--core", "--shaders", "--project", "--systems-lib", "--pak", "--resource-dir"])
+                for option, path in words:
+                    self.assertTrue((self.out / path.replace("\\", "/")).exists(), (option, path))
+                self.assertIn(b"--width 1280 --height 720 %*\r\nexit /b %ERRORLEVEL%", raw)
+
+    def test_failures_keep_the_earlier_bundle(self) -> None:
+        self._pack()
+        before = {name: (self.out / name).read_bytes() for name in self._files()}
+
+        def broken(*_args: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess([], 1, "", "error: broken")
+
+        with patch.object(pack_project, "build_project_systems", broken), self.assertRaisesRegex(RuntimeError, "broken"):
+            self._pack(skip_systems_build=False)
+        core = self.build / "win64-player" / "malphas_core.dll"
+        core.write_bytes(b"MZ /src/runtime/workbench/state.mojo")
+        with self.assertRaisesRegex(RuntimeError, "Editor code leaked"):
+            self._pack()
+        core.write_bytes(b"MZ-player-core-stub")
+        (self.build / "verify" / "pal_win32.exe").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "pal_win32.exe"):
+            self._pack()
+        self.assertEqual({name: (self.out / name).read_bytes() for name in self._files()}, before)
+
+    def test_release_packs_with_its_cross_compiled_player(self) -> None:
+        share = self.tmp / "release" / "share" / "malphas"
+        (share / "cross").mkdir(parents=True)
+        (self.build / "shaders").rename(share / "shaders")
+        (self.build / "win64-player" / "malphas_core.dll").rename(share / "cross" / "malphas_core_win64_player.dll")
+        with patch.object(pack_project, "ROOT", share), \
+                patch.object(pack_project, "release_root", lambda: self.tmp / "release"), \
+                patch.object(pack_project, "release_manifest", lambda: {"git_sha": "abc1234"}):
+            with self.assertRaisesRegex(FileNotFoundError, "cross.pal_win32.exe"):
+                self._pack(build_dir=None)
+            (self.build / "verify" / "pal_win32.exe").rename(share / "cross" / "pal_win32.exe")
+            self.assertEqual(self._pack(build_dir=None)["git_sha"], "abc1234")
+
+    @unittest.skipUnless(os.name == "nt" and (ROOT / "build" / "verify" / "pal_win32.exe").is_file()
+                         and (ROOT / "build" / "win64-player" / "malphas_core.dll").is_file(),
+                         "needs Windows with the built PAL and the Win64 Player core")
+    def test_launcher_starts_the_player_on_windows(self) -> None:
+        self.out = self.tmp / "game żółć"
+        self._pack(build_dir=ROOT / "build")
+        result = subprocess.run(["cmd.exe", "/d", "/c", str(self.out / "bin" / "malphas-project-player.bat"), "--check-player"],
+                                cwd=self.tmp, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS PLAYER | init tick shutdown", result.stdout.splitlines())
 
 
 @unittest.skipUnless(os.name == "nt", "needs Windows PowerShell and the registry")

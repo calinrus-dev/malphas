@@ -234,6 +234,9 @@ def _stage_project_build(share: Path) -> None:
         "playtest_runner.py", "malphas_ctl.py", "pack_project.py", "package_common.py", "malphas_baker.py",
     ):
         shutil.copy2(ROOT / "scripts" / script, share / "scripts" / script)
+    shim = share / "deps" / "stolas" / "pal" / "stolas_kgen_shim.c"  # `malphas pack --target win64` links it.
+    shim.parent.mkdir()
+    shutil.copy2(ROOT / "deps" / "stolas" / "pal" / shim.name, shim)
     for name in ("pixi.toml", "pixi.lock"):  # Pixi installs the pinned compiler from these if PATH has none.
         shutil.copy2(ROOT / name, share / name)
 
@@ -299,6 +302,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     cross_candidates = (
         (ROOT / "build" / "win64-editor" / "malphas_core.dll", "malphas_core_win64_editor.dll"),
         (ROOT / "build" / "win64-player" / "malphas_core.dll", "malphas_core_win64_player.dll"),
+        (ROOT / "build" / "verify" / "pal_win32.exe", "pal_win32.exe"),
         (ROOT / "build" / "android-arm64-player" / "malphas_core_android.o", "malphas_core_android_arm64_player.o"),
     )
     cross_included: list[str] = []

@@ -175,6 +175,25 @@ In a source checkout, build the PAL, shaders and Player first, and run `pixi run
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player opens that pack, other packs and WAV files where they are, and never unpacks the archive with the other assets.
 
+### Windows bundles
+
+`--target win64` packs the same project for Windows x64, by default into `dist/<project>-<profile>-win64`:
+
+```bash
+malphas pack ~/games/my-game --target win64 --out ~/games/my-game/dist/win64
+```
+
+Copy the folder to Windows and start `bin\malphas-project-player.bat`. The command cross-compiles the systems from Linux with Mojo, `clang` 23 or later and `lld-link` on `PATH`. It also needs two files that it does not build:
+
+| File | In a checkout, below `build/` | In an extracted release, below `share/malphas/cross/` |
+| --- | --- | --- |
+| Windows host, which only MSVC on Windows builds | `verify/pal_win32.exe` | `pal_win32.exe` |
+| Player core, from `pixi run build-win64-player` | `win64-player/malphas_core.dll` | `malphas_core_win64_player.dll` |
+
+A release holds the host only if its build had one. Otherwise, put it there. Take it from the same revision as the core.
+
+The systems link without a C runtime, so a project whose systems allocate with `List`, `Dict` or `String` fails to link for Windows. CI checks the core of a packed project on Windows, not its systems, and nobody has played one on a Windows GPU yet.
+
 ---
 
 ## 6. External-Repository Consumption
