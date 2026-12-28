@@ -153,4 +153,5 @@ def main() raises:
     _free(scratch, SCRATCH_BYTES)
     _free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snapshot)), capacity)
     world^.destroy()
+    keep(module)  # `service` has only the address of its tick, and the last use of the handle closes the library.
     print("Third-person project passed")

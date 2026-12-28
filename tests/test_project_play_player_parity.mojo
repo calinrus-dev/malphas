@@ -1177,7 +1177,8 @@ def check_blend(stage: Stage) raises:
     for i in range(4000):
         ecs_set_local_pos(world.raw_mut(), crowd[i], Float32(i), 6, 0)
     _tick(world, blend)
-    assert_equal(_show(world, blend, frame, 0.5), 4000)
+    # The resting `ids[2]` is in a tile with the first of them. `ids[1]` has a basis, so it is in another archetype.
+    assert_equal(_show(world, blend, frame, 0.5), 4001)
     for i in range(0, 4000, 333):
         assert_almost_equal(_shown(frame, crowd[i]).c3y, Float32(5.5), atol=1e-5)
     blend.release(_test_free_pages)
