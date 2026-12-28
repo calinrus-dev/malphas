@@ -1,0 +1,1 @@
+- HUD: `HudOverlay.choose` and `draw_button` give a project buttons for the pointer, the keyboard and a gamepad, with the same result in Workbench Play and the Player. While project systems run, the arrows and Enter no longer move the selection of the scene tree. Rebuild project systems.

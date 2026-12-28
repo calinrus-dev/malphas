@@ -1,14 +1,17 @@
-"""HUD quads that a project system draws and the host puts over the frame. An ECS resource points to them."""
+"""HUD quads that a project system draws and the host puts over the frame, and the input of its buttons. An ECS resource."""
 
 from std.sys import size_of
 from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_register_resource
 from ecs.world_memory import free_pages
-from hud import HudQuad
+from hud import HudButton, HudFocus, HudInput, HudQuad, HudRect
+from input import INPUT_KEY_TAB, InputActionMap
 from scene.gpu_slots import scene_resource
+from scene.scene_state import scene_state_get
+from .gameplay import HUD_ACTION_ACCEPT, HUD_ACTION_NEXT, HUD_ACTION_PRESS, HUD_ACTION_PREVIOUS, HUD_AXIS_STICK
 
-comptime RESOURCE_HUD_HASH: UInt64 = 0x4D4C504848554451  # "MLPHHUDQ"
+comptime RESOURCE_HUD_HASH: UInt64 = 0x4D4C504848554442  # "MLPHHUDB"
 comptime HUD_OVERLAY_QUADS: Int = 512
 comptime _BUFFER_BYTES: UInt64 = 16384
 
@@ -44,6 +47,17 @@ struct HudOverlay(Copyable, Movable):
     var height: Float32
     var count: Int
     var address: UInt64
+    var input: HudInput
+    var focus: HudFocus
+    var keys_held: UInt32  # `action_down_mask` of this tick, for the next one
+    var stick: Int  # Side to which the stick was pushed
+
+    def choose(mut self, buttons: Span[HudButton, _]) -> UInt32:
+        """The button that the player chose in this tick, or 0. Call it once per tick with the whole list, before drawing.
+
+        The focus starts again after a tick without a call.
+        """
+        return self.focus.update(self.input, buttons)
 
     def _quads(ref self) -> Pointer[HudQuad, origin_of(self)]:
         return Pointer[HudQuad, origin_of(self)](unsafe_from_address=Int(self.address))
@@ -56,13 +70,44 @@ struct HudOverlay(Copyable, Movable):
         return Span(unsafe_ptr=self._quads(), length=min(max(self.count, 0), HUD_OVERLAY_QUADS))
 
 
-def sim_bind_hud_resource(mut ecs: World, buffer: HudBuffer, width: UInt32, height: UInt32):
-    """Publishes an empty HUD of that size. The host binds it before each project tick, as `sim_bind_physics_resource`."""
+def sim_bind_hud_resource(
+    mut ecs: World, buffer: HudBuffer, width: UInt32, height: UInt32, x: UInt32, y: UInt32, pointer: Bool,
+    keys: InputActionMap,
+):
+    """Publishes an empty HUD of that size with the input of the tick. The host binds it before each project tick, as
+    `sim_bind_physics_resource`. (x, y) is its corner in the window, and `pointer` says that no panel of the host has it."""
     if buffer.address == 0:
         return
     if not sim_hud(ecs) and ecs_register_resource(ecs.raw_mut(), RESOURCE_HUD_HASH, size_of[HudOverlay]()) < 0:
         return
-    sim_hud(ecs).value()[] = HudOverlay(Float32(width), Float32(height), 0, buffer.address)
+    var last = sim_hud(ecs).value()[].copy()  # Zeros before the first tick
+    var focus = last.focus if last.focus.live else HudFocus.NONE
+    focus.live = False
+
+    # X11 repeats a held key as a release and a press.
+    var fresh = keys.action_edge_pressed_mask & ~last.keys_held
+    var step = Int((fresh >> UInt32(HUD_ACTION_NEXT)) & 1) - Int((fresh >> UInt32(HUD_ACTION_PREVIOUS)) & 1)
+    if keys.is_key_down(INPUT_KEY_TAB) and (last.keys_held >> UInt32(HUD_ACTION_NEXT)) & 3 != 0:
+        step = 0  # Shift went up or down while Tab was held.
+    var push = keys.axis(HUD_AXIS_STICK)
+    var side = 0 if push == 0.0 else last.stick  # 0 is the dead zone
+    if abs(push) > 0.6:
+        side = 1 if push > 0.0 else -1
+    if side != 0 and side != last.stick:
+        step = side
+
+    var at_x = keys.mouse_x - Float32(x)
+    var at_y = keys.mouse_y - Float32(y)
+    var over = pointer and keys.pointer_valid != 0 and scene_state_get(ecs).capture_pointer == 0
+    over = over and HudRect(0.0, 0.0, Float32(width), Float32(height)).contains(at_x, at_y)
+    var input = HudInput(
+        at_x, at_y, over, keys.mouse_dx != 0.0 or keys.mouse_dy != 0.0, keys.action_just_pressed(HUD_ACTION_PRESS),
+        keys.action_just_released(HUD_ACTION_PRESS), keys.action_down(HUD_ACTION_PRESS), step,
+        (fresh >> UInt32(HUD_ACTION_ACCEPT)) & 1 != 0,
+    )
+    sim_hud(ecs).value()[] = HudOverlay(
+        Float32(width), Float32(height), 0, buffer.address, input, focus, keys.action_down_mask, side,
+    )
 
 
 def sim_hud(ref world: World) -> Optional[Pointer[HudOverlay, origin_of(world)]]:

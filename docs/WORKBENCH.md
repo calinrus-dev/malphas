@@ -87,11 +87,37 @@ Workbench Play and the Player pass a project the same input map, `make_third_per
 | Axis 1, forward is positive | W and S | Left stick or D-pad |
 | `GAMEPLAY_ACTION_JUMP` | Space or J | A |
 | `GAMEPLAY_ACTION_SPRINT` | Q. `third_person_input_from_map` also takes Shift | |
+| `HUD_ACTION_ACCEPT` | Enter | A |
+| `HUD_ACTION_NEXT` | Tab, Down or Right | D-pad down or right |
+| `HUD_ACTION_PREVIOUS` | Shift+Tab, Up or Left | D-pad up or left |
+| `HUD_ACTION_PRESS` | Left mouse button | |
+| `HUD_AXIS_STICK`, down is positive | | Left stick |
 
 - In the Player, R restarts the project from the authored scene. If the restart fails, the game goes on and the log reports it. F11 enters and leaves fullscreen, and Escape releases a [captured pointer](#camera-and-pointer-of-a-game). No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
 - In Workbench Play, the editor keeps F1, F5, F11, Escape and the Ctrl shortcuts while project systems run. Every other key goes to the project, so pause with the **Pause** button. Once paused, Space resumes. Without systems, as in **Data only**, Space also pauses.
 
-The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the physics step of the same tick, in Workbench Play and in the Player. A tick is always 1/60 s and `dt` says so, at any frame rate: at 30 FPS a frame runs two, and at 144 FPS most frames run none and show the scene between the last two ticks. Presses, pointer motion and scroll wait for the next tick, which reads them once. A frame over 0.25 s runs 15 ticks and drops the rest of its time. So that a 60 Hz display runs one tick per frame, the game follows its rate from 59.64 to 60.36 Hz and gains up to 0.7 % on displays from about 53 to 70 Hz. A project that needs the wall clock must not count ticks. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 synthesized sounds. Workbench shows the HUD inside the viewport, also while Play is paused. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
+The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the physics step of the same tick, in Workbench Play and in the Player. A tick is always 1/60 s and `dt` says so, at any frame rate: at 30 FPS a frame runs two, and at 144 FPS most frames run none and show the scene between the last two ticks. Presses, pointer motion and scroll wait for the next tick, which reads them once. A frame over 0.25 s runs 15 ticks and drops the rest of its time. So that a 60 Hz display runs one tick per frame, the game follows its rate from 59.64 to 60.36 Hz and gains up to 0.7 % on displays from about 53 to 70 Hz. A project that needs the wall clock must not count ticks. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 synthesized sounds. Workbench shows the HUD inside the viewport, also while Play is paused. [Buttons in the HUD](#buttons-in-the-hud) take the pointer, the keyboard and a gamepad. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
+
+### Buttons in the HUD
+
+A system passes its whole list of buttons to `choose` once per tick, and gets the ID of the one chosen in that tick, or 0. Each ID is unique and not 0. Draw the buttons afterwards, so that they show the new focus:
+
+```mojo
+ref overlay = sim_hud(world).value()[]
+var buttons: Array[HudButton, 2] = [HudButton(RESUME, top, True), HudButton(RESPAWN, bottom, True)]
+var chosen = overlay.choose(Span(buttons))
+var focus = overlay.focus
+var list = HudDrawList(overlay.storage(), canvas.area)
+draw_button(list, buttons[0], "RESUME", focus, canvas.px(6.0))
+```
+
+- A click counts when the button is pressed and released over the same `HudButton`. The pointer chooses nothing while the project asks for it, so a menu calls `scene_capture_pointer(world, False)`.
+- The focus starts at the first enabled button. The first tick of a list chooses nothing, and a tick without `choose` forgets the focus.
+- Gamepad A also jumps, so a project must not run its game in a tick with a menu, including the one that closes it. Do not pause with `scene_set_sim_running(world, 0)`: without ticks no button answers.
+
+[`menu.mojo`](../samples/playable_slice/systems/menu.mojo) of the playable slice is a pause menu with two buttons.
+
+### State of a project
 
 `world` belongs to the host and remembers from tick to tick:
 

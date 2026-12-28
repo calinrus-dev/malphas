@@ -11,8 +11,8 @@ from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
     EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
-    EVENT_POINTER_SCROLL, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC,
-    KEY_F11, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
+    EVENT_POINTER_MOV, EVENT_POINTER_SCROLL, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN,
+    KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F11, KEY_TAB, KEY_UP, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
     FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
 from anim_runtime.skin_runtime import (
@@ -36,7 +36,7 @@ from scene.scene_refs import (
     ecs_set_authored_mesh,
 )
 from scene.scene_runtime import scene_step_simulation, scene_world_init
-from scene.scene_state import scene_root, scene_set_camera, scene_set_sim_running, scene_sim_running
+from scene.scene_state import scene_capture_pointer, scene_root, scene_set_camera, scene_set_sim_running, scene_sim_running
 from ecs.slab import (
     COL_GPU_SLOT, COL_PACKED_META, COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY,
     COMP_WORLD, slab_col_f32, slab_col_u32,
@@ -49,8 +49,10 @@ from ecs.world import (
 )
 from ecs.world_core import ecs_register_observer_comp_id
 from ecs.world_storage import ecs_find_resource_by_hash
+from hud import HudButton, HudDrawList, HudRect, draw_button
 from input import (
-    INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_UP,
+    INPUT_KEY_SPACE, INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_BTN_A, INPUT_PAD_BTN_DOWN, INPUT_PAD_BTN_LEFT,
+    INPUT_PAD_BTN_UP,
     InputActionMap,
 )
 from math.vec import Vec3f
@@ -66,7 +68,7 @@ from scene.scene_components import (
 )
 from sim_runtime import (
     FIXED_DT, GAMEPLAY_ACTION_JUMP, GAMEPLAY_ACTION_SPRINT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick,
-    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_load_mscene, sim_register_level_hull,
+    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_hud, sim_load_mscene, sim_register_level_hull,
     sim_set_joint, sim_tick, sim_tick_project_systems, sim_world_destroy,
 )
 from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
@@ -431,7 +433,7 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     var keys = make_third_person_input_map()
     var scratch = _test_alloc_pages(4096, 64).value()
     var folder = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=Int(pio.root))
-    var host = SimHost(pio, folder, UInt64(Int(scratch)), 4096, HudBuffer(), 0, 0, False, True, False, None)
+    var host = SimHost(pio, folder, UInt64(Int(scratch)), 4096, HudBuffer(), 0, 0, 0, 0, True, False, True, False, None)
     if project_first:
         host.service = None
     for _ in range(100):
@@ -683,6 +685,58 @@ def _save_same(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi
 
 def _save_more(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
     _save(world, keys, 1)
+    return 0
+
+
+struct Picks(Movable):
+    """The buttons that a project got from `choose`, in order."""
+
+    var ids: Array[UInt32, 32]
+    var count: Int
+
+    def __init__(out self):
+        self.ids = Array[UInt32, 32](fill=0)
+        self.count = 0
+
+
+comptime BUTTON_STEP: Float32 = 40.0  # From one button to the next. The second one is disabled
+
+
+def _offer(world: UInt64, capture: Bool):
+    """Three buttons around the middle of the HUD."""
+    ref w = world_from_hook(world)
+    scene_capture_pointer(w, capture)
+    var kept = w.take_resource[Picks]()
+    if not kept:
+        kept = Picks()
+    var picks = kept.take()
+    ref overlay = sim_hud(w).value()[]
+    var area = HudRect(0.0, 0.0, overlay.width, overlay.height)
+    var top = HudRect(overlay.width * 0.5 - 50.0, overlay.height * 0.5 - 15.0 - BUTTON_STEP, 100.0, 30.0)
+    var buttons: Array[HudButton, 3] = [
+        HudButton(1, top, True),
+        HudButton(2, HudRect(top.x, top.y + BUTTON_STEP, top.w, top.h), False),
+        HudButton(3, HudRect(top.x, top.y + 2.0 * BUTTON_STEP, top.w, top.h), True),
+    ]
+    var chosen = overlay.choose(Span(buttons))
+    if chosen != 0 and picks.count < 32:
+        picks.ids[picks.count] = chosen
+        picks.count += 1
+    var focus = overlay.focus
+    var list = HudDrawList(overlay.storage(), area)
+    for i in range(3):
+        draw_button(list, buttons[i], "GO", focus, 2.0)
+    overlay.count = list.count
+    _ = w.insert_resource(picks^)
+
+
+def _offer_free(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _offer(world, False)
+    return 0
+
+
+def _offer_captured(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _offer(world, True)
     return 0
 
 
@@ -1029,6 +1083,104 @@ def check_input(mut pio: ProjectIo, stage: Stage) raises:
         rig.run(fps // 5, Float32(1.0) / Float32(fps))
         assert_true(not rig.wb.play_keys.action_buffered(GAMEPLAY_ACTION_JUMP), String("fps ", fps))
         rig.close()
+
+
+def _click(mut rig: Rig, fps: Int, x: Float32, y: Float32) raises:
+    """A press and a release in consecutive frames. At 144 FPS both fall between two ticks."""
+    var seconds = Float32(1.0) / Float32(fps)
+    rig.send(EVENT_POINTER_MOV, 0, x, y)
+    var ticks = rig.clock()[].ticks
+    while rig.clock()[].ticks == ticks:
+        rig.draw(seconds)
+    rig.send(EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+    rig.draw(seconds)
+    rig.send(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+    rig.run(fps // 15, seconds)
+
+
+def _tap(mut rig: Rig, fps: Int, down: UInt32, up: UInt32, code: UInt32, x: Float32 = 0.0, rest: Float32 = 0.0) raises:
+    """An event that presses, and another one that releases once a tick has read the first."""
+    rig.send(down, code, x, 0.0)
+    rig.run(fps // 15, Float32(1.0) / Float32(fps))
+    rig.send(up, code, rest, 0.0)
+    rig.run(fps // 15, Float32(1.0) / Float32(fps))
+
+
+def _picked(mut rig: Rig) raises -> List[UInt32]:
+    var found = rig.world()[].resource[Picks]()
+    var ids = List[UInt32]()
+    for i in range(found.value().get().count):
+        ids.append(found.value().get().ids[i])
+    return ids^
+
+
+def check_hud_buttons(mut pio: ProjectIo, stage: Stage) raises:
+    """Pointer, keyboard and gamepad choose the same buttons in Play and in the Player, at any frame rate."""
+    # Clicks. Enter, Tab, Shift+Tab, Down and Up. D-pad, stick and A. A held Enter
+    var expected: List[UInt32] = [1, 3, 3, 1, 3, 1, 3, 1, 3, 1, 1]
+    var width = UInt32(0)
+    var height = UInt32(0)
+    for captured in [False, True]:
+        for player in [False, True]:
+            for fps in [30, 60, 144]:
+                if captured:
+                    _use(pio, _offer_captured)
+                else:
+                    _use(pio, _offer_free)
+                var note = String("captured ", captured, " player ", player, " fps ", fps)
+                var rig = Rig(stage, player)
+                if player:  # A HUD of the size that Play has
+                    rig.frame()[].fb_width = width
+                    rig.frame()[].fb_height = height
+                rig.run(fps // 15, Float32(1.0) / Float32(fps))
+                width = rig.frame()[].vp_w
+                height = rig.frame()[].vp_h
+                var x = Float32(rig.frame()[].vp_x) + Float32(width) * 0.5
+                var y = Float32(rig.frame()[].vp_y) + Float32(height) * 0.5
+                assert_equal(rig.frame()[].vp_x > 0, not player)
+
+                for row in [Float32(-1.0), Float32(0.0), Float32(1.0)]:
+                    _click(rig, fps, x, y + row * BUTTON_STEP)
+                if captured:
+                    assert_equal(len(_picked(rig)), 0, note)
+                    rig.close()
+                    continue
+                _click(rig, fps, x, Float32(rig.frame()[].vp_y) - 2.0)  # The top bar of Workbench
+
+                if not player:
+                    rig.wb.tree_keyboard = True
+                _tap(rig, fps, EVENT_KEY, EVENT_KEY_UP, KEY_ENTER)
+                var steps: List[UInt32] = [KEY_TAB, KEY_TAB, KEY_DOWN, KEY_UP]
+                for i in range(4):
+                    rig.frame()[].key_modifiers = MOD_SHIFT if i == 1 else UInt32(0)
+                    _tap(rig, fps, EVENT_KEY, EVENT_KEY_UP, steps[i])
+                    rig.frame()[].key_modifiers = 0
+                    _tap(rig, fps, EVENT_KEY, EVENT_KEY_UP, KEY_ENTER)
+
+                _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_DOWN, 1.0)
+                _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0)
+                _tap(rig, fps, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_AXIS, INPUT_PAD_AXIS_LY, 1.0)
+                _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0)
+                _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_UP, 1.0)
+                _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0)
+
+                rig.send(EVENT_KEY, KEY_ENTER)  # X11 repeats a held key as a release and a press.
+                for _ in range(10):
+                    rig.draw(Float32(1.0) / Float32(fps))
+                    rig.send(EVENT_KEY_UP, KEY_ENTER)
+                    rig.send(EVENT_KEY, KEY_ENTER)
+                rig.run(fps // 15, Float32(1.0) / Float32(fps))
+
+                var picked = _picked(rig)
+                assert_equal(len(picked), len(expected), note)
+                for i in range(len(expected)):
+                    assert_equal(picked[i], expected[i], String(note, " pick ", i))
+                ref overlay = sim_hud(rig.world()[]).value()[]
+                assert_equal((overlay.width, overlay.height), (Float32(width), Float32(height)), note)
+                assert_equal((overlay.focus.focused, overlay.count), (UInt32(1), 13), note)  # Three fills, a frame, six letters
+                if not player:
+                    assert_equal(rig.wb.mode, EDITOR_MODE_PLAY)
+                rig.close()
 
 
 def check_hosts_blend(mut pio: ProjectIo, stage: Stage) raises:
@@ -1391,6 +1543,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_skin_clocks()
     check_hosts_blend(pio, stage)
     check_input(pio, stage)
+    check_hud_buttons(pio, stage)
     check_clock(pio, stage)
     check_clip_queue(pio, stage)
     check_project_state(pio, stage)

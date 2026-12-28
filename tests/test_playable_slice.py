@@ -32,6 +32,7 @@ from visual_diff import PpmImage, compare_images, write_png  # noqa: E402
 WIDTH, HEIGHT = 640, 360
 FRAMES = ROOT / "build" / "visual-ci"
 KEY_W, KEY_A, KEY_S, KEY_D, KEY_J, KEY_SHIFT, KEY_SPACE = 25, 38, 39, 40, 44, 50, 65  # X keycodes: evdev + 8.
+KEY_P, KEY_ENTER, KEY_UP, KEY_DOWN = 33, 36, 111, 116
 KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION = 2, 3, 4, 5, 6
 WALL_X, RADIUS, REST_Y = 4.8, 0.35, 0.915  # build_scene.py and CharacterConfig.humanoid().
 PROBE, ARM = 0.22, 4.2  # SpringArmConfig.default().
@@ -40,7 +41,8 @@ POSTS = ((-4.1, -3.0), (0.0, -2.9), (4.1, -2.8))  # systems/drone.mojo, as (x, z
 DRONE_RADIUS, FOLLOW_DISTANCE, TOO_CLOSE = 0.29, 1.8, 1.2
 PILLARS = ((-3.1, -3.4, -2.1, -2.4), (1.4, -3.0, 2.2, -2.2))  # build_scene.py, as (x0, z0, x1, z1).
 SCORE, RESPAWN, STAMINA = (12, 12, 180, 56), (12, 290, 180, 314), (12, 328, 180, 348)  # HUD areas, as (x0, y0, x1, y1).
-TIMEOUT = 40.0  # For all the waits of one test, so the three tests stay under 120 s.
+RESPAWN_BUTTON, RESPAWN_FILL = (320, 200), (248, 190, 276, 210)  # systems/menu.mojo: its middle, and left of its label.
+TIMEOUT = 40.0  # For all the waits of one test, so the four tests stay under 160 s.
 
 
 class X11:
@@ -96,6 +98,9 @@ class X11:
 
     def push_mouse(self, dx: int, dy: int) -> None:
         self._send(self.xtest, 2, struct.pack("<BBxxII8xhh8x", MOTION, 1, 0, 0, dx, dy))
+
+    def move_mouse(self, x: int, y: int) -> None:
+        self._send(self.xtest, 2, struct.pack("<BBxxII8xhh8x", MOTION, 0, 0, 0, x, y))
 
     def screenshot(self, window: int) -> PpmImage:
         reply = self._ask(73, 2, struct.pack("<IhhHHI", window, 0, 0, WIDTH, HEIGHT, 0xFFFFFFFF))
@@ -160,6 +165,7 @@ class Player:
         self.cues: list[str] = []
         self.guard: list[tuple[str, str]] = []
         self.drones: list[Drone] = []
+        self.menu: list[str] = []
         self.deadline = time.monotonic() + TIMEOUT
         self.unread: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -182,6 +188,13 @@ class Player:
             if self.drones and self.samples and accept(self.drones[-1], self.gap()):
                 return self.drones[-1]
 
+    def until_menu(self, state: str) -> None:
+        """Reads up to the next MENU line, which has to say `state`."""
+        while self._read(f"MENU {state}") != "MENU":
+            pass
+        if self.menu[-1] != state:
+            raise AssertionError(f"the menu reported {self.menu[-1]!r} instead of {state!r}")
+
     def gap(self) -> float:
         return math.dist(self.drones[-1][1:3], (self.samples[-1].x, self.samples[-1].z))
 
@@ -203,6 +216,8 @@ class Player:
             self.guard.append((fields[0], fields[1]))
         elif kind == "DRONE":
             self.drones.append(Drone(fields[0], float(fields[1]), float(fields[2]), int(fields[3]), int(fields[4])))
+        elif kind == "MENU":
+            self.menu.append(" ".join(fields))
         elif kind == "PLAYER":
             gait, x, y, z, grounded, blocked, *camera, score, checkpoint = fields
             self.samples.append(Sample(
@@ -453,6 +468,60 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertLess(teal(near), 200)  # From beyond the wall, the wall would fill the view.
         self.assertAlmostEqual(back.x, PAD_X, delta=0.05)
         self.assertEqual(player.bursts.count("checkpoint"), 2)
+
+    def test_menu_with_pointer_and_keyboard(self) -> None:
+        x11, player = self.x11, self.player
+        self.start()
+
+        def tap(keycode: int) -> None:
+            x11.key(KEY_PRESS, keycode)
+            time.sleep(0.1)
+            x11.key(KEY_RELEASE, keycode)
+
+        x11.key(KEY_PRESS, KEY_D)
+        player.until("the checkpoint", lambda s: s.checkpoint)
+        player.until("a step past the pad", lambda s: s.x > PAD_X + 0.4)
+        x11.key(KEY_RELEASE, KEY_D)
+        away = player.until("a stop", lambda s: s.gait == "idle")
+        tap(KEY_P)
+        player.until_menu("open")
+        player.until_menu("focus 1")
+        x11.move_mouse(20, 20)
+        time.sleep(0.5)
+        plain = sum(crop(self.capture("menu"), RESPAWN_FILL).data)
+        x11.move_mouse(*RESPAWN_BUTTON)
+        player.until_menu("focus 2")
+        self.capture_until("menu_hover", lambda image: sum(crop(image, RESPAWN_FILL).data) > 1.2 * plain)
+        x11.key(BUTTON_PRESS, 1)
+        time.sleep(0.1)
+        x11.key(BUTTON_RELEASE, 1)
+        player.until_menu("respawn")
+        back = player.until("a respawn", lambda s: abs(s.x - PAD_X) < 0.05)
+        player.until("a landing on the pad", lambda s: s.gait == "idle" and s.grounded)
+
+        time.sleep(0.5)
+        tap(KEY_P)
+        player.until_menu("open")
+        player.until_menu("focus 1")
+        paused = len(player.samples)
+        x11.key(KEY_PRESS, KEY_D)
+        time.sleep(0.5)
+        x11.key(KEY_RELEASE, KEY_D)
+        tap(KEY_DOWN)
+        player.until_menu("focus 2")
+        tap(KEY_UP)
+        player.until_menu("focus 1")
+        self.assertEqual(len(player.samples), paused)
+        tap(KEY_ENTER)
+        player.until_menu("resume")
+        x11.key(KEY_PRESS, KEY_D)
+        player.until("a step after the menu", lambda s: s.gait == "walk")
+        x11.key(KEY_RELEASE, KEY_D)
+        self.finish()
+
+        print(away, back, sep="\n")
+        self.assertEqual(player.bursts.count("checkpoint"), 2)
+        self.assertNotIn("jump", [s.gait for s in player.samples])
 
     def test_teardown_after_a_failed_assertion(self) -> None:
         """A test that fails with a key down leaves no Player, X server or display socket behind."""

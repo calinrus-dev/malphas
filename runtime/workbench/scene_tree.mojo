@@ -50,6 +50,7 @@ from scene.scene_components import (
     rhi_lookup_scene_comp_ids,
 )
 from scene.scene_state import scene_root
+from workbench.project_systems import project_has_keys
 from workbench.property_names import draw_tree_name
 from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT, scene_color
 from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol, symbol_name
@@ -307,6 +308,8 @@ def draw_scene_tree_panel(
     if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
         state.tree_keyboard = ui_hit_test(state.ui_ctx, list_vp)
     if (state.create_menu_open | state.ctx_menu_open | state.cmd_palette_open | state.app_menu_open | state.shortcuts_open) != 0:
+        state.tree_keyboard = False
+    if project_has_keys(state, frame):  # The arrows and Enter are for the buttons of its HUD.
         state.tree_keyboard = False
     var selected_row = navigate_tree(state, frame, rows_ptr, total_rows, alloc_fn, free_fn)
     var row_gap = Float32(2.0)
