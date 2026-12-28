@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
+from live_requirements import unavailable  # noqa: E402
 from malphas_ctl import advance_play  # noqa: E402
 from new_project import create_project  # noqa: E402
 from playtest_runner import HOST_OPTIONS, Ask, _editor  # noqa: E402
@@ -96,9 +97,10 @@ class GlbReachTests(unittest.TestCase):
         self.assertEqual({name: program.explain(name)[0] for name in COLLIDER_SYMBOLS}, dict.fromkeys(COLLIDER_SYMBOLS, "product"))
 
 
-@unittest.skipIf(MISSING or not PLAYER.exists(), "build the PAL, the shaders and both cores first")
 class GlbPersistTests(unittest.TestCase):
     def setUp(self) -> None:
+        if MISSING or not PLAYER.exists():
+            unavailable("build the PAL, the shaders and both cores first")
         directory = tempfile.TemporaryDirectory(prefix="malphas-glb-")
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)

@@ -15,6 +15,7 @@ static VkDeviceSize g_sizes[5];
 static uint32_t g_requests;
 static int g_buffers_left = INT32_MAX, g_fail_blas, g_lost, g_bad_pack_texture;
 static uint32_t g_rebuilds, g_blas_sets;
+static uint32_t g_pack_uploads, g_pack_live;
 static int g_backed; /* host memory stands in for the GPU buffers */
 
 /* Record the vertex, attribute and index requests, then fail before anything is mapped. */
@@ -34,19 +35,25 @@ int32_t malphas_vk_create_bda_buffer_ex(
     return g_requests < 3u ? 0 : -1;
 }
 void malphas_vk_destroy_bda_buffer(MalphasVkRenderer* r, BdaBuffer* b) { (void)r; free((void*)(uintptr_t)b->bda); memset(b, 0, sizeof(*b)); }
+/* Every pack has one texture, on its first material. Upload n gets slot 50 + n. */
 int32_t malphas_vk_tex_load_from_mpak(
     MalphasVkRenderer* r, const MalphasMpakView* mpak, uint32_t material_count,
     GpuMaterialTexInfo16* out_tex_info, uint32_t* out_emission
 ) {
-    (void)r; (void)mpak; (void)material_count; (void)out_tex_info; (void)out_emission;
-    return g_backed && !g_bad_pack_texture ? 0 : -1;
+    (void)material_count;
+    if (!g_backed || g_bad_pack_texture) return -1;
+    if (!mpak) return 0;
+    out_tex_info[0].albedo_slot = out_emission[0] = 50u + ++g_pack_uploads;
+    r->pbr_tex_count = 1u;
+    ++g_pack_live;
+    return 0;
 }
 int32_t malphas_vk_tex_check_mpak(const MalphasMpakView* mpak, uint32_t material_count) {
     (void)mpak; (void)material_count;
     return 0;
 }
 int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) { (void)data; (void)size; (void)out; return -1; }
-void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) { (void)r; }
+void malphas_vk_tex_destroy_all(MalphasVkRenderer* r) { g_pack_live -= r->pbr_tex_count; r->pbr_tex_count = 0u; }
 
 /* The first two mips of every texture stand in for the GPU images. Texture n gets slot 100 + n. */
 static struct { uint8_t texels[2][16]; uint32_t format, width, height, mips; } g_uploads[8];
@@ -387,8 +394,9 @@ static int check_import_batch(void) {
     static const char* const paths[4] = { "build/batch0.glb", "build/batch1.glb", "build/batch2.glb", "build/batch3.glb" };
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static uint8_t alpha[MAX_MESH_ASSETS];
-    static GpuMeshAsset assets[MAX_MESH_ASSETS], before[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
     static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static MeshRows live;
     static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .mesh_alpha_mask = alpha, .buf_mesh_assets.mapped = assets, .mesh_bounds = bounds,
                                    .rt_enabled = 1u, .device = (VkDevice)1, .device_wait_idle = wait_idle };
     r.rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.rt_blas));
@@ -399,6 +407,8 @@ static int check_import_batch(void) {
     g_backed = 1;
     CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0);
     r.buf_verts.buf = (VkBuffer)1;
+    /* Unused rows repeat mesh 0, whose coverage then differs from that of an import. */
+    ((GpuMaterialTexInfo16*)((GpuMaterial32*)r.buf_materials.mapped + MALPHAS_MAX_GPU_MATERIALS))->flags = MALPHAS_MAT_FLAG_ALPHA_MASK;
 
     const uint32_t rebuilds = g_rebuilds;
     for (uint32_t i = 0u; i < 3u; ++i) CHECK(malphas_vk_renderer_import_glb(&r, paths[i], 1u, &got[i]) == 0);
@@ -410,7 +420,11 @@ static int check_import_batch(void) {
     CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.instances_ptr == got[1].instances_ptr && g_rebuilds == rebuilds + 1u);
 
     /* Each buffer of the pool, the BLASes and the device can fail. */
-    memcpy(before, assets, sizeof(before));
+    memcpy(live.assets, assets, sizeof(assets));
+    memcpy(live.vcounts, vcounts, sizeof(vcounts));
+    memcpy(live.bounds, bounds, sizeof(bounds));
+    memcpy(live.alpha_mask, alpha, sizeof(alpha));
+    const uint32_t materials = r.material_count;
     const BdaBuffer indices = r.buf_indices;
     const uint64_t blas = r.rt_blas_bda[0];
     for (int step = 0; step < 7; ++step) {
@@ -421,8 +435,10 @@ static int check_import_batch(void) {
         CHECK(malphas_vk_renderer_import_glb(&r, paths[3], step % 2 ? 1u : 0u, &again) == (step % 2 ? 0 : -1));
         CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == (step % 2 ? -1 : 0)); /* the first call after a staged file fails */
         CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.first_mesh_id == 5u && !r.staged);
-        CHECK(memcmp(before, assets, sizeof(before)) == 0 && memcmp(&indices, &r.buf_indices, sizeof(indices)) == 0);
-        CHECK(r.mesh_count == 10u && vcounts[9] == 3u && r.rt_blas_bda[0] == blas && r.rt_blas_count == 10u && g_blas_sets == 1u);
+        CHECK(memcmp(live.assets, assets, sizeof(assets)) == 0 && memcmp(live.vcounts, vcounts, sizeof(vcounts)) == 0);
+        CHECK(memcmp(live.bounds, bounds, sizeof(bounds)) == 0 && memcmp(live.alpha_mask, alpha, sizeof(alpha)) == 0);
+        CHECK(r.material_count == materials && memcmp(&indices, &r.buf_indices, sizeof(indices)) == 0);
+        CHECK(r.mesh_count == 10u && r.rt_blas_bda[0] == blas && r.rt_blas_count == 10u && g_blas_sets == 1u);
     }
     g_buffers_left = INT32_MAX;
     g_fail_blas = g_lost = 0;
@@ -459,12 +475,62 @@ static int check_import_batch(void) {
     return 0;
 }
 
+/* A pack with one triangle. The loader adds the five meshes of the studio stage. */
+static int write_pack(const char* path) {
+    struct { MpakHeaderC head; MpakTocEntryC entry; uint8_t pad[32]; MmeshHeaderC mesh; float pos[16]; GpuVertexAttr32 attr[4]; uint32_t idx[16]; } pack = {
+        .head  = { .magic = MALPHAS_MPAK_MAGIC_U64, .version = 1u, .entry_count = 1u, .toc_offset = 64u, .data_offset = 128u, .total_size = sizeof(pack) },
+        .entry = { .path_hash = malphas_fnv1a_64("mesh/0.mmesh", 12u), .data_offset = 128u, .data_size = sizeof(pack) - 128u },
+        .mesh  = { .magic = MALPHAS_MMSH_MAGIC_U64, .version = 1u, .vertex_count = 3u, .index_count = 3u, .aabb_max = { 1.0f, 1.0f, 0.0f } },
+        .pos   = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, .idx = { 0u, 1u, 2u },
+    };
+    pack.head.toc_checksum = malphas_fnv1a_64(&pack.entry, sizeof(pack.entry));
+    FILE* f = fopen(path, "wb");
+    return f && fwrite(&pack, sizeof(pack), 1u, f) && fclose(f) == 0;
+}
+
+/* An import leaves the textures of the live pack alone, and brings the pack back after a reload that lost it. */
+static int check_pack_import(void) {
+    static const char* const paths[3] = { "build/pack0.glb", "build/pack1.glb", "build/pack2.glb" };
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    const char* pack = "build/test_import.mpak";
+    MalphasGlbImport got;
+    CHECK(write_pack(pack));
+    for (uint32_t i = 0u; i < 3u; ++i) CHECK(write_triangle(paths[i], (float)i, i + 1u));
+    g_backed = 1;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[0], 0u, &got) == 0 && got.first_mesh_id == 4u);
+
+    /* The pack has two meshes more than the built-in pool, so the import moves. */
+    CHECK(malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == 7u && g_pack_uploads == 1u);
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[0], 0u, &got) == 0 && got.first_mesh_id == 6u);
+
+    for (uint32_t i = 1u; i < 3u; ++i) { /* the second import follows a failed reload */
+        g_bad_pack_texture = i == 2u;
+        if (i == 2u) CHECK(malphas_vk_renderer_load_pak(&r, pack) == -5 && r.mesh_count == 0u && g_pack_live == 0u);
+        g_bad_pack_texture = 0;
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[i], 0u, &got) == 0);
+        CHECK(got.first_mesh_id == 6u + i * (i + 1u) / 2u && r.mesh_count == got.first_mesh_id + i + 1u);
+        CHECK(g_pack_uploads == i && g_pack_live == 1u && r.pbr_tex_count == 1u);
+        const GpuMaterialTexInfo16* maps = (const GpuMaterialTexInfo16*)((const GpuMaterial32*)r.buf_materials.mapped + MALPHAS_MAX_GPU_MATERIALS);
+        CHECK(maps[0].albedo_slot == 50u + i && *(const uint32_t*)(maps + MALPHAS_MAX_GPU_MATERIALS) == 50u + i);
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    CHECK(g_pack_live == 0u);
+    g_backed = 0;
+    for (uint32_t i = 0u; i < 3u; ++i) CHECK(remove(paths[i]) == 0);
+    return remove(pack);
+}
+
 int main(void) {
     CHECK(check_mesh_volumes() == 0);
     CHECK(check_solid_tree() == 0);
     CHECK(check_glb_import() == 0);
     CHECK(check_glb_textures() == 0);
     CHECK(check_import_batch() == 0);
+    CHECK(check_pack_import() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];

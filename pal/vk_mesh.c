@@ -668,7 +668,7 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
             else rc = -3;
         }
     }
-    if (!rc) rc = upload_mesh_pool(r, loaded, own, count, mats, mat_count, &mpak, path == r->pack_path);
+    if (!rc) rc = upload_mesh_pool(r, loaded, own, count, mats, mat_count, &mpak, path == r->pack_path && r->mesh_count != 0u);
     if (rc) free(lights);
     if (rc == 0) {
         r->pak_lights = lights;
