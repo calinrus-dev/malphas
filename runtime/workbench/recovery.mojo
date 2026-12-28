@@ -1,12 +1,11 @@
 """Recovery copies beside each scene file, and the editor side of close negotiation."""
 
-from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable
+from abi.host import AllocPagesFn, FRAME_FLAG_CLOSE_APPROVED, FrameState, FreePagesFn, HostIoTable
 from ui.ui import UiRect, ui_id, ui_label, ui_panel, ui_toggle_pill
 from vfs.vfs import VFS_OK
-from workbench.documents import document_dirty, document_can_close
 from workbench.play_session import (
-    build_mscene_camera, camera_changed, content_dirty, read_file_hash, scene_file, scene_load_mscene_path,
-    scene_save_default, scene_save_mscene_path,
+    build_mscene_camera, camera_changed, content_dirty, document_dirty, pie_stop, read_file_hash, scene_file,
+    scene_load_mscene_path, scene_save_default, scene_save_mscene_path,
 )
 from workbench.state import EDITOR_MODE_EDIT, LOG_WARN, EditorWorldState, RecoverySession, editor_set_status
 from workbench.state_fmt import LabelText, text_ptr
@@ -22,24 +21,29 @@ enum CloseChoice(TrivialRegisterPassable, Equatable):
     case discard
 
 
-def recovery_due(session: RecoverySession, state: EditorWorldState, now_s: Float64, idle: Bool = False) -> Bool:
-    """`idle` skips the interval: the host may now sleep until the next input."""
+def recovery_due(
+    session: RecoverySession, state: EditorWorldState, now_s: Float64, idle: Bool = False, force: Bool = False,
+) -> Bool:
+    """`idle` skips the interval: the host may now sleep until the next input.
+    `force` also skips the retry delay and the wait for an open dialog, drag or field: there may be no later chance."""
     return (
-        (idle or now_s >= session.next_attempt_s) and now_s >= session.retry_s
-        and not session.pending and state.mode == EDITOR_MODE_EDIT and content_dirty(state)
+        not session.pending and state.mode == EDITOR_MODE_EDIT and content_dirty(state)
         and (current_revision(state.undo) != session.captured or state.document.flags() != session.captured_flags
              or camera_changed(state, session.captured_camera))
-        and state.file_mode == 0 and state.gizmo_drag_axis == 0 and state.asset_drag_active == 0
-        and state.ui_ctx.input.active_id == 0 and not state.ui_ctx.input.text_edit.active
+        and (force or (
+            (idle or now_s >= session.next_attempt_s) and now_s >= session.retry_s
+            and state.file_mode == 0 and state.gizmo_drag_axis == 0 and state.asset_drag_active == 0
+            and state.ui_ctx.input.active_id == 0 and not state.ui_ctx.input.text_edit.active
+        ))
     )
 
 
 def recovery_save_if_due(
     mut session: RecoverySession, mut state: EditorWorldState, frame: FrameState, now_s: Float64,
     recovery_io: HostIoTable, path: Pointer[UInt8, ImmAnyOrigin],
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, idle: Bool = False,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, idle: Bool = False, force: Bool = False,
 ) -> Bool:
-    if not recovery_due(session, state, now_s, idle):
+    if not recovery_due(session, state, now_s, idle, force):
         return False
     var io = recovery_io
     var local = frame
@@ -135,7 +139,7 @@ def _recovery_path(state: EditorWorldState) -> Array[UInt8, 304]:
 
 def recovery_tick(
     mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    idle: Bool = False,
+    idle: Bool = False, force: Bool = False,
 ) -> Bool:
     """Write the recovery copy when due. Return whether one was written."""
     var io = frame.io_table()
@@ -145,9 +149,22 @@ def recovery_tick(
     _track(session, state, frame.io_table_ptr, alloc_fn, free_fn)
     var saved = recovery_save_if_due(
         session, state, frame, Float64(frame.time_seconds), io.value(), text_ptr(session.path), alloc_fn, free_fn, idle,
+        force,
     )
     state.recovery = session^
     return saved
+
+
+def recovery_save_on_shutdown(
+    mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+):
+    """Without an approved close, the host stops for SIGTERM, a failed tick or a failed frame. Keep the unsaved edits."""
+    if (frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0:
+        return
+    # `state.ecs` is the disposable world of Play until Stop brings the authored one back.
+    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
+        return
+    _ = recovery_tick(state, frame, alloc_fn, free_fn, force=True)
 
 
 def draw_recovery_banner(
@@ -199,4 +216,4 @@ def resolve_close(
         case CloseChoice.wait | CloseChoice.cancel: return False
         case CloseChoice.discard: return True
         case CloseChoice.save:
-            return document_can_close(state) or scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK
+            return not document_dirty(state) or scene_save_default(state, frame, alloc_fn, free_fn) == VFS_OK

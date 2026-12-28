@@ -35,6 +35,7 @@ on:
       - "tests/live_requirements.py"
       - "bench/golden_master_rtx3070ti.json"
       - "bench/run_golden_master.py"
+      - "tests/test_editor_recovery.py"
       - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
@@ -78,6 +79,7 @@ on:
       - "tests/live_requirements.py"
       - "bench/golden_master_rtx3070ti.json"
       - "bench/run_golden_master.py"
+      - "tests/test_editor_recovery.py"
       - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
@@ -176,6 +178,9 @@ jobs:
 
       - name: Reopen a project with an imported .glb and play on it in Workbench and the Player
         run: python3 -m unittest -v tests/test_glb_persist.py
+
+      - name: Stop Workbench with unsaved edits and read its recovery copies
+        run: python3 -m unittest -v tests/test_editor_recovery.py
 
       - name: Render consecutive headless showcase frames over Lavapipe
         run: |
