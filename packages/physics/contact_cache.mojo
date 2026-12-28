@@ -4,11 +4,17 @@ from math.vec import Vec3f
 from .contact import PATCH_TOUCHING, ContactPatch, PatchPtr, tangent_basis
 from .mesh_contact import PARALLEL_COSINE
 from .types import BODY_FLAG_SLEEPING, SHAPE_MESH
-from .world import PhysicsWorld
+from .world import PhysicsWorld, load_vec3
 
 comptime TABLE_EMPTY: UInt32 = 0xFFFFFFFF
 # A contact whose normal turned further than this (26 degrees) is another contact.
 comptime CARRY_COS: Float32 = 0.9
+# Two moving bodies that rest face to face keep the offset between their centers, or the load of a tall stack would
+# bend its contacts further as they give way. They keep it up to this change in m and in inner radii of the smaller
+# one, and up to this speed in m/s: bodies that slide past each other would lose angular momentum.
+comptime HOLD_DISTANCE: Float32 = 0.01
+comptime HOLD_SHARE: Float32 = 0.2
+comptime HOLD_SPEED: Float32 = 0.05
 
 
 @always_inline
@@ -48,7 +54,7 @@ def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scal
     A pair with a mesh can have had several patches, and the one with the closest normal counts. If it has
     `several` now, one with another normal is new, or the old load would count twice. Points match by feature
     id. Points whose feature changed share what the lost ones carried, so a face contact that swaps corners
-    keeps its total load.
+    keeps its total load. A contact of three or four points also keeps `apart` (see HOLD_DISTANCE).
     """
     var table = world.u32_col(world.arrays.table)
     var cache = patches_at(world, world.arrays.cache_a)
@@ -75,6 +81,16 @@ def carry_impulses(world: PhysicsWorld, mask: Int, mut patch: ContactPatch, scal
     if best < 0:
         return
     var old = cache[unsafe_offset=best]
+    var a = Int(patch.body_a)
+    var b = Int(patch.body_b)
+    if old.count > 2 and patch.count > 2 and world.f32_col(world.off_inv_mass)[unsafe_offset=b] > Float32(0.0):
+        var inner = world.f32_col(world.off_inner)
+        var most = min(HOLD_DISTANCE, HOLD_SHARE * min(inner[unsafe_offset=a], inner[unsafe_offset=b]))
+        var v = load_vec3(world, world.off_vx, world.off_vy, world.off_vz, b) - load_vec3(
+            world, world.off_vx, world.off_vy, world.off_vz, a
+        )
+        if (patch.apart - old.apart).length_sq() <= most * most and v.length_sq() <= HOLD_SPEED * HOLD_SPEED:
+            patch.apart = old.apart
     var from_t, from_u = tangent_basis(old.normal)
     var to_t, to_u = tangent_basis(patch.normal)
     var lost_n = Float32(0.0)

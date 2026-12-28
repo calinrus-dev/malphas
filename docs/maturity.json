@@ -104,7 +104,7 @@
         { "label": "examples/sim_batch", "path": "examples/sim_batch/README.md" },
         { "label": "bench/PHYSICS", "path": "bench/PHYSICS.md" }
       ],
-      "known_limit": "Unbraced 40-box columns topple with sleep disabled (12311 mm drift); one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T.",
+      "known_limit": "Unbraced 40-box columns sag 108 mm with sleep disabled; one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T.",
       "checks": {
         "file_exists": [
           "packages/physics/world.mojo",

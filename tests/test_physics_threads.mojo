@@ -384,6 +384,40 @@ def test_threads_leave_while_one_sorts_many_pairs() raises:
         physics_world_destroy(w, free)
 
 
+def test_stacks_keep_their_bits_on_any_number_of_threads() raises:
+    """A block of 1000 boxes, a pyramid of 465 and eight columns of 40 whose tops are pushed."""
+    var eight: DispatchJobsFn = on_threads[8]
+    var sixteen: DispatchJobsFn = on_threads[16]
+    var half = Vec3f(0.25, 0.25, 0.25)
+    var expected = UInt64(0)
+    for host in [Optional[DispatchJobsFn](None), Optional(eight), Optional(sixteen)]:
+        var w = PhysicsWorld.empty()
+        var bank = PhysicsJointBank.empty()
+        _ = physics_world_init(w, alloc, 1800)
+        _ = physics_joint_bank_init(bank, alloc, 16, 16)
+        w.sleep_delay_sec = 1e9
+        _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0, 0.6))
+        for i in range(1000):
+            var p = Vec3f(Float32(i % 10), 0.5 + Float32(i // 100), Float32(i // 10 % 10)) * 0.5
+            _ = physics_spawn_body(w, BodyDesc.dynamic_box(p, half, 1, 0, 0.6))
+        for row in range(30):
+            for i in range(30 - row):
+                var p = Vec3f(Float32(i) + 0.5 * Float32(row) - 15, 0.5 + Float32(row), 20)
+                _ = physics_spawn_body(w, BodyDesc.dynamic_box(p, Vec3f(0.5, 0.5, 0.5), 1, 0, 0.6))
+        for i in range(320):
+            var box = BodyDesc.dynamic_box(Vec3f(20 + 2 * Float32(i // 40), 0.25 + 0.5 * Float32(i % 40), 0), half, 1, 0, 0.6)
+            box.vel = Vec3f(0.05 * Float32(i // 40) if i % 40 == 39 else Float32(0), 0, 0)
+            _ = physics_spawn_body(w, box)
+        for _ in range(30):
+            physics_step(w, bank, DT, host)
+        if host:
+            assert_equal(digest(w, bank), expected)
+        expected = digest(w, bank)
+        assert_true(calls_for_threads(w, bank) > 0)
+        physics_joint_bank_destroy(bank, free)
+        physics_world_destroy(w, free)
+
+
 def test_what_the_memory_held_before_changes_nothing() raises:
     var expected = UInt64(0)
     var mesh = PhysicsMesh.empty()

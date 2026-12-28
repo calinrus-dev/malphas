@@ -6,7 +6,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_false, assert_
 
 from math import Quat, Vec3f
 from physics import *
-from physics.world import body_inv_inertia
+from physics.world import body_inv_inertia, load_vec3
 
 comptime DT: Float32 = 1.0 / 60.0
 comptime G: Float32 = 9.81
@@ -155,6 +155,71 @@ def test_piles_stand_for_ten_seconds() raises:
         physics_world_destroy(w, free)
 
 
+def column(count: Int, angle: Float32 = 0, offset: Float32 = 0, kick: Float32 = 0) -> PhysicsWorld:
+    """Cubes of 0.5 m on a slab that falls towards +X, each up to `offset` out of line on both axes. The top one starts
+    at `kick` m/s. The offsets are those of `noise` in bench/physics/scenes.c."""
+    var w = world(floor=False)
+    var turn = Quat.from_axis_angle(Vec3f(0, 0, 1), -angle)
+    var slab = physics_spawn_body(w, BodyDesc.static_box(tilt(Vec3f(0, -1, 0), angle), Vec3f(100, 1, 100), 0, 0.6))
+    physics_set_orientation(w, slab, turn)
+    var seed = UInt32(7)
+    for i in range(count):
+        var out = Array[Float32, 2](fill=0)
+        for k in range(2):
+            seed = seed * 1664525 + 1013904223
+            out[k] = offset * (Float32(Int(seed >> 8)) / 8388608 - 1)
+        var p = tilt(Vec3f(0, 0.25 + 0.5 * Float32(i), 0), angle) + Vec3f(out[0], 0, out[1])
+        var b = physics_spawn_body(w, solid(SHAPE_BOX, p, 0.25))
+        physics_set_orientation(w, b, turn)
+        if i == count - 1:
+            physics_set_velocity(w, b, Vec3f(kick, 0, 0))
+    return w^
+
+
+def places(w: PhysicsWorld) -> List[Vec3f]:
+    var out = List[Vec3f]()
+    for i in range(w.high_water):
+        out.append(load_vec3(w, w.off_px, w.off_py, w.off_pz, i))
+    return out^
+
+
+def farthest(w: PhysicsWorld, start: List[Vec3f], up: Float32 = 1) -> Float32:
+    """How far the worst body is from its start, with `up` times its vertical motion."""
+    var most = Float32(0)
+    var now = places(w)
+    for i in range(len(start)):
+        var d = now[i] - start[i]
+        most = max(most, Vec3f(d.x, d.y * up, d.z).length())
+    return most
+
+
+def test_columns_of_40_boxes_stand() raises:
+    # Straight, out of line, and with a push at the top. On springs of 60 Hz alone more than 19 buckle.
+    for offset, kick in [(Float32(0), Float32(0)), (Float32(0.005), Float32(0)), (Float32(0), Float32(0.2))]:
+        var w = column(40, offset=offset, kick=kick)
+        var start = places(w)
+        for _ in range(1200):
+            physics_step(w, DT)
+            assert_true(farthest(w, start, 0) < Float32(0.25))
+        if offset == 0 and kick == 0:
+            assert_true(farthest(w, start) <= Float32(0.12))
+            assert_true(farthest(w, start, 0) <= Float32(0.005))
+        physics_world_destroy(w, free)
+
+
+def test_columns_on_a_slope_fall_past_their_balance() raises:
+    # The center of ten boxes leaves their base at 5.7 degrees
+    for degrees, seconds in [(3, 20), (7, 2)]:
+        var w = column(10, angle=Float32(degrees) * 0.017453293)
+        var start = places(w)
+        var fell = False
+        for _ in range(60 * seconds):
+            physics_step(w, DT)
+            fell = fell or farthest(w, start, 0) > Float32(0.25)
+        assert_equal(fell, degrees == 7)
+        physics_world_destroy(w, free)
+
+
 def test_box_turned_45_degrees_rests_on_a_box() raises:
     var w = world(floor=False)
     _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.5, 0.5, 0.5), 0, 0.6))
@@ -283,29 +348,43 @@ def test_flight_does_not_depend_on_the_step() raises:
         physics_world_destroy(w, free)
 
 
-def test_free_collision_conserves_momentum() raises:
-    from physics.world import body_inv_inertia
+def lost_momentum(mut w: PhysicsWorld, n: Int) -> Tuple[Float32, Float32]:
+    """Share of the linear momentum, and of the angular one about the origin, that moving cubes lose in `n` steps."""
+    var p = Array[Vec3f, 2](fill=Vec3f(0, 0, 0))
+    var l = Array[Vec3f, 2](fill=Vec3f(0, 0, 0))
+    for when in range(2):
+        for i in range(w.high_water):
+            var v = load_vec3(w, w.off_vx, w.off_vy, w.off_vz, i) * (1 / w.f32_col(w.off_inv_mass)[unsafe_offset=i])
+            var spin = load_vec3(w, w.off_wx, w.off_wy, w.off_wz, i) * (1 / body_inv_inertia(w, i).x)
+            p[when] = p[when] + v
+            l[when] = l[when] + load_vec3(w, w.off_px, w.off_py, w.off_pz, i).cross(v) + spin
+        if when == 0:
+            steps(w, n)
+    return ((p[1] - p[0]).length() / p[0].length(), (l[1] - l[0]).length() / l[0].length())
 
+
+def test_free_collision_conserves_momentum() raises:
     var w = world(floor=False)
     w.gravity_y = 0
     var a = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(0, 0, 0), 0.5, 2, 0.5))
     var b = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(2, 0.3, 0.2), 0.4, 1, 0.5))
     physics_set_velocity(w, a, Vec3f(3, 0, 0))
     physics_set_angular_velocity(w, b, Vec3f(1, 2, 0.5))
-    var p = Array[Vec3f, 2](fill=Vec3f(0, 0, 0))
-    var l = Array[Vec3f, 2](fill=Vec3f(0, 0, 0))
-    for when in range(2):
-        for body in [a, b]:
-            var m = Float32(2 if body == a else 1)
-            var v = physics_get_velocity(w, body) * m
-            var spin = physics_get_angular_velocity(w, body) * (1 / body_inv_inertia(w, body_handle_index(body)).x)
-            p[when] = p[when] + v
-            l[when] = l[when] + physics_get_position(w, body).cross(v) + spin
-        if when == 0:
-            steps(w, 60)
+    var linear, angular = lost_momentum(w, 60)
     assert_true(physics_get_velocity(w, b).x > Float32(2))
-    assert_true((p[1] - p[0]).length() < Float32(1e-4) * p[0].length())
-    assert_true((l[1] - l[0]).length() < Float32(1e-3) * l[0].length())
+    assert_true(linear < Float32(1e-4) and angular < Float32(1e-3))
+    physics_world_destroy(w, free)
+
+
+def test_faces_that_slide_past_each_other_conserve_momentum() raises:
+    var w = world(floor=False)
+    w.gravity_y = 0
+    var a = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(0, 0, 0), 0.5, 2))
+    var b = physics_spawn_body(w, solid(SHAPE_BOX, Vec3f(0.95, 0, 0), 0.4, 1))
+    physics_set_velocity(w, a, Vec3f(0.5, 0, 0))
+    physics_set_velocity(w, b, Vec3f(0, 0.3, 0))
+    var linear, angular = lost_momentum(w, 120)
+    assert_true(linear < Float32(1e-4) and angular < Float32(1e-4))
     physics_world_destroy(w, free)
 
 

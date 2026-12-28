@@ -71,12 +71,12 @@ comptime PATCH_TOUCHING: UInt32 = 1 << 0  # Carried an impulse or overlapped in 
 
 @fieldwise_init
 struct ContactPatch(TrivialRegisterPassable):
-    """176-byte contact of one pair, kept between steps so impulses start from their last value.
+    """192-byte contact of one pair, kept between steps so impulses start from their last value.
 
     `x, y, z` are relative to the center of body A at the start of the step, in world axes. `jn`,
     `jt` and `ju` are the impulses of the last substep along the normal and the two tangents of
     `tangent_basis(normal)`. The generations tell a reused body slot from the body that made the
-    contact.
+    contact. `apart` leads from the center of A to that of B, now or in an earlier step (see `carry_impulses`).
     """
 
     var body_a: UInt32
@@ -97,6 +97,8 @@ struct ContactPatch(TrivialRegisterPassable):
     var jn: PatchF32
     var jt: PatchF32
     var ju: PatchF32
+    var apart: Vec3f
+    var spare: UInt32
 
     @always_inline
     def point(self, k: Int) -> Vec3f:
@@ -119,4 +121,4 @@ def tangent_basis(n: Vec3f) -> Tuple[Vec3f, Vec3f]:
 
 
 def verify_contact_layouts():
-    comptime assert size_of[ContactPatch]() == 176, "ContactPatch must be 176 bytes"
+    comptime assert size_of[ContactPatch]() == 192, "ContactPatch must be 192 bytes"

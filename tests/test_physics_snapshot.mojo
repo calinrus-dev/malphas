@@ -104,6 +104,31 @@ def test_a_snapshot_repeats_the_same_bits() raises:
     _ = len(buffer)
 
 
+def test_a_tall_column_goes_on_from_a_snapshot() raises:
+    """Its contacts hold offsets from earlier steps, which the poses do not tell."""
+    var w, bank = rig(64, 16)
+    w.sleep_delay_sec = 1e9
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0), 0, 0.6))
+    for i in range(40):
+        var box = BodyDesc.dynamic_box(Vec3f(0, 0.25 + 0.5 * Float32(i), 0), Vec3f(0.25, 0.25, 0.25), 1, 0, 0.6)
+        box.vel = Vec3f(0.2 if i == 39 else Float32(0), 0, 0)
+        _ = physics_spawn_body(w, box)
+    for _ in range(600):
+        physics_step(w, bank, DT)
+    var bytes = physics_snapshot_bytes(w, bank)
+    var buffer = List[UInt8](length=Int(bytes), fill=0)
+    var at = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buffer.unsafe_ptr()))
+    assert_equal(physics_snapshot_save(w, bank, at, bytes), bytes)
+    for _ in range(60):
+        physics_step(w, bank, DT)
+    var w2, bank2 = rig(64, 16)
+    assert_true(physics_snapshot_load(w2, bank2, at, bytes))
+    for _ in range(60):
+        physics_step(w2, bank2, DT)
+    assert_equal(digest(w2, 0), digest(w, 0))
+    _ = len(buffer)
+
+
 def test_a_world_that_grows_repeats_the_same_bits() raises:
     """It moves while the pile falls, the column was just woken and a box sleeps in a groove, with settings of its own."""
     var corners = [Vec3f(21, 0.9, -3), Vec3f(21, 0.9, 3), Vec3f(23, 0.4, -3), Vec3f(23, 0.4, 3), Vec3f(25, 0.9, -3), Vec3f(25, 0.9, 3)]
