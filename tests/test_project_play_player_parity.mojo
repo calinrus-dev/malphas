@@ -9,8 +9,8 @@ from std.utils import StaticTuple
 from abi.host import (
     EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
     FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC, KEY_F11,
-    MALPHAS_ABI_VERSION, MOUSE_LEFT, VK_CAP_REBAR, FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent,
-    ParticleEmitFn, ParticleEmitter, VkCaps,
+    MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOUSE_LEFT, VK_CAP_REBAR, FrameState, GpuTelemetry, HostIoTable, HostTable,
+    InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
 from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import (
@@ -427,6 +427,8 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
     ]
     var gpu = GpuTelemetry.empty()
     gpu.swarm_table_ptr = UInt64(Int(tables.unsafe_ptr()))
+    gpu.reserved0 = MESH_POOL_BUILTIN  # With a GPU, Workbench opens a project only on the built-in meshes.
+    gpu.mesh_count = 3
     var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
 
     # The clip lasts 1 s and has its cues at 0.5 s. In the last run a third cue switches the state of the skin.
@@ -445,6 +447,7 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
         var wb = EditorWorldState()
         assert_equal(editor_world_init(wb, _test_alloc_pages, _test_free_pages), Int32(0))
         _draw_editor(wb, f, caps)
+        assert_true(wb.document.project.length > 0)
         for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
             if kind == CueKind.gameplay and not gameplay:
                 continue
