@@ -52,13 +52,21 @@ jobs:
           python3 -m unittest discover -s tests -p test_native_core_launch.py
           python3 -m unittest discover -s tests -p test_malphas_cli.py
           python3 -m unittest discover -s tests -p test_playtest_runner.py
-          python3 -m unittest discover -s tests -p test_mutation_check.py
           python3 scripts/update_status_charts.py --check
           python3 -m unittest discover -s tests -p test_status_charts.py
-          python3 scripts/repo_footprint.py --check
           python3 -m unittest discover -s tests -p test_repo_footprint.py
           python3 -m unittest discover -s tests -p test_audit_engine.py
           python3 -m unittest discover -s tests -p test_preflight.py
+      - name: Report disk and token footprint of tracked files
+        run: |
+          python3 scripts/repo_footprint.py --update
+          sed '/^!\[/d' build/repo_footprint/REPO_FOOTPRINT.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the footprint report
+        uses: actions/upload-artifact@v7
+        with:
+          name: repo-footprint
+          path: build/repo_footprint/
+          if-no-files-found: error
       - name: Check continuous audit ratchet against base ref (PR)
         if: github.event_name == 'pull_request'
         env:

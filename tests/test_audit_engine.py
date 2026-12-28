@@ -61,8 +61,8 @@ class AuditEngineTest(unittest.TestCase):
             "schema": 1,
             "metrics": {},
             "pillars": {
-                "net": {"R": 0.0, "Q": 8.75, "gap": 8.75, "symbols": 25, "prod_symbols": 0},
-                "physics": {"R": 7.5, "Q": 8.0, "gap": 0.5, "symbols": 400, "prod_symbols": 350},
+                "net": {"R": 0.0, "rigor": 8.75, "gap": 8.75, "symbols": 25, "prod_symbols": 0},
+                "physics": {"R": 7.5, "rigor": 8.0, "gap": 0.5, "symbols": 400, "prod_symbols": 350},
             },
         }
         same_r = copy.deepcopy(baseline)
@@ -89,6 +89,23 @@ class AuditEngineTest(unittest.TestCase):
         current = audit_engine.collect_audit(ROOT)
         self.assertEqual(audit_engine.check_against_baseline(current, baseline), [])
 
+    def test_base_with_the_former_rigor_key_keeps_the_ratchet(self):
+        """A base committed when `rigor` was called `Q` loads under the new name and still rejects regressions."""
+        current = audit_engine.collect_audit(ROOT)
+        former = copy.deepcopy(current)
+        for scores in former["pillars"].values():
+            scores["Q"] = scores.pop("rigor")
+        shown = subprocess.CompletedProcess([], 0, stdout=json.dumps(former))
+        with mock.patch.object(subprocess, "run", return_value=shown):
+            base = audit_engine.load_baseline_from_ref(ROOT, "origin/main")
+        self.assertEqual(base, current)
+
+        worse = copy.deepcopy(current)
+        worse["metrics"]["unused_symbols"] += 1
+        worse["pillars"]["physics"]["R"] -= 1.0
+        errors = audit_engine.check_baseline_integrity(current, worse, base, set())
+        self.assertEqual(len(errors), 2, errors)
+
     def test_base_ratchet_blocks_self_certified_baseline_inflation(self):
         """A PR cannot hide a metric regression by inflating scripts/audit_baseline.json in HEAD."""
         base_audit = {
@@ -98,7 +115,7 @@ class AuditEngineTest(unittest.TestCase):
                 "total_mojo_suites": 80,
             },
             "pillars": {
-                "physics": {"R": 7.9, "Q": 8.0, "gap": 0.1, "symbols": 400, "prod_symbols": 350},
+                "physics": {"R": 7.9, "rigor": 8.0, "gap": 0.1, "symbols": 400, "prod_symbols": 350},
             },
         }
         regressed_audit = copy.deepcopy(base_audit)

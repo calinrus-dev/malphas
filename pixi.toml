@@ -38,7 +38,6 @@ update-status-charts = "python3 scripts/update_status_charts.py"
 footprint = "python3 scripts/repo_footprint.py --local"
 footprint-full = "python3 scripts/repo_footprint.py --with-submodules"
 update-footprint = "python3 scripts/repo_footprint.py --update"
-test-footprint = "python3 scripts/repo_footprint.py --check"
 bench-scenes = { cmd = "python3 bench/run_scene_suite.py", depends-on = ["build-shaders", "build-player", "build-pal"] }
 bench-lights = { cmd = "python3 bench/run_lights.py .", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
 bench-gpu = { cmd = "python3 bench/run_gpu_bench.py", depends-on = ["build-shaders", "build-player", "build-pal", "bake-showcase"] }
@@ -100,7 +99,7 @@ test-sdk = "python3 scripts/build_sdk.py --test"
 test-wasm = "python3 -m unittest tests/test_wasm_target.py"
 test-samples = "mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/net_loopback/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/procgen_nav_terrain/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src examples/minimal_3d/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/anim_ragdoll/main.mojo"
 # CI runs the three shards of `test` on separate machines.
-test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-footprint", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-workbench", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
+test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-workbench", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
 test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-mojo", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime", "test-samples"] }
 test = { depends-on = ["test-tools", "test-engine", "test-standalone"] }
 

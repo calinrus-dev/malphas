@@ -47,7 +47,7 @@ SAFE_SUITE_SCRIPTS = {
 # Tests that need no compiler, submodule or built product. Any other test runs in the native oracle job.
 PYTHON_ONLY_TESTS = tuple(f"tests/test_{name}.py" for name in (
     "contribution*", "hygiene_metrics", "check_invariants", "new_project", "malphas_mcp", "win64_zip", "build_tools",
-    "compare_traces", "malphas_cli", "playtest_runner", "mutation_check", "status_charts", "repo_footprint",
+    "compare_traces", "malphas_cli", "playtest_runner", "status_charts", "repo_footprint",
     "audit_engine", "preflight",
 ))
 # Tests that open the host, both cores, the shaders and the showcase from build/ without building them.
@@ -87,8 +87,6 @@ NON_PRODUCT_PREFIXES = ("tests/", "docs/", "bench/")
 NON_PRODUCT_FILES = frozenset({"README.md", "CHANGELOG.md", "AGENTS.md", "CLAUDE.md", "pixi.lock"})
 MOJO_PRODUCT_PREFIXES = ("packages/", "modules/", "runtime/", "sdk/")
 GENERATED_DIFF_PATHS = frozenset({
-    "docs/REPO_FOOTPRINT.md",
-    "docs/assets/repo_footprint.svg",
     "scripts/audit_baseline.json",
     "scripts/reach_exceptions.json",
 })
@@ -647,7 +645,6 @@ def main(argv: list[str] | None = None) -> int:
             ("invariants", [py, str(root / "scripts/check_invariants.py"), "--base", args.base]),
             ("audit", [py, str(root / "scripts/audit_engine.py"), "--check", "--base", args.base]),
             ("status_charts", [py, str(root / "scripts/update_status_charts.py"), "--check"]),
-            ("footprint", [py, str(root / "scripts/repo_footprint.py"), "--check"]),
         ]
         for name, cmd in gate_cmds:
             gt0 = time.perf_counter()

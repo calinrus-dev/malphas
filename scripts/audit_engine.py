@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline, deterministic engine strictness audit, R/Q pillar scoring, and CATH-001 anti-cathedral gate."""
+"""Offline, deterministic engine strictness audit, reach/rigor pillar scoring, and CATH-001 anti-cathedral gate."""
 
 from __future__ import annotations
 
@@ -281,11 +281,11 @@ def _compute_pillars(
         size_ratio = ok_size / len(mojo_files) if mojo_files else 1.0
         raw_addrs = _count_raw_addresses(root, cfg["dirs"])
         raw_score = max(0.0, 1.0 - raw_addrs / 60.0)
-        quality = round(10.0 * (0.35 * o3_ratio + 0.25 * test_presence + 0.20 * size_ratio + 0.20 * raw_score), 2)
+        rigor = round(10.0 * (0.35 * o3_ratio + 0.25 * test_presence + 0.20 * size_ratio + 0.20 * raw_score), 2)
         pillars_out[pillar] = {
             "R": reach,
-            "Q": quality,
-            "gap": round(quality - reach, 2),
+            "rigor": rigor,
+            "gap": round(rigor - reach, 2),
             "symbols": b["total"],
             "prod_symbols": b["prod"],
         }
@@ -293,7 +293,7 @@ def _compute_pillars(
 
 
 def collect_audit(root: Path) -> dict:
-    """Collects deterministic audit metrics and pillar R/Q scores offline."""
+    """Collects deterministic audit metrics and pillar reach/rigor scores offline."""
     root = root.resolve()
     program = symbol_reach.Program(root)
     prod_used, _ = program.trace_used(program.product_entry_points())
@@ -347,7 +347,11 @@ def load_baseline_from_ref(root: Path, base_ref: str, rel_path: Path = BASELINE_
     )
     if res.returncode != 0 or not res.stdout.strip():
         return None
-    return json.loads(res.stdout)
+    baseline = json.loads(res.stdout)
+    for scores in baseline.get("pillars", {}).values():
+        if "Q" in scores:  # Name of `rigor` in baselines committed before the rename.
+            scores["rigor"] = scores.pop("Q")
+    return baseline
 
 
 def check_against_baseline(
@@ -399,7 +403,7 @@ def check_baseline_integrity(current: dict, head_baseline: dict, base_baseline: 
 
 
 def check_cathedral_gate(root: Path, base_ref: str, current: dict, baseline: dict) -> list[str]:
-    """CATH-001: reject expanding a pillar where Q - R >= 4.0 by > 40 product lines without raising R."""
+    """CATH-001: reject expanding a pillar where rigor - R >= 4.0 by > 40 product lines without raising R."""
     diff = subprocess.check_output(
         ["git", "diff", "--numstat", base_ref, "HEAD"], cwd=root, text=True
     )
@@ -423,10 +427,10 @@ def check_cathedral_gate(root: Path, base_ref: str, current: dict, baseline: dic
         base_p = baseline.get("pillars", {}).get(pillar)
         if cur_p is None or base_p is None:
             continue
-        gap = round(cur_p["Q"] - cur_p["R"], 2)
+        gap = round(cur_p["rigor"] - cur_p["R"], 2)
         if gap >= CATHEDRAL_GAP and cur_p["R"] <= base_p["R"]:
             errors.append(
-                f"CATH-001 {pillar}: Q={cur_p['Q']:.2f} exceeds R={cur_p['R']:.2f} by {gap:.2f} (>= {CATHEDRAL_GAP:.1f}) "
+                f"CATH-001 {pillar}: rigor={cur_p['rigor']:.2f} exceeds R={cur_p['R']:.2f} by {gap:.2f} (>= {CATHEDRAL_GAP:.1f}) "
                 f"and diff adds +{added} product lines without raising R (baseline {base_p['R']:.2f}). "
                 "Connect this pillar to products before expanding it."
             )
@@ -434,7 +438,7 @@ def check_cathedral_gate(root: Path, base_ref: str, current: dict, baseline: dic
 
 
 def format_markdown(audit: dict) -> str:
-    """Renders a deterministic Markdown summary of the audit metrics and R/Q pillar table."""
+    """Renders a deterministic Markdown summary of the audit metrics and reach/rigor pillar table."""
     m = audit["metrics"]
     lines = [
         "# Malphas Continuous Engine Audit",
@@ -455,15 +459,17 @@ def format_markdown(audit: dict) -> str:
         f"| Documentation truth errors (`DOCS-001`) | {m['docs_truth_errors']} | 0 |",
         f"| Visual/packaging `skipTest` sites | {m['visual_ci_skips']} | lower |",
         "",
-        "## Pillar Reach (R) vs Quality (Q)",
+        "## Pillar Reach (R) vs Rigor",
         "",
-        "| Pillar | R (0-10) | Q (0-10) | Q - R | Product Symbols | Gate |",
+        "Rigor scores `-O3 --Werror` suites, test files, file sizes and raw addresses. It says nothing about product quality.",
+        "",
+        "| Pillar | R (0-10) | Rigor (0-10) | Rigor - R | Product Symbols | Gate |",
         "| --- | ---: | ---: | ---: | ---: | --- |",
     ]
     for pillar, p in sorted(audit["pillars"].items()):
         status = "CATHEDRAL" if p["gap"] >= CATHEDRAL_GAP else "OK"
         lines.append(
-            f"| `{pillar}` | {p['R']:.2f} | {p['Q']:.2f} | {p['gap']:+.2f} | "
+            f"| `{pillar}` | {p['R']:.2f} | {p['rigor']:.2f} | {p['gap']:+.2f} | "
             f"{p['prod_symbols']}/{p['symbols']} | {status} |"
         )
     return "\n".join(lines) + "\n"

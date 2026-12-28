@@ -124,7 +124,7 @@ Subsystem status tracked in [`docs/maturity.json`](docs/maturity.json) with clos
 | Platform: macOS Apple Silicon | `Experimental` | [`pal_macos_win.c`](pal/pal_macos_win.c), [`macos.yml`](.github/workflows/macos.yml), [`CI`](docs/CI.md) | macos.yml builds the PAL and runs the C gates outside pull requests; Cocoa/MoltenVK surface presentation and core loading require manual testing on Apple Silicon. |
 <!-- AUTO:STATUS_TABLE:END -->
 
-Tracked disk and token weight is audited separately in [`docs/REPO_FOOTPRINT.md`](docs/REPO_FOOTPRINT.md) ([SVG](docs/assets/repo_footprint.svg); inspect local caches and builds with `pixi run footprint`).
+`pixi run update-footprint` writes the disk and token weight of the tracked files to `build/repo_footprint/`, and CI attaches the same report to each run. `pixi run footprint` adds local caches and builds.
 
 ---
 

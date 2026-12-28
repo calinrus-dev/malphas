@@ -19,96 +19,42 @@ import repo_footprint as fp_mod
 
 
 class RepoFootprintTests(unittest.TestCase):
-    def test_live_repo_footprint_check_passes(self) -> None:
-        res = subprocess.run(
-            [sys.executable, str(SCRIPT), "--root", str(ROOT), "--check"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
-        self.assertIn("PASS REPO FOOTPRINT", res.stdout)
+    def test_report_is_not_tracked(self) -> None:
+        generated = ("docs/REPO_FOOTPRINT.md", "docs/assets/repo_footprint.svg")
+        tracked = subprocess.run(["git", "ls-files", "--", *generated], cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual(tracked.stdout, "")
 
-    def test_generated_svg_is_valid_xml(self) -> None:
-        svg_path = ROOT / "docs" / "assets" / "repo_footprint.svg"
-        self.assertTrue(svg_path.is_file())
-        svg_text = svg_path.read_text(encoding="utf-8")
-        self.assertIn("9 CATEGORIES", svg_text)
-        self.assertNotIn("TAXONOMY " + "V2", svg_text)
-        svg = ET.parse(svg_path).getroot()
-        self.assertEqual(svg.tag, f"{SVG_NS}svg")
-        self.assertIsNotNone(svg.find(f".//{SVG_NS}g[@id='disk-bars']"))
-        self.assertIsNotNone(svg.find(f".//{SVG_NS}g[@id='token-bars']"))
-
-    def test_temp_git_repo_update_determinism_and_drift(self) -> None:
+    def test_update_writes_a_deterministic_report_under_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            subprocess.run(["git", "init", "-q"], cwd=work, check=True)
-            (work / "packages" / "ecs").mkdir(parents=True)
-            (work / "packages" / "ecs" / "a.mojo").write_text("def f():\n    pass\n", encoding="utf-8")
-            subprocess.run(["git", "add", "packages/ecs/a.mojo"], cwd=work, check=True)
-
-            chk_fail = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(chk_fail.returncode, 0)
-            self.assertIn("DRIFT:", chk_fail.stderr)
-
-            upd1 = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--update"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(upd1.returncode, 0, msg=upd1.stdout + upd1.stderr)
-            svg1 = (work / "docs/assets/repo_footprint.svg").read_text(encoding="utf-8")
-            doc1 = (work / "docs/REPO_FOOTPRINT.md").read_text(encoding="utf-8")
-
-            upd2 = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--update"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(upd2.returncode, 0, msg=upd2.stdout + upd2.stderr)
-            self.assertEqual(svg1, (work / "docs/assets/repo_footprint.svg").read_text(encoding="utf-8"))
-            self.assertEqual(doc1, (work / "docs/REPO_FOOTPRINT.md").read_text(encoding="utf-8"))
-
-            chk_ok = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(chk_ok.returncode, 0, msg=chk_ok.stdout + chk_ok.stderr)
-
-            # Adding a tracked file triggers drift
-            (work / "packages" / "ecs" / "b.mojo").write_text("def g():\n    return 1\n", encoding="utf-8")
-            subprocess.run(["git", "add", "packages/ecs/b.mojo"], cwd=work, check=True)
-            chk_drift = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", str(work), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(chk_drift.returncode, 0)
-            self.assertIn("DRIFT:", chk_drift.stderr)
-
-    def test_check_asks_for_a_new_report_past_five_percent(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
+            work = Path(tmp) / "repo"
             source = work / "packages" / "ecs" / "a.mojo"
             source.parent.mkdir(parents=True)
-            source.write_text("# 3456789\n" * 1000, encoding="utf-8")
+            source.write_text("def f():\n    pass\n", encoding="utf-8")
             subprocess.run(["git", "init", "-q"], cwd=work, check=True)
             subprocess.run(["git", "add", "."], cwd=work, check=True)
-            self.assertEqual(fp_mod.sync_or_check(work, check=False), 0)
-            for lines, code in ((960, 0), (1040, 0), (940, 1), (1060, 1)):
-                source.write_text("# 3456789\n" * lines, encoding="utf-8")
-                self.assertEqual(fp_mod.sync_or_check(work, check=True), code, msg=f"{lines} lines")
 
-            # After a merge that took each file from another side
-            source.write_text("# 3456789\n" * 1000, encoding="utf-8")
-            svg = work / fp_mod.SVG_REL
-            svg.write_text(svg.read_text(encoding="utf-8").replace("~2,500 tokens</title>", "~2,600 tokens</title>"), encoding="utf-8")
-            self.assertEqual(fp_mod.sync_or_check(work, check=True), 1)
+            other = Path(tmp) / "other"
+            for extra in ([], ["--out-dir", str(other)]):
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--root", str(work), "--update", *extra],
+                    capture_output=True,
+                    text=True,
+                )
+                with self.subTest(args=extra):
+                    self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+            report = work / "build" / "repo_footprint"
+            self.assertFalse((work / "docs").exists())
+            self.assertTrue((report / "REPO_FOOTPRINT.md").is_file())
+            for name in ("REPO_FOOTPRINT.md", "repo_footprint.svg"):
+                self.assertEqual((report / name).read_bytes(), (other / name).read_bytes())
+            doc = (report / "REPO_FOOTPRINT.md").read_text(encoding="utf-8")
+            self.assertIn("](repo_footprint.svg)", doc)
+            self.assertIn("| `packages/ecs` | 1 |", doc)
+            svg = ET.parse(report / "repo_footprint.svg").getroot()
+            self.assertEqual(svg.tag, f"{SVG_NS}svg")
+            for bars in ("disk-bars", "token-bars"):
+                self.assertIsNotNone(svg.find(f".//{SVG_NS}g[@id='{bars}']"))
 
     def test_local_json_schema(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

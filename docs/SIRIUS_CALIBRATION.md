@@ -4,7 +4,7 @@ Reference data, physical tables, and headless Vulkan calibration benchmarks prod
 
 ## Sampling and Energy Conservation Bank (`assets/luts/`)
 
-Baked on NVIDIA A100-SXM4-80GB (`15 MiB` raw, `0` AI context tokens under `binary_assets` in [REPO_FOOTPRINT.md](REPO_FOOTPRINT.md)). Manifest and SHA-256 hashes live in [`assets/luts/sampling_energy_manifest.json`](../assets/luts/sampling_energy_manifest.json).
+Baked on NVIDIA A100-SXM4-80GB (`15 MiB` raw, `0` AI context tokens). Manifest and SHA-256 hashes live in [`assets/luts/sampling_energy_manifest.json`](../assets/luts/sampling_energy_manifest.json).
 
 | File | Dimensions & format | Key verified metrics |
 | --- | --- | --- |
@@ -241,7 +241,7 @@ Bistro at 1920x1080, median frame of four interleaved runs per camera:
 
 ## Headless NVIDIA L4 (24 GB Ada) Reference Benchmarks
 
-Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK_KHR_ray_query`) via [`bench/colab_l4_aaa_suite.sh`](../bench/colab_l4_aaa_suite.sh) and [`bench/colab_l4_bistro.sh`](../bench/colab_l4_bistro.sh):
+Measured on Colab NVIDIA L4 (`24 GB`, driver `580.82.07`, Vulkan `1.4.312` + `VK_KHR_ray_query`) via [`bench/colab_l4_aaa_suite.sh`](../bench/colab_l4_aaa_suite.sh), with the 4K Bistro row from `python3 bench/run_bistro_bench.py --headless --width 3840 --height 2160 --frames 120 --warmup 20`:
 
 - **Amazon Bistro Exterior (`2.83M` tris, `20,638` emissives, 266 BC7 KTX2):**
   - 1080p RT: `7.99–10.03 ms` (`99.7–125.1 FPS`, Sirius `2.70–3.25 ms`); Tier-0 SDF: `5.76–7.30 ms` (`137.0–173.5 FPS`).
