@@ -42,7 +42,7 @@ from package_common import (  # noqa: E402
     _sha256_file,
     _stage_engine_assets,
 )
-from build_core import build_project_systems  # noqa: E402
+from build_core import build_project_systems, release_manifest, release_root  # noqa: E402
 from project_update import _scene_pack, validate_project  # noqa: E402
 
 PROFILES = ("debug", "release")
@@ -315,11 +315,16 @@ def pack_project(
     sys_name = platform.system().lower()
     arch = platform.machine().lower()
     lib_ext = ".dylib" if sys_name == "darwin" else ".so"
-    art_root = (build_dir.resolve() if build_dir is not None else (ROOT / "build"))
-
-    pal_bin = art_root / "verify" / "pal_posix"
-    player_lib = art_root / "host-player" / f"libmalphas_core{lib_ext}"
-    shaders_dir = art_root / "shaders"
+    release = release_root()
+    if release and build_dir is None:
+        pal_bin = release / "libexec" / "malphas_pal"
+        player_lib = release / "lib" / f"libmalphas_player{lib_ext}"
+        shaders_dir = ROOT / "shaders"
+    else:
+        art_root = build_dir.resolve() if build_dir is not None else ROOT / "build"
+        pal_bin = art_root / "verify" / "pal_posix"
+        player_lib = art_root / "host-player" / f"libmalphas_core{lib_ext}"
+        shaders_dir = art_root / "shaders"
     for label, path in (("pal", pal_bin), ("player_lib", player_lib), ("shaders", shaders_dir)):
         if not path.exists():
             raise FileNotFoundError(f"Missing required runtime artifact '{label}' at {path}")
@@ -336,11 +341,21 @@ def pack_project(
         if spv.stat().st_size == 0:
             raise RuntimeError(f"Shader file is empty: {spv}")
 
-    _clear_bundle_dir(out_dir, project_dir)
+    built = release_manifest()
+    git_sha = built["git_sha"] if built else _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
+    has_systems_lib = not skip_systems_build
+    systems_lib = f"libmalphas_project_systems{lib_ext}"
+    with tempfile.TemporaryDirectory(prefix="malphas_pack_lib_") as td:
+        # Build first: a failed build must keep the earlier bundle.
+        if has_systems_lib:
+            _compile_project_systems(project_dir, fields["systems"], profile, Path(td) / systems_lib)
+        _clear_bundle_dir(out_dir, project_dir)
+        (out_dir / "lib").mkdir(parents=True)
+        if has_systems_lib:
+            shutil.copy2(Path(td) / systems_lib, out_dir / "lib" / systems_lib)
     for sub in (
         "bin",
         "libexec",
-        "lib",
         "share/malphas/shaders",
         "share/malphas/project",
         "share/malphas/assets",
@@ -351,16 +366,6 @@ def pack_project(
     shutil.copy2(pal_bin, out_dir / "libexec" / "malphas_pal")
     _make_executable(out_dir / "libexec" / "malphas_pal")
     shutil.copy2(player_lib, out_dir / "lib" / f"libmalphas_player{lib_ext}")
-
-    has_systems_lib = False
-    if not skip_systems_build:
-        _compile_project_systems(
-            project_dir,
-            fields["systems"],
-            profile,
-            out_dir / "lib" / f"libmalphas_project_systems{lib_ext}",
-        )
-        has_systems_lib = True
 
     for spv in spv_files:
         shutil.copy2(spv, out_dir / "share" / "malphas" / "shaders" / spv.name)
@@ -399,7 +404,6 @@ def pack_project(
         payload_files.append({"path": rel, "size": fpath.stat().st_size, "sha256": digest})
         agg.update(f"{digest}  {rel}\n".encode("utf-8"))
 
-    git_sha = _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
     manifest: dict[str, object] = {
         "name": project_dir.name,
         "bundle_type": "project-package",

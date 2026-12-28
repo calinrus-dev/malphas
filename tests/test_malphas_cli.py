@@ -279,9 +279,10 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
         self.assertEqual(self._run_cli(*engine, "play", "--demo", str(proj)).returncode, 2)
         with self.subTest("a release without the engine sources"):
-            play = self._run_cli(*engine, "play", str(proj))
-            self.assertEqual((play.returncode, play.stdout), (1, ""))
-            self.assertIn("cannot compile the systems of a project", play.stderr)
+            for action in ("dev", "play", "pack"):
+                lost = self._run_cli(*engine, action, str(proj))
+                self.assertEqual((lost.returncode, lost.stdout), (1, ""))
+                self.assertIn(f"cannot compile the systems of a project for `malphas {action}`", lost.stderr)
         for action in ("dev", "play"):
             with self.subTest(action=action):
                 lost = self._run_cli(*engine, action)
@@ -289,9 +290,8 @@ class TestMalphasCLI(unittest.TestCase):
                 for hint in (str(self.tmp.resolve()), f"malphas {action} <dir>", "malphas new <dir>", "--demo"):
                     self.assertIn(hint, lost.stderr)
                 self.assertRegex(self._run_cli(*engine, action, "--demo").stdout, r"^PAL_ARGS:(?!.*--project).*showcase\.mpak")
-        here = subprocess.run([sys.executable, str(CLI), *engine, "dev"], cwd=proj, capture_output=True, text=True, check=True)
-        self.assertIn(f"--project {proj.resolve()}", here.stdout)
-        self.assertIn("only from a source checkout", here.stderr)
+        here = subprocess.run([sys.executable, str(CLI), *engine, "dev", "--dry-run"], cwd=proj, capture_output=True, text=True, check=True)
+        self.assertIn(str(proj.resolve()), json.loads(here.stdout)["command"])
 
     def _stub_checkout(self, host: str, compiler: str) -> tuple[Path, dict[str, str]]:
         """A checkout with shell stubs for the host and the compiler, and an environment with that compiler on PATH."""
@@ -386,10 +386,7 @@ class TestMalphasCLI(unittest.TestCase):
         (proj / "assets" / "palette.json").write_text('{"palette": [0, 255]}\n', encoding="utf-8")
         fake_build = _make_fake_build_dir(self.tmp)
 
-        # The guide exports MALPHAS_HOME. An installed bundle has no packer, so the one of the checkout runs.
-        installed = {**os.environ, "MALPHAS_HOME": str(_make_fake_release_bundle(self.tmp))}
-
-        for profile, env in (("debug", None), ("release", installed)):
+        for profile in ("debug", "release"):
             with self.subTest(profile=profile):
                 out_dir = self.tmp / f"packed-{profile}"
                 res = self._run_cli(
@@ -402,7 +399,6 @@ class TestMalphasCLI(unittest.TestCase):
                     "--build-dir",
                     str(fake_build),
                     "--skip-systems-build",
-                    env=env,
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn(f"PASS PACK PROJECT | profile={profile}", res.stdout)

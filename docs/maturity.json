@@ -295,7 +295,7 @@
         { "label": "check_hygiene", "path": "scripts/check_hygiene.py" },
         { "label": "ci.yml", "path": ".github/workflows/ci.yml" }
       ],
-      "known_limit": "Release binaries are not code-signed; extracted release bundles cannot run malphas pack without a source checkout.",
+      "known_limit": "Release binaries are not code-signed; an extracted release needs the Mojo version that built it to compile and pack projects.",
       "checks": {
         "file_exists": [
           "scripts/malphas_cli.py",

@@ -71,14 +71,23 @@ def fingerprint(source: Path) -> bytes:
     return digest.digest()
 
 
+def release_root() -> Path | None:
+    """The folder of the release that keeps these scripts in `share/malphas`. None in a checkout."""
+    if ROOT.parts[-2:] != ("share", "malphas") or not (ROOT.parents[1] / "manifest.json").is_file():
+        return None
+    return ROOT.parents[1]
+
+
+def release_manifest() -> dict | None:
+    """What a release records about its own build. None in a checkout."""
+    release = release_root()
+    return json.loads((release / "manifest.json").read_text(encoding="utf-8")) if release else None
+
+
 def release_mojo_version() -> str | None:
-    """The compiler that built the cores of a release, which keeps these scripts in `share/malphas`. None in a checkout."""
-    if ROOT.parts[-2:] != ("share", "malphas"):
-        return None
-    manifest = ROOT.parents[1] / "manifest.json"
-    if not manifest.is_file():
-        return None
-    return json.loads(manifest.read_text(encoding="utf-8"))["mojo_version"]
+    """The compiler that built the cores of a release. None in a checkout."""
+    manifest = release_manifest()
+    return manifest["mojo_version"] if manifest else None
 
 
 def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
@@ -128,8 +137,10 @@ def mojo_version() -> str:
 def build_project_systems(stage: Path, out_lib: Path, opt: str = "-O3") -> subprocess.CompletedProcess[str]:
     """Compiles the systems folder that `<stage>/game_systems` links to into the library that the hosts load.
 
-    Every tool calls this, so a project that runs in Workbench also packs.
+    Every tool calls this, so a project that runs in Workbench also packs. Raises ValueError if a release finds another Mojo.
     """
+    if release_root():
+        mojo_version()
     job = run_mojo("build", opt, *host_cpu_flags(), "-I", str(stage), *mojo_include_flags(),
                    "--emit", "shared-lib", str(ROOT / "scripts" / "project_module.mojo"), "-o", str(out_lib))
     if job.returncode and "error:" not in job.stderr + job.stdout:  # The system killed it, for example without memory.

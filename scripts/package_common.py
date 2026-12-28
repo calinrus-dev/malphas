@@ -96,7 +96,10 @@ def _stage_engine_assets(share_dir: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
         shutil.copy2(ROOT / "assets" / "acoustics" / name, dst / name)
-    shutil.copytree(ROOT / "assets" / "luts", share_dir / "assets" / "luts")
+    luts = share_dir / "assets" / "luts"
+    luts.mkdir()  # copytree would keep the mode of a read-only release, and the next pack could not delete the folder.
+    for table in (ROOT / "assets" / "luts").iterdir():
+        shutil.copy2(table, luts / table.name)
 
 
 def _make_executable(path: Path) -> None:

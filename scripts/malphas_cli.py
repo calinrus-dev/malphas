@@ -661,13 +661,13 @@ def _checkout_script(args: argparse.Namespace, mod_name: str):
     return mod
 
 
-def _project_build(args: argparse.Namespace):
-    """The builder of the engine that runs the project. The Player refuses systems from other engine sources."""
+def _engine_script(args: argparse.Namespace, mod_name: str):
+    """A script that builds systems, from the engine that runs them. Its hosts refuse those of other engine sources."""
     root, mode = discover_engine_root(args.engine_root)
-    if mode == "bundle" and not (root / "share" / "malphas" / "scripts" / "project_build.py").is_file():
-        sys.exit(f"error: the release in {root} cannot compile the systems of a project. Install a newer release, "
-                 "or set MALPHAS_HOME to a source checkout.")
-    return _checkout_script(args, "project_build")
+    if mode == "bundle" and not (root / "share" / "malphas" / "scripts" / f"{mod_name}.py").is_file():
+        sys.exit(f"error: the release in {root} cannot compile the systems of a project for `malphas {args.command}`. "
+                 "Install a newer release, or set MALPHAS_HOME to a source checkout.")
+    return _checkout_script(args, mod_name)
 
 
 def cmd_new(args: argparse.Namespace) -> int:
@@ -712,12 +712,13 @@ def build_launch_command(
     core = paths[core_key]
     shaders = paths["shaders"]
     missing: list[str] = []
+    fix = "extract the release archive again" if mode == "bundle" else "run `pixi run {}`"
     if pal is None:
-        missing.append(f"host binary ({paths['pal_expected']}) — run `pixi run build-pal`")
+        missing.append(f"host binary ({paths['pal_expected']}) — {fix.format('build-pal')}")
     if core is None:
-        missing.append(f"{'editor' if is_editor else 'player'} core ({paths[exp_key]}) — run `pixi run {build_task}`")
+        missing.append(f"{'editor' if is_editor else 'player'} core ({paths[exp_key]}) — {fix.format(build_task)}")
     if shaders is None:
-        missing.append(f"shaders directory ({paths['shaders_expected']}) — run `pixi run build-shaders`")
+        missing.append(f"shaders directory ({paths['shaders_expected']}) — {fix.format('build-shaders')}")
     if missing:
         raise FileNotFoundError(
             "Missing runtime artifact(s):\n  - " + "\n  - ".join(missing) + "\nRun `malphas doctor` for details."
@@ -764,14 +765,11 @@ def _run_launch(action: str, args: argparse.Namespace, extra_args: list[str]) ->
             print(json.dumps({"command": cmd, "mode": mode}))
             return 0
         if project is not None and action == "play":
-            rc = _project_build(args).play(project, cmd, env)
-        elif project is None or mode == "bundle":
-            if project is not None:
-                print("note: Workbench compiles the systems of a project only from a source checkout, so none run here. "
-                      "`malphas play` builds and runs them.", file=sys.stderr)
+            rc = _engine_script(args, "project_build").play(project, cmd, env)
+        elif project is None:
             rc = subprocess.call(cmd, env=env)
         else:
-            rc = _checkout_script(args, "project_editor").open_project(project, extra_args)
+            rc = _engine_script(args, "project_editor").open_project(project, extra_args)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -782,17 +780,17 @@ def cmd_build(args: argparse.Namespace) -> int:
     """`malphas build`, and `malphas check`, which also has the Player load the project and run a tick."""
     project = args.project_dir.expanduser().resolve()
     launch = partial(build_launch_command, "play", project, ["--check-player"], engine_root=args.engine_root)
-    return _project_build(args).report(project, args.json, launch if args.command == "check" else None)
+    return _engine_script(args, "project_build").report(project, args.json, launch if args.command == "check" else None)
 
 
 def cmd_playtest(args: argparse.Namespace) -> int:
     launch = partial(build_launch_command, "dev", engine_root=args.engine_root)
     project = args.project_dir.expanduser().resolve()
-    return _checkout_script(args, "playtest_runner").playtest(args.script, project, launch, args.json)
+    return _engine_script(args, "playtest_runner").playtest(args.script, project, launch, args.json)
 
 
 def cmd_pack(args: argparse.Namespace) -> int:
-    mod = _checkout_script(args, "pack_project")
+    mod = _engine_script(args, "pack_project")
     project_dir = args.project_dir.expanduser().resolve()
     out_dir = args.out
     if out_dir is None:

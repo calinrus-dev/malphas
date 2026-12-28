@@ -471,6 +471,8 @@ echo library > "$out"
 """
 PAL_STUB = """#!/bin/sh
 printf '%s\\n' "$@" >> "$TRACE/pal"
+printf '%s\\n' "$PWD" "$MALPHAS_RESOURCE_DIR" > "$TRACE/host"
+if [ -n "$MOCK_HOST" ]; then unset PYTHONPATH; exec $MOCK_HOST "$@"; fi
 """
 # Python loads this at startup and logs every file that the CLI opens, its own modules included.
 OPEN_TRACE = """import os, sys
@@ -496,6 +498,7 @@ class ExtractedReleaseTests(unittest.TestCase):
         cls.tools = tmp / "tools"
         _write_stub(cls.tools / "mojo", MOJO_STUB)
         _write_stub(cls.tools / "sitecustomize.py", OPEN_TRACE)
+        _write_stub(cls.tools / "llvm-nm", "#!/bin/sh\n")  # The cores are text here. test_pack_project.py covers the symbol gate.
 
         engine = tmp / "engine"
         engine.mkdir()
@@ -510,7 +513,7 @@ class ExtractedReleaseTests(unittest.TestCase):
             (engine / name).parent.mkdir(parents=True, exist_ok=True)
             (engine / name).write_bytes(b"stub")
         path = f"{cls.tools}:{os.environ['PATH']}"
-        with mock.patch.multiple(package_dist, ROOT=engine, DIST_DIR=engine / "dist"), \
+        with mock.patch.multiple(package_dist, ROOT=engine, DIST_DIR=engine / "dist", _capture=lambda _: "abc1234"), \
                 mock.patch.dict(os.environ, PATH=path, MOJO_VERSION=RELEASE_MOJO):
             archive = package_dist.build_release_bundle()[1]
         cls.release = _extract_tarball(archive, tmp / "user apps")
@@ -523,10 +526,10 @@ class ExtractedReleaseTests(unittest.TestCase):
         self.trace = self.work / "trace"
         self.trace.mkdir()
 
-    def malphas(self, *args: str, version: str = RELEASE_MOJO, error: str = "") -> subprocess.CompletedProcess[str]:
+    def malphas(self, *args: str, version: str = RELEASE_MOJO, error: str = "", host: str = "") -> subprocess.CompletedProcess[str]:
         env = _isolated_env(self.work / "home", {
             "PATH": f"{self.tools}:/usr/bin:/bin", "PYTHONPATH": str(self.tools), "PYTHONDONTWRITEBYTECODE": "1",
-            "TRACE": str(self.trace), "MOJO_VERSION": version, "MOJO_ERROR": error,
+            "TRACE": str(self.trace), "MOJO_VERSION": version, "MOJO_ERROR": error, "MOCK_HOST": host,
         })
         return subprocess.run([sys.executable, str(self.release / "bin" / "malphas"), *args], cwd=self.work, env=env,
                               capture_output=True, text=True, timeout=60)
@@ -534,6 +537,12 @@ class ExtractedReleaseTests(unittest.TestCase):
     def logged(self, tool: str) -> list[str]:
         log = self.trace / tool
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def assert_stays_in_release(self, script: str) -> None:
+        opened = [Path(name) for name in self.logged("open")]
+        self.assertIn(self.release / "share/malphas/scripts" / script, opened)
+        # The interpreter of the Pixi environment lives in the checkout.
+        self.assertEqual([name for name in opened if name.is_relative_to(ROOT) and not name.is_relative_to(ROOT / ".pixi")], [])
 
     def test_release_ships_the_project_sources_and_its_mojo_version(self) -> None:
         manifest = json.loads((self.release / "manifest.json").read_text(encoding="utf-8"))
@@ -561,10 +570,76 @@ class ExtractedReleaseTests(unittest.TestCase):
         for source in (*includes, Path(next(arg for arg in compiler if arg.endswith("project_module.mojo")))):
             self.assertTrue(source.exists() and source.is_relative_to(self.release), source)
 
-        opened = [Path(name) for name in self.logged("open")]
-        self.assertIn(self.release / "share/malphas/scripts/project_build.py", opened)
-        # The interpreter of the Pixi environment lives in the checkout.
-        self.assertEqual([name for name in opened if name.is_relative_to(ROOT) and not name.is_relative_to(ROOT / ".pixi")], [])
+        self.assert_stays_in_release("project_build.py")
+
+    def test_dev_builds_the_systems_and_keeps_the_layout_in_the_project(self) -> None:
+        self.assertEqual(self.malphas("new", "my game").returncode, 0)
+        job = self.malphas("dev", "my game", "--screenshot", "a.ppm")
+        self.assertEqual((job.returncode, job.stderr), (0, ""))
+        project = self.work / "my game"
+        self.assertEqual(self.logged("host"), [str(project), str(self.release / "share" / "malphas")])
+        host = self.logged("pal")
+        options = dict(zip(host[::2], host[1::2], strict=True))
+        self.assertEqual(options.pop("--systems-stage"), str(Path(self.logged("mojo")[-1]).parent))
+        self.assertEqual(options, {
+            "--core": str(self.release / "lib" / f"libmalphas_editor{host_core_ext()}"), "--pak": "@builtin",
+            "--shaders": str(self.release / "share/malphas/shaders"), "--project": str(project),
+            "--screenshot": str(self.work / "a.ppm"),
+        })
+        self.assert_stays_in_release("project_editor.py")
+
+    @unittest.skipUnless(sys.platform == "linux", "only the Linux host has an IPC socket")
+    def test_playtest_stays_inside_the_release(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        steps = [{"tool": "bind_role", "entity_id": 3, "role": "move"}, {"play": True}, {"ticks": 60, "keys": ["D"]},
+                 {"expect": {"role": "move", "axis": "x", "delta": 2.0, "tolerance": 0.05}}]
+        (self.work / "walk.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
+        job = self.malphas("playtest", "walk.json", "game", host=f"{sys.executable} {ROOT / 'tests' / 'test_playtest_runner.py'}")
+        self.assertEqual((job.returncode, job.stdout), (0, "PASS walk.json | 4 steps, 60 ticks\n"), job.stderr)
+        self.assertIn(str(self.release / "lib" / f"libmalphas_editor{host_core_ext()}"), self.logged("pal"))
+        self.assert_stays_in_release("playtest_runner.py")
+
+    def test_pack_ships_the_player_of_the_release(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        share = self.release / "share" / "malphas"
+        for profile in ("debug", "release"):
+            with self.subTest(profile=profile):
+                job = self.malphas("pack", "game", "--profile", profile, "--out", profile)
+                self.assertEqual(job.returncode, 0, job.stderr)
+                out = self.work / profile
+                manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual((manifest["git_sha"], manifest["systems_compiled"]), ("abc1234", True))
+                for packed, source in (("libexec/malphas_pal", self.release / "libexec/malphas_pal"),
+                                       ("share/malphas/assets/acoustics/phoenix_fem_modal_72.bin",
+                                        share / "assets/acoustics/phoenix_fem_modal_72.bin")):
+                    self.assertEqual((out / packed).read_bytes(), source.read_bytes())
+                self.assertEqual({spv.name for spv in (out / "share/malphas/shaders").iterdir()},
+                                 {spv.name for spv in (share / "shaders").iterdir()})
+        self.assert_stays_in_release("pack_project.py")
+
+    def test_pack_twice_from_a_read_only_release(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        self.addCleanup(_chmod_tree_rw, self.release)
+        _chmod_tree_ro(self.release)
+        for _ in range(2):
+            job = self.malphas("pack", "game", "--out", "packed")
+            self.assertEqual(job.returncode, 0, job.stderr)
+
+    def test_missing_release_files_are_named(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        for command, entry, hint in (("dev", "editor", "extract the release archive again"), ("pack", "player", "'player_lib'")):
+            core = self.release / "lib" / f"libmalphas_{entry}{host_core_ext()}"
+            hidden = core.rename(core.with_suffix(".hidden"))
+            try:
+                job = self.malphas(command, "game")
+            finally:
+                hidden.rename(core)
+            with self.subTest(command=command):
+                self.assertEqual(job.returncode, 1)
+                self.assertIn(str(core), job.stderr)
+                self.assertIn(hint, job.stderr)
+                self.assertNotIn("pixi run", job.stderr)
+        self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
 
     def test_another_mojo_version_stops_before_the_compiler_and_the_host(self) -> None:
         self.assertEqual(self.malphas("new", "game").returncode, 0)
@@ -575,6 +650,20 @@ class ExtractedReleaseTests(unittest.TestCase):
                 self.assertRegex(job.stderr, r"\Aerror: [^\n]+\n\Z")
                 self.assertIn(f"{RELEASE_MOJO}, but found {OTHER_MOJO}", job.stderr)
         self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
+        packed = self.malphas("pack", "game", "--out", "packed")
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        bundle = self.work / "packed"
+        files = {path: path.read_bytes() for path in bundle.rglob("*") if path.is_file()}
+        self.assertLessEqual({bundle / "manifest.json", bundle / "bin" / "malphas-project-player"}, files.keys())
+        compiled = self.logged("mojo")
+        for command, code in (("dev", 0), ("pack", 1)):  # Workbench still opens, with the error in its Console.
+            with self.subTest(command=command):
+                out = ("--out", "packed") if command == "pack" else ()
+                job = self.malphas(command, "game", *out, version=OTHER_MOJO)
+                self.assertEqual(job.returncode, code)
+                self.assertIn(f"{RELEASE_MOJO}, but found {OTHER_MOJO}", job.stderr)
+        self.assertEqual(self.logged("mojo"), compiled)
+        self.assertEqual({path: path.read_bytes() for path in bundle.rglob("*") if path.is_file()}, files)
 
     def test_play_does_not_open_a_project_that_fails_to_compile(self) -> None:
         self.assertEqual(self.malphas("new", "game").returncode, 0)
