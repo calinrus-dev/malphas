@@ -57,7 +57,8 @@ struct Probe(Copyable):
 
 @fieldwise_init
 struct Counts(TrivialRegisterPassable):
-    """A resource of the test: the address of a table with the vaults that each build destroyed, by its number."""
+    """A resource of the test: the address of a table with the vaults that each build destroyed, by its number, and
+    then the squads."""
 
     var address: UInt64
 
@@ -79,6 +80,27 @@ struct Vault(Movable):
     def __deinit__(deinit self):
         var free = self.free
         free(self.page, 4096)
+        self.ended[] += 1
+
+
+struct Foe(Copyable):
+    var data: Array[UInt64, Int(BUILD)]
+
+    def __init__(out self):
+        self.data = Array[UInt64, Int(BUILD)](fill=0)
+
+
+struct Squad(Movable):
+    """State with the same fields in both builds. Only the elements of its list differ, which no schema hash shows."""
+
+    var foes: List[Foe]
+    var ended: Pointer[UInt64, MutUntrackedOrigin]
+
+    def __init__(out self, counts: Counts):
+        self.foes = [Foe(), Foe()]
+        self.ended = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(counts.address)).unsafe_offset(2 + Int(BUILD))
+
+    def __deinit__(deinit self):
         self.ended[] += 1
 
 
@@ -110,6 +132,9 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     if Bool(counts) and not world.resource[Vault]():
         var vault = Vault(world, counts.value().get())
         _ = world.insert_resource(vault^)
+    if Bool(counts) and not world.resource[Squad]():
+        var squad = Squad(counts.value().get())
+        _ = world.insert_resource(squad^)
 
     var probe = world.resource[Probe]().value().get().copy()
     probe.tick += 1

@@ -11,9 +11,11 @@ from abi.host import HostIoTable
 from audio import MalphasAudioWorld
 from ecs import Read, World
 from ecs.archetype import INVALID_ENTITY
+from ecs.planar_meta import schema_hash_of
 from ecs.slab import COMP_RENDER, COMP_TRANSFORM
 from ecs.world import ecs_despawn, ecs_spawn_archetype
-from game_systems import Counts, Health, Probe, SHOTS, Seen, Visit
+from ecs.world_storage import ecs_find_resource_by_hash
+from game_systems import Counts, Health, Probe, SHOTS, Seen, Squad, Visit
 from input import InputActionMap
 from scene.gpu_slots import scene_gpu_slot_count
 from scene.scene_runtime import scene_world_init
@@ -24,7 +26,7 @@ comptime JobFn = def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None
 
 
 def _blocks() -> Pointer[UInt64, MutUntrackedOrigin]:
-    """The live blocks of `_alloc`, then the vaults that build 1 and build 2 destroyed."""
+    """The live blocks of `_alloc`, then the vaults that build 1 and build 2 destroyed, then the squads."""
     var key = String("MALPHAS_WORLD_BLOCKS\0")
     var text = external_call["getenv", Int](key.as_bytes().unsafe_ptr())
     keep(key)
@@ -33,7 +35,7 @@ def _blocks() -> Pointer[UInt64, MutUntrackedOrigin]:
 
 def _publish_blocks():
     var key = String("MALPHAS_WORLD_BLOCKS\0")
-    var text = String(external_call["calloc", Int](3, 8)) + "\0"
+    var text = String(external_call["calloc", Int](5, 8)) + "\0"
     _ = external_call["setenv", Int32](key.as_bytes().unsafe_ptr(), text.as_bytes().unsafe_ptr(), Int32(1))
     keep(key); keep(text)
 
@@ -175,7 +177,8 @@ def main() raises:
     assert_equal(world.raw().observer_count, UInt32(1))
     assert_equal(world.resource[Probe]().value().get().tick, UInt32(5))
 
-    # Fifty reloads change the fields of `Vault`. The build that made one destroys it, and nothing piles up.
+    # Fifty reloads change the fields of `Vault`, and what the list in `Squad` holds under the same hash.
+    # The build that made one destroys it, and nothing piles up.
     var ended = _blocks().unsafe_offset(1)
     assert_true(world.insert_resource(Counts(UInt64(Int(_blocks())))))
     var live = UInt64(0); var slots = UInt32(0)
@@ -187,11 +190,16 @@ def main() raises:
         if i == 0:
             live = _blocks()[]; slots = world.raw().resource_count
         assert_equal((_blocks()[], world.raw().resource_count), (live, slots))
-        assert_equal((ended[], ended[unsafe_offset=1]), (UInt64((i + 1) // 2), UInt64(i // 2)))
+        assert_true(ecs_find_resource_by_hash(world.raw(), schema_hash_of[Squad]()) >= 0, "the builds share the hash of Squad")
+        for kind in range(2):
+            var gone = (ended[unsafe_offset=2 * kind], ended[unsafe_offset=2 * kind + 1])
+            assert_equal(gone, (UInt64((i + 1) // 2), UInt64(i // 2)), String("vaults, then squads: ") + String(kind))
     assert_equal(world.resource[Probe]().value().get().tick, UInt32(55))
 
     world^.destroy()
-    assert_equal((_blocks()[], ended[], ended[unsafe_offset=1]), (UInt64(0), UInt64(25), UInt64(25)))
+    assert_equal(_blocks()[], UInt64(0))
+    for kind in range(4):
+        assert_equal(ended[unsafe_offset=kind], UInt64(25))
     _close(first)
     _close(second)
     print("Project world passed")

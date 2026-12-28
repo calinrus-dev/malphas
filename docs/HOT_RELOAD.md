@@ -59,16 +59,18 @@ A change to a scene or a source asset wakes the editor and does nothing else. Op
 The systems of the new build register their callbacks themselves:
 
 - Call `world.observe` in every tick. It does not add a callback twice, and after a reload it adds the one of the new build. `ecs_register_world_hook` replaces the hook with the same tag.
-- Do not skip the call because a resource says that it was made. The resource survives the reload and the callback does not.
+- Do not skip the call because a resource says that it was made. The resource can survive the reload and the callback does not.
 - Use observers instead of lifecycle functions. A component keeps its id through a reload, and nothing can register functions for it a second time.
-- Store no other address of the library in a component or an event, such as a function or a `StaticString`. It would go on pointing into the old build. Everything else in the world survives, queries and event readers in resources included.
+- Store no other address of the library in a component or an event, such as a function or a `StaticString`. It would go on pointing into the old build. Everything else in the world survives, queries and event readers in resources included, except [state that owns memory](#state-of-project-systems).
 
 ## State of Project Systems
 
 A resource can own memory, such as a `List` or pages that its `__deinit__` frees. The world destroys it once: when another value replaces it, on Stop, on a restart, when another scene loads and on exit.
 
-- With the same type name and the same fields, the value goes on in the new build.
-- With other fields, the new build does not find it. Its first `insert_resource` of that type destroys the old value with the code of the old build and takes its slot.
+- Plain state, whose type needs no destructor, goes on in the new build if the type name and the fields are the same.
+- State that owns memory, such as a type with a `List`, a `String` or a `__deinit__`, starts anew at every reload, even if its type did not change. The check of the fields does not cover what it points to, such as the elements of a `List`.
+- Plain state with a raw pointer survives, and nothing checks the memory behind it. Restart Play after a change to the layout of that memory.
+- Where the new build does not find the old value, its first `insert_resource` of that type destroys the old value with the code of the old build and takes its slot.
 - After a rename, the old value stays until the world ends and counts as one of the 64 types that a world can hold.
 
 The code of the old build has to be there for this, so a host closes no library that a new one replaces. Each reload leaves one more library mapped until the process ends.

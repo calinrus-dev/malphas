@@ -8,6 +8,7 @@ types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
 from std.benchmark import keep
 from std.sys import align_of, size_of
 from std.sys.intrinsics import likely, llvm_intrinsic
+from std.traits import is_trivially_deinitable
 from ecs.access import (
     ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
     AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
@@ -669,24 +670,33 @@ struct World(Movable):
         slot.flags = RESOURCE_HELD
         return True
 
+    def _resource_id[T: Movable & Deinitable](self) -> Int:
+        """The slot that holds a `T`, or -1. A value that owns memory counts only in the build that wrote it, because the
+        schema hash does not cover what its pointers lead to."""
+        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        comptime if not is_trivially_deinitable[T]:
+            if rid >= 0 and self._raw.resources()[unsafe_offset=rid].op_fn != _resource_op_of[T]():
+                return -1
+        return rid
+
     def take_resource[T: Movable & Deinitable](mut self) -> Optional[T]:
         """Moves the value out, for a system that changes it and the world. `insert_resource` puts it back in its block."""
-        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        var rid = self._resource_id[T]()
         if rid < 0:
             return None
         ref slot = self._raw.resources()[unsafe_offset=rid]
         slot.flags = 0
         return slot.block[T, MutUntrackedOrigin]().unsafe_take_pointee()
 
-    def resource[T: AnyType](self) -> Optional[Res[T, origin_of(self)]]:
-        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+    def resource[T: Movable & Deinitable](self) -> Optional[Res[T, origin_of(self)]]:
+        var rid = self._resource_id[T]()
         if rid < 0:
             return None
         ref slot = self._raw.resources()[unsafe_offset=rid]
         return Res(slot.block[T, origin_of(self)](), slot.changed_epoch)
 
     def resource_mut[T: Movable & Deinitable](mut self) -> Optional[ResMut[T, origin_of(self._raw.resource_refused)]]:
-        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        var rid = self._resource_id[T]()
         if rid < 0:
             return None
         ref slot = self._raw.resources()[unsafe_offset=rid]

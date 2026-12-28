@@ -2914,7 +2914,7 @@ def test_state_that_owns_memory_is_destroyed_once() raises:
     assert_equal(ended[], UInt64(0))
     assert_true(w.insert_resource(Ledger[1](ended)))
     assert_equal(ended[], UInt64(1), "replaced")
-    assert_true(ecs_world_snapshot_load(w.raw_mut(), _tracked_alloc, _tracked_free, authored, size) > 0)
+    assert_true(ecs_world_snapshot_load(w.raw_mut(), _tracked_alloc, _tracked_free, authored, size, replace_existing=True) > 0)
     var kept = w.take_resource[Ledger[1]]()
     assert_true(w.insert_resource(kept.take()))
     assert_equal(ended[], UInt64(1), "kept by a snapshot, taken and put back")

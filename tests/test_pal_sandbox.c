@@ -181,7 +181,9 @@ int main(int argc, char** argv) {
         frame.request_idle_wait = ticks[i].idle;
         CHECK(project_tick(&project, core_tick, &host, 0u) == ticks[i].runs, "the core runs the newest build that was looked up");
         CHECK(frame.io_table_ptr == (uint64_t)(uintptr_t)&plain && frame.frame_flags == 0u, "the tick leaves the plain table");
+        if (i == 1u) memcpy(&replaced, &project.io.tick, sizeof(replaced));
     }
+    CHECK(dladdr(replaced, &mapped) != 0, "a replaced stage build stays open");
     if (project.systems) dlclose(project.systems);
     unlink("ready"); unlink("systems-1" PAL_PROJECT_LIB_SUFFIX); unlink("systems-2" PAL_PROJECT_LIB_SUFFIX);
 
