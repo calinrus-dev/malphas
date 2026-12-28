@@ -12,7 +12,7 @@ from .contact_solver import (
     _put, _put3, _tile,
 )
 from .dynamics import RowPtr, gather_col, load_displacement, turned_halves, two_halves
-from .jobs import PATCH_GRAIN, CrewPtr, LoopArgs, block_end, run_loop
+from .jobs import PATCH_GRAIN, LoopArgs
 from .storage import ARM_ROWS
 from .types import SHAPE_PLANE, ContactManifold
 from .world import PhysicsWorld, load_vec3
@@ -121,10 +121,11 @@ def _fill_tile(world: PhysicsWorld, t: RowPtr, p: Array[RowPtr, TILE_WIDTH]) -> 
     return Int(bounce.gt(zero).reduce_or())
 
 
-def _store_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
-    """Moves impulses and end-of-step separations from the tiles back to the patches. The points
-    that carried an impulse or overlap go to `contacts_ptr` one after another, from the slot of the
-    first point of the block on. Their number goes to the table, which the solver has left."""
+def store_patches(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Moves impulses and end-of-step separations from the tiles back to the patches. Needs the poses the
+    step started from. The points that carried an impulse or overlap go to `contacts_ptr` one after
+    another, from the slot of the first point of the block on. Their number goes to the table, which the
+    solver has left."""
     var out = world.contacts_ptr()
     var began = world.u64_col(world.off_began)
     var patches = patches_at(world, world.arrays.cache_b)
@@ -173,15 +174,13 @@ def _set_bit(words: Pointer[UInt64, MutUntrackedOrigin], i: Int, on: Bool):
     words[unsafe_offset=i >> 6] = (word | bit) if on else (word & ~bit)
 
 
-def store_patches(crew: CrewPtr, mut world: PhysicsWorld, count: Int):
-    """Ends the solve for `count` patches and publishes their contacts, in pair order. Needs the poses
-    the step started from."""
-    world.stats.contact_count = UInt32(run_loop[_store_block](crew, world, count, PATCH_GRAIN, LoopArgs.of()))
+def close_contacts(world: PhysicsWorld, end: Int):
+    """Closes the gaps between the contacts of the blocks up to `end`, and keeps the entities they belong to."""
     var out = world.contacts_ptr()
     var began = world.u64_col(world.off_began)
     var sizes = world.u32_col(world.arrays.table)
     var n = Int(sizes[])
-    for block in range(PATCH_GRAIN, block_end(crew, count), PATCH_GRAIN):
+    for block in range(PATCH_GRAIN, end, PATCH_GRAIN):
         for i in range(block * MAX_PATCH_POINTS, block * MAX_PATCH_POINTS + Int(sizes[unsafe_offset=block // PATCH_GRAIN])):
             out[unsafe_offset=n] = out[unsafe_offset=i]
             _set_bit(began, n, (began[unsafe_offset=i >> 6] >> UInt64(i & 63)) & 1 != 0)

@@ -148,6 +148,12 @@ typedef StolasJobFn MalphasJobFn;
 
 typedef void* (*MalphasAllocPagesFn)(uint64_t size_bytes, uint32_t align_bytes);
 typedef void  (*MalphasFreePagesFn)(void* ptr, uint64_t size_bytes);
+/*
+ * Dispatches [0, item_count) to job_fn_ptr(job_ctx, begin, end, worker).
+ * When grain_size == 0, split into up to min(threads, item_count) non-empty
+ * contiguous shares with distinct worker IDs 0..N-1. The share holding item 0
+ * leads internal loops and must make forward progress without waiting on peers.
+ */
 typedef void  (*MalphasDispatchJobsFn)(
     void* job_fn_ptr,
     void* job_ctx,

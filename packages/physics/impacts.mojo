@@ -12,7 +12,8 @@ struck again. A substep starts with a blow to all bodies fast enough to hit, whi
 at rest. The clock ticks for every group of tiles that share no body, through the whole step.
 
 A few hundred solves can take a hundred rounds. The rounds go through a list of the tiles that hit, and the
-threads only join while enough of them are solved per round to pay for one loop per color.
+threads only join while enough of them are solved per round to pay for one loop per color. The more tiles one
+thread solves on its own, the fewer of the others wait for it.
 """
 
 from std.math import sqrt
@@ -26,7 +27,7 @@ from .contact_solver import (
     _tile, _tiles_at,
 )
 from .dynamics import active_tile, gather_row
-from .jobs import BODY_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, run_loop
+from .jobs import BODY_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, dismiss, jobs_worth, run_loop
 from .joint_bank import PhysicsJointBank
 from .joints import joints_catch, joints_follow
 from .point_contact import _PointPairs, bounce_point_tile, is_point_tile
@@ -36,7 +37,7 @@ from .world import PhysicsWorld
 comptime IMPACT_SOLVES: Int = 8          # Per tile and substep. What is left over is lost to the contacts
 comptime IMPACT_SOLVES_FEW: Int = 512    # The least in a substep: a short row costs little and may need many
 comptime IMPACT_SETTLED: Float32 = 0.01  # Share of its speed by which a point may miss it
-comptime CROWDED: Int = 24               # Tiles solved in a round, one per color, from which on threads share it
+comptime CROWDED: Int = 160              # Tiles solved in a round, seven per color, from which on threads share it
 
 # Instead of the time a tile was solved
 comptime NOT_SOLVED: UInt32 = 0
@@ -286,7 +287,7 @@ def _any_unsolved(world: PhysicsWorld, tiles: Int, count: Int) -> Bool:
 
 def resolve_impacts(
     crew: CrewPtr, world: PhysicsWorld, mut bank: PhysicsJointBank, starts: GroupStarts, bodies: Int, h: Float32,
-    joined: Bool, mut clock: UInt32,
+    joined: Bool, mut clock: UInt32, min_jobs: Int = 1,
 ):
     """Bounces the bodies that hit within the substep. Needs the arms at the current pose."""
     var tiles = starts[GROUPS]
@@ -298,11 +299,14 @@ def resolve_impacts(
         joints_catch(world, bank, h, clock)
     elif struck == 0:
         return
+    var alone = 0  # Tiles solved by one thread
     var spans = Array[Int, CONTACT_COLORS + 2](fill=0)
     while left > 0:
         var solved = run_loop[_mark_block](crew, world, tiles, 4 * TILE_GRAIN, LoopArgs.of(h, at=Int(since)))
         if solved == 0:
             return
+        # The contacts of a tile take about twice as long in the rest of the substep.
+        dismiss(crew, max(jobs_worth(2 * starts[SERIAL_GROUP], alone), min_jobs))
         _list_hits(world, starts, spans)
         since = clock
         var moved = True
@@ -321,6 +325,8 @@ def resolve_impacts(
             for i in range(spans[CONTACT_COLORS], spans[CONTACT_COLORS + 1]):
                 clock += 1
                 left -= _bounce_tile[True](world, Int(_hit_list(world, tiles)[unsafe_offset=i] >> 1), clock)
+            if solved < CROWDED:
+                alone += before - left
             solved = before - left
             moved = _any_unsolved(world, tiles, spans[CONTACT_COLORS + 1])
             if moved and joined:

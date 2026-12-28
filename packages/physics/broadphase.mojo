@@ -13,7 +13,7 @@ from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import AabbTile, TileBool, TileU32, aabb_overlap_tile
 from .bounds import is_driven, moving_lanes, scratch_column
-from .jobs import MAX_JOBS, CrewPtr, LoopArgs, run_loop
+from .jobs import BODIES_PER_JOB, MAX_JOBS, CrewPtr, LoopArgs, can_share, run_loop
 from .storage import _align64
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, SHAPE_PLANE,
@@ -33,7 +33,7 @@ comptime LAST_CELL: Float32 = 4194303.0
 comptime KEY_DIGIT: Int = 10          # Three radix passes over the 30-bit key
 comptime PAIR_DIGIT: Int = 11
 comptime WIDE_FACTOR: Float32 = 4.0   # Bodies wider than this multiple of the mean skip the sort
-comptime SPLIT_FROM: Int = 512        # Sorted moving bodies from which the threads of a step share the sweep
+comptime SPLIT_FROM: Int = 512        # Sorted moving bodies from which threads share the sweep
 
 # Scratch columns: six sorted bounds, sorted body, sorted key, two radix buffers, role per body.
 comptime COL_BODY: Int = 6
@@ -585,7 +585,8 @@ def _sweep_on_crew(
     """Runs `_sweep_runs` on the threads of a step. A sweep starts its scans over at every strip, so chunks of whole
     strips, joined in order, leave in `out` what a single one would. Returns False with `out` as it was if the movers
     are few or lie in one strip, or if a pair finds no room: which ones to drop depends on the order of all."""
-    if crew[].alone or movers.count < SPLIT_FROM:
+    var jobs = (movers.count + world.arrays.patch_count) // BODIES_PER_JOB
+    if movers.count < SPLIT_FROM or not can_share(crew, jobs):
         return False
     var room = (world.arrays.pair_cap - SWEEP_WORK_BYTES // 8) // movers.count
     var starts = Array[Int32, MAX_JOBS + 1](fill=Int32(0))
@@ -603,7 +604,7 @@ def _sweep_on_crew(
     work[] = _SweepWork(
         axes, movers, still, mover_strips.copy(), still_strips.copy(), room, starts^, Array[Int32, MAX_JOBS](fill=Int32(0))
     )
-    if out.count + run_loop[_sweep_chunk](crew, world, chunks, 1, LoopArgs.of()) > out.cap:
+    if out.count + run_loop[_sweep_chunk](crew, world, chunks, 1, LoopArgs.of(), jobs) > out.cap:
         return False
     for c in range(chunks):
         var pairs = _chunk_pairs(world, Int(work[].starts[c]) * room)
@@ -706,7 +707,7 @@ def _pairs_by_strips(world: PhysicsWorld, present: Int, moving: Int, crew: Optio
                 out.add(UInt32(i), UInt32(j))
 
 
-def _sort_pairs(world: PhysicsWorld, count: Int):
+def sort_pairs(world: PhysicsWorld, count: Int):
     """Sorts the pair keys: insertion for a handful, else radix over the digits a body index uses."""
     var a = world.u64_col(world.arrays.pairs)
     if count <= 32:
@@ -742,7 +743,7 @@ def _sort_pairs(world: PhysicsWorld, count: Int):
         swap(a, b)
 
 
-def _find[fast: Bool](world: PhysicsWorld, mut dropped: UInt32, crew: Optional[CrewPtr]) -> Int:
+def _sweep[fast: Bool](world: PhysicsWorld, mut dropped: UInt32, crew: Optional[CrewPtr]) -> Int:
     var present = 0
     var moving = 0
     _assign_roles[fast](world, present, moving)
@@ -755,28 +756,24 @@ def _find[fast: Bool](world: PhysicsWorld, mut dropped: UInt32, crew: Optional[C
     else:
         _pairs_by_strips(world, present, moving, crew, out)
     dropped += out.dropped
-    _sort_pairs(world, out.count)
     return out.count
 
 
-def find_pairs(world: PhysicsWorld, mut dropped: UInt32) -> Int:
-    """Writes the overlapping pairs to `arrays.pairs` as `a << 32 | b`, ascending and unique.
+def sweep_pairs(world: PhysicsWorld, mut dropped: UInt32, crew: Optional[CrewPtr] = None) -> Int:
+    """Writes the overlapping pairs to `arrays.pairs` as `a << 32 | b`, each of them once, for `sort_pairs`.
 
     The bounds columns decide the overlap (touching counts). A pair needs a dynamic body and a
     moving one: awake dynamic, or kinematic with a velocity. `a` is the awake dynamic body, the
     lower index when both are, and the sleeping body when a kinematic one approaches it. `b` may
     be a plane. Triggers and bodies whose layers do not meet take no part. Pairs that do not fit are
-    counted in `dropped`.
+    counted in `dropped`. The threads of a crew find and drop the same ones as one alone.
     """
-    return _find[False](world, dropped, None)
-
-
-def find_pairs(world: PhysicsWorld, mut dropped: UInt32, crew: CrewPtr) -> Int:
-    """`find_pairs` on the threads of a step, with the same pairs and the same ones dropped."""
-    return _find[False](world, dropped, crew)
+    return _sweep[False](world, dropped, crew)
 
 
 def find_fast_pairs(world: PhysicsWorld, mut dropped: UInt32) -> Int:
     """Writes the overlapping pairs of a static or kinematic body `a` with a body `b` whose
-    `arrays.mark` is set, in the format of `find_pairs` but without planes."""
-    return _find[True](world, dropped, None)
+    `arrays.mark` is set, in the format of `sweep_pairs` but sorted and without planes."""
+    var count = _sweep[True](world, dropped, None)
+    sort_pairs(world, count)
+    return count

@@ -93,7 +93,7 @@ def phys_create(setup: Pointer[WorldSetup, ImmUntrackedOrigin]) abi("C") -> Opti
     if s.effort > 0:
         world.solver_substeps = Int(s.effort)
     if s.threads > 1:
-        _ = external_call["stolas_job_pool_init_with_threads", Int32](UInt32(s.threads))
+        _ = external_call["stolas_job_pool_init_with_threads", Int32](UInt32(min(Int(s.threads), 16)))
     var at = ScenePtr(unsafe_from_address=external_call["aligned_alloc", Int](Int(64), Int((size_of[Scene]() + 63) & ~63)))
     at[] = Scene(world^, bank^, s.step, s.threads)
     return at
