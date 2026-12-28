@@ -164,18 +164,28 @@ def read_project_manifest(
     return ok
 
 
-def project_first_scene_path(spec: ProjectManifest) -> Array[UInt8, 304]:
+def project_scene_path(spec: ProjectManifest, name: Span[UInt8, _]) -> Optional[Array[UInt8, 304]]:
+    """Path of a declared scene as a C string, or None. An empty name is the first scene."""
+    var start = 0
+    var end = 0
+    var scenes = Pointer(to=spec.scenes).unsafe_bitcast[UInt8]()
+    while True:
+        while spec.scenes[end] != 0 and spec.scenes[end] != 44:
+            end += 1
+        var found = Span(unsafe_ptr=scenes.unsafe_offset(start), length=end - start)
+        if len(name) == 0 or StringSpan(unsafe_from_utf8=found) == StringSpan(unsafe_from_utf8=name):
+            break
+        if spec.scenes[end] == 0:
+            return None
+        end += 1
+        start = end
     var out_buf = Array[UInt8, 304](fill=0)
     var pos = 0
     if spec.length > 0:
         var root = Pointer(to=spec.root).unsafe_bitcast[UInt8]()
         _append_bytes(out_buf, pos, Span(unsafe_ptr=root, length=Int(spec.length)))
         _append_bytes(out_buf, pos, StaticString("/").as_bytes())
-    var slen = 0
-    while slen < 31 and spec.scenes[slen] != 0 and spec.scenes[slen] != 44:
-        slen += 1
-    var scenes = Pointer(to=spec.scenes).unsafe_bitcast[UInt8]()
-    _append_bytes(out_buf, pos, Span(unsafe_ptr=scenes, length=slen))
+    _append_bytes(out_buf, pos, Span(unsafe_ptr=scenes.unsafe_offset(start), length=end - start))
     _append_bytes(out_buf, pos, StaticString(".mscene").as_bytes())
     return out_buf^
 

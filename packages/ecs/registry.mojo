@@ -50,6 +50,7 @@ comptime MAX_COMPONENTS: Int = 256       # 256-bit CompMask256 (w0:0..63, w1:64.
 comptime MAX_FIELD_DESCS: Int = 1024     # Runtime FieldDesc introspection table entries
 comptime MAX_RESOURCES: Int = 64         # `SystemNode` keeps their slots in 64-bit masks
 comptime RESOURCE_HELD: UInt32 = 1 << 0  # In `ResourceSlot.flags`: the block holds a value
+comptime RESOURCE_SESSION: UInt32 = 1 << 1  # Its type has the `SessionState` trait
 comptime RESOURCE_DROP: UInt64 = 0       # Operations of a `ResourceOpFn`
 comptime RESOURCE_HASH: UInt64 = 1
 comptime MAX_EVENT_CHANNELS: Int = 16

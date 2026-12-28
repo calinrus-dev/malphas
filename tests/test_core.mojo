@@ -661,7 +661,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     pie_toggle_pause(state)
     assert_equal(state.mode, EDITOR_MODE_PAUSED)
     assert_equal(scene_sim_running(state.ecs), UInt32(0))
-    assert_true(pie_stop(state, _test_alloc_pages, _test_free_pages))
+    assert_true(pie_stop(state, frame, _test_alloc_pages, _test_free_pages))
     assert_equal(state.physics.storage_ptr, 0)
     assert_equal(state.mode, EDITOR_MODE_EDIT)
     assert_equal(state.ecs.entity_count(), 4)

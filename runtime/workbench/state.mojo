@@ -88,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x374042E3425CE162
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xED72E3AEE438C616
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
@@ -290,6 +290,7 @@ struct EditorWorldState(Movable):
     var pie_authored: World
     var pie_saved_selected: UInt64
     var pie_physics_enabled: UInt32
+    var pie_left_scene: Bool  # Play has gone from the open scene to another one
     var clock: SimClock
     var hud_buffer: HudBuffer
     var physics: PhysicsWorld
@@ -467,6 +468,7 @@ struct EditorWorldState(Movable):
         self.hud_buffer = HudBuffer()
         self.pie_saved_selected = INVALID_ENTITY
         self.pie_physics_enabled = 1
+        self.pie_left_scene = False
         self.clock = SimClock()
         self.physics = PhysicsWorld.empty()
         self.audio = MalphasAudioWorld.empty()

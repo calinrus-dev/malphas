@@ -62,6 +62,11 @@ trait RenamedComponent:
     comptime FORMER_NAMES: StaticString
 
 
+trait SessionState:
+    """A resource that goes on in the next scene of a project. An `Entity` in it does not, since each scene has its own."""
+    pass
+
+
 trait StorageWrapper:
     """A type that only chooses the storage of `Value`, whose name and fields it takes."""
     comptime Value: AnyType

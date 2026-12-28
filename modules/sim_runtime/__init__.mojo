@@ -61,7 +61,7 @@ from .project_manifest import (
     ProjectIo,
     ProjectManifest,
     parse_project_manifest,
-    project_first_scene_path,
+    project_scene_path,
     read_project_manifest,
 )
 from .project_runtime import (
@@ -78,4 +78,6 @@ from .project_runtime import (
     sim_tick_project_systems,
     sim_world_destroy,
 )
+from .scene_change import AuthoredScene, sim_enter_scene
 from .scene_ids import LogText, component_note, match_scene_components, scene_note, sim_next_kept, sim_unbind_project_components
+from .scene_request import sim_change_scene, sim_scene_requested

@@ -113,7 +113,7 @@ from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
 from workbench.mesh_sources import rebind_scene_meshes
 from workbench.project_systems import (
-    draw_project_hud, drop_closed_systems, game_takes_pointer, play_frame, play_view, project_has_keys, sync_project,
+    draw_project_hud, drop_closed_systems, enter_requested_scene, game_takes_pointer, play_frame, play_view, project_has_keys, sync_project,
 )
 from workbench.project_updates import sync_updates
 from workbench.play_session import (
@@ -681,6 +681,7 @@ def step_workbench_world(
 
     # 4. Tick of the game + spatial audio + sync dirty UploadRing packets, skins & camera
     play_frame(state, frame, dispatch_fn if has_dispatch else None)
+    enter_requested_scene(state, frame, alloc_fn, free_fn)
     if not modal:
         draw_project_hud(state, vp)
     var audio_active = state.mode == EDITOR_MODE_PLAY or state.audio.active_voice_count > 0

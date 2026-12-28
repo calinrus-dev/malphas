@@ -29,7 +29,7 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_load_mesh_assets,
+    LogText, component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
     sim_unbind_project_components, sim_world_destroy,
 )
 from sim_runtime.scene_ids import migrate_scene, sim_next_note
@@ -214,6 +214,7 @@ def pie_enter(
     state.pie_saved_selected = state.selected_entity_id
     state.pie_authored = state.ecs^
     state.ecs = sandbox^
+    state.pie_left_scene = False
     state.pie_steps = 0
     state.pie_step_has_keys = False
     state.play_keys = make_third_person_input_map()  # As in a new Player: no jump buffered by the last session.
@@ -241,8 +242,41 @@ def pie_toggle_pause(mut state: EditorWorldState):
         editor_set_status(state, "PIE: Resumed")
 
 
+def _keep_registrations(mut state: EditorWorldState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    """+ Components offers what the project registered during Play. Without memory for it, the scene is as it was."""
+    if not state.pie_left_scene:  # The ids of another scene are not those of the open one.
+        _ = ecs_copy_registrations(state.ecs.raw(), state.pie_authored.raw_mut(), alloc_fn, free_fn) and migrate_scene(state.pie_authored, alloc_fn, free_fn)
+
+
+def pie_enter_scene(
+    mut state: EditorWorldState, mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+):
+    """Goes on playing in the scene that the project asked for. The open scene waits for Stop as before."""
+    _keep_registrations(state, alloc_fn, free_fn)
+    var note = LogText()
+    var entered = sim_enter_scene(
+        state.ecs, state.physics, state.audio, state.skin, state.clock, frame, root, alloc_fn, free_fn, note,
+    )
+    if note.view():
+        editor_set_status(state, note.view(), LOG_WARN if entered else LOG_ERR)
+    if not entered:
+        return
+    free_pages(free_fn, entered.value().ptr, entered.value().cap)  # Stop goes back to the open scene.
+    state.pie_left_scene = True
+    scene_set_sim_running(state.ecs, UInt32(Int(state.mode == EDITOR_MODE_PLAY)))
+    state.cam_anim_active = 0
+    state.pending_pick_click = 0
+    state.tree_selection.clear()
+    state.selected_entity_id = scene_root(state.ecs)
+    state.hovered_entity_id = INVALID_ENTITY
+    state.editor_ids.reconcile(state.ecs)
+    state.layout_dirty = 1
+
+
 def pie_stop(
     mut state: EditorWorldState,
+    mut frame: FrameState,
     alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn,
 ) -> Bool:
@@ -256,9 +290,9 @@ def pie_stop(
         return False
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
-    # + Components offers what the project registered during Play. Without memory for it, the scene is as it was.
-    _ = ecs_copy_registrations(state.ecs.raw(), state.pie_authored.raw_mut(), alloc_fn, free_fn) and migrate_scene(state.pie_authored, alloc_fn, free_fn)
+    _keep_registrations(state, alloc_fn, free_fn)
     sim_world_destroy(state.ecs, free_fn)
+    frame.sirius_guiding_enabled = state.document.guiding
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
     state.pie_steps = 0
@@ -541,7 +575,7 @@ def scene_load_mscene_path(
         editor_set_status(state, scene_note(VFS_ERR_OVERFLOW, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_OVERFLOW
 
-    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, alloc_fn, free_fn):
+    if state.mode != EDITOR_MODE_EDIT and not pie_stop(state, frame, alloc_fn, free_fn):
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_CORRUPT
 
