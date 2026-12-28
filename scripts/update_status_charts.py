@@ -249,7 +249,7 @@ def render_ecs_benchmark_block(report: dict[str, Any]) -> str:
         f"`{len(rows)}/{len(rows)}` checksums PASS. "
         "All cases are in [`bench/RESULTS.md`](bench/RESULTS.md).",
         "",
-        "| Compared with | Lower median | Faster rounds | Slower or level cases (Malphas / other, us) |",
+        "| Compared with | Lower median | Faster rounds | Slower, or faster in under 3/4 of rounds (Malphas / other, us) |",
         "| --- | --- | --- | --- |",
     ]
     for engine, name in (("flecs", f"Flecs `{tools['flecs']}`"), ("bevy", f"Bevy ECS `{tools['bevy_ecs']}`")):
@@ -291,6 +291,8 @@ def compute_expected_readme(readme_text: str, data: dict[str, Any], ecs_report: 
     text = replace_auto_block(readme_text, TABLE_START, TABLE_END, render_status_table_block(data))
     if ecs_report:
         text = replace_auto_block(text, BENCH_START, BENCH_END, render_ecs_benchmark_block(ecs_report))
+    elif BENCH_START in text:
+        raise ValueError(f"missing {ECS_REPORT_REL.as_posix()}")
     return text
 
 
@@ -358,8 +360,13 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
         else:
             probe_note = "probes skipped"
         print(f"PASS STATUS TABLE | {README_REL.as_posix()} matches {MATURITY_REL.as_posix()} ({probe_note}).")
-        if ecs_report and (newer := commits_since(root, ecs_report["git_commit"], "packages/ecs")):
-            print(f"WARN BENCH | {newer} commits touched packages/ecs since {ECS_REPORT_REL.as_posix()} was measured.")
+        if ecs_report:
+            measured = ecs_report["git_commit"]
+            newer = commits_since(root, measured, "packages/ecs")
+            if newer is None:
+                print(f"WARN BENCH | cannot count commits since {measured[:8]}: not in this clone")
+            elif newer:
+                print(f"WARN BENCH | {newer} commits touched packages/ecs since {ECS_REPORT_REL.as_posix()} was measured.")
     return 0
 
 

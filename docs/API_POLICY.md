@@ -26,7 +26,7 @@ Releases follow [Semantic Versioning](https://semver.org/). From 1.0.0 a breakin
 
 These are compatible: a new export, overload, method, package, C function or C struct, and a new last parameter with a default. These are breaking: removing or renaming an export, and changing a signature, a C prototype, a C struct or the value of a C constant. A field appended to a C struct is breaking because the caller allocates it.
 
-To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and under `Changed` in the [changelog](../CHANGELOG.md). A symbol that returns wrong results or corrupts memory can go at once, with a note.
+To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and in a `deprecated` [changelog entry](#add-a-changelog-entry). A symbol that returns wrong results or corrupts memory can go at once, with a note.
 
 A break in a C library also raises its `MECS_ABI_VERSION`, `MPHYS_ABI_VERSION`, or `MNAV_ABI_VERSION`.
 

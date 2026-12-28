@@ -137,7 +137,7 @@ Benchmarks are reported separately by hardware. Do not compare numbers or comput
 <!-- AUTO:BENCH_ECS:START -->
 Planar ECS, measured on `2026-12-26` at commit `dcb7fe74` (modified working tree) on `12th Gen Intel(R) Core(TM) i7-12700H`, Linux 7.4.0-3-cachyos, `Mojo 1.3.0 (421b1046)`, CPUs `0,2,4,6,8,10`: `pixi run --frozen python3 bench/run_all.py --full --trials 18 --seed 0`. `24/24` checksums PASS. All cases are in [`bench/RESULTS.md`](bench/RESULTS.md).
 
-| Compared with | Lower median | Faster rounds | Slower or level cases (Malphas / other, us) |
+| Compared with | Lower median | Faster rounds | Slower, or faster in under 3/4 of rounds (Malphas / other, us) |
 | --- | --- | --- | --- |
 | Flecs `v4.2.0` | `19/22` | `335/396` | `03_simple_iter_10k` 2.34 / 2.26, `09_random_lookup_10k` 49.35 / 41.02, `15_scale_iter_100k` 60.84 / 57.33, `16_scale_parallel_250k` 18.79 / 18.90 |
 | Bevy ECS `0.20.1` | `22/22` | `392/396` | None |

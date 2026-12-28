@@ -18,7 +18,7 @@ This page has the direction and the exit criteria of each release. The state of 
 - Custom scripting VMs or GDScript clones: Malphas uses hot-reloaded native freestanding Mojo.
 - Multi-backend renderer sprawl: Vulkan 1.3 (+ MoltenVK on Apple Silicon) remains the single graphics contract.
 - Speculative GPU extensions (`VK_EXT_descriptor_heap`, `VK_AMDX_multi_level_acceleration_structure`, `VK_NV_cluster_acceleration_structure`) ahead of real game needs.
-- A public WASM demo and a macOS device report. `pixi run test-wasm` and the macOS workflow keep both targets building.
+- A public WASM demo and a macOS device report. `pixi run test-wasm` covers the wasm32 C ABI, and the macOS workflow builds the PAL and runs its C gates.
 - Engine integration of `packages/net`, which stays a standalone package.
 - Expanding the engine/project self-updater (`docs/UPDATE.md`, `docs/PROJECT_UPDATES.md`) before signed release binaries exist.
 

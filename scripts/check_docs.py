@@ -208,8 +208,8 @@ def check_changelog_fragments(root: Path) -> list[str]:
             errors.append(f"{source}:1: name it <slug>.<added|changed|deprecated|removed|fixed|security>.md")
             continue
         text = path.read_text(encoding="utf-8")
-        if not text.startswith("- ") or not text.endswith("\n"):
-            errors.append(f"{source}:1: start with a '- ' list item and end with a newline")
+        if not re.match(r"- [^\s<]", text) or not text.endswith("\n"):
+            errors.append(f"{source}:1: start with a filled '- ' list item and end with a newline")
         errors.extend(f"{source}:{line}: only list items and their indented lines can be joined"
                       for line, raw in enumerate(text.splitlines()[1:], 2) if not raw.startswith(("- ", "  ")))
     return errors

@@ -141,6 +141,8 @@ pixi run bench-typo
             ("hud-focus.md", "- HUD.\n", "hud-focus.md:1: name it"),
             ("hud.news.md", "- HUD.\n", "hud.news.md:1: name it"),
             ("hud.fixed.md", "", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- \n", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- <Area>: <what changed>.\n", "hud.fixed.md:1: start with"),
             ("hud.fixed.md", "- HUD.", "hud.fixed.md:1: start with"),
             ("hud.fixed.md", "- HUD.\n### Added\n- More.\n", "hud.fixed.md:2: only list items"),
         ]:
@@ -186,6 +188,7 @@ pixi run bench-typo
         self.assertEqual(self.sync_readme()[0], 0)
         readme = (self.root / "README.md").read_text(encoding="utf-8")
         self.assertIn("| Flecs `v4` | `2/3` | `6/12` | `slow` 3.00 / 2.00, `level` 1.00 / 1.10 |", readme)
+        self.assertIn("Slower, or faster in under 3/4 of rounds (Malphas / other, us)", readme)
         self.assertIn("| Bevy ECS `0.20` | `3/3` | `12/12` | None |", readme)
         self.assertIn(f"`2026-12-26` at commit `{head[:8]}` (modified working tree) on `CPU`", readme)
         code, out = self.sync_readme("--check")
@@ -206,6 +209,19 @@ pixi run bench-typo
         report["benchmarks"][0]["checksum_status"] = "FAIL"
         self.write(path, json.dumps(report))
         self.assertIn("checksum failures in fast", self.sync_readme()[1])
+
+        report["benchmarks"][0]["checksum_status"] = "PASS"
+        report["git_commit"] = "f" * 40
+        self.write(path, json.dumps(report))
+        self.assertEqual(self.sync_readme()[0], 0)
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN BENCH | cannot count commits since ffffffff: not in this clone", out)
+
+        (self.root / path).unlink()
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 1)
+        self.assertIn(f"missing {path}", out)
 
     def test_reachability_exceptions_expire_in_stages(self):
         """A version bump has to use or delete the symbols due by then, so no release can hold most of them."""
