@@ -10,9 +10,10 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
-from api_surface import C_DEFINE_RE, breaking_changes, c_aggregates, statements
+from api_surface import C_DEFINE_RE, Module, breaking_changes, c_aggregates, c_surface, split, statements
 from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
 from symbol_reach import reach_report, unused_pal_headers
 
@@ -80,6 +81,31 @@ BRANCH_RE = re.compile(r"\b(?:if|elif|else|for|while|try|except|finally|guard|an
 COVERAGE_RE = re.compile(r"#\s*MOJO-001:\s*(tests/\w+\.mojo)")
 CPU_COUNT_RE = re.compile(r"\bsysconf\s*\(\s*_SC_NPROCESSORS_(?:ONLN|CONF)\s*\)|\bget_nprocs(?:_conf)?\s*\(")
 C_FUNCTION_RE = re.compile(r"^\w[^;={}#]*?\b(\w+)\s*\([^;{}]*\)\s*\{", re.MULTILINE)
+
+# What the engine promises to hosts, projects and saved files. --fix-schema derives every value that the sources
+# decide. A person writes the mirrors, the thread and memory of a callback, and the tests that prove a claim.
+CONTRACTS = {name: f"docs/contracts/{name}.json" for name in ("abi", "formats", "components", "limits")}
+ABI_TABLES = ("structs", "callbacks", "constants")
+STOLAS_HEADER = "deps/stolas/pal/stolas_abi.h"
+# Every constant of these headers needs a row, and every struct and callback type of the first one.
+BOUNDARY_HEADERS = (ABI_HEADER, "pal/pal_stream.h", STOLAS_HEADER)
+SCENE_IDS = "modules/sim_runtime/scene_ids.mojo"
+# Files whose types and constants the others import.
+PROJECT_IO = "modules/sim_runtime/project_manifest.mojo"
+SHARED_SOURCES = (*BOUNDARY_HEADERS, "runtime/abi/host.mojo", "runtime/abi/constants.mojo", PROJECT_IO)
+THREADS, MEMORY = ("tick", "any"), ("call", "pages", "poll", "generation", "renderer")
+# Kind and bytes of each scalar. Mojo passes an address as an integer, so a pointer and a UInt64 are both `u8`.
+SCALARS = {
+    "uint64_t": "u8", "uint32_t": "u4", "uint16_t": "u2", "uint8_t": "u1", "int32_t": "i4", "float": "f4", "char": "u1",
+    "UInt64": "u8", "UInt32": "u4", "UInt16": "u2", "UInt8": "u1", "Int64": "i8", "Int32": "i4", "Float32": "f4",
+}
+# DTYPE_* of packages/ecs/registry.mojo, with DTYPE_BYTES for an array.
+FIELD_CODES = {"f4": 1, "i4": 3, "u4": 4, "i8": 5, "u8": 6, "u2": 8, "u1": 10, "[]": 11}
+POINTER_RE = re.compile(r".*\*.*|(?:Optional \[ )?(?:Opaque)?Pointer\b.*")
+ARRAY_RE = re.compile(r"(?:Array|StaticTuple) \[ (.+) , ([^,]+) \]|(\w+) \[ ([^]]+) \](.*)")
+PYTHON_CONSTANT_RE = re.compile(r"^(\w+) = ([^#\n]+)", re.MULTILINE)
+# Without macros that expand to a compiler attribute.
+C_VALUE_RE = re.compile(r"^[ \t]*(?:#[ \t]*define|static const uint)[ \t]+(\w+)[ \t=]+(?!__)(\S[^;\n]*)", re.MULTILINE)
 
 
 def layout_definitions(files: dict[str, str]) -> dict[str, set[str]]:
@@ -207,22 +233,367 @@ def fix_schema_hashes(root: Path) -> int:
     return changed
 
 
-def check_schema_bumps(root: Path, base: str) -> list[str]:
-    """Compares ABI header layouts in the working tree with the merge base of `base` and HEAD."""
-    old_files, new_files = sources_since(root, base, "packages", "modules", "runtime", ABI_HEADER)
-    if old_files == new_files:
-        return []
-    old, new = layout_definitions(old_files), layout_definitions(new_files)
+class Source:
+    """The structs, callback types and constants of one header, shader, Mojo or Python file."""
 
-    abi_structs = {name for name, _ in c_aggregates(strip_c_comments_and_strings(old_files.get(ABI_HEADER, "")))}
-    guards = dict.fromkeys(sorted(abi_structs), "MALPHAS_ABI_VERSION")
-    stop = frozenset(SCHEMA_GUARDS) - {"PhysicsWorld"}
+    def __init__(self, path: str, text: str) -> None:
+        self.text, self.constants = text, {}
+        self.structs: dict[str, tuple[tuple[str, str], ...]] = {}  # Name and type of each field
+        self.callbacks: dict[str, tuple[list[str], str]] = {}  # Types of the parameters and the result
+        self.aligned: dict[str, int] = {}
+        if path.endswith(".mojo"):
+            self._read_mojo(text)
+        elif path.endswith(".py"):
+            self.constants = dict(PYTHON_CONSTANT_RE.findall(text))
+        else:
+            self.constants = dict(C_VALUE_RE.findall(strip_c_comments_and_strings(text)))
+            if path.endswith(".h"):
+                self._read_header(text)
+
+    def _read_mojo(self, text: str) -> None:
+        lines = [line for _, _, indent, line in statements(text) if not indent]
+        self.constants = dict(match.groups() for line in lines if (match := COMPTIME_RE.match(line)))
+        for name, surface in Module(text).surfaces.items():
+            head = surface.members[""][0]
+            if head.kind == "struct":
+                self.structs[name] = tuple((field.name, field.type) for field in surface.fields)
+            elif head.kind == "def":
+                self.callbacks[name] = [p.type for p in head.params], (head.result.split("-> ") + ["None"])[1]
+            elif head.result.startswith("def ("):
+                params, _, result = head.result.removeprefix("def (").partition(") thin abi ( ) -> ")
+                self.callbacks[name] = split(params, ","), result
+
+    def _read_header(self, text: str) -> None:
+        for name, layouts in c_surface(text).items():
+            kind, fields, result = next(iter(layouts))
+            if kind == "function pointer":
+                self.callbacks[name] = [param for _, param in fields], result
+            elif kind.startswith("struct"):
+                align = re.search(r"ALIGN \( (\d+)", kind)
+                self.structs[name], self.aligned[name] = fields, int(align[1]) if align else 1
+
+
+class Sources(dict[str, Source]):
+    """Parses each file once. A name is looked up in the file that uses it, then in SHARED_SOURCES."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    def __missing__(self, path: str) -> Source:
+        file = self.root / path
+        self[path] = Source(path, file.read_text(encoding="utf-8") if file.is_file() else "")
+        return self[path]
+
+    def has(self, site: str) -> bool:
+        """False only for a file of a submodule that is not checked out."""
+        return not site.startswith("deps/") or (self.root / site.split(":")[0]).is_file()
+
+    def find(self, table: str, name: str, path: str):
+        tables = (getattr(self[p], table) for p in (path, *SHARED_SOURCES))
+        return next((found[name] for found in tables if name in found), None)
+
+    def number(self, text: str, path: str) -> int:
+        """Value of an integer constant expression."""
+        def value(word: re.Match) -> str:
+            if word[0][0].isdigit():
+                return str(int(word[0].rstrip("uUlL"), 0))
+            constant = self.find("constants", word[0], path)
+            return f"({self.number(constant, path)})" if constant else ""  # A cast such as UInt64(...)
+
+        digits = re.sub(r"\w+", value, text)
+        if not re.search(r"\d", digits) or not re.fullmatch(r"[\d\s+*/()<|-]+", digits):
+            raise ValueError(f"{path}: `{text}` is not an integer constant")
+        return eval(re.sub(r"/\s*/|/", "//", digits), {"__builtins__": {}})
+
+    def value(self, site: str) -> int | None:
+        """Value of the constant that `file:symbol` defines, or None when it is gone."""
+        path, name = site.split(":")
+        text = self[path].constants.get(name)
+        return None if text is None else self.number(text, path)
+
+    def scalars(self, text: str, path: str) -> tuple[int, int, list[tuple[int, str]]]:
+        """Size and alignment of a C or Mojo type, and the offset and kind of each scalar in it."""
+        text = text.replace("const ", "")
+        if text in SCALARS:
+            return int(SCALARS[text][1]), int(SCALARS[text][1]), [(0, SCALARS[text])]
+        if POINTER_RE.fullmatch(text) or self.find("callbacks", text, path):
+            return 8, 8, [(0, "u8")]
+        if array := ARRAY_RE.fullmatch(text):
+            size, align, inner = self.scalars(array[1] or array[3] + array[5], path)
+            count = self.number(array[2] or array[4], path)
+            return size * count, align, [(i * size + at, kind) for i in range(count) for at, kind in inner]
+        size, align, found = 0, self.find("aligned", text, path) or 1, []
+        for _, _, at, width, own, inner in self.members(text, path):
+            found += [(at + offset, kind) for offset, kind in inner]
+            size, align = at + width, max(align, own)
+        return size + -size % align, align, found
+
+    def members(self, name: str, path: str) -> Iterator[tuple[str, str, int, int, int, list[tuple[int, str]]]]:
+        """Yields the name, type, offset, size, alignment and scalars of each field of a struct."""
+        fields, size = self.find("structs", name, path), 0
+        if fields is None:
+            raise ValueError(f"{path}: unknown type {name}")
+        for field, text in fields:
+            width, align, inner = self.scalars(text, path)
+            size += -size % align
+            yield field, text, size, width, align, inner
+            size += width
+
+    def fields(self, name: str, path: str) -> dict[str, tuple[int, str]]:
+        """Offset and kind of each field of a struct. An array or a nested struct has its scalar count in brackets."""
+        out = {}
+        for field, text, at, _, _, inner in self.members(name, path):
+            kind = inner[0][1] if len({kind for _, kind in inner}) == 1 else text.split(" [")[0]
+            out[field] = at, kind if len(inner) == 1 else f"{kind}[{len(inner)}]"
+        return out
+
+    def layout(self, site: str) -> str:
+        path, name = site.split(":")
+        return " ".join(f"{field}:{kind}@{at}" for field, (at, kind) in self.fields(name, path).items())
+
+    def signature(self, site: str) -> str:
+        path, name = site.split(":")
+        if name not in self[path].callbacks:
+            return "missing"
+        params, result = self[path].callbacks[name]
+        kinds = [self.scalars(text, path)[2][0][1] for text in params]
+        returned = "none" if result in ("void", "None") else self.scalars(result, path)[2][0][1]
+        return f"{returned}({','.join(kinds)})"
+
+
+def component_hash(name: str, fields: dict[str, tuple[int, str]]) -> str:
+    """The value of `schema_hash_of` in packages/ecs/planar_meta.mojo, which scene files carry."""
+    data = name.encode()
+    for field, (at, kind) in fields.items():
+        count = int((re.findall(r"\[(\d+)\]", kind) or [1])[0])
+        code = FIELD_CODES["[]" if count > 1 else kind]
+        data += field.encode() + b"".join(n.to_bytes(8, "little") for n in (code, int(kind[1]) * count, at))
+    value = 0xCBF29CE484222325
+    for byte in data:
+        value = (value ^ byte) * 0x100000001B3 % (1 << 64)
+    return f"0x{value | 1:016X}"
+
+
+def saved_components(src: Sources) -> dict[str, dict]:
+    """Derives the row of every PersistedComponent of the engine."""
+    rows = {}
+    for file in sorted(p for top in ("packages", "modules") for p in (src.root / top).rglob("*.mojo")):
+        text, path = file.read_text(encoding="utf-8"), file.relative_to(src.root).as_posix()
+        for name in src[path].structs if "PersistedComponent" in text else ():
+            head = rf"^struct {name}\([^)]*\bPersistedComponent\b[^)]*\):"
+            label = r'(?:(?!^\S).)*?COMPONENT_NAME: StaticString = "([^"]+)"'
+            if not (saved := re.search(head + label, text, re.MULTILINE | re.DOTALL)):
+                continue
+            fields = src.fields(name, path)
+            planar = 0 < len(fields) <= 16 and not any("[" in kind for _, kind in fields.values())
+            module = path.split("/", 1)[1].removesuffix(".mojo").replace("/", ".")
+            rows[saved[1]] = {
+                "type": f"{path}:{name}", "storage": "planar" if planar else "blob" if fields else "tag",
+                "hash": component_hash(f"{module}.{name}", fields), "fields": src.layout(f"{path}:{name}"),
+            }
+    return rows
+
+
+def abi_surface(abi: dict) -> dict[str, dict]:
+    """What a host, a core and a project library must agree on, besides the version. A C-only constant is not in it."""
+    keys = ("fields", "type", "value", "thread", "memory")
+    shared = {name: row for name, row in abi["constants"].items() if row.get("mojo") and name != "MALPHAS_ABI_VERSION"}
+    rows = abi["structs"] | abi["callbacks"] | shared
+    return {name: {key: row[key] for key in keys if key in row} for name, row in rows.items()}
+
+
+def derive_contracts(src: Sources, tables: dict[str, dict]) -> dict[str, dict]:
+    """Returns the tables with every value that the sources decide. The hand-written ones stay as they are."""
+    out = json.loads(json.dumps(tables))
+    abi = out["abi"]
+    if not src.has(STOLAS_HEADER):  # ABI-005 ties the table to the commit of the submodule.
+        src[STOLAS_HEADER].constants = {
+            name: str(row["value"]) for name, row in abi["constants"].items() if row["c"] == STOLAS_HEADER
+        }
+    for header in BOUNDARY_HEADERS:
+        for name in src[header].constants:
+            abi["constants"].setdefault(name, {"c": header})
+    for table in ABI_TABLES[:2]:
+        for name in getattr(src[ABI_HEADER], table):
+            abi[table].setdefault(name, {"c": ABI_HEADER})
+    abi["version"] = src.value(f"{ABI_HEADER}:MALPHAS_ABI_VERSION")
+    for table in ABI_TABLES:
+        for name, row in list(abi[table].items()):
+            path, site = row["c"], f"{row['c']}:{name}"
+            if table != "constants" and not src.has(path):
+                continue
+            if name not in getattr(src[path], table):
+                del abi[table][name]
+            elif table == "structs":
+                row["size"], row["fields"] = src.scalars(name, path)[0], src.layout(site)
+            elif table == "callbacks":
+                row["type"] = src.signature(site)
+            else:
+                row["value"] = src.value(site)
+    surface = json.dumps(abi_surface(abi), sort_keys=True)
+    abi["hash"] = "0x" + hashlib.sha256(surface.encode()).hexdigest()[:16].upper()
+    for row in (*out["formats"].values(), *out["limits"].values()):
+        for sites in (row.get("version", {}), row["at"]):
+            sites.update({site: src.value(site) for site in sites})
+        for site in row.get("layouts", ()):
+            row["layouts"][site] = src.layout(site)
+    known, out["components"] = out["components"], saved_components(src)
+    for name, row in out["components"].items():
+        row["released"] = known.get(name, {}).get("released", [])
+    return out
+
+
+def mirror_errors(src: Sources, table: str, name: str, row: dict, site: str) -> str:
+    """How the Mojo declaration at `site` differs from the C one, or an empty string."""
+    path, mirror = site.split(":")
+    if table != "structs":
+        have, want = (src.value(site), row["value"]) if table == "constants" else (src.signature(site), row["type"])
+        return "" if have == want else f"{have} where {name} is {want}"
+    if mirror not in src[path].structs:
+        return f"missing, and {name} has {row['size']} bytes"
+    size, _, kinds = src.scalars(name, row["c"])
+    have, _, found = src.scalars(mirror, path)
+    named = {at: field for field, (at, kind) in src.fields(name, row["c"]).items() if "[" not in kind}
+    wrong = [f"{at}: {kind}" for at, kind in sorted(set(kinds) ^ set(found))]
+    for field, (at, _) in src.fields(mirror, path).items():
+        if named.get(at, field).removesuffix("_ptr") != re.sub(r"_(?:ptr|fn)$", "", field):
+            wrong.append(f"{at}: {named[at]} is {field}")
+    return f"{have} bytes for {size} of {name}; {', '.join(wrong[:4])}" if wrong or have != size else ""
+
+
+def check_mirrors(src: Sources, abi: dict) -> list[str]:
+    """Compares each Mojo declaration with its C one, and requires the promises that a callback states."""
     errors = []
-    for struct, constant in guards.items():
-        was, now = layout_of(struct, old, stop), layout_of(struct, new, stop)
-        if struct in old and was != now and old.get(constant) == new.get(constant):
-            edited = sorted(name for name in was.keys() | now.keys() if was.get(name) != now.get(name))
-            errors.append(f"ABI-001 {struct}: layout changed ({', '.join(edited)}). Bump {constant} in the same change.")
+    for table in ABI_TABLES:
+        for name, row in abi[table].items():
+            if "mojo" not in row:
+                errors.append(f"ABI-002 {name}: list its Mojo copies in `mojo`, or [] when only C reads it.")
+            if table != "constants" and not src.has(row["c"]):
+                continue
+            for site in filter(src.has, row.get("mojo", ())):
+                if wrong := mirror_errors(src, table, name, row, site):
+                    errors.append(f"ABI-002 {site}: {wrong}")
+    for name, row in abi["callbacks"].items():
+        if row["type"].count(",") > 3 or row.get("thread") not in THREADS or row.get("memory") not in MEMORY:
+            errors.append(f"ABI-003 {name}: takes at most 4 arguments, {THREADS=} and {MEMORY=}.")
+    return errors
+
+
+def function_body(text: str, name: str) -> str:
+    """The text of a Mojo, Python or C function, up to the next line that starts at its indent."""
+    head = rf"^([ \t]*)(?:def|fn) {name}\b|^\w[^;={{}}#]*?\b{name}\s*\([^;{{}}]*\)\s*\{{"
+    if not (found := re.search(head, text, re.MULTILINE)):
+        return ""
+    end = re.compile(rf"^{found[1] or ''}(?=[^\s)#])", re.MULTILINE).search(text, found.end())
+    return text[found.start():end.start() if end else len(text)]
+
+
+def check_evidence(src: Sources, tables: dict[str, dict]) -> list[str]:
+    """Requires equal copies of a constant, fixtures with their bytes, and tests that contain what a row claims."""
+    bound = set(re.findall(r"\w+", strip_mojo_comments_and_strings(src[SCENE_IDS].text)))
+    errors = [
+        f"COMP-002 {name}: {SCENE_IDS} no longer binds {old}, which released scenes carry."
+        for name, row in tables["components"].items() for old in row["released"] if old not in bound | {row["hash"]}
+    ]
+    for table in ("formats", "limits"):
+        for name, row in tables[table].items():
+            groups = [row["at"]] if table == "limits" else [row["version"], *row.get("same", ())]
+            for sites in groups:
+                values = [(row["at"] | row.get("version", {}))[site] for site in sites]
+                if None in values or len(set(values)) != 1:
+                    errors.append(f"DATA-001 {table}.{name}: copies differ or are gone: {dict(zip(sites, values))}")
+            for path, digest in row.get("fixtures", {}).items():
+                file = src.root / path
+                if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                    errors.append(f"DATA-002 {path}: missing or changed. No later build writes this file.")
+            for case, claim in row["evidence"].items():
+                if claim:
+                    path, function = claim[0].split(":")
+                    body = function_body(src[path].text, function)
+                    if not body or any(token not in body for token in claim[1:]):
+                        errors.append(f"DATA-003 {table}.{name}.{case}: {claim[0]} does not contain {claim[1:]}")
+    return errors
+
+
+def abi_breaks(old: dict, new: dict) -> list[str]:
+    """Requires one bump per release. Until that release, later changes refine the version that made it."""
+    was, now = abi_surface(old), abi_surface(new)
+    version, released = new["version"], new["released"]
+    errors = []
+    if old["version"] == version == released:
+        errors = [
+            f"ABI-001 {name}: was {json.dumps(row)}. Bump MALPHAS_ABI_VERSION in the same change."
+            for name, row in was.items() if now.get(name) != row
+        ]
+    elif old["version"] != version and was == now:
+        errors.append("ABI-001 MALPHAS_ABI_VERSION changed and the surface did not.")
+    if not old["version"] <= version <= released + 1 or released not in (old["released"], old["version"]):
+        errors.append(f"ABI-004 version {version} with {released} released: one bump per release, and none back.")
+    return errors
+
+
+def lost_promises(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> list[str]:
+    """What the tables of the merge base state and these no longer do. A new row is no loss."""
+    errors = abi_breaks(old["abi"], new["abi"])
+    for name, was in old["components"].items():
+        now = new["components"].get(name, {"released": []})
+        if was | {"released": 0} != now | {"released": 0} or set(was["released"]) - set(now["released"]):
+            errors.append(f"COMP-001 {name}: changed, and saved scenes lose it because no migration exists.")
+    for table in ("formats", "limits"):
+        for name, was in old[table].items():
+            now = new[table].get(name)
+            if now is None:
+                if table == "formats" or any(src.value(site) is not None for site in was["at"]):
+                    errors.append(f"DATA-005 {table}.{name}: left the table.")
+                continue
+            before, after = (max(value or 0 for value in row.get("version", {0: 0}).values()) for row in (was, now))
+            if after <= before and was.get("layouts", {}).items() - now.get("layouts", {}).items():
+                errors.append(f"DATA-004 {name}: the layout changed and its version did not go up.")
+            lost = {f for f, d in was.get("fixtures", {}).items() if now.get("fixtures", {}).get(f) != d}
+            lost |= {case for case, claim in was["evidence"].items() if claim and not now["evidence"].get(case)}
+            errors += [f"DATA-005 {table}.{name}: lost {item}" for item in sorted(lost)]
+    return errors
+
+
+def table_text(table: dict, indent: str = "") -> str:
+    """One line for each row, so that a diff shows which promise moved."""
+    lines = []
+    for key, value in table.items():
+        text = table_text(value, indent + "  ") if key in ABI_TABLES else json.dumps(value)
+        lines.append(f"{indent}  {json.dumps(key)}: {text}")
+    return "{\n" + ",\n".join(lines) + f"\n{indent}}}"
+
+
+def check_contracts(root: Path, base: str | None = None, fix: bool = False) -> list[str]:
+    """Compares docs/contracts with the sources, and with the tables at the merge base of `base` and HEAD."""
+    errors, src = [], Sources(root)
+    try:
+        tables = {name: json.loads((root / path).read_text(encoding="utf-8")) for name, path in CONTRACTS.items()}
+        derived = derive_contracts(src, tables)
+        for path, pin in tables["abi"]["submodules"].items():
+            commit = git(root, "ls-files", "-s", "--", path).split()[1]
+            if fix and any((root / path).glob("*")):
+                derived["abi"]["submodules"][path] = commit
+            elif commit != pin:
+                errors.append(f"ABI-005 {path}: the table has {pin[:8]}. Check out {commit[:8]} and run --fix-schema.")
+        if fix:
+            for name, path in CONTRACTS.items():
+                (root / path).write_text(table_text(derived[name]) + "\n", encoding="utf-8")
+            return errors
+        for name, path in CONTRACTS.items():
+            have, want = (set(re.findall(r'"(\w[^"]*)": (.*?),?\n', table_text(t[name]))) for t in (tables, derived))
+            rows = sorted({row for row, _ in have ^ want})
+            errors += [f"TABLE-001 {path} {row}: differs from the sources. Run --fix-schema." for row in rows]
+        errors += check_mirrors(src, derived["abi"]) + check_evidence(src, derived)
+        since = git(root, "merge-base", base, "HEAD").strip() if base else ""
+        if since and git(root, "ls-tree", "--name-only", since, CONTRACTS["abi"]):
+            old = {name: json.loads(git(root, "show", f"{since}:{path}")) for name, path in CONTRACTS.items()}
+            errors += lost_promises(src, old, derived)
+        untested = sum(not row["evidence"]["edge"] for row in derived["limits"].values())
+        print(f"CONTRACTS | limits without an edge test={untested}")
+    except (LookupError, OSError, ValueError, subprocess.SubprocessError) as error:
+        errors.append(f"TABLE-001 docs/contracts: {type(error).__name__}: {error}")
     return errors
 
 
@@ -510,14 +881,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument("--base", help="Git ref to compare layouts with (default: origin/main when it exists)")
-    parser.add_argument("--fix-schema", action="store_true", help="Rewrite stale SCHEMA_GUARDS constants to derived hashes")
+    parser.add_argument("--fix-schema", action="store_true", help="Rewrite stale schema hashes and docs/contracts")
     args = parser.parse_args()
     root = args.root.resolve()
 
     if args.fix_schema:
         fixed = fix_schema_hashes(root)
+        errors = check_contracts(root, fix=True)
+        for error in errors:
+            print(f"FAIL {error}")
         print(f"SCHEMA | updated={fixed}")
-        return 0
+        return 1 if errors else 0
 
     out_params, stale_params = check_out_params(root, OUT_PARAM_ALLOWED)
     cpu_counts, stale_counts = check_cpu_counts(root, CPU_COUNT_ALLOWED)
@@ -535,8 +909,9 @@ def main() -> int:
         if args.base:
             parser.error(f"unknown base {base!r}")
         print(f"SKIP ABI-001 and API-001: {base} is not available; pass --base <ref>")
+        errors += check_contracts(root)
     else:
-        errors += [*check_schema_bumps(root, base), *check_public_api(root, base)]
+        errors += [*check_contracts(root, base), *check_public_api(root, base)]
 
     for error in errors:
         print(f"FAIL {error}")

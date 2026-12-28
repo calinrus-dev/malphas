@@ -1,8 +1,12 @@
 """Each invariant rejects the defect it was written for and accepts the corrected source."""
 
 import contextlib
+import functools
 import io
 import json
+import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,24 +37,10 @@ struct PlayerWorldState(Movable):
     var show_guides: UInt32
     var project_mode: UInt32
 """
-HEADER = """#define MALPHAS_ABI_VERSION 1u
-#define SLOTS 4
-typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
-    uint64_t base; /* bytes */
-    uint32_t slots[SLOTS];
-} MalphasSkinDesc;
-typedef union MalphasValue { uint64_t bits; double real; } MalphasValue;
-typedef struct MalphasEvent {
-    union { struct { uint32_t x, y; } at; uint64_t key; } data;
-    MalphasValue value;
-    uint32_t kind;
-} MalphasEvent;
-"""
 FILES = {
     "runtime/workbench/state.mojo": STATE,
     "runtime/workbench/state_types.mojo": TYPES,
     "packages/ecs/world.mojo": WORLD,
-    "pal/malphas_abi.h": HEADER,
     "runtime/player/entry_player.mojo": PLAYER,
 }
 
@@ -163,6 +153,7 @@ class InvariantTest(unittest.TestCase):
                 VERSION_SITES={},
             ),
             mock.patch.object(gate, "check_reachability", return_value=[]),
+            mock.patch.object(gate, "check_contracts", return_value=[]),
             mock.patch.object(sys, "argv", ["check_invariants.py", "--root", str(self.root), "--base", base]),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
         ):
@@ -176,7 +167,7 @@ class InvariantTest(unittest.TestCase):
         git(self.root, "init", "-q")
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "base")
-        state, types, world, header, player = FILES
+        state, types, world, player = FILES
         swapped = TYPES.replace("    var length: Int32\n    var kind: Int32\n", "    var kind: Int32\n    var length: Int32\n")
         field = ("    var ecs: EcsWorld\n", "    var ecs: EcsWorld\n    var open: UInt32\n")
         same_size = PLAYER.replace("show_guides: UInt32", "exposure: Float32")
@@ -221,31 +212,6 @@ class InvariantTest(unittest.TestCase):
         write(self.root, {state: STATE.replace("    var ecs: EcsWorld\n", "    var ecs: EcsWorld\n    var flags: UInt32\n")})
         hash_b = gate.derived_schema_hashes(self.root)["EditorWorldState"][2]
         self.assertNotEqual(hash_a, hash_b)
-
-        # C ABI structs in malphas_abi.h still compare against --base and require bumping MALPHAS_ABI_VERSION.
-        c_cases = [
-            ("C field type", {header: HEADER.replace("uint64_t base", "uint32_t base")}, ["MALPHAS_ABI_VERSION"]),
-            ("C array length", {header: HEADER.replace("SLOTS 4", "SLOTS 6")}, ["MALPHAS_ABI_VERSION"]),
-            ("C field after a nested union", {header: HEADER.replace("uint32_t kind", "uint64_t kind")}, ["MALPHAS_ABI_VERSION"]),
-            ("C nested union member", {header: HEADER.replace("x, y;", "y, x;")}, ["MALPHAS_ABI_VERSION"]),
-            ("C nested union and version", {header: HEADER.replace("x, y;", "y, x;").replace("1u", "2u")}, []),
-            ("C embedded union", {header: HEADER.replace("double real", "float real")}, ["MALPHAS_ABI_VERSION"] * 2),
-            ("C comment", {header: HEADER.replace("bytes", "address")}, []),
-            ("C field and version", {header: HEADER.replace("base;", "at;").replace("1u", "2u")}, []),
-        ]
-        for name, edits, constants in c_cases:
-            with self.subTest(name):
-                git(self.root, "checkout", "-q", "-f", "HEAD")
-                write(self.root, edits)
-                errors = gate.check_schema_bumps(self.root, "HEAD")
-                self.assertEqual([e.split("Bump ")[1].split()[0] for e in errors], constants, errors)
-
-        git(self.root, "checkout", "-q", "-f", "HEAD")
-        write(self.root, {header: HEADER.replace("uint64_t base", "uint32_t base")})
-        git(self.root, "commit", "-qam", "edit")
-        for base, code in (("HEAD^", 1), ("HEAD", 0), ("missing", 2)):
-            result, output = self.run_gate(base)
-            self.assertEqual(result, code, output)
 
     def test_physics_layout_changes_every_constant_that_covers_it(self):
         """Workbench and the Player hold a PhysicsWorld in their state, and a project reads one. Each has its own constant."""
@@ -751,10 +717,279 @@ struct Box(Drawable):
             [
                 *out_params[0], *cpu_counts[0], *gate.check_packages(ROOT), *gate.check_test_suites(ROOT),
                 *gate.check_versions(ROOT), *gate.check_derived_schema_hashes(ROOT), *gate.check_reachability(ROOT),
+                *gate.check_contracts(ROOT),
             ],
             [],
         )
         self.assertEqual([*out_params[1], *cpu_counts[1]], [], "allowlist entries that are no longer needed")
+
+
+H, STOLAS = "pal/malphas_abi.h", "deps/stolas/pal/stolas_abi.h"
+HOST, CONSTANTS = "runtime/abi/host.mojo", "runtime/abi/constants.mojo"
+INPUT, VFS, IDS = "packages/input/input.mojo", "packages/vfs/archive.mojo", "modules/sim_runtime/scene_ids.mojo"
+SCENE, REGISTRY, SKIN = "modules/scene/scene_components.mojo", "packages/ecs/registry.mojo", "pal/vk_skin.h"
+ABI_JSON, FORMATS_JSON, LIMITS_JSON = (f"docs/contracts/{name}.json" for name in ("abi", "formats", "limits"))
+FIX = "--fix-schema"
+
+
+def version(old: int, new: int) -> list[tuple]:
+    return [
+        (H, f"MALPHAS_ABI_VERSION {old}u", f"MALPHAS_ABI_VERSION {new}u"),
+        (CONSTANTS, f"MALPHAS_ABI_VERSION: UInt32 = {old}", f"MALPHAS_ABI_VERSION: UInt32 = {new}"),
+    ]
+
+
+def io_field(name: str) -> list[tuple]:
+    """Adds a pointer after the last one of MalphasHostIoTable, in C and Mojo."""
+    c, mojo = "    uint64_t           stream_table_ptr;", "    var stream_table_ptr: UInt64\n"
+    return [(H, c, f"{c}\n    uint64_t {name};"), (HOST, mojo, f"{mojo}    var {name}: UInt64\n")]
+
+
+def table(path: str, change) -> tuple:
+    """Edits a contract table by hand. `change` takes the parsed table."""
+    def edit(text: str) -> str:
+        change(rows := json.loads(text))
+        return json.dumps(rows)
+    return path, edit
+
+
+class ContractTest(unittest.TestCase):
+    """Each edit to a copy of the files that the contracts name gives its codes, with or without the submodule."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.enterClassContext(mock.patch.object(gate, "Source", functools.lru_cache(maxsize=None)(gate.Source)))
+        cls.tables = {name: json.loads((ROOT / path).read_text()) for name, path in gate.CONTRACTS.items()}
+        named = set(re.findall(r'"([\w./-]+\.\w+)[:"]', json.dumps(cls.tables)))
+        for path in {*named, *gate.SHARED_SOURCES, *gate.CONTRACTS.values(), IDS}:
+            if not path.startswith("deps/") and (ROOT / path).is_file():
+                (cls.root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, cls.root / path)
+        git(cls.root, "init", "-q")
+        git(cls.root, "add", ".")
+        cls.pin = cls.tables["abi"]["submodules"]["deps/stolas"]
+        cls.pin_stolas(cls.pin)
+        git(cls.root, "commit", "-qm", "base")
+        cls.write_stolas()
+
+    @classmethod
+    def pin_stolas(cls, commit: str) -> None:
+        git(cls.root, "update-index", "--add", "--cacheinfo", f"160000,{commit},deps/stolas")
+
+    @classmethod
+    def write_stolas(cls) -> None:
+        """Writes the Stolas declarations of the tables, so that these tests need no submodule."""
+        abi, lines, mirror = cls.tables["abi"], [], "struct UIPrimitive(Copyable):\n"
+        for name, row in abi["constants"].items():
+            lines += [f"#define {name} {row['value']}"] * (row["c"] == STOLAS)
+        for name in ("StolasInputEvent", "StolasUIPrimitive"):
+            lines.append("typedef struct {")
+            for field, kind, count in re.findall(r"(\w+):(\w\d)(?:\[(\d+)\])?@", abi["structs"][name]["fields"]):
+                c, mojo = {"u4": ("uint32_t", "UInt32"), "u2": ("uint16_t", "UInt16"), "u1": ("uint8_t", "UInt8"), "f4": ("float", "Float32")}[kind]
+                lines.append(f"{c} {field}[{count}];" if count else f"{c} {field};")
+                if name == "StolasUIPrimitive":
+                    mirror += f"    var {field}: " + (f"StaticTuple[{mojo}, {count}]\n" if count else f"{mojo}\n")
+            lines.append(f"}} {name};")
+        lines.append("typedef void (*StolasJobFn)(void* ctx, uint32_t first, uint32_t end, uint32_t worker);")
+        write(cls.root, {STOLAS: "\n".join(lines) + "\n", "deps/stolas/src/ui/primitive.mojo": mirror})
+
+    def errors_after(self, edits: list, base: list = ()) -> list[str]:
+        """Applies `edits` to a commit with `base`, and returns what the gate says. FIX rewrites the tables."""
+        self.addCleanup(self.write_stolas)
+        self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
+        try:
+            for commit, steps in ((True, base), (False, edits)):
+                for step in steps:
+                    if step == FIX:
+                        self.assertEqual(gate.check_contracts(self.root, fix=True), [])
+                        continue
+                    file, text = self.root / step[0], (self.root / step[0]).read_text()
+                    self.assertTrue(callable(step[1]) or step[1] in text, step)
+                    file.write_text(step[1](text) if callable(step[1]) else text.replace(step[1], step[2], 1))
+                if commit and base:
+                    git(self.root, "commit", "-qam", "newer base")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return gate.check_contracts(self.root, "HEAD")
+        finally:
+            git(self.root, "reset", "-q", "--hard", "HEAD^" if base else "HEAD")
+            self.write_stolas()
+
+    def check(self, cases: list[tuple], base: list = ()) -> None:
+        for name, edits, codes in cases:
+            with self.subTest(name):
+                errors = self.errors_after(edits, base)
+                self.assertEqual(" ".join(sorted({error.split()[0] for error in errors})), codes, errors)
+
+    def test_the_boundary_needs_both_sides_and_a_bump(self):
+        size, narrow = "    uint64_t    max_bytes,", "    uint32_t    max_bytes,"
+        read = "    OpaquePointer[MutUntrackedOrigin],\n    {},\n    Pointer[UInt64, MutUntrackedOrigin],"
+        vfs = "OpaquePointer[MutUntrackedOrigin], {}, Pointer"
+        host_read, vfs_read = ((path, text.format("UInt64"), text.format("UInt32")) for path, text in ((HOST, read), (VFS, vfs)))
+        self.check([
+            ("unedited", [], ""),
+            ("comment", [(H, "/* Platform IDs */", "/* Platforms */")], ""),
+            ("C callback parameter", [(H, size, narrow)], "ABI-001 ABI-002 TABLE-001"),
+            ("callback on every side", [(H, size, narrow), host_read, vfs_read, FIX], "ABI-001"),
+            ("package alias", [vfs_read], "ABI-002"),
+            ("fifth argument", [(H, size, f"{size} void* ctx,"), FIX], "ABI-001 ABI-002 ABI-003"),
+            ("Stolas event order", [(STOLAS, "uint32_t code;\nfloat x;", "float x;\nuint32_t code;")], "ABI-001 ABI-002 TABLE-001"),
+            ("Stolas primitive", [(STOLAS, "radii_px[4]", "radii_px[8]")], "ABI-001 ABI-002 TABLE-001"),
+            ("surface materials", [("pal/vk_internal.h", "float pbr[SURFACE_CAPACITY][12];", "float pbr[SURFACE_CAPACITY][13];")], "ABI-001 ABI-002 TABLE-001"),
+            ("draw order", [("pal/vk_internal.h", "flags, slot, mesh;", "flags, mesh, slot;")], "ABI-001 ABI-002 TABLE-001"),
+            ("project I/O", [("pal/pal_project.h", "    uint32_t generation;", "    uint32_t build;\n    uint32_t generation;")], "ABI-001 ABI-002 TABLE-001"),
+            ("Win32 project I/O", [("pal/pal_win32_project.h", "    uint8_t                  busy;\n", "")], "ABI-001 ABI-002 TABLE-001"),
+            ("Mojo fields of one kind", [(HOST, "    var vp_x: UInt32\n    var vp_y: UInt32\n", "    var vp_y: UInt32\n    var vp_x: UInt32\n")], "ABI-002"),
+            ("Mojo struct renamed", [(HOST, "struct StreamCompletion", "struct Completion")], "ABI-002"),
+            ("C struct gone", [(H, "} MalphasVkCaps;", "} MalphasVkCap;"), FIX], "ABI-001 ABI-002"),
+            ("thread", [table(ABI_JSON, lambda t: t["callbacks"]["MalphasAllocPagesFn"].update(thread="tick")), FIX], "ABI-001"),
+            ("unknown thread", [table(ABI_JSON, lambda t: t["callbacks"]["MalphasAllocPagesFn"].update(thread="gpu")), FIX], "ABI-001 ABI-003"),
+            ("type without a layout", [(H, "    uint32_t transfer_caps;", "    double transfer_caps;")], "TABLE-001"),
+            ("missing table", [(LIMITS_JSON, lambda _: "")], "TABLE-001"),
+        ])
+
+    def test_boundary_constants_have_a_mirror(self):
+        added = (H, "#define MALPHAS_PLATFORM_WIN64", "#define MALPHAS_PLATFORM_WEB 5u\n#define MALPHAS_PLATFORM_WIN64")
+        def mirrors(*sites: str) -> tuple:
+            return table(ABI_JSON, lambda t: t["constants"]["MALPHAS_PLATFORM_WEB"].update(mojo=[*sites]))
+        self.check([
+            ("gamepad button in Stolas", [(STOLAS, "STOLAS_PAD_BTN_A 0", "STOLAS_PAD_BTN_A 1")], "ABI-001 ABI-002 TABLE-001"),
+            ("gamepad button in Mojo", [(INPUT, "INPUT_PAD_BTN_A: UInt32 = 0", "INPUT_PAD_BTN_A: UInt32 = 1")], "ABI-002"),
+            ("gamepad button renamed in Mojo", [(INPUT, "INPUT_PAD_BTN_A:", "INPUT_PAD_BTN_SOUTH:")], "ABI-002"),
+            ("event on both sides", [(STOLAS, "STOLAS_EVENT_KEY 3", "STOLAS_EVENT_KEY 13"), (CONSTANTS, "EVENT_KEY: UInt32 = 3", "EVENT_KEY: UInt32 = 13"),
+                                     (INPUT, "INPUT_EVENT_KEY: UInt32 = 3", "INPUT_EVENT_KEY: UInt32 = 13"), FIX], "ABI-001"),
+            ("crossed forward", [(H, "STOLAS_KEY_F1\n", "STOLAS_KEY_F5\n")], "ABI-001 ABI-002 TABLE-001"),
+            ("new C constant", [added], "ABI-002 TABLE-001"),
+            ("new C constant without a mirror", [added, FIX], "ABI-002"),
+            ("new C constant that Mojo lacks", [added, FIX, mirrors(f"{CONSTANTS}:PLATFORM_WEB"), FIX], "ABI-002"),
+            ("new C constant with a mirror", [added, FIX, mirrors(f"{CONSTANTS}:PLATFORM_WEB"), (CONSTANTS, "comptime PLATFORM_WIN64", "comptime PLATFORM_WEB: UInt32 = 5\ncomptime PLATFORM_WIN64"), FIX], ""),
+            ("new constant marked C-only", [added, FIX, mirrors()], ""),
+            ("C-only value", [("pal/pal_stream.h", "MAX_INFLIGHT 32u", "MAX_INFLIGHT 64u"), FIX], ""),
+            ("shared constant marked C-only", [table(ABI_JSON, lambda t: t["constants"]["STOLAS_PAD_BTN_A"].update(mojo=[])), FIX], "ABI-001"),
+        ])
+
+    def test_each_release_takes_one_bump(self):
+        released = (ABI_JSON, '"released": 4', '"released": 5')
+        self.check([
+            ("change without a bump", [*io_field("file_table_ptr"), FIX], "ABI-001"),
+            ("change with a bump", [*version(4, 5), *io_field("file_table_ptr"), FIX], ""),
+            ("bump in C only", [version(4, 5)[0], *io_field("file_table_ptr"), FIX], "ABI-002"),
+            ("bump without a change", [*version(4, 5), FIX], "ABI-001"),
+            ("two bumps", [*version(4, 6), *io_field("file_table_ptr"), FIX], "ABI-004"),
+            ("released by hand", [*version(4, 5), *io_field("file_table_ptr"), released, FIX], "ABI-004"),
+        ])
+        unreleased = [*version(4, 5), *io_field("file_table_ptr"), FIX]
+        self.check([
+            ("refinement before the release", [*io_field("net_table_ptr"), FIX], ""),
+            ("second bump before the release", [*version(5, 6), *io_field("net_table_ptr"), FIX], "ABI-004"),
+            ("version taken back", [*version(5, 4), *io_field("net_table_ptr"), FIX], "ABI-004"),
+            ("release with a hidden change", [released, *io_field("net_table_ptr"), FIX], "ABI-001"),
+            ("release", [released, FIX], ""),
+        ], unreleased)
+        self.check([
+            ("change after the release", [*io_field("net_table_ptr"), FIX], "ABI-001"),
+            ("next bump", [*version(5, 6), *io_field("net_table_ptr"), FIX], ""),
+        ], [*unreleased, released, FIX])
+
+    def test_saved_components_and_released_hashes_stay(self):
+        old = "0xF3C7AA637DE820F1"
+        line = f"        if not described and hash == {old}: hash = schema_hash_of[AuthoredMeshRef]()"
+        self.check([
+            ("field added", [("modules/scene/acoustic_material.mojo", "    var flags: UInt32\n", "    var flags: UInt32\n    var damping: Float32\n"), FIX], "COMP-001"),
+            ("field renamed", [(SCENE, "    var fov_deg: Float32\n", "    var fov: Float32\n"), FIX], "COMP-001 COMP-002"),
+            ("saved name", [(SCENE, '"malphas.Joint"', '"malphas.Constraint"'), FIX], "COMP-001"),
+            ("released hash gone", [(IDS, old, "0xF3C7AA637DE820F2")], "COMP-002"),
+            ("released hash in a comment", [(IDS, line, f"        # {line.strip()}")], "COMP-002"),
+            ("released hash behind code", [(IDS, f"hash == {old}", f"hash == 0: pass  # {old}")], "COMP-002"),
+        ])
+
+    def test_formats_and_limits_keep_their_evidence(self):
+        header = "    uint32_t joint_count;\n    uint32_t vertex_count;\n"
+        reordered = (SKIN, header, "    uint32_t vertex_count;\n    uint32_t joint_count;\n")
+        baker = "scripts/baker/constants.py"
+        assets = [("pal/vk_mesh.h", "MALPHAS_ASSET_VERSION_U32 1u", "MALPHAS_ASSET_VERSION_U32 2u"), (VFS, "MPAK_VERSION: UInt32 = 1", "MPAK_VERSION: UInt32 = 2"),
+                  (baker, "MPAK_VERSION = 1", "MPAK_VERSION = 2"), (baker, "\nASSET_VERSION = 1", "\nASSET_VERSION = 2")]
+        arena, no_arena = (REGISTRY, "comptime RESOURCE_ARENA_BYTES: Int = 16384\n", ""), table(LIMITS_JSON, lambda t: t.pop("resource_bytes"))
+        fixture = "tests/fixtures/scenes/v0.1.0.mscene"
+        self.check([
+            ("layout", [reordered, FIX], "DATA-004"),
+            ("layout and another constant", [reordered, (SKIN, "MAX_BONES   256u", "MAX_BONES   512u"), FIX], "DATA-004"),
+            ("layout and version", [reordered, *assets, FIX], ""),
+            ("version that the baker does not write", [reordered, *assets[:2], FIX], "DATA-001"),
+            ("C copy of a limit", [("pal/vk_internal.h", "MAX_MESH_ASSETS      2048u", "MAX_MESH_ASSETS      4096u"), FIX], "DATA-001"),
+            ("baker copy of a limit", [(baker, "MAX_GPU_MATERIALS = 512", "MAX_GPU_MATERIALS = 1024"), FIX], "DATA-001"),
+            ("snapshot cap of one host", [("modules/sim_runtime/project_runtime.mojo", "4 * 1024 * 1024", "8 * 1024 * 1024"), FIX], "DATA-001"),
+            ("fixture dropped", [table(FORMATS_JSON, lambda t: t["mscene"]["fixtures"].pop(fixture))], "DATA-005"),
+            ("fixture digest swapped", [table(FORMATS_JSON, lambda t: t["mscene"]["fixtures"].update({fixture: "0" * 64}))], "DATA-002 DATA-005"),
+            ("format dropped", [table(FORMATS_JSON, lambda t: t.pop("mbak"))], "DATA-005"),
+            ("test renamed", [("tests/test_vfs_standalone.mojo", "def test_mscene_field_table()", "def test_mscene_fields()")], "DATA-003"),
+            ("test dropped from a live limit", [table(LIMITS_JSON, lambda t: t["materials"]["evidence"].update(edge=None))], "DATA-005"),
+            ("row of a live limit dropped", [no_arena], "DATA-005"),
+            ("limit removed from the sources and the table", [arena, no_arena], ""),
+            ("limit removed from the sources only", [arena, FIX], "DATA-001"),
+        ])
+        file = self.root / fixture
+        file.write_bytes(file.read_bytes()[:-1])
+        self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
+        self.assertEqual([error[:len(fixture) + 9] for error in gate.check_contracts(self.root)], [f"DATA-002 {fixture}"])
+
+    def test_released_scenes_carry_the_hashes_of_the_table(self):
+        rows, found = self.tables["components"], set()
+        for path in self.tables["formats"]["mscene"]["fixtures"]:
+            data = (ROOT / path).read_bytes()
+            count = struct.unpack_from("<I", data, 64)[0]
+            entries = (struct.unpack_from("<HHIQ", data, 96 + 48 * i) for i in range(count))
+            found |= {f"0x{schema:016X}" for component, _, _, schema in entries if component >= 64}
+        self.assertEqual([sum(schema in row["released"] for row in rows.values()) for schema in found], [1] * len(found))
+        self.assertEqual(len(found & {row["hash"] for row in rows.values()}), 11)
+        self.assertEqual(found - {row["hash"] for row in rows.values()}, {"0xF3C7AA637DE820F1", "0x4588A2E076F373A7"})
+
+    def test_a_clone_without_submodules_compares_the_commit(self):
+        moved = "1" * 40
+        self.addCleanup(self.write_stolas)
+        self.addCleanup(self.pin_stolas, self.pin)
+        for checked_out, commit, codes, fixed in (
+            (True, self.pin, [], []), (True, moved, ["ABI-005"], []), (False, self.pin, [], []), (False, moved, ["ABI-005"], ["ABI-005"]),
+        ):
+            with self.subTest(checked_out=checked_out, commit=commit):
+                self.addCleanup(git, self.root, "checkout", "-q", "HEAD", "--", "docs")
+                shutil.rmtree(self.root / "deps/stolas", ignore_errors=True)
+                (self.root / "deps/stolas").mkdir()
+                if checked_out:
+                    self.write_stolas()
+                self.pin_stolas(commit)
+                self.assertEqual([e.split()[0] for e in gate.check_contracts(self.root)], codes)
+                self.assertEqual([e.split()[0] for e in gate.check_contracts(self.root, fix=True)], fixed)
+                self.assertEqual([e.split()[0] for e in gate.check_contracts(self.root)], fixed)
+                git(self.root, "checkout", "-q", "HEAD", "--", "docs")
+        write(self.root, {INPUT: (ROOT / INPUT).read_text().replace("INPUT_PAD_BTN_A: UInt32 = 0", "INPUT_PAD_BTN_A: UInt32 = 1")})
+        self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
+        self.pin_stolas(self.pin)
+        self.assertEqual({e.split(":")[0] for e in gate.check_contracts(self.root)}, {f"ABI-002 {INPUT}"})
+
+    def test_the_command_compares_with_the_base_and_fixes_the_tables(self):
+        others = {name: lambda *_: [] for name in ("check_user_raw_world", "check_packages", "check_test_suites", "check_versions",
+                                                   "check_derived_schema_hashes", "check_reachability", "check_public_api")}
+        others |= {name: lambda *_: ([], []) for name in ("check_out_params", "check_cpu_counts")}
+        def run(*arguments: str) -> int:
+            with (
+                mock.patch.multiple(gate, **others), mock.patch.object(sys, "argv", ["gate", "--root", str(self.root), *arguments]),
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+            ):
+                try:
+                    return gate.main()
+                except SystemExit as usage_error:
+                    return usage_error.code
+
+        self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
+        self.assertEqual([run("--base", "HEAD"), run("--base", "missing"), run(FIX)], [0, 2, 0])
+        tables = {path: (self.root / path).read_text() for path in gate.CONTRACTS.values()}
+        self.assertEqual(tables, {path: (ROOT / path).read_text() for path in tables})
+        for path, old, new in io_field("file_table_ptr"):
+            file = self.root / path
+            file.write_text(file.read_text().replace(old, new, 1))
+        self.assertEqual([run(), run(FIX), run(), run("--base", "HEAD"), run(FIX)], [1, 0, 0, 1, 0])
+        self.assertNotEqual(tables[ABI_JSON], (self.root / ABI_JSON).read_text())
 
 
 if __name__ == "__main__":
