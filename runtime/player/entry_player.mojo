@@ -18,7 +18,7 @@ from input import (
 from math.vec import TileF32, Vec3f
 from ecs import World
 from ecs.query import sincos_tile
-from ecs.world import ECS_WORLD_SCHEMA_HASH, verify_ecs_layouts
+from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_mark_all_sim_dirty, verify_ecs_layouts
 from ecs.world_memory import free_pages
 from scene.scene_prefabs import scene_populate_default_scene
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
@@ -482,6 +482,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_w = fp[].fb_width
     var fb_h = fp[].fb_height
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
+    if fp[].frame_index == 0: ecs_mark_all_sim_dirty(wp[].ecs.raw_mut())  # Later, `Changed[T]` would see it in tick 2.
     var running = scene_sim_running(wp[].ecs) != 0
     if running and dt > 0.0:
         var game = SimHost(
@@ -490,7 +491,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         )
         if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
             game.service = _project_service(fp[])
-            game.root = _project_root(game.service.value())
+            game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
         sim_tick(
             wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].cues, wp[].play_keys, wp[].clock, fp[].gpu_telemetry_ptr,
             game, dt,

@@ -21,14 +21,15 @@ from audio import (
     AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
 )
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
-from ecs import Entity, World
+from ecs import Changed, Entity, Query, Read, World
 from ecs.archetype import OBS_ON_SET, entity_index
 from ecs.handle import Sparse
 from ecs.planar_meta import Cold, schema_hash_of
 from ecs.world_memory import free_pages
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import (
-    ROLE_MOVE, ROLE_SPIN, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role, ecs_set_authored_mesh,
+    ROLE_MOVE, ROLE_SPIN, AuthoredMeshRef, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role,
+    ecs_set_authored_mesh,
 )
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running
@@ -250,12 +251,28 @@ def _c_str(text: String) -> Pointer[UInt8, ImmAnyOrigin]:
     return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(text.as_bytes().unsafe_ptr()))
 
 
+@fieldwise_init
+struct MeshWatch(Copyable):
+    """A resource, so that the query lives as long as the world."""
+
+    var changed: Query[Read[AuthoredMeshRef], Changed[AuthoredMeshRef]]
+
+
 def _shove(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
-    """A project that moves the dynamic body of `ROLE_MOVE` 1 cm along X in every tick."""
+    """A project that moves the dynamic body of `ROLE_MOVE` 1 cm along X in every tick, and 0.1 mm along Z for each row that
+    its `Changed` query yields."""
     ref w = world_from_hook(world)
+    if not w.resource[MeshWatch]():
+        var changed = w.query[Read[AuthoredMeshRef], Changed[AuthoredMeshRef]]()
+        _ = w.insert_resource(MeshWatch(changed^))
+    var watch = w.resource[MeshWatch]().value().get().copy()
+    var rows = 0
+    for _ in watch.changed.read_iter(w):
+        rows += 1
+    _ = w.insert_resource(watch)
     var ball = ecs_resolve_role(w, ROLE_MOVE)
     var at = ecs_get_telemetry(w.raw(), ball)
-    ecs_set_local_pos(w.raw_mut(), ball, at.local_x + 0.01, at.local_y, at.local_z)
+    ecs_set_local_pos(w.raw_mut(), ball, at.local_x + 0.01, at.local_y, at.local_z + 0.0001 * Float32(rows))
     return 0
 
 
@@ -316,7 +333,7 @@ def _draw_editor(mut s: EditorWorldState, mut f: FrameState, caps: VkCaps):
 
 def _play_600(mut s: EditorWorldState, mut f: FrameState, caps: VkCaps) raises -> List[UInt64]:
     assert_true(editor_dispatch_command(s, f, EditorCommand.make(CMD_PLAY_TOGGLE), _test_alloc_pages, _test_free_pages).ok)
-    var notes = [UInt64(0)]
+    var notes: List[UInt64] = [0]
     for tick in range(1, 601):
         _draw_editor(s, f, caps)
         _note_tick(notes, tick, s.ecs, s.physics, s.skin, s.clock)
@@ -331,7 +348,7 @@ def _player_600(
     var r_key = [InputEvent(EVENT_KEY, UInt32(ord("R")), 0.0, 0.0)]
     f.input_events_ptr = UInt64(Int(r_key.unsafe_ptr()))
     f.input_count = 1 if restart else 0
-    var notes = [UInt64(0)]
+    var notes: List[UInt64] = [0]
     for tick in range(1, 601):
         assert_equal(malphas_tick(host), Int32(0))
         f.frame_index += 1
@@ -374,7 +391,7 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     var clock = SimClock()
     var keys = make_third_person_input_map()
     var scratch = _test_alloc_pages(4096, 64).value()
-    var folder = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(pio.root))
+    var folder = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=Int(pio.root))
     var host = SimHost(pio, folder, UInt64(Int(scratch)), 4096, HudBuffer(), 0, 0, False, True, False, None)
     if project_first:
         host.service = None
@@ -566,7 +583,7 @@ def check_hash_coverage() raises:
     var base = sim_state_hash(world, physics, skin, 5)
     var child = ids[1]
     var body = body_handle_index(sim_body_of(physics, child))
-    var places = [
+    var places: List[UInt64] = [
         ecs_get_planar_leaf_ptr(world.raw(), child, _cid[LocalRotation](world), 1),
         ecs_get_planar_leaf_ptr(world.raw(), child, _cid[WorldBasis](world), 4),
         ecs_get_planar_leaf_ptr(world.raw(), child, _cid[Worn](world), 1),
@@ -591,6 +608,14 @@ def check_hash_coverage() raises:
         assert_equal(sim_state_hash(world, physics, skin, 5) != base, i < 8, String("place ", i))
         byte[] ^= 1
         assert_equal(sim_state_hash(world, physics, skin, 5), base)
+    for i in range(4):  # The material slot of a session, the object, the path, and the first value again
+        var asset = MeshAssetRef.empty()
+        if i == 0: asset.material = 7
+        elif i == 1: asset.object = 7
+        elif i == 2: asset.path[0] = 97
+        assert_true(ecs_set_typed(
+            world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[2], _cid[MeshAssetRef](world), asset))
+        assert_equal(sim_state_hash(world, physics, skin, 5) != base, i == 1 or i == 2, String("asset ", i))
     world.raw_mut().change_epoch += 1
     assert_equal(sim_state_hash(world, physics, skin, 5), base)
     assert_true(sim_state_hash(world, physics, skin, 6) != base)

@@ -47,7 +47,7 @@ struct SimHost(Copyable, Movable):
     """What only the host knows, the same for all ticks of a frame."""
 
     var service: Optional[ProjectIo]  # Of the open project. `base` reads its files
-    var root: Optional[Pointer[UInt8, ImmAnyOrigin]]  # `service.root`, the folder of the project as a C string
+    var root: Optional[Pointer[UInt8, ImmUntrackedOrigin]]  # `service.root`, the folder of the project as a C string
     var scratch_ptr: UInt64
     var scratch_cap: UInt64
     var hud: HudBuffer

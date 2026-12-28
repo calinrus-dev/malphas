@@ -181,7 +181,7 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
     var service = current_project_io(state, frame)
     if service and service.value().tick != 0:
         game.service = service.value()
-        game.root = _launched_root(service.value())
+        game.root = _launched_root(service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
     var refused = state.clock.refused
     sim_tick(
         state.ecs, state.physics, state.audio, state.skin, state.anim_cues.view(), state.play_keys, state.clock,

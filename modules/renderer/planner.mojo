@@ -598,8 +598,9 @@ def rhi_view_camera(world: World, aspect: Float32, view: SceneView) -> CameraDat
 def rhi_sync_scene(
     mut world: World, mut frame: FrameState, vp_w: Float32, vp_h: Float32, view: SceneView = SceneView.editor,
 ):
-    """Propagates what changed since the last tick, such as an edit, and flushes it to the GPU UploadRing. Moves nothing."""
-    var active_gpu = scene_step_simulation(world, 0.0, frame.frame_index, None, False)
+    """Propagates what changed since the last tick, such as an edit, and flushes it to the GPU UploadRing. Moves nothing.
+    In frame 0 it marks the whole world as changed, except for a game, whose host does it before the tick."""
+    var active_gpu = scene_step_simulation(world, 0.0, UInt64(1) if view == SceneView.game else frame.frame_index, None, False)
     var camera = rhi_view_camera(world, vp_w / max(vp_h, Float32(1.0)), view)
     var st = scene_state_get(world)
     ref raw = world.raw_mut()
