@@ -1,0 +1,1 @@
+- Workbench and Player: timeline cues and morph weights belong to the animated object. A scene stores them, Undo covers them, and cues also fire in the Player. Removing Animation from an object removes both.

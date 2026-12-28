@@ -35,7 +35,6 @@ from workbench.profiler_history import ProfilerHistory
 from workbench.inspector_input import InspectorInput
 from workbench.project import ProjectSpec
 from workbench.project_recents import RecentProjects
-from workbench.anim_cues import AnimCueBank
 from workbench.role_names import RoleNames
 from workbench.editor_ids import EditorIdTable
 from workbench.state_types import (
@@ -89,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x4E3E1A709EB9B4FD
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x374042E3425CE162
 comptime HIERARCHY_SCHEMA_HASH: UInt64 = 0x1B751937A7B3D889
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
@@ -391,7 +390,6 @@ struct EditorWorldState(Movable):
     var ux: WorkbenchUxState
     var editor_ids: EditorIdTable
     var prefab_overrides: SceneOverrideBuffer
-    var anim_cues: AnimCueBank
     var role_names: RoleNames
     var acoustics_mounted: UInt8
     var workspace_loaded: UInt8
@@ -528,7 +526,6 @@ struct EditorWorldState(Movable):
         self.recent_projects = RecentProjects.empty()
         self.editor_ids = EditorIdTable()
         self.prefab_overrides = SceneOverrideBuffer()
-        self.anim_cues = AnimCueBank()
         self.role_names = RoleNames()
         self.project_request = StaticTuple[UInt8, 256](fill=0)
         self.document = SceneDocument.empty()

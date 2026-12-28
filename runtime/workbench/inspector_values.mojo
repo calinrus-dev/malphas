@@ -117,6 +117,9 @@ def remove_component(
     ref raw = world.raw_mut()
     if cid == ids.material_cid and ecs_has_component(raw, eid, ids.coverage_cid):  # It overrides the alpha of that material.
         _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, ids.coverage_cid, 1)
+    if cid == ids.animator_cid:  # Both belong to the skin that it drives.
+        for part in [ids.cues_cid, ids.morphs_cid]:
+            if ecs_has_component(raw, eid, part): _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, part, 1)
     return ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, cid, 1)
 
 
@@ -187,7 +190,7 @@ def cone_cosine(degrees: Float32) -> Float32:
 def has_numeric_defaults(cid: Int, ids: SceneCompIds) -> Bool:
     return cid == 0 or cid == 1 or cid == 3 or cid == 7 or (
         cid == ids.light_cid or cid == ids.camera_cid or cid == ids.env_cid or cid == ids.material_cid or cid == ids.coverage_cid
-        or cid == ids.collider_cid or cid == ids.acoustic_cid
+        or cid == ids.collider_cid or cid == ids.acoustic_cid or cid == ids.morphs_cid
     )
 
 
@@ -269,6 +272,7 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
             return unit
         return PropertyRange(-1, 1, 0.005)
     if cid == ids.coverage_cid: return unit
+    if cid == ids.morphs_cid: return PropertyRange(-2, 2, 0.01)
     if cid == ids.material_cid:
         if field_named(fd, "emissive_strength") or field_named(fd, "uv_scale"):
             return positive
@@ -448,7 +452,7 @@ def inspector_write_field_f32(
         if not restoring_preview and (
             comp_id == scene.material_cid or comp_id == scene.coverage_cid or comp_id == scene.light_cid
             or comp_id == scene.camera_cid or comp_id == scene.env_cid or comp_id == scene.collider_cid
-            or comp_id == scene.joint_cid or comp_id == scene.acoustic_cid
+            or comp_id == scene.joint_cid or comp_id == scene.acoustic_cid or comp_id == scene.morphs_cid
         ):
             var domain = numeric_range(comp_id, scene, fd)
             if new_val < domain.low or new_val > domain.high:

@@ -8,7 +8,7 @@ from abi.host import (
     VkCaps,
 )
 from ecs import Entity
-from ecs.archetype import entity_index
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
     COMP_FLAGS_REPLACED,
@@ -22,9 +22,12 @@ from ecs.world import (
     ecs_get_comp_name,
     ecs_get_telemetry,
 )
+from scene.scene_animation import SCENE_CUE_CAPACITY
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
-from anim_runtime.skin_runtime import skin_runtime_get_slot
+from anim_runtime.skin_cues import skin_cue_track
+from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_owner
+from animation.cues import AnimCue
 from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root
 from sirius.light_guide import LightGuideCell
@@ -278,8 +281,8 @@ def draw_inspector_panel(
             var cd = descs[unsafe_offset=cid]
             if cd.name_hash == 0 or (cd.field_desc_count == 0 and not project_component(state.ecs, cids, cid)):
                 continue
-            # The three angles show these.
-            if state.profiler_open == 0 and (cid == basis_cid or cid == rotation_cid):
+            # The three angles and the animation card show these.
+            if state.profiler_open == 0 and (cid == basis_cid or cid == rotation_cid or cid == cids.cues_cid):
                 continue
             if not holds_component(state.ecs, eid, cid):
                 continue
@@ -447,9 +450,13 @@ def draw_inspector_panel(
     if state.skin.slot_count > 0:
         var sl = skin_runtime_get_slot(state.skin, 0)
         var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
-        var n_morphs = min(Int(sl.desc.morph_target_count), 4)
+        var owner = skin_runtime_owner(state.ecs, 0)  # Without one, no object can hold weights or cues.
+        var driven = owner != INVALID_ENTITY
+        var n_morphs = min(Int(sl.desc.morph_target_count), 4) if driven else 0
+        var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+        var track = skin_cue_track(state.ecs, owner, Span(places))
         var row_h = state.ui_ctx.theme.scaled(22.0)
-        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap) + anim_cues_card_extra_h(state.anim_cues, 0, row_h, gap)
+        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap) + (anim_cues_card_extra_h(track.count, row_h, gap) if driven else Float32(0.0))
         var ar = ui_next_rect(state.ui_ctx, 0.0, card_h)
         ui_panel(state.ui_ctx, ar, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
         var ay = ar.y + state.ui_ctx.theme.scaled(5.0)
@@ -478,16 +485,18 @@ def draw_inspector_panel(
                     _ = editor_dispatch_command(state, frame, cc, alloc_fn, free_fn)
             ay += row_h + gap
         for mi in range(n_morphs):
-            var mw = sl.get_morph(mi)
+            var mw = sl.morph[mi]
             var ml = String("M0") if mi == 0 else (String("M1") if mi == 1 else (String("M2") if mi == 2 else String("M3")))
-            if ui_float_scrubber(state.ui_ctx, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, 0.02, -1.0, 1.5, 0, 2).changed:
+            if ui_float_scrubber(state.ui_ctx, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, 0.02, -2.0, 2.0, 0, 2).changed:
                 var mc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
                 mc.arg0 = 0; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
+                mc.merge_key = ui_id_u64(ui_id("anim_m"), UInt64(mi))
                 _ = editor_dispatch_command(state, frame, mc, alloc_fn, free_fn)
             ay += row_h + gap
-        var cue_cmd = anim_cues_draw_section(state.anim_cues, state.ui_ctx, 0, sl.time_s, UiRect(ar.x + pad, ay, aw, row_h), gap)
-        if cue_cmd:
-            _ = editor_dispatch_command(state, frame, cue_cmd.value(), alloc_fn, free_fn)
+        if driven:
+            var cue_cmd = anim_cues_draw_section(track, state.ui_ctx, 0, sl.time_s, UiRect(ar.x + pad, ay, aw, row_h), gap)
+            if cue_cmd:
+                _ = editor_dispatch_command(state, frame, cue_cmd.value(), alloc_fn, free_fn)
 
     if state.profiler_open == 0:
         ui_scroll_end(state.ui_ctx, state.insp_scroll)

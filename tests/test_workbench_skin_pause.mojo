@@ -15,12 +15,14 @@ from scene.scene_components import ANIM_COMP_FLAG_FSM, SceneAnimator, rhi_lookup
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
-from test_skin_runtime import OFF_CALLS, STATE_BYTES, _make_frame, _make_mock_state, _test_free, _u32p
+from test_skin_runtime import (
+    OFF_CALLS, OFF_MORPH_CALLS, OFF_MORPH_W, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
+)
 from test_workbench_documents import agent_command, command
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_ANIM_CUE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SET_TRANSFORM, EditorCommand, editor_dispatch_command,
+    CMD_ANIM_CUE, CMD_ERR_INVALID_ENTITY, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SET_TRANSFORM, EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EDITOR_MODE_PAUSED, EditorWorldState
 
@@ -124,8 +126,9 @@ def main() raises:
     var mem = _test_alloc_pages(16384 * 64, 64).value()
     f.ui_primitives_ptr = UInt64(Int(mem))
     assert_true(agent_command(s, f, '{"tool":"new_scene"}'))
-    s.audio.listener = Vec3f(0.0, 2.0, 0.0)
-    check_cues(s, f, s.audio.listener)  # No entity drives the skin yet.
+    # No object drives the skin yet.
+    var refused = editor_dispatch_command(s, f, EditorCommand.make(CMD_ANIM_CUE), _test_alloc_pages, _test_free_pages)
+    assert_equal(refused.err_code, CMD_ERR_INVALID_ENTITY)
     assert_true(agent_command(s, f, '{"tool":"add_animation"}'))
     check_commands(s, f)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
@@ -140,6 +143,13 @@ def main() raises:
     assert_true(calls > 0)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     assert_equal(draw(s, f), time)
+    # A weight shows without a tick.
+    var ticks = s.clock.ticks
+    var uploads = _u32p(mock, OFF_MORPH_CALLS)[]
+    assert_true(agent_command(s, f, '{"tool":"set_animation","slot":0,"action":3,"value":1,"weight":0.5}'))
+    assert_equal(draw(s, f), time)
+    assert_equal((s.clock.ticks, _u32p(mock, OFF_MORPH_CALLS)[]), (ticks, uploads + 1))
+    assert_equal(_f32p(mock, OFF_MORPH_W)[unsafe_offset=1], Float32(0.5))
     assert_equal(_u32p(mock, OFF_CALLS)[], calls)
     s.ai.writes_locked = 1
     assert_true(not agent_command(s, f, '{"tool":"play_step"}'))

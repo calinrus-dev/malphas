@@ -36,4 +36,4 @@ pixi run test-skin-runtime
 - Supports up to `MAX_ANIM_BONES` (`256`) joints per skeleton.
 - `RootMotionDelta` is reported in the root frame at the start of the step; transitions with both a trigger and an exit time require both before advancing.
 - `blend_ragdoll_poses` turns body transforms into a pose. The caller simulates the bodies.
-- Workbench adds timeline cues with **+Cue**, and a scene does not store them.
+- `AnimCueTrack` sorts cues in memory of the caller. Workbench stores them in the scene as `AnimCues`, up to 32 for each object.

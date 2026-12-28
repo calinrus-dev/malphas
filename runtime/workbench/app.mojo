@@ -215,7 +215,6 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     """Releases all PAL memory owned by EditorWorldState (0 leaks)."""
     state.editor_ids.release(free_fn)
     state.prefab_overrides.release(free_fn)
-    state.anim_cues.release(free_fn)
     state.tree_selection.release(free_fn)
     free_pages(free_fn, state.tree_rows_ptr, state.tree_rows_bytes)
     state.tree_rows_ptr = 0

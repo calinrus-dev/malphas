@@ -8,7 +8,6 @@ from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 
 from abi.host import HostIoTable
-from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import SkinRuntime
 from audio import MalphasAudioWorld
 from ecs import World
@@ -108,7 +107,7 @@ def main() raises:
             keys.push_event(INPUT_EVENT_KEY_UP, UInt32(ord("D")), 0, 0)
             keys.push_event(INPUT_EVENT_KEY, UInt32(ord("J")), 0, 0)
         keys.evaluate(DT)
-        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
+        sim_tick(world, physics, audio, skin, keys, clock, 0, host)
         var at = ecs_get_telemetry(world.raw(), AVATAR)
         farthest = max(farthest, at.local_x)
         if frame < 120:
@@ -136,7 +135,7 @@ def main() raises:
             if frame == 0 and modifiers == 0:
                 keys.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0, 0)
             keys.evaluate(DT)
-            sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
+            sim_tick(world, physics, audio, skin, keys, clock, 0, host)
             fastest = max(fastest, _speed_ahead(world, box))
         if modifiers == 0:
             assert_true(3.2 < fastest and fastest < 3.6, String("The box does not slide at walking speed: ", fastest))

@@ -181,7 +181,7 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         game.root = _launched_root(service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
     var refused = state.clock.refused
     var ticks = sim_step_frame(
-        state.ecs, state.physics, state.audio, state.skin, state.anim_cues.view(), state.play_keys, state.clock, frame, game,
+        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, frame, game,
         FIXED_DT if stepping else frame.dt_seconds,
     )
     if single: scene_set_sim_running(state.ecs, 0)

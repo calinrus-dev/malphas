@@ -66,23 +66,6 @@ struct EditorIdTable(Copyable, Movable):
     def _slots(self) -> Pointer[EditorIdSlot, MutUntrackedOrigin]:
         return Pointer[EditorIdSlot, MutUntrackedOrigin](unsafe_from_address=Int(self.ptr))
 
-    def ensure(mut self, world: World, eid: UInt64) -> UInt64:
-        guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and world.is_alive(Entity.from_raw(eid)) else:
-            return EDITOR_ID_INVALID
-        var idx = Int(entity_index(eid))
-        guard idx > 0 and idx < self.cap else:
-            return EDITOR_ID_INVALID
-        var slots = self._slots()
-        var cur = slots[unsafe_offset=idx]
-        if cur.entity_id == eid and cur.editor_id != EDITOR_ID_INVALID:
-            return cur.editor_id
-        var assigned = self.next_id
-        self.next_id += 1
-        slots[unsafe_offset=idx] = EditorIdSlot(eid, assigned)
-        if idx + 1 > self.high_water:
-            self.high_water = idx + 1
-        return assigned
-
     def get(self, world: World, eid: UInt64) -> UInt64:
         guard self.ptr != 0 and self.cap > 0 and eid != INVALID_ENTITY and world.is_alive(Entity.from_raw(eid)) else:
             return EDITOR_ID_INVALID

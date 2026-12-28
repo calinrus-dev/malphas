@@ -141,7 +141,7 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "Timeline cues act only in Workbench Play, and scenes do not store them.",
+      "known_limit": "A timeline cue acts in whichever clip the skin plays, and a project cannot read a custom cue.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",

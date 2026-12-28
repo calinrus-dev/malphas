@@ -14,13 +14,12 @@ from abi.host import (
     KEY_F11, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
     FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
-from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import (
     SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_fsm_add_transition,
     skin_runtime_fsm_trigger, skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_owner,
     skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
 )
-from animation.cues import AnimCue, CueKind
+from animation.cues import CueKind
 from audio import (
     AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AudioBus, MalphasAudioWorld, audio_render_block,
 )
@@ -58,6 +57,7 @@ from physics import PhysicsWorld, body_handle_index, physics_world_destroy
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
 from renderer.planner import CameraDataGPU, SceneView, rhi_keep_poses, rhi_sync_scene
 from renderer.pose_blend import DirtyXformPacket, PoseBlend
+from scene.scene_animation import MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM, COLLIDER_NONE, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Collider, Joint, SceneAnimator,
     SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
@@ -71,7 +71,9 @@ from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
 from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from test_physics_threads import on_threads
-from test_skin_runtime import OFF_CLIPS, OFF_ROWS, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free
+from test_skin_runtime import (
+    OFF_CLIPS, OFF_MORPH_CALLS, OFF_MORPH_W, OFF_ROWS, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
+)
 from ui.ui import UIPrimitive, rgba8
 from vfs.scene_fmt import MsceneCamera
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -294,8 +296,9 @@ comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
 def _author_tick_scene(
     mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False
 ) raises:
-    """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. With `joined`, also a
-    door on a hinge and an entity with a velocity and no body."""
+    """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. The skin has two
+    morph weights and a cue of each kind at 0.5 s, `gameplay` only with a state machine. With `joined`, also a door on a
+    hinge and an entity with a velocity and no body."""
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
@@ -320,6 +323,15 @@ def _author_tick_scene(
     animator.speed = speed
     animator.flags = animator_flags
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
+    assert_true(s.ecs.insert(Entity.from_raw(walker), MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
+        if kind == CueKind.gameplay and animator_flags != ANIM_COMP_FLAG_FSM:
+            continue
+        var cue = EditorCommand.make(CMD_ANIM_CUE)
+        cue.f0 = 0.5
+        cue.f1 = Float32(kind.to_u32())
+        cue.f3 = 1.0 if kind == CueKind.gameplay else 0.0  # Trigger 1 leads to clip 1.
+        assert_true(editor_dispatch_command(s, f, cue, _test_alloc_pages, _test_free_pages).ok)
     if joined:
         var post = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, root, -6, 5, 0)
         var door = ecs_spawn_archetype(
@@ -418,7 +430,7 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     for _ in range(100):
         if project_first:
             assert_equal(sim_tick_project_systems(world, audio, keys, 1.0 / 60.0, pio.tick), Int32(0))
-        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
+        sim_tick(world, physics, audio, skin, keys, clock, 0, host)
     var hash = sim_state_hash(world, physics, skin, clock.ticks)
     clock.blend.release(_test_free_pages)
     skin_runtime_release(skin, f, _test_free_pages)
@@ -469,14 +481,6 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
         assert_equal(editor_world_init(wb, _test_alloc_pages, _test_free_pages), Int32(0))
         _draw_editor(wb, f, caps)
         assert_true(wb.document.project.length > 0)
-        for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
-            if kind == CueKind.gameplay and not gameplay:
-                continue
-            var cue = EditorCommand.make(CMD_ANIM_CUE)
-            cue.f0 = 0.5
-            cue.f1 = Float32(kind.to_u32())
-            cue.f3 = 1.0 if kind == CueKind.gameplay else 0.0  # Trigger 1 leads to clip 1.
-            assert_true(editor_dispatch_command(wb, f, cue, _test_alloc_pages, _test_free_pages).ok)
         bursts.clear()
         var played = _play_600(wb, f, caps)
         var acted = len(bursts)
@@ -508,7 +512,6 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
         var hptr = Pointer[HostTable, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))
         assert_equal(malphas_init(hptr), Int32(0))
         var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
-        wp[].cues = wb.anim_cues.view()  # No scene can fill them yet.
         _assert_same(_player_600(hptr, pf, wp), played)
         _assert_cues(wp[].audio, bursts, acted)
         scene_set_sim_running(wp[].ecs, 0)
@@ -520,6 +523,9 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
             bursts.clear()
             _assert_same(_player_600(hptr, pf, wp, restart=True), played)
             _assert_cues(wp[].audio, bursts, acted)
+        # One upload when Workbench opens the scene and one in the Player, none in Play, Stop or R.
+        assert_equal(_u32p(mock, OFF_MORPH_CALLS)[], UInt32(2 * (run + 1)))
+        assert_equal((_f32p(mock, OFF_MORPH_W)[], _f32p(mock, OFF_MORPH_W)[unsafe_offset=1]), (Float32(0.75), Float32(0.25)))
         malphas_shutdown(hptr)
         skin_runtime_release(wb.skin, f, _test_free_pages)
         editor_world_destroy(wb, _test_free_pages)
@@ -566,7 +572,8 @@ def _count(mut w: World, keys: UInt64) -> Tally:
 
 
 def _drive(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
-    """Rolls the hero by an axis, spawns at ticks 120 and 360, despawns at 240 and sends the skin to state 0 at 300."""
+    """Rolls the hero by an axis, spawns at ticks 120 and 360, despawns at 240. At 300 it sends the skin to state 0 and
+    changes a morph weight."""
     ref w = world_from_hook(world)
     var tally = _count(w, keys)
     ref held = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[]
@@ -590,6 +597,7 @@ def _drive(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C"
         _ = ecs_get_typed[SceneAnimator](w.raw(), owner, cid, animator)
         animator.fsm_trigger = 0
         _ = ecs_set_typed(w.raw_mut(), _test_alloc_pages, _test_free_pages, owner, cid, animator)
+        _ = w.insert(Entity.from_raw(owner), MorphWeights(0.75, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     _ = w.insert(Entity.from_raw(hero), tally)
     return 0
 
@@ -647,7 +655,7 @@ struct Rig(Movable):
     """Workbench Play or the Player on the scene of a project, behind the same calls."""
 
     var wb: EditorWorldState
-    var page: Int  # FrameState, then VkCaps at 256, HostTable at 512, the events at 1024 and the cues of the Player at 2048
+    var page: Int  # FrameState, then VkCaps at 256, HostTable at 512 and the events at 1024
     var player: Bool
 
     def __init__(out self, stage: Stage, player: Bool, has_project: Bool = True) raises:
@@ -670,26 +678,12 @@ struct Rig(Movable):
             MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages, on_threads[8], _dummy_reg_schema, _count_log,
             self.at[VkCaps](256), self.at[FrameState](0),
         )
-        var kinds: Array[CueKind, 3] = [CueKind.audio, CueKind.vfx, CueKind.gameplay]
         if player:
             assert_equal(malphas_init(self.at[HostTable](512)), Int32(0))
-            var cues = SlotCues()  # No scene can fill them yet.
-            for i in range(3):
-                var trigger = UInt32(1) if i == 2 else UInt32(0)
-                self.at[AnimCue](2048)[unsafe_offset=i] = AnimCue(0, 0.5, kinds[i].to_u32(), trigger, 0.0)
-            cues.cues = self.at[AnimCue](2048)
-            cues.counts[0] = 3
-            self.game()[].cues = cues^
             return
         assert_equal(editor_world_init(self.wb, _test_alloc_pages, _test_free_pages), Int32(0))
         self.draw(0.0)
         assert_true(self.wb.document.project.length > 0)
-        for i in range(3):
-            var cue = EditorCommand.make(CMD_ANIM_CUE)
-            cue.f0 = 0.5
-            cue.f1 = Float32(kinds[i].to_u32())
-            cue.f3 = 1.0 if i == 2 else 0.0  # Trigger 1 leads to clip 1.
-            assert_true(editor_dispatch_command(self.wb, self.frame()[], cue, _test_alloc_pages, _test_free_pages).ok)
         self.command(CMD_PLAY_TOGGLE)
 
     def at[T: AnyType](self, offset: Int) -> Pointer[T, MutUntrackedOrigin]:
@@ -788,14 +782,16 @@ def _use(mut pio: ProjectIo, project: SystemsTick):
 comptime BOX: UInt32 = 2  # The tilted box of `_author_tick_scene`
 
 
-def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64) raises:
+def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64, mock: Int) raises:
     """Oracle 4: 600 ticks at 30, 60 and 144 FPS, in Play without threads and in the Player with 8."""
     _use(pio, _drive)
     ref dust = Pointer[List[ParticleEmitter], MutUntrackedOrigin](unsafe_from_address=Int(bursts))[]
     var expected = List[UInt64]()
+    var expected_bursts = 0
     for player in [False, True]:
         for fps in [30, 60, 144]:
             dust.clear()
+            _u32p(mock, OFF_MORPH_CALLS)[] = 0
             var rig = Rig(stage, player)
             # The input for tick 10m comes in a frame without ticks at 144 FPS, two before the one that reads it.
             var lead = 2 if fps == 144 else 0
@@ -818,6 +814,10 @@ def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64) raises:
                     assert_equal(skin_runtime_get_fsm_state(rig.skin()[], 0), 1 if tick == 100 else 0)
             if len(expected) == 0:
                 expected = notes.copy()
+                expected_bursts = len(dust)
+            assert_equal(len(dust), expected_bursts)
+            # The weights of the scene and the change of tick 300
+            assert_equal((_u32p(mock, OFF_MORPH_CALLS)[], _f32p(mock, OFF_MORPH_W)[unsafe_offset=1]), (UInt32(2), Float32(1.5)))
             for i in range(3):
                 assert_equal(notes[i], expected[i], String("fps ", fps, " note ", i))
             var tally = rig.tally()
@@ -1293,7 +1293,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_input(pio, stage)
     check_clock(pio, stage)
     check_clip_queue(pio, stage)
-    check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))))
+    check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))), mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
@@ -1794,4 +1794,4 @@ def main() raises:
     _ = external_call["dlclose", Int32](dl_handle)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio, clean restart, state hash, timeline cues, 30/60/144 FPS and blended frames match")
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio, clean restart, state hash, saved cues and morph weights, 30/60/144 FPS and blended frames match")
