@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Verify subsystem status evidence and sync the README Status table.
+"""Verify subsystem status evidence and sync the generated README tables.
 
 Pure Python 3.11+ stdlib implementation (zero third-party dependencies).
 Reads `docs/maturity.json` subsystem entries backed by live repo checks
 (file_exists, symbol_regex, test_file, ci_gate, pixi_task, bench_file),
 verifies every evidence link and probe against the checkout, ensures legacy
-radar chart SVGs are absent, and syncs the README.md auto block:
+radar chart SVGs are absent, and syncs the README.md auto blocks:
   <!-- AUTO:STATUS_TABLE:START --> ... <!-- AUTO:STATUS_TABLE:END -->
+  <!-- AUTO:BENCH_ECS:START --> ... <!-- AUTO:BENCH_ECS:END -->
+The second one comes from the report that `bench/run_all.py` writes.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,9 +26,12 @@ MATURITY_REL = Path("docs/maturity.json")
 README_REL = Path("README.md")
 CI_REL = Path(".github/workflows/ci.yml")
 PIXI_REL = Path("pixi.toml")
+ECS_REPORT_REL = Path("bench/baseline_linux_x86_64.json")
 
 TABLE_START = "<!-- AUTO:STATUS_TABLE:START -->"
 TABLE_END = "<!-- AUTO:STATUS_TABLE:END -->"
+BENCH_START = "<!-- AUTO:BENCH_ECS:START -->"
+BENCH_END = "<!-- AUTO:BENCH_ECS:END -->"
 LEGACY_MARKERS = (
     "<!-- AUTO:RADAR_CHARTS:START -->",
     "<!-- AUTO:RADAR_CHARTS:END -->",
@@ -227,6 +233,47 @@ def render_status_table_block(data: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
+def render_ecs_benchmark_block(report: dict[str, Any]) -> str:
+    """Summarizes the report of bench/run_all.py. A case is lost or level unless 3 of 4 paired rounds are faster."""
+    rows = report["benchmarks"]
+    if failed := [row["id"] for row in rows if row["checksum_status"] != "PASS"]:
+        raise ValueError(f"{ECS_REPORT_REL.as_posix()}: checksum failures in {', '.join(failed)}")
+    cases = [row for row in rows if row["shared"] and not row["subsystem"]]
+    host, tools, config = report["hardware"], report["toolchains"], report["config"]
+    trials = config["trials"]
+    tree = " (modified working tree)" if report["git_dirty"] else ""
+    lines = [
+        f"Planar ECS, measured on `{report['generated_at_utc'][:10]}` at commit `{report['git_commit'][:8]}`{tree} on "
+        f"`{host['cpu_model']}`, {host['os']}, `{tools['mojo']}`, CPUs `{config['pin_cores']}`: "
+        f"`pixi run --frozen python3 bench/run_all.py --{config['mode']} --trials {trials} --seed {config['seed']}`. "
+        f"`{len(rows)}/{len(rows)}` checksums PASS. "
+        "All cases are in [`bench/RESULTS.md`](bench/RESULTS.md).",
+        "",
+        "| Compared with | Lower median | Faster rounds | Slower or level cases (Malphas / other, us) |",
+        "| --- | --- | --- | --- |",
+    ]
+    for engine, name in (("flecs", f"Flecs `{tools['flecs']}`"), ("bevy", f"Bevy ECS `{tools['bevy_ecs']}`")):
+        lower = won = 0
+        behind = []
+        for row in cases:
+            ours, other = (row["results"][key]["median_us"] for key in ("malphas", engine))
+            wins = row["paired_wins"][engine]
+            lower += ours < other
+            won += wins
+            if ours >= other or wins < 0.75 * trials:
+                behind.append(f"`{row['id']}` {ours:.2f} / {other:.2f}")
+        lines.append(f"| {name} | `{lower}/{len(cases)}` | `{won}/{len(cases) * trials}` | {', '.join(behind) or 'None'} |")
+    return "\n".join(lines)
+
+
+def commits_since(root: Path, commit: str, path: str) -> int | None:
+    """Counts the commits that touched `path` after `commit`, or None when the clone does not reach it."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-list", "--count", f"{commit}..HEAD", "--", path], capture_output=True, text=True
+    )
+    return int(result.stdout) if result.returncode == 0 else None
+
+
 def replace_auto_block(text: str, start_marker: str, end_marker: str, body: str) -> str:
     start_idx = text.find(start_marker)
     if start_idx == -1:
@@ -237,11 +284,14 @@ def replace_auto_block(text: str, start_marker: str, end_marker: str, body: str)
     return f"{text[:start_idx + len(start_marker)]}\n{body}\n{text[end_idx:]}"
 
 
-def compute_expected_readme(readme_text: str, data: dict[str, Any]) -> str:
+def compute_expected_readme(readme_text: str, data: dict[str, Any], ecs_report: dict[str, Any] | None = None) -> str:
     for marker in LEGACY_MARKERS:
         if marker in readme_text:
             raise ValueError(f"Legacy radar/maturity marker still present: {marker}")
-    return replace_auto_block(readme_text, TABLE_START, TABLE_END, render_status_table_block(data))
+    text = replace_auto_block(readme_text, TABLE_START, TABLE_END, render_status_table_block(data))
+    if ecs_report:
+        text = replace_auto_block(text, BENCH_START, BENCH_END, render_ecs_benchmark_block(ecs_report))
+    return text
 
 
 def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: bool = False) -> int:
@@ -254,6 +304,9 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
                 print(item, file=sys.stderr)
             print(f"FAIL STATUS TABLE | {len(probe_failures)} probe checks failed.", file=sys.stderr)
             return 1
+
+    report_path = root / ECS_REPORT_REL
+    ecs_report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else None
 
     drifts: list[str] = []
     for rel_svg in LEGACY_SVGS:
@@ -272,7 +325,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
         else:
             current_readme = readme_path.read_text(encoding="utf-8")
             try:
-                expected_readme = compute_expected_readme(current_readme, data)
+                expected_readme = compute_expected_readme(current_readme, data, ecs_report)
             except ValueError as exc:
                 if check:
                     drifts.append(f"{README_REL.as_posix()}: {exc}")
@@ -281,10 +334,10 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
             else:
                 if check:
                     if current_readme != expected_readme:
-                        drifts.append(f"Out-of-date status table in {README_REL.as_posix()}")
+                        drifts.append(f"Out-of-date generated table in {README_REL.as_posix()}")
                 elif current_readme != expected_readme:
                     readme_path.write_text(expected_readme, encoding="utf-8")
-                    print(f"Updated status table in {README_REL.as_posix()}")
+                    print(f"Updated generated tables in {README_REL.as_posix()}")
                 else:
                     print(f"{README_REL.as_posix()} already up to date")
 
@@ -292,7 +345,7 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
         if drifts:
             for item in drifts:
                 print(f"DRIFT: {item}", file=sys.stderr)
-            print("Run `python3 scripts/update_status_charts.py` to refresh README Status table.", file=sys.stderr)
+            print("Run `python3 scripts/update_status_charts.py` to refresh the generated README tables.", file=sys.stderr)
             return 1
         if counts is not None:
             probe_note = (
@@ -305,6 +358,8 @@ def sync_or_check(root: Path, check: bool, update_readme: bool, skip_probes: boo
         else:
             probe_note = "probes skipped"
         print(f"PASS STATUS TABLE | {README_REL.as_posix()} matches {MATURITY_REL.as_posix()} ({probe_note}).")
+        if ecs_report and (newer := commits_since(root, ecs_report["git_commit"], "packages/ecs")):
+            print(f"WARN BENCH | {newer} commits touched packages/ecs since {ECS_REPORT_REL.as_posix()} was measured.")
     return 0
 
 

@@ -42,6 +42,10 @@ A pull request that breaks the API adds one file, `docs/migration.d/<slug>.md`, 
 
 It can also ask for a note when existing calls still compile, for example after a pointer parameter becomes generic over its origin. State that in the note.
 
+## Add a changelog entry
+
+A pull request with a change that users notice adds `docs/changelog.d/<slug>.<section>.md` instead of editing `CHANGELOG.md`. The section is `added`, `changed`, `deprecated`, `removed`, `fixed` or `security`. The file holds only list items, like [_TEMPLATE.md](changelog.d/_TEMPLATE.md), and `python3 scripts/check_docs.py` checks both.
+
 ## Cut a release
 
 In the release commit, move the notes to [MIGRATION.md](MIGRATION.md) under a heading with the version, above the older ones, and delete the fragments:
@@ -49,4 +53,14 @@ In the release commit, move the notes to [MIGRATION.md](MIGRATION.md) under a he
 ```bash
 cat docs/migration.d/[!_]*.md
 git rm docs/migration.d/[!_]*.md
+```
+
+Then add the changelog entries to the sections of the release in [CHANGELOG.md](../CHANGELOG.md), and delete those fragments too:
+
+```bash
+for section in added changed deprecated removed fixed security; do
+  echo "### $section"
+  find docs/changelog.d -name "*.$section.md" | sort | xargs -r cat
+done
+git rm docs/changelog.d/[!_]*.md
 ```

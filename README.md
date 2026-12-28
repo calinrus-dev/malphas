@@ -111,7 +111,7 @@ Subsystem status tracked in [`docs/maturity.json`](docs/maturity.json) with clos
 <!-- AUTO:STATUS_TABLE:START -->
 | Subsystem | Status | Verified Evidence | Known Limit |
 | --- | --- | --- | --- |
-| Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal; 46 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
+| Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal, but modules/ and runtime/ still reach it through World.raw() and World.raw_mut(); 46 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
 | Vulkan 1.3 and Sirius GI | `CI verified` | [`vk_sirius.c`](pal/vk_sirius.c), [`test_vk_render_gates`](tests/test_vk_render_gates.c), [`visual-ci.yml`](.github/workflows/visual-ci.yml), [`SIRIUS_CALIBRATION`](docs/SIRIUS_CALIBRATION.md) | Visual CI renders Tier 0 SDF on Lavapipe only (hardware ray query and skinning draws are not visually tested in CI). Tier 0 thin-occluder proxy fidelity lags hardware RT on narrow slits; VK_KHR_opacity_micromap remains open. |
 | 3D Physics and Batched Sim | `CI verified` | [`packages/physics`](packages/physics/README.md), [`test_physics_batch`](tests/test_physics_batch.mojo), [`examples/sim_batch`](examples/sim_batch/README.md), [`bench/PHYSICS`](bench/PHYSICS.md) | Unbraced 40-box columns topple with sleep disabled (12311 mm drift); one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T. |
 | Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | Timeline cues act only in Workbench Play, and scenes do not store them. |
@@ -134,11 +134,19 @@ Benchmarks are reported separately by hardware. Do not compare numbers or comput
 
 ### Local Desktop (`i7-12700H` + `RTX 3070 Ti Laptop 8 GB`)
 
-Measured on `2026-12-26` at commit `dcb7fe74` on Linux x86-64 (kernel `7.4.0-3-cachyos`, Mojo `1.3.0`, NVIDIA driver `620.85.02`), except the GPU swarm row, which is from `b4a43936` (`v0.2.0`) on the same day. The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU, which stays at its power limit under load (`97-104 W`).
+<!-- AUTO:BENCH_ECS:START -->
+Planar ECS, measured on `2026-12-26` at commit `dcb7fe74` (modified working tree) on `12th Gen Intel(R) Core(TM) i7-12700H`, Linux 7.4.0-3-cachyos, `Mojo 1.3.0 (421b1046)`, CPUs `0,2,4,6,8,10`: `pixi run --frozen python3 bench/run_all.py --full --trials 18 --seed 0`. `24/24` checksums PASS. All cases are in [`bench/RESULTS.md`](bench/RESULTS.md).
+
+| Compared with | Lower median | Faster rounds | Slower or level cases (Malphas / other, us) |
+| --- | --- | --- | --- |
+| Flecs `v4.2.0` | `19/22` | `335/396` | `03_simple_iter_10k` 2.34 / 2.26, `09_random_lookup_10k` 49.35 / 41.02, `15_scale_iter_100k` 60.84 / 57.33, `16_scale_parallel_250k` 18.79 / 18.90 |
+| Bevy ECS `0.20.1` | `22/22` | `392/396` | None |
+<!-- AUTO:BENCH_ECS:END -->
+
+The other workloads were measured on `2026-12-26` at commit `dcb7fe74` on Linux x86-64 (kernel `7.4.0-3-cachyos`, Mojo `1.3.0`, NVIDIA driver `620.85.02`), except the GPU swarm row, which is from `b4a43936` (`v0.2.0`) on the same day. The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU, which stays at its power limit under load (`97-104 W`).
 
 | Workload | Command | Measured Result | Disclosed Limits and Losses | Source |
 | --- | --- | --- | --- | --- |
-| Planar ECS (23 shared cases vs Flecs 4.2.0 and Bevy 0.20.1) | `pixi run --frozen python3 bench/run_all.py --full --seed 0` | `24/24` checksums PASS; lower median on `23/23` vs Bevy `0.20.1` and `20/23` vs Flecs `4.2.0` | Slower than Flecs on `3/23` cases (`03`, `09`, `15`) and level on `16` (`10/18` rounds). Inserts take `104.85 us` (`01`) and `19.21 us` (`02`); full breakdown in [`bench/RESULTS.md`](bench/RESULTS.md) | [`bench/RESULTS.md`](bench/RESULTS.md) |
 | 3D Rigid-Body Physics (1T and 8T) | `taskset -c 4 bench/build/physics/scenes -r 6 -s ms` (1T) and `taskset -c 0-11 bench/build/physics/scenes -t 8 -r 6 -s ms` (8T) | 1T / 8T: `1000 Boxes` `2.877` / `1.217 ms`; `465 Pyramid` `1.059` / `0.564 ms`; `4096 Balls` `6.572` / `3.780 ms`; `2000 Pit` `3.778` / `2.141 ms` (worst step `4.207` / `2.935 ms`); `870 Net` `0.771` / `0.872 ms`; `4096 Free` `0.550` / `0.319 ms`; `1T == 8T` bit-identical in the pit | Box3D is faster on `4/7` scenes at 1T (`Pyramid`, `Balls`, `Pit`, `Free`) and `6/7` at 8T; `870 Net` gains nothing from 8T (`0.77 ms` alone) and is last of four at 8T. 40-box column topples (`12311 mm` drift); PhysX and MuJoCo not built here | [`bench/PHYSICS.md`](bench/PHYSICS.md) |
 | GPU Swarm + 4K VisBuffer + HW RT (100k / 1M entities) | `pixi run --frozen python3 bench/run_gpu_bench.py --headless` | Mean / p99 at `3840x2160`: 100k entities: 21.37 / 24.89 ms GPU; 1M entities: 39.62 / 54.04 ms GPU | `1M` runs at `25 FPS`. The scene alone takes `19.01 ms` with HW RT and `21.70 ms` with the SDF path, with p99 at `26.23` and `32.76 ms` | [`bench/GPU_RESULTS.md`](bench/GPU_RESULTS.md) |
 | Bistro Exterior (2.83M tris, 1080p, T0 SDF & T1 HW RT) | `pixi run --frozen python3 bench/run_scene_suite.py --require-rt --write-md` | GPU means of 3 cameras: T1 `10.00-12.07 ms (HW RT)` (`83-100 FPS`, `824.2 MiB` VRAM); T0 `7.40-8.60 ms (SDF)` (`116-135 FPS`, `697.2 MiB` VRAM) | p99 reaches `21.25 ms` on T1 and `13.64 ms` on T0. T0 differs visibly in contact shadows, foliage and reflections, and `cam1_street` loses most of its sunlit pavement | [`bench/BISTRO_RESULTS.md`](bench/BISTRO_RESULTS.md) |
