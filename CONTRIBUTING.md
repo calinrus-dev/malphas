@@ -159,6 +159,8 @@ For an internal fix with unchanged usage, a regression test and a short explanat
 
 ## Write the PR
 
+If users will notice the change, add a [changelog entry](docs/API_POLICY.md#add-a-changelog-entry) as its own file. Leave `CHANGELOG.md` to the release commit.
+
 State the behavior, the proposed result and the check that distinguishes them. Link the existing discussion. Include the command, platform and outcome. List skipped checks and why. Add a before/after capture for a visual change or matching measurements for a speed claim.
 
 > **Problem** · Two readers consume one Space press in the same frame.

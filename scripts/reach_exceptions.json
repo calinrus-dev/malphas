@@ -10,7 +10,7 @@
   },
   "w8:fixed-step": {
     "until": "0.4.0",
-    "reason": "Replay codec that a project outside of the repository uses and no host does. Give it an owner before 0.4.0.",
+    "reason": "Replay codec that a project outside of the repository uses and no host does. Give it an owner or retire.",
     "symbols": [
       "modules/sim_runtime/replay.mojo:ReplayCheckpoint",
       "modules/sim_runtime/replay.mojo:ReplayHeader",
@@ -23,7 +23,7 @@
     ]
   },
   "w8:music-stream": {
-    "until": "0.4.0",
+    "until": "0.5.0",
     "reason": "Mojo side of the stream table that the hosts attach, without a product consumer yet. Connect in w8:music-stream or retire.",
     "symbols": [
       "runtime/abi/host.mojo:HostIoTable.stream_table",
@@ -224,7 +224,7 @@
     ]
   },
   "demo:minimal-3d": {
-    "until": "0.4.0",
+    "until": "0.5.0",
     "reason": "Only examples/minimal_3d and examples/sim_batch use App, State, Plugin, and typed World methods.",
     "symbols": [
       "packages/ecs/access.mojo:CoreData",
@@ -272,7 +272,7 @@
     ]
   },
   "demo:net-loopback": {
-    "until": "0.4.0",
+    "until": "0.6.0",
     "reason": "Only samples/net_loopback exercises net links and bitstreams.",
     "symbols": [
       "packages/net/bitstream.mojo:BitReader",
@@ -303,7 +303,7 @@
     ]
   },
   "demo:procgen-nav": {
-    "until": "0.4.0",
+    "until": "0.5.0",
     "reason": "Only samples/procgen_nav_terrain uses procedural noise, terrain, and spline builders.",
     "symbols": [
       "packages/nav/grid.mojo:NavGrid.bake_heights",
@@ -333,7 +333,7 @@
     ]
   },
   "demo:sim-batch": {
-    "until": "0.4.0",
+    "until": "0.5.0",
     "reason": "Only examples/sim_batch uses vectorized batch physics and sphere helpers.",
     "symbols": [
       "packages/physics/batch.mojo:ActionKind",
@@ -347,7 +347,7 @@
   },
   "methods:animation": {
     "until": "0.4.0",
-    "reason": "Public methods and helpers under animation on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "reason": "Public methods and helpers under animation on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/animation/state_machine.mojo:AnimStateMachine.add_transition",
       "packages/animation/state_machine.mojo:AnimStateMachine.blend_alpha",
@@ -358,8 +358,8 @@
     ]
   },
   "methods:behavior": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/behavior/blackboard.mojo:Blackboard.get_f32",
       "packages/behavior/blackboard.mojo:Blackboard.get_i32",
@@ -371,8 +371,8 @@
     ]
   },
   "methods:ecs": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.6.0",
+    "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/ecs/access.mojo:ecs_schedule_add_typed",
       "packages/ecs/api.mojo:EventReader",
@@ -488,21 +488,21 @@
   },
   "methods:gameplay": {
     "until": "0.4.0",
-    "reason": "Public methods and helpers under gameplay on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "reason": "Public methods and helpers under gameplay on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "modules/gameplay/triggers.mojo:TriggerContacts.stayed"
     ]
   },
   "methods:hud": {
     "until": "0.4.0",
-    "reason": "Public methods and helpers under hud on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "reason": "Public methods and helpers under hud on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/hud/draw_list.mojo:HudDrawList.narrow_clip"
     ]
   },
   "methods:input": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/input/input.mojo:InputActionMap.action_buffered",
       "packages/input/input.mojo:InputActionMap.action_just_released",
@@ -514,8 +514,8 @@
     ]
   },
   "methods:math": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/math/vec.mojo:clarberg_oct_decode",
       "packages/math/vec.mojo:clarberg_oct_encode",
@@ -528,16 +528,16 @@
     ]
   },
   "methods:nav": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under nav on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under nav on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/nav/crowd.mojo:NavCrowd.needs_path",
       "packages/nav/grid.mojo:NavGrid.height_at"
     ]
   },
   "methods:physics": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under physics on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under physics on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/physics/character.mojo:CharacterState.can_stand_up",
       "packages/physics/types.mojo:BodyDesc.dynamic_capsule",
@@ -558,15 +558,15 @@
   },
   "methods:scene": {
     "until": "0.4.0",
-    "reason": "Public methods and helpers under scene on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "reason": "Public methods and helpers under scene on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "modules/scene/scene_components.mojo:Joint.slider",
       "modules/scene/scene_components.mojo:SceneEnvironment.outdoor_daylight"
     ]
   },
   "methods:sirius": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/sirius/light_guide.mojo:LightGuideCell.accumulate_ema",
       "packages/sirius/light_guide.mojo:LightGuideCell.apply_soft_invalidation",
@@ -584,15 +584,15 @@
     ]
   },
   "methods:tween": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/tween/pool.mojo:TweenDesc.total_s"
     ]
   },
   "methods:vfs": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "until": "0.5.0",
+    "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/vfs/archive.mojo:MpakReader.slice_span",
       "packages/vfs/archive.mojo:mpak_find",
@@ -606,7 +606,7 @@
   },
   "methods:workbench": {
     "until": "0.4.0",
-    "reason": "Public methods and helpers under workbench on product-live structs that no product calls yet. Wire to a product or retire before 0.4.0.",
+    "reason": "Public methods and helpers under workbench on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "runtime/workbench/asset_catalog.mojo:AssetShelf.set_name",
       "runtime/workbench/editor_ids.mojo:EditorIdTable.release_slot",

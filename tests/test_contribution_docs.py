@@ -1,13 +1,19 @@
 """Public diagnostics of the offline documentation check."""
 
+import contextlib
+import io
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 import check_docs
+import update_status_charts
 
 
 class Documentation(unittest.TestCase):
@@ -125,3 +131,103 @@ pixi run bench-typo
         ))
         _, clean_errors = check_docs.check_docs(self.root)
         self.assertEqual(clean_errors, [])
+
+    def test_changelog_fragments_can_be_joined(self):
+        folder = "docs/changelog.d"
+        self.write(f"{folder}/_TEMPLATE.md", "<text>\n")
+        self.write(f"{folder}/hud-focus.added.md", "- HUD: buttons take focus.\n  Gamepads too, see `packages/gone/`.\n- HUD: more.\n")
+        self.assertEqual(check_docs.check_docs(self.root), (0, []))
+        for name, text, error in [
+            ("hud-focus.md", "- HUD.\n", "hud-focus.md:1: name it"),
+            ("hud.news.md", "- HUD.\n", "hud.news.md:1: name it"),
+            ("hud.fixed.md", "", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- \n", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- <Area>: <what changed>.\n", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- HUD.", "hud.fixed.md:1: start with"),
+            ("hud.fixed.md", "- HUD.\n### Added\n- More.\n", "hud.fixed.md:2: only list items"),
+        ]:
+            with self.subTest(name=name, text=text):
+                self.write(f"{folder}/{name}", text)
+                errors = check_docs.check_docs(self.root)[1]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(error, errors[0])
+                (self.root / folder / name).unlink()
+
+    def sync_readme(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+            code = update_status_charts.main(["--root", str(self.root), "--skip-probes", *args])
+        return code, out.getvalue()
+
+    def test_readme_benchmark_table_follows_the_report(self):
+        def case(name, ours, other, wins, **flags):
+            results = {key: {"median_us": value} for key, value in (("malphas", ours), ("flecs", other), ("bevy", 9.0))}
+            return {"id": name, "shared": True, "subsystem": False, "checksum_status": "PASS", "results": results,
+                    "paired_wins": {"flecs": wins, "bevy": 4}} | flags
+
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        self.write("packages/ecs/a.mojo", "")
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "measured"], check=True)
+        head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        report = {
+            "generated_at_utc": "2026-12-26T17:21:46Z", "git_commit": head, "git_dirty": True,
+            "hardware": {"cpu_model": "CPU", "os": "Linux"},
+            "toolchains": {"mojo": "Mojo 1.3.0", "flecs": "v4", "bevy_ecs": "0.20"},
+            "config": {"mode": "full", "trials": 4, "seed": 0, "pin_cores": "0"},
+            "benchmarks": [case("fast", 1.0, 2.0, 4), case("slow", 3.0, 2.0, 0), case("level", 1.0, 1.1, 2),
+                           case("rigs", 1.0, 2.0, 4, subsystem=True), case("snapshot", 1.0, None, 0, shared=False)],
+        }
+        path = "bench/baseline_linux_x86_64.json"
+        self.write("docs/maturity.json", json.dumps({"subsystems": [{
+            "id": "ecs", "subsystem": "ECS", "status": "Experimental", "known_limit": "None.", "checks": {},
+            "evidence": [{"label": "a", "path": "pixi.toml"}]}]}))
+        self.write("README.md", "<!-- AUTO:STATUS_TABLE:START -->\n<!-- AUTO:STATUS_TABLE:END -->\n"
+                                "<!-- AUTO:BENCH_ECS:START -->\n<!-- AUTO:BENCH_ECS:END -->\n")
+        self.write(path, json.dumps(report))
+        self.assertEqual(self.sync_readme()[0], 0)
+        readme = (self.root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("| Flecs `v4` | `2/3` | `6/12` | `slow` 3.00 / 2.00, `level` 1.00 / 1.10 |", readme)
+        self.assertIn("Slower, or faster in under 3/4 of rounds (Malphas / other, us)", readme)
+        self.assertIn("| Bevy ECS `0.20` | `3/3` | `12/12` | None |", readme)
+        self.assertIn(f"`2026-12-26` at commit `{head[:8]}` (modified working tree) on `CPU`", readme)
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("WARN BENCH", out)
+
+        self.write("packages/ecs/a.mojo", "# later\n")
+        subprocess.run([*git, "commit", "-qam", "later"], check=True)
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN BENCH | 1 commits touched packages/ecs", out)
+
+        report["benchmarks"][0]["results"]["malphas"]["median_us"] = 2.5
+        self.write(path, json.dumps(report))
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("Out-of-date generated table", out)
+        report["benchmarks"][0]["checksum_status"] = "FAIL"
+        self.write(path, json.dumps(report))
+        self.assertIn("checksum failures in fast", self.sync_readme()[1])
+
+        report["benchmarks"][0]["checksum_status"] = "PASS"
+        report["git_commit"] = "f" * 40
+        self.write(path, json.dumps(report))
+        self.assertEqual(self.sync_readme()[0], 0)
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN BENCH | cannot count commits since ffffffff: not in this clone", out)
+
+        (self.root / path).unlink()
+        code, out = self.sync_readme("--check")
+        self.assertEqual(code, 1)
+        self.assertIn(f"missing {path}", out)
+
+    def test_reachability_exceptions_expire_in_stages(self):
+        """A version bump has to use or delete the symbols due by then, so no release can hold most of them."""
+        entries = json.loads((ROOT / "scripts/reach_exceptions.json").read_text(encoding="utf-8")).values()
+        due = Counter()
+        for entry in entries:
+            due[entry["until"]] += len(entry["symbols"])
+            self.assertNotRegex(entry["reason"], r"\d+\.\d+\.\d+", "`until` holds the release")
+        self.assertLessEqual(max(due.values()), 150, due)

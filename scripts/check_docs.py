@@ -17,6 +17,8 @@ LINK = re.compile(
     r"(?:^ {0,3}\[[^\]]+\]:\s+|(?<!\\)\[[^\]]*\]\(\s*)"
     r"(?:<([^>]+)>|((?:[^\s()\\]|\\.|\([^()]*\))+))"
 )
+FRAGMENTS = "docs/changelog.d"
+FRAGMENT_NAME = re.compile(r"[a-z0-9-]+\.(?:added|changed|deprecated|removed|fixed|security)\.md")
 CODE = re.compile(r"(?<![\\`])(`+)(?!`)(.*?)\1(?!`)")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 SHELL = {"sh", "bash", "shell", "console", "zsh", "powershell", "pwsh"}
@@ -108,7 +110,7 @@ def check_docs_truth(root: Path, docs: dict[Path, tuple[set[str], list, list]]) 
 
     for path in docs:
         rel = path.relative_to(root).as_posix()
-        if rel in DOCS_TRUTH_EXCLUDED or rel.startswith(("docs/migration.d/", "bench/checks/")):
+        if rel in DOCS_TRUTH_EXCLUDED or rel.startswith(("docs/migration.d/", f"{FRAGMENTS}/", "bench/checks/")):
             continue
         fence = ""
         shell = False
@@ -193,6 +195,24 @@ def check_docs_truth(root: Path, docs: dict[Path, tuple[set[str], list, list]]) 
                     errors.append(f"DOCS-001 docs/maturity.json:{lineno}: package count {pm[1]} does not match STANDALONE_PACKAGES ({pkg_count})")
 
     return checked, errors
+
+
+def check_changelog_fragments(root: Path) -> list[str]:
+    """Requires each fragment to name its section and hold only list items, so that a release can join them."""
+    errors = []
+    for path in sorted((root / FRAGMENTS).glob("*")):
+        if path.name == "_TEMPLATE.md":
+            continue
+        source = path.relative_to(root).as_posix()
+        if not FRAGMENT_NAME.fullmatch(path.name):
+            errors.append(f"{source}:1: name it <slug>.<added|changed|deprecated|removed|fixed|security>.md")
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not re.match(r"- [^\s<]", text) or not text.endswith("\n"):
+            errors.append(f"{source}:1: start with a filled '- ' list item and end with a newline")
+        errors.extend(f"{source}:{line}: only list items and their indented lines can be joined"
+                      for line, raw in enumerate(text.splitlines()[1:], 2) if not raw.startswith(("- ", "  ")))
+    return errors
 
 
 def commands(example: str):
@@ -320,7 +340,7 @@ def check_docs(root: Path) -> tuple[int, list[str]]:
             if name not in known and not shutil.which(name):
                 errors.append(f"{source}:{line}: unknown Pixi task or executable '{name}'")
     truth_checked, truth_errors = check_docs_truth(root, docs)
-    return checked + truth_checked, errors + truth_errors
+    return checked + truth_checked, errors + truth_errors + check_changelog_fragments(root)
 
 
 def main() -> int:

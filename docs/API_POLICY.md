@@ -26,7 +26,7 @@ Releases follow [Semantic Versioning](https://semver.org/). From 1.0.0 a breakin
 
 These are compatible: a new export, overload, method, package, C function or C struct, and a new last parameter with a default. These are breaking: removing or renaming an export, and changing a signature, a C prototype, a C struct or the value of a C constant. A field appended to a C struct is breaking because the caller allocates it.
 
-To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and under `Changed` in the [changelog](../CHANGELOG.md). A symbol that returns wrong results or corrupts memory can go at once, with a note.
+To deprecate a symbol, keep it for one minor release. Have it call its replacement, and name the replacement and the release that removes it in the docstring or header comment and in a `deprecated` [changelog entry](#add-a-changelog-entry). A symbol that returns wrong results or corrupts memory can go at once, with a note.
 
 A break in a C library also raises its `MECS_ABI_VERSION`, `MPHYS_ABI_VERSION`, or `MNAV_ABI_VERSION`.
 
@@ -42,6 +42,10 @@ A pull request that breaks the API adds one file, `docs/migration.d/<slug>.md`, 
 
 It can also ask for a note when existing calls still compile, for example after a pointer parameter becomes generic over its origin. State that in the note.
 
+## Add a changelog entry
+
+A pull request with a change that users notice adds `docs/changelog.d/<slug>.<section>.md` instead of editing `CHANGELOG.md`. The section is `added`, `changed`, `deprecated`, `removed`, `fixed` or `security`. The file holds only list items, like [_TEMPLATE.md](changelog.d/_TEMPLATE.md), and `python3 scripts/check_docs.py` checks both.
+
 ## Cut a release
 
 In the release commit, move the notes to [MIGRATION.md](MIGRATION.md) under a heading with the version, above the older ones, and delete the fragments:
@@ -49,4 +53,14 @@ In the release commit, move the notes to [MIGRATION.md](MIGRATION.md) under a he
 ```bash
 cat docs/migration.d/[!_]*.md
 git rm docs/migration.d/[!_]*.md
+```
+
+Then add the changelog entries to the sections of the release in [CHANGELOG.md](../CHANGELOG.md), and delete those fragments too:
+
+```bash
+for section in added changed deprecated removed fixed security; do
+  echo "### $section"
+  find docs/changelog.d -name "*.$section.md" | sort | xargs -r cat
+done
+git rm docs/changelog.d/[!_]*.md
 ```

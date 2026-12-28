@@ -1,0 +1,1 @@
+- Documentation: each pull request adds its changelog entry as a file in `docs/changelog.d/`, and `scripts/check_docs.py` checks it. The ECS table of the README comes from `bench/baseline_linux_x86_64.json`.
