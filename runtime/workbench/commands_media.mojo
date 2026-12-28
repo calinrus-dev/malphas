@@ -2,7 +2,10 @@
 
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
+from anim_runtime.skin_cues import skin_cue_track
 from anim_runtime.skin_runtime import (
+    SKIN_RUNTIME_MAX_MORPHS,
+    SKIN_RUNTIME_MAX_SLOTS,
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
     skin_runtime_fsm_trigger,
@@ -10,20 +13,21 @@ from anim_runtime.skin_runtime import (
     skin_runtime_owner,
     skin_runtime_set_layer,
     skin_runtime_set_look_at_ik,
-    skin_runtime_set_morph_weight,
     skin_runtime_set_playback,
     skin_runtime_set_two_bone_ik,
+    skin_runtime_sync_ecs,
 )
 from audio import audio_bake_room_fdtd, audio_trigger_modal_impact
+from ecs import Entity
 from ecs.archetype import INVALID_ENTITY
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
-from math.vec import Vec3f
+from math.vec import TileF32, Vec3f
+from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues, MorphWeights
 from scene.scene_components import ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from ui.ui import ui_set_theme
 from animation.cues import AnimCue
-from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS
 from workbench.command_types import (
     CMD_ANIM_CUE,
     CMD_AUDIO_BAKE_FDTD,
@@ -55,6 +59,7 @@ from workbench.command_types import (
 from workbench.inspector_values import finite_value
 from workbench.state import (
     EDITOR_MODE_EDIT,
+    LOG_WARN,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     VIEW_MODE_UI,
@@ -92,7 +97,7 @@ def _write_animator(
         a.ik_weight = cmd.f1 if cmd.f1 > Float32(0.0) else Float32(1.0)
         a.ik_target_x = cmd.f3; a.ik_target_y = cmd.f4; a.ik_target_z = cmd.f5
     else:
-        return True  # Morph weights and triggers live only in the slot
+        return True  # A trigger lives only in the slot
     if not ecs_set_typed[SceneAnimator](state.ecs.raw_mut(), alloc_fn, free_fn, owner, cid, a):
         return False
     return state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
@@ -121,8 +126,7 @@ def _cmd_set_anim(
         skin_runtime_set_playback(state.skin, slot, cmd.f0, sl.playing != 0)
         editor_set_status(state, "Animation: Speed updated")
     elif cmd.arg1 == 3:
-        skin_runtime_set_morph_weight(state.skin, slot, Int(cmd.f0), cmd.f1)
-        editor_set_status(state, "Animation: Morph weight updated")
+        return _cmd_set_morph(state, slot, cmd, alloc_fn, free_fn)
     elif cmd.arg1 == 4:
         skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
         editor_set_status(state, "Animation: FSM trigger fired")
@@ -150,34 +154,84 @@ def _cmd_set_anim(
     return CommandResult.success(owner, cmd.arg0)
 
 
-def _cmd_anim_cue(mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn) -> CommandResult:
-    var slot = Int(cmd.arg0)
-    guard slot >= 0 and slot < ANIM_CUE_MAX_SLOTS else:
+def _slot_owner(mut state: EditorWorldState, slot: Int) -> UInt64:
+    """The object that holds the cues and weights of a slot. Without one, the status says what to do."""
+    var owner = skin_runtime_owner(state.ecs, slot)
+    if owner == INVALID_ENTITY:
+        editor_set_status(state, "Animation: No object drives this skin. Add Animation to one first", LOG_WARN)
+    return owner
+
+
+def _cmd_set_morph(
+    mut state: EditorWorldState, slot: Int, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> CommandResult:
+    var targets = min(Int(skin_runtime_get_slot(state.skin, slot).desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
+    guard cmd.f0 >= Float32(0.0) and cmd.f0 < Float32(targets) else:
         return CommandResult.fail(CMD_ERR_FAILED)
+    var owner = _slot_owner(state, slot)
+    guard owner != INVALID_ENTITY else:
+        return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+    var held = state.ecs.get[MorphWeights](Entity.from_raw(owner))
+    var weights = held.value().lanes() if held else TileF32(0.0)
+    weights[Int(cmd.f0)] = min(max(cmd.f1, Float32(-2.0)), Float32(2.0))
+    guard state.ecs.insert(Entity.from_raw(owner), MorphWeights.of(weights)) else:
+        return CommandResult.fail(CMD_ERR_FAILED)
+    guard state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
+        return CommandResult.fail(CMD_ERR_HISTORY)
+    _ = skin_runtime_sync_ecs(state.ecs, state.skin, take_triggers=False)  # Paused Play has no tick to do it.
+    state.layout_dirty = 1
+    editor_set_status(state, "Animation: Morph weight updated")
+    return CommandResult.success(owner, cmd.arg0)
+
+
+def _cmd_anim_cue(
+    mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> CommandResult:
+    guard cmd.arg0 < UInt32(SKIN_RUNTIME_MAX_SLOTS) and cmd.arg1 <= 2 else:
+        return CommandResult.fail(CMD_ERR_FAILED)
+    var owner = _slot_owner(state, Int(cmd.arg0))
+    guard owner != INVALID_ENTITY else:
+        return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+    var object = Entity.from_raw(owner)
+    var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+    var track = skin_cue_track(state.ecs, owner, Span(places))
+    var status = StaticString("Animation: Cue added")
     if cmd.arg1 == 0:
         guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) else:
             return CommandResult.fail(CMD_ERR_NON_FINITE)
         guard cmd.f0 >= Float32(0.0) and cmd.f1 >= Float32(0.0) and cmd.f1 <= Float32(3.0) and cmd.f3 >= Float32(0.0) and cmd.f3 <= Float32(2147483520.0) else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        var cue = AnimCue(cmd.merge_key, cmd.f0, UInt32(Int(cmd.f1)), UInt32(Int(cmd.f3)), cmd.f2)
-        guard state.anim_cues.add(alloc_fn, slot, cue) else:
+        guard track.insert(AnimCue(cmd.merge_key, cmd.f0, UInt32(Int(cmd.f1)), UInt32(Int(cmd.f3)), cmd.f2)) else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        editor_set_status(state, "Animation: Cue added")
-        return CommandResult.success(INVALID_ENTITY, UInt32(state.anim_cues.slot_count(slot)))
-    if cmd.arg1 == 1:
+    elif cmd.arg1 == 1:
         guard finite_value(cmd.f0) and cmd.f0 >= Float32(0.0) else:
             return CommandResult.fail(CMD_ERR_NON_FINITE)
-        guard cmd.f0 < Float32(ANIM_CUE_MAX_PER_SLOT) else:
+        guard cmd.f0 < Float32(track.count) else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        guard state.anim_cues.remove_at(slot, Int(cmd.f0)) else:
-            return CommandResult.fail(CMD_ERR_FAILED)
-        editor_set_status(state, "Animation: Cue removed")
-        return CommandResult.success(INVALID_ENTITY, UInt32(state.anim_cues.slot_count(slot)))
-    if cmd.arg1 == 2:
-        state.anim_cues.clear_slot(slot)
-        editor_set_status(state, "Animation: Cues cleared")
-        return CommandResult.success(INVALID_ENTITY, 0)
-    return CommandResult.fail(CMD_ERR_FAILED)
+        status = "Animation: Cue removed"
+        track.count -= 1
+        for i in range(Int(cmd.f0), track.count):
+            track.storage[i] = track.storage[i + 1]
+    else:
+        status = "Animation: Cues cleared"
+        track.count = 0
+        if not state.ecs.has[AnimCues](object):
+            return CommandResult.success(owner, 0)
+    var cues = AnimCues()
+    cues.count = UInt32(track.count)
+    for i in range(track.count):
+        var cue = track.storage[i]
+        cues.tag_hash[i] = cue.tag_hash; cues.time_s[i] = cue.time_s; cues.kind[i] = cue.kind
+        cues.payload_u32[i] = cue.payload_u32; cues.payload_f32[i] = cue.payload_f32
+    var stored = state.ecs.insert(object, cues) if track.count > 0 else state.ecs.remove[AnimCues](object)
+    guard stored else:
+        return CommandResult.fail(CMD_ERR_FAILED)
+    # `merge_key` holds the tag. As the key of the edit it would merge two cues with one tag.
+    guard state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, 0, cmd.kind) else:
+        return CommandResult.fail(CMD_ERR_HISTORY)
+    state.layout_dirty = 1
+    editor_set_status(state, status)
+    return CommandResult.success(owner, cues.count)
 
 
 def dispatch_media_command(
@@ -296,5 +350,5 @@ def dispatch_media_command(
     if cmd.kind == CMD_SET_ANIM:
         return _cmd_set_anim(state, cmd, alloc_fn, free_fn)
     if cmd.kind == CMD_ANIM_CUE:
-        return _cmd_anim_cue(state, cmd, alloc_fn)
+        return _cmd_anim_cue(state, cmd, alloc_fn, free_fn)
     return None

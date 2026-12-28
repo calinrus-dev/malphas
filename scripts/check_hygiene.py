@@ -137,7 +137,7 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "modules/sim_runtime": 3,
     "runtime/abi": 5,
     "runtime/player": 3,
-    "runtime/workbench": 15,
+    "runtime/workbench": 14,
     "sdk": 38,
 }
 ECS_RAW_ADDRESS_BUDGET = RAW_ADDRESS_BUDGETS["packages/ecs"]

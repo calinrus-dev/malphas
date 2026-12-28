@@ -23,6 +23,7 @@ from ecs.world import (
 )
 from scene.acoustic_material import AcousticMaterial
 from scene.gpu_slots import scene_gpu_slot_count
+from scene.scene_animation import AnimCues, MorphWeights
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid, ecs_ensure_role_bindings_cid
 from scene.scene_state import scene_root
 
@@ -68,7 +69,6 @@ comptime ENV_FLAG_SUN_ANGLES: UInt32 = 8
 
 comptime ANIM_COMP_FLAG_FSM: UInt32 = 1
 comptime ANIM_COMP_FLAG_LAYER_ADDITIVE: UInt32 = 2
-comptime ANIM_COMP_FLAG_DRIVE_MORPH0: UInt32 = 4
 comptime ANIM_COMP_TRIGGER_NONE: UInt32 = 0xFFFFFFFF
 
 comptime MAX_GPU_LIGHTS: Int = 256
@@ -458,6 +458,8 @@ struct SceneCompIds(TrivialRegisterPassable):
     var collider_cid: Int
     var joint_cid: Int
     var acoustic_cid: Int
+    var cues_cid: Int
+    var morphs_cid: Int
 
 
 def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
@@ -473,6 +475,8 @@ def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
         ecs_find_component_by_hash(raw, PlanarSchema[Collider].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[Joint].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[AcousticMaterial].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[AnimCues].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[MorphWeights].SCHEMA_HASH),
     )
 
 
@@ -494,9 +498,11 @@ def rhi_register_scene_components(
     var collider = ecs_register_typed[Collider](world.raw_mut(), alloc_fn, free_fn)
     _ = ecs_register_typed[LevelColliderRef](world.raw_mut(), alloc_fn, free_fn)
     var joint = ecs_register_typed[Joint](world.raw_mut(), alloc_fn, free_fn)
+    var cues = ecs_register_typed[AnimCues](world.raw_mut(), alloc_fn, free_fn)
+    var morphs = ecs_register_typed[MorphWeights](world.raw_mut(), alloc_fn, free_fn)
     var acoustic = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
     _ = world.register[LocalRotation](); _ = world.register[WorldBasis](); _ = world.register[KeepScale]()
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic, cues, morphs)
 
 
 def rhi_seed_sanctum_lighting(

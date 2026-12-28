@@ -1,13 +1,12 @@
 """The clock of a running game and its tick of 1/60 s, the same for Workbench Play and the Player."""
 
 from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
-from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, SlotCues, skin_cues_advance
+from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, skin_cues_advance
 from anim_runtime.skin_runtime import (
-    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_owner, skin_runtime_sync_ecs,
+    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_sync_ecs,
 )
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
-from ecs.archetype import INVALID_ENTITY
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
 from input import InputActionMap
@@ -101,13 +100,10 @@ def _act_on_cue(
     crossed: CrossedCue, world: World, mut skin: SkinRuntime, mut audio: MalphasAudioWorld, tick: UInt64,
     gpu_telemetry_ptr: UInt64,
 ):
-    """Acts where the entity that drives the slot stands, or at the listener without one. Payload 0 is a plain footstep."""
+    """Acts where the object that drives the slot stands. Payload 0 is a plain footstep."""
     var cue = crossed.cue
-    var at = audio.listener
-    var owner = skin_runtime_owner(world, crossed.slot)
-    if owner != INVALID_ENTITY:
-        var pose = ecs_get_telemetry(world.raw(), owner)
-        at = Vec3f(pose.world_x, pose.world_y, pose.world_z)
+    var pose = ecs_get_telemetry(world.raw(), crossed.owner)
+    var at = Vec3f(pose.world_x, pose.world_y, pose.world_z)
     match CueKind.from_u32(cue.kind):
         case CueKind.audio:  # Kind of foley, intensity
             var level = min(cue.payload_f32, Float32(1.0)) if cue.payload_f32 > 0.0 else Float32(1.0)
@@ -129,7 +125,7 @@ def _act_on_cue(
 
 @no_inline
 def sim_tick(
-    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime, cues: SlotCues,
+    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
     keys: InputActionMap, mut clock: SimClock, gpu_telemetry_ptr: UInt64, host: SimHost,
 ):
     """Physics, the project, the hierarchy and the skins, without anything of the rendered frame. With the project first,
@@ -154,15 +150,15 @@ def sim_tick(
     scene_follow_camera(world)
 
     _ = skin_runtime_sync_ecs(world, skin)
-    var crossed = Array[CrossedCue, SKIN_RUNTIME_MAX_SLOTS * 8](fill=CrossedCue(0, AnimCue(0, 0.0, 0, 0, 0.0)))
-    for i in range(skin_cues_advance(cues, skin, FIXED_DT, Span(crossed))):
+    var crossed = Array[CrossedCue, SKIN_RUNTIME_MAX_SLOTS * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
+    for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):
         _act_on_cue(crossed[i], world, skin, audio, clock.ticks, gpu_telemetry_ptr)
     clock.ticks += 1
     rhi_keep_poses(world, clock.blend)
 
 
 def sim_step_frame(
-    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime, cues: SlotCues,
+    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
     mut keys: InputActionMap, mut clock: SimClock, frame: FrameState, host: SimHost, seconds: Float32,
 ) -> Int:
     """Runs ticks until the game has caught up with a frame of `seconds`, and returns how many."""
@@ -182,7 +178,7 @@ def sim_step_frame(
         if clock.keys_read:
             keys.begin_frame(FIXED_DT, keys.modifiers)
         keys.evaluate(FIXED_DT)
-        sim_tick(world, physics, audio, skin, cues, keys, clock, frame.gpu_telemetry_ptr, host)
+        sim_tick(world, physics, audio, skin, keys, clock, frame.gpu_telemetry_ptr, host)
         clock.keys_read = True
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)

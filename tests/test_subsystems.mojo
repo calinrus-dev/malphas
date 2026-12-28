@@ -4,7 +4,6 @@ from std.ffi import external_call
 from std.math import cos, sin, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from std.utils import StaticTuple
-from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import SkinRuntime
 from input import InputActionMap
 from abi.host import FrameState, GlbImport, GlbInstance, GlbMesh, HostRenderTable
@@ -1631,7 +1630,7 @@ def test_scene_physics_keeps_real_time_at_any_frame_rate() raises:
         var host = SimHost(None, None, sp, 64, HudBuffer(), 0, 0, False, True, False, None)
         var ticks = 0
         for _ in range(fps):
-            ticks += sim_step_frame(w, physics, audio, skin, SlotCues(), keys, clock, frame, host, Float32(1.0) / Float32(fps))
+            ticks += sim_step_frame(w, physics, audio, skin, keys, clock, frame, host, Float32(1.0) / Float32(fps))
         assert_equal(ticks, 60)
         clock.blend.release(_tracked_free)
         assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(15.176), atol=5e-3)

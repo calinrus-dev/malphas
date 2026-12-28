@@ -9,12 +9,12 @@ from std.memory import OpaquePointer
 
 from std.sys import size_of
 from abi.host import AllocPagesFn, AnimClipDesc, FreePagesFn, FrameState, HostIoTable, HostRenderTable, SkinDesc
-from ecs import World
+from ecs import Entity, World
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.archetype import INVALID_ENTITY
 from ecs.planar_typed import ecs_get_typed
 from ecs.world import ecs_get_planar_leaf_ptr
-from math import Mat3x4, Vec3f
+from math import Mat3x4, TileF32, Vec3f
 from animation import (
     MAX_ANIM_BONES,
     PoseBuffer,
@@ -25,6 +25,7 @@ from animation import (
     skeleton_set_bone,
     skeleton_set_inv_bind,
 )
+from scene.scene_animation import MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_FLAG_LAYER_ADDITIVE,
@@ -71,14 +72,9 @@ struct SkinSlot(TrivialRegisterPassable):
     var pose_dirty: UInt32  # The clocks moved since the last upload of the end of a tick
     var moved_s: Float32  # Clip time that the last tick added, before any wrap. 0 after a change of clip or state
     var tick_s: Float32  # Length of the last tick, or 0 if the slot did not play in it
-    var morph_w0: Float32
-    var morph_w1: Float32
-    var morph_w2: Float32
-    var morph_w3: Float32
-    var morph_w4: Float32
-    var morph_w5: Float32
-    var morph_w6: Float32
-    var morph_w7: Float32
+    var morph: TileF32
+    var morph_held: Bool  # The owner has `MorphWeights`. Without them the pack decides
+    var owner: UInt64  # The object that `skin_runtime_sync_ecs` found last
 
     @staticmethod
     def empty() -> Self:
@@ -86,32 +82,8 @@ struct SkinSlot(TrivialRegisterPassable):
             SkeletonAsset.empty(), SkinDesc.zero(),
             0.0, 1.0, 1, 0, 0,
             0, 0, 0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            TileF32(0.0), False, INVALID_ENTITY,
         )
-
-    @always_inline
-    def get_morph(self, idx: Int) -> Float32:
-        if idx == 0: return self.morph_w0
-        if idx == 1: return self.morph_w1
-        if idx == 2: return self.morph_w2
-        if idx == 3: return self.morph_w3
-        if idx == 4: return self.morph_w4
-        if idx == 5: return self.morph_w5
-        if idx == 6: return self.morph_w6
-        return self.morph_w7
-
-    @always_inline
-    def set_morph(mut self, idx: Int, w: Float32):
-        var cw = min(max(w, Float32(-2.0)), Float32(2.0))
-        if idx == 0: self.morph_w0 = cw
-        elif idx == 1: self.morph_w1 = cw
-        elif idx == 2: self.morph_w2 = cw
-        elif idx == 3: self.morph_w3 = cw
-        elif idx == 4: self.morph_w4 = cw
-        elif idx == 5: self.morph_w5 = cw
-        elif idx == 6: self.morph_w6 = cw
-        elif idx == 7: self.morph_w7 = cw
-        self.morph_dirty = 1
 
 
 @fieldwise_init
@@ -220,7 +192,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
     out = SkinSlot(
         skel, d, 0.0, 1.0, 1, 0, UInt32(1) if ok else UInt32(0),
         0, 0, 0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        TileF32(0.0), False, INVALID_ENTITY,
     )
     return ok
 
@@ -370,15 +342,6 @@ def skin_runtime_crossfade_clip(
     gp[].fsm.holding = False
     slots[slot] = s
     return True
-
-
-def skin_runtime_set_morph_weight(mut rt: SkinRuntime, slot: Int, target_idx: Int, weight: Float32):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count) or target_idx < 0 or target_idx >= SKIN_RUNTIME_MAX_MORPHS:
-        return
-    var slots = _slots(rt)
-    var s = slots[slot]
-    s.set_morph(target_idx, weight)
-    slots[slot] = s
 
 
 def _start_fsm(mut rt: SkinRuntime, slot: Int):
@@ -539,7 +502,7 @@ def skin_runtime_owner(world: World, slot: Int) -> UInt64:
 
 
 def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: Bool = True) -> Int:
-    """Copies the `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner. Without
+    """Copies the `MorphWeights` and `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner. Without
     `take_triggers`, as in the preview of Edit, a saved `fsm_trigger` neither fires nor leaves its component."""
     if rt.block_ptr == 0 or rt.slot_count == 0:
         return 0
@@ -551,6 +514,11 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: 
     var a = SceneAnimator.default(0)
     for slot in range(Int(rt.slot_count)):
         var eid = owners[slot]
+        ref s = _slots(rt)[slot]; s.owner = eid
+        var held = world.get[MorphWeights](Entity.from_raw(eid))
+        var weights = held.value().lanes() if held else TileF32(0.0)
+        if weights.ne(s.morph).reduce_or() or (Bool(held) and not s.morph_held): s.morph_dirty = 1
+        s.morph = weights; s.morph_held = Bool(held)
         if not ecs_get_typed[SceneAnimator](world.raw(), eid, cids.animator_cid, a):
             continue
 
@@ -632,7 +600,7 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
         if s.morph_dirty != 0 and s.desc.morph_target_count > 0:
             var mc = min(Int(s.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
             for t in range(mc):
-                morph_buf[t] = s.get_morph(t)
+                morph_buf[t] = s.morph[t]
             _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
             s.morph_dirty = 0
             updated = True
@@ -654,7 +622,7 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
 
 
 def skin_runtime_rewind(mut rt: SkinRuntime):
-    """Puts the clocks, layers and state machine of every slot as after loading. Morph weights stay: no component has them."""
+    """Puts the clocks, layers and state machine of every slot as after loading. The next sync copies the morph weights."""
     for i in range(Int(rt.slot_count)):
         var slots = _slots(rt)
         var s = slots[i]

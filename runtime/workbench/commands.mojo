@@ -174,7 +174,9 @@ def editor_dispatch_command(
     """
     comptime assert size_of[EditorCommand]() == 64, "EditorCommand must be 64 bytes (1 cache line)"
     # Animation tools edit the entity in Edit and only preview during playback.
-    var is_mut = cmd_is_scene_mutation(cmd.kind) or (cmd.kind == CMD_SET_ANIM and state.mode == EDITOR_MODE_EDIT)
+    var is_mut = cmd_is_scene_mutation(cmd.kind) or (
+        state.mode == EDITOR_MODE_EDIT and (cmd.kind == CMD_SET_ANIM or cmd.kind == CMD_ANIM_CUE)
+    )
 
     # 1. Agent kill-switch & PIE guard
     if cmd.source == CMD_SRC_AGENT:

@@ -29,7 +29,6 @@ from audio import (
 from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
 from renderer.planner import SceneView, rhi_sync_frame_inputs, rhi_sync_scene, verify_rhi_layouts
 from hud_overlay import hud_draw_frame
-from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import (
     SkinRuntime, skin_runtime_release, skin_runtime_rewind, skin_runtime_show, skin_runtime_sync,
 )
@@ -48,7 +47,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x92A768E06AFCBB1D
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xBFA0EE057D3EA6FC
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -80,7 +79,6 @@ struct PlayerWorldState(Movable):
     var audio: MalphasAudioWorld
     var show_guides: UInt32
     var skin: SkinRuntime
-    var cues: SlotCues  # Empty until a scene stores cues
     var clock: SimClock
     var project_mode: UInt32
     var systems_generation: UInt32
@@ -299,7 +297,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     # An assignment would first destroy whatever the new page holds.
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
-        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), SlotCues(), clock^,
+        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), clock^,
         0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
@@ -421,7 +419,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         game.service = _project_service(fp[])
         game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
     var ticks = sim_step_frame(
-        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].cues, wp[].play_keys, wp[].clock, fp[], game, fp[].dt_seconds,
+        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[], game, fp[].dt_seconds,
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())

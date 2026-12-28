@@ -1,9 +1,13 @@
 """No path may lose or silently replace a saved or unsaved scene."""
+from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_false, assert_true
 from abi.host import FrameState, HostIoTable
-from ecs import World
+from ecs import Entity, World
+from ecs.world_memory import free_pages
+from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues, MorphWeights
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_world_init
-from sim_runtime import LogText, sim_load_mscene
+from sim_runtime import LogText, sim_load_mscene, sim_world_destroy
 from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
 from vfs.scene_fmt import (
     MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_HEADER_BYTES, MsceneOverrideOp, MsceneOverrideTable,
@@ -16,13 +20,15 @@ from scene_fixtures import (
     move_x, name_scene, run, use_project, x_of,
 )
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_skin_runtime import STATE_BYTES, _make_frame, _make_mock_state, _test_free
 from workbench.app import editor_world_destroy, editor_world_init
 from animation.cues import AnimCue
-from anim_runtime.skin_cues import CrossedCue, skin_cues_advance
-from workbench.anim_cues import ANIM_CUE_MAX_PER_SLOT, ANIM_CUE_MAX_SLOTS
+from anim_runtime.skin_cues import skin_cue_track
+from anim_runtime.skin_runtime import skin_runtime_release, skin_runtime_sync
 from workbench.commands import (
-    CMD_ANIM_CUE, CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_SAVE_SCENE,
-    CMD_SRC_AGENT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command,
+    CMD_ANIM_CUE, CMD_ATTACH_SCENE_COMP, CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_ERR_FAILED, CMD_ERR_INVALID_ENTITY,
+    CMD_ERR_NONE, CMD_ERR_NON_FINITE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_REDO, CMD_REMOVE_COMPONENT, CMD_SAVE_SCENE, CMD_SET_ANIM,
+    CMD_SRC_AGENT, CMD_SRC_HUMAN, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import FILE_OPEN, FILE_SAVE_AS, document_dirty, submit_filename
 from workbench.play_session import scene_load_mscene_path, scene_save_mscene_path
@@ -30,70 +36,153 @@ from workbench.state import EditorWorldState, editor_overrides_clear, editor_ove
 from workbench.workspace_io import workbench_workspace_tick
 
 
-def check_anim_cues(mut frame: FrameState) raises:
+def animate(
+    mut state: EditorWorldState, mut frame: FrameState, kind: UInt16, action: UInt32, value: Float32, other: Float32 = 0.0,
+    tag: UInt64 = 0, speed: Float32 = 0.0, payload: Float32 = 0.0, slot: UInt32 = 0,
+) -> UInt32:
+    """Sends a cue command (time or index, kind, tag, `payload_f32` and `payload_u32`) or a `CMD_SET_ANIM`."""
+    var cmd = EditorCommand.make(kind, CMD_SRC_HUMAN)
+    cmd.arg0 = slot; cmd.arg1 = action
+    cmd.f0 = value; cmd.f1 = other; cmd.f2 = speed; cmd.f3 = payload
+    cmd.merge_key = tag
+    return editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).err_code
+
+
+def cue_tags(world: World, owner: UInt64) -> String:
+    var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+    var track = skin_cue_track(world, owner, Span(places))
+    var tags = String("")
+    for i in range(track.count):
+        tags += String(track.storage[i].tag_hash) + " "
+    return tags
+
+
+def assert_saved_animation(world: World, owner: UInt64) raises:
+    """The 32 cues and two weights that `check_anim_cues` authors."""
+    var cues = world.get[AnimCues](Entity.from_raw(owner)).value().copy()
+    assert_equal(cues.count, UInt32(SCENE_CUE_CAPACITY))
+    for i in range(SCENE_CUE_CAPACITY):
+        var n = SCENE_CUE_CAPACITY - i  # Added from the last to the first
+        assert_equal((cues.tag_hash[i], cues.time_s[i]), (UInt64(100 + n), Float32(i) * 0.25))
+        assert_equal((cues.kind[i], cues.payload_u32[i], cues.payload_f32[i]), (UInt32(n % 4), UInt32(n), Float32(n) * 0.5))
+    var weights = world.get[MorphWeights](Entity.from_raw(owner)).value()
+    assert_equal((weights.w0, weights.w1), (Float32(0.75), Float32(2.0)))
+
+
+def check_anim_cues(dir: String) raises:
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    _ = _make_frame(mock, tbl, addr)
+    var io = disk_io()
+    io.render_table_ptr = UInt64(tbl)
+    var frame = _make_empty_frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    use_project(state, dir)
+    name_scene(state, "cues")
+    assert_equal(skin_runtime_sync(state.skin, frame, _test_alloc_pages, _test_free_pages), 1)
+    assert_true(run(state, frame, CMD_SAVE_SCENE))
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.1), CMD_ERR_INVALID_ENTITY)
+    assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 0.0, 0.5), CMD_ERR_INVALID_ENTITY)
+    assert_false(document_dirty(state))
 
-    # Add cues out of order (0.9 before 0.1) via CMD_ANIM_CUE; track must keep sorted order.
-    var c0 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    c0.arg0 = 0; c0.arg1 = 0; c0.f0 = Float32(0.9); c0.f1 = Float32(0); c0.merge_key = 0xAA01
-    assert_true(editor_dispatch_command(state, frame, c0, _test_alloc_pages, _test_free_pages).ok)
-    var c1 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    c1.arg0 = 0; c1.arg1 = 0; c1.f0 = Float32(0.1); c1.f1 = Float32(1); c1.merge_key = 0xAA02
-    assert_true(editor_dispatch_command(state, frame, c1, _test_alloc_pages, _test_free_pages).ok)
-    var c2 = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    c2.arg0 = 0; c2.arg1 = 0; c2.f0 = Float32(1.0); c2.f1 = Float32(2); c2.merge_key = 0xAA03
-    assert_true(editor_dispatch_command(state, frame, c2, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.anim_cues.slot_count(0), 3)
-    assert_equal(state.anim_cues.get(0, 0).tag_hash, UInt64(0xAA02))
-    assert_equal(state.anim_cues.get(0, 1).tag_hash, UInt64(0xAA01))
-    assert_equal(state.anim_cues.get(0, 2).tag_hash, UInt64(0xAA03))
+    var owner = state.selected_entity_id
+    var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
+    attach.arg0 = 5
+    assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(run(state, frame, CMD_SAVE_SCENE))
+    assert_false(document_dirty(state))
+    # Added out of order. The last two share a tag and are still two steps of Undo.
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.9, tag=1), CMD_ERR_NONE)
+    assert_true(document_dirty(state))
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.1, tag=2), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 1.0, tag=2), CMD_ERR_NONE)
+    assert_equal(cue_tags(state.ecs, owner), "2 1 2 ")
+    var left: List[String] = ["2 1 ", "1 ", ""]
+    for tags in left:
+        assert_true(run(state, frame, CMD_UNDO))
+        assert_equal(cue_tags(state.ecs, owner), tags)
+    assert_false(document_dirty(state))
+    for _ in range(3):
+        assert_true(run(state, frame, CMD_REDO))
 
-    # Reject bad slot, negative time, NaN, and out-of-range removal.
-    var bad = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    bad.arg0 = UInt32(ANIM_CUE_MAX_SLOTS); bad.arg1 = 0; bad.f0 = Float32(0.2)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
-    bad.arg0 = 0; bad.f0 = Float32(-0.1)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
-    bad.f0 = Float32(0.0) / Float32(0.0)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
-    bad.arg1 = 0; bad.f0 = Float32(0.2); bad.f1 = Float32(0.0); bad.f3 = Float32(1e20)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
-    bad.arg1 = 1; bad.f0 = Float32(1e20)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
-    bad.arg1 = 1; bad.f0 = Float32(9.0)
-    assert_false(editor_dispatch_command(state, frame, bad, _test_alloc_pages, _test_free_pages).ok)
+    # A bad slot, time, payload or index changes nothing.
+    var nan = Float32(0.0) / Float32(0.0)
+    var serial = state.undo.serial
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, slot=16), CMD_ERR_FAILED)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, -0.1), CMD_ERR_FAILED)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, nan), CMD_ERR_NON_FINITE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, payload=1e20), CMD_ERR_NON_FINITE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1e20), CMD_ERR_NON_FINITE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 3.0), CMD_ERR_FAILED)
+    for index in [Float32(-1.0), Float32(2.0)]:  # The skin has two morph targets.
+        assert_equal(animate(state, frame, CMD_SET_ANIM, 3, index, 0.5), CMD_ERR_FAILED)
+    assert_equal(state.undo.serial, serial)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1.0), CMD_ERR_NONE)
+    assert_equal(cue_tags(state.ecs, owner), "2 2 ")
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 2, 0.0), CMD_ERR_NONE)
+    assert_false(state.ecs.has[AnimCues](Entity.from_raw(owner)))
+    serial = state.undo.serial
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 2, 0.0), CMD_ERR_NONE)
+    assert_equal(state.undo.serial, serial)
 
-    # The view for the tick has them all. A runtime without skins crosses none.
-    var view = state.anim_cues.view()
-    assert_equal(view.counts[0], UInt16(3))
-    assert_equal(view.cues.value()[unsafe_offset=1].tag_hash, UInt64(0xAA01))
-    var crossed = Array[CrossedCue, 8](fill=CrossedCue(0, AnimCue(0, 0.0, 0, 0, 0.0)))
-    assert_equal(skin_cues_advance(view, state.skin, 0.5, Span(crossed)), 0)
+    for n in range(1, SCENE_CUE_CAPACITY + 1):
+        assert_equal(animate(
+            state, frame, CMD_ANIM_CUE, 0, Float32(SCENE_CUE_CAPACITY - n) * 0.25, Float32(n % 4), UInt64(100 + n),
+            Float32(n) * 0.5, Float32(n),
+        ), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.5), CMD_ERR_FAILED)
+    assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 0.0, 0.75), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 1.0, 5.0), CMD_ERR_NONE)
+    assert_saved_animation(state.ecs, owner)
+    assert_true(run(state, frame, CMD_SAVE_SCENE))
 
-    # Remove cue 1 (0.9) and verify capacity cap rejection at ANIM_CUE_MAX_PER_SLOT.
-    var rm = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    rm.arg0 = 0; rm.arg1 = 1; rm.f0 = Float32(1.0)
-    assert_true(editor_dispatch_command(state, frame, rm, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.anim_cues.slot_count(0), 2)
-    assert_equal(state.anim_cues.get(0, 1).tag_hash, UInt64(0xAA03))
-    for k in range(ANIM_CUE_MAX_PER_SLOT - 2):
-        var fill = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-        fill.arg0 = 0; fill.arg1 = 0; fill.f0 = Float32(0.01) * Float32(k + 1); fill.merge_key = UInt64(100 + k)
-        assert_true(editor_dispatch_command(state, frame, fill, _test_alloc_pages, _test_free_pages).ok)
-    var over = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    over.arg0 = 0; over.arg1 = 0; over.f0 = Float32(0.5); over.merge_key = 999
-    assert_false(editor_dispatch_command(state, frame, over, _test_alloc_pages, _test_free_pages).ok)
+    var path = dir + "/cues.mscene\0"
+    var path_ptr = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr()))
+    var other = EditorWorldState()
+    assert_equal(editor_world_init(other, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(scene_load_mscene_path(other, frame, _test_alloc_pages, _test_free_pages, path_ptr), VFS_OK)
+    assert_saved_animation(other.ecs, owner)
+    editor_world_destroy(other, _test_free_pages)
+    var world = World.empty()
+    var cam = MsceneCamera.default()
+    var flags = UInt32(0); var snap = UInt64(0); var cap = UInt64(0); var size = UInt64(0)
+    var note = LogText()
+    assert_equal(sim_load_mscene(
+        world, frame.io_table_ptr, path_ptr, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
+    ), VFS_OK)
+    assert_saved_animation(world, owner)
+    sim_world_destroy(world, _test_free_pages)
+    free_pages(_test_free_pages, snap, cap)
+    _ = path.as_bytes()[0]
 
-    # Clear slot and destroy; PAL tracker must return to zero net bytes.
-    var clr = EditorCommand.make(CMD_ANIM_CUE, CMD_SRC_HUMAN)
-    clr.arg0 = 0; clr.arg1 = 2
-    assert_true(editor_dispatch_command(state, frame, clr, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.anim_cues.slot_count(0), 0)
-    assert_true(state.anim_cues.ptr != 0)
+    var remove = EditorCommand.make(CMD_REMOVE_COMPONENT)
+    remove.entity_id = owner
+    remove.arg0 = UInt32(rhi_lookup_scene_comp_ids(state.ecs).animator_cid)
+    assert_true(editor_dispatch_command(state, frame, remove, _test_alloc_pages, _test_free_pages).ok)
+    assert_false(state.ecs.has[AnimCues](Entity.from_raw(owner)) or state.ecs.has[MorphWeights](Entity.from_raw(owner)))
+    assert_true(run(state, frame, CMD_UNDO))
+    assert_saved_animation(state.ecs, owner)
+
+    # A file can hold any count, order and values.
+    var damaged = AnimCues()
+    damaged.count = 0xFFFFFFFF
+    var times: Array[Float32, 5] = [0.8, 0.2, 0.4, -1.0, Float32(1.0) / Float32(0.0)]
+    for i in range(SCENE_CUE_CAPACITY):
+        damaged.tag_hash[i] = UInt64(i + 1)
+        damaged.time_s[i] = times[i] if i < 5 else nan
+    damaged.payload_f32[1] = times[4]
+    assert_true(state.ecs.insert(Entity.from_raw(owner), damaged))
+    assert_equal(cue_tags(state.ecs, owner), "3 1 ")
+
+    skin_runtime_release(state.skin, frame, _test_free_pages)
     editor_world_destroy(state, _test_free_pages)
-    assert_equal(state.anim_cues.ptr, UInt64(0))
-    assert_equal(state.anim_cues.cap, UInt64(0))
+    _ = io.audio_table_ptr
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
 
 
 def ticks(mut state: EditorWorldState, mut frame: FrameState, count: Int):
@@ -357,7 +446,7 @@ def main() raises:
     except e: failed += "\n  player: " + String(e)
     try: check_prefab_overrides_roundtrip(frame, dir)
     except e: failed += "\n  prefab overrides: " + String(e)
-    try: check_anim_cues(frame)
+    try: check_anim_cues(dir)
     except e: failed += "\n  anim cues: " + String(e)
     if failed:
         raise Error("Scene safety failures:" + failed)
@@ -369,4 +458,5 @@ def main() raises:
     disk_remove_dir(dir, [
         "hall.mscene", "yard.mscene", "bad.mscene", "hall.mscene.recovery", "yard.mscene.recovery",
         "+untitled.mscene.recovery", "prefab_legacy.mscene", "prefab.mscene", "prefab_bad.mscene",
+        "cues.mscene", "cues.mscene.recovery",
     ])

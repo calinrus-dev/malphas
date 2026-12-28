@@ -154,6 +154,7 @@ def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == cids.camera_cid: return String("Camera")
     if cid == cids.env_cid: return String("Environment")
     if cid == cids.animator_cid: return String("Animation")
+    if cid == cids.morphs_cid: return String("Morph weights")
     if cid == cids.collider_cid: return String("Collider")
     if cid == cids.joint_cid: return String("Joint")
     if cid == cids.acoustic_cid: return String("Acoustic material")

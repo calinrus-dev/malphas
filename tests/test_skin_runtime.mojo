@@ -6,11 +6,12 @@ from std.math import cos, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import AnimClipAsset, PoseBuffer
-from ecs import World
+from ecs import Entity, World
 from ecs.world import (
     EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
 )
 from math import Vec3f
+from scene.scene_animation import MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_TRIGGER_NONE,
@@ -35,9 +36,9 @@ from anim_runtime.skin_runtime import (
     skin_runtime_sample_pose,
     skin_runtime_set_layer,
     skin_runtime_set_look_at_ik,
-    skin_runtime_set_morph_weight,
     skin_runtime_set_playback,
     skin_runtime_set_two_bone_ik,
+    skin_runtime_show,
     skin_runtime_submit_pose,
     skin_runtime_sync,
     skin_runtime_sync_ecs,
@@ -287,7 +288,7 @@ def test_skin_runtime_clip_palette_reload_and_release() raises:
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
-def test_skin_runtime_crossfade_and_morph_weights() raises:
+def test_skin_runtime_crossfade() raises:
     var state = _make_mock_state()
     var tbl_addr = 0
     var io_addr = 0
@@ -299,8 +300,6 @@ def test_skin_runtime_crossfade_and_morph_weights() raises:
     # +/-sqrt(2) rad/s, so the offset at s = 0.5 is v0 T s (1-s)^4 = 2 sqrt(2) / 32 rad. Clip 1 is at -45 deg
     # there: the bone reads -0.697010 rad.
     _ = skin_runtime_crossfade_clip(rt, 0, 1, Float32(1.0))
-    skin_runtime_set_morph_weight(rt, 0, 0, Float32(0.75))
-    skin_runtime_set_morph_weight(rt, 0, 1, Float32(0.25))
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
 
     var r = _f32p(state, OFF_ROWS)
@@ -309,16 +308,10 @@ def test_skin_runtime_crossfade_and_morph_weights() raises:
     assert_almost_equal(px, Float32(0.641924), atol=2e-3)
     assert_almost_equal(py, Float32(1.766767), atol=2e-3)
 
-    assert_equal(Int(_u32p(state, OFF_MORPH_CALLS)[]), 1)
-    assert_equal(Int(_u32p(state, OFF_MORPH_COUNT)[]), 2)
-    assert_almost_equal(_f32p(state, OFF_MORPH_W)[unsafe_offset=0], Float32(0.75), atol=1e-5)
-    assert_almost_equal(_f32p(state, OFF_MORPH_W)[unsafe_offset=1], Float32(0.25), atol=1e-5)
-
     var sl = skin_runtime_get_slot(rt, 0)
     assert_equal(Int(sl.active_clip), 1)
     assert_equal(Int(sl.desc.clip_count), 2)
     assert_equal(Int(sl.desc.morph_target_count), 2)
-    assert_almost_equal(sl.get_morph(0), Float32(0.75), atol=1e-5)
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
@@ -818,6 +811,63 @@ def test_only_the_owner_of_a_shared_slot_drives_it() raises:
             assert_equal(skin_runtime_get_slot(rt, 0).time_s, Float32(0.125) * Float32(step))
         assert_true(ecs_despawn(ecs.raw_mut(), entities[clip]))
     assert_equal(skin_runtime_sync_ecs(ecs, rt), 0)
+
+    skin_runtime_release(rt, frame, _test_free)
+    ecs^.destroy()
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def _assert_uploads(
+    mut ecs: World, mut rt: SkinRuntime, frame: FrameState, state: Int, count: Int, w0: Float32, w1: Float32
+) raises:
+    """Two frames later, the renderer has had `count` uploads in all, and the last one gave these weights."""
+    for _ in range(2):
+        _ = skin_runtime_sync_ecs(ecs, rt)
+        _ = skin_runtime_show(rt, frame)
+    assert_equal(Int(_u32p(state, OFF_MORPH_CALLS)[]), count)
+    assert_equal((_f32p(state, OFF_MORPH_W)[], _f32p(state, OFF_MORPH_W)[unsafe_offset=1]), (w0, w1))
+
+
+def test_morph_weights_follow_the_owner_of_the_slot() raises:
+    var state = _make_mock_state()
+    var tbl_addr = 0
+    var io_addr = 0
+    var frame = _make_frame(state, tbl_addr, io_addr)
+    var rt = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(rt, frame, _test_alloc, _test_free), 1)
+    var raw = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _test_alloc, 64, _test_free), 0)
+    var ecs = World.from_raw(raw^)
+    var cid = rhi_register_scene_components(ecs, _test_alloc, _test_free).animator_cid
+    var objects = List[UInt64]()
+    for _ in range(2):
+        var eid = ecs_spawn_archetype(ecs.raw_mut(), _test_alloc, _test_free, 1, 0, 0, 0.0, 0.0, 0.0)
+        assert_true(ecs_set_typed[SceneAnimator](ecs.raw_mut(), _test_alloc, _test_free, eid, cid, SceneAnimator.default(0)))
+        objects.append(eid)
+    var first = Entity.from_raw(objects[0])
+    var owner = Entity.from_raw(objects[1])
+
+    # An upload without the component would replace the weights of the pack. The first object does not drive the slot.
+    _assert_uploads(ecs, rt, frame, state, 0, 0.0, 0.0)
+    assert_true(ecs.insert(first, MorphWeights(0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    _assert_uploads(ecs, rt, frame, state, 0, 0.0, 0.0)
+
+    assert_true(ecs.insert(owner, MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    _assert_uploads(ecs, rt, frame, state, 1, 0.75, 0.25)
+    assert_equal(Int(_u32p(state, OFF_MORPH_COUNT)[]), 2)
+    var nan = Float32(0.0) / Float32(0.0)
+    assert_true(ecs.insert(owner, MorphWeights(nan, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    _assert_uploads(ecs, rt, frame, state, 2, 0.0, 2.0)
+
+    assert_true(ecs_despawn(ecs.raw_mut(), objects[1]))
+    _assert_uploads(ecs, rt, frame, state, 3, 0.5, 0.0)
+    assert_true(ecs.remove[MorphWeights](first))
+    _assert_uploads(ecs, rt, frame, state, 4, 0.0, 0.0)
+    # Weights of 0 also replace those of the pack.
+    assert_true(ecs.insert(first, MorphWeights(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    _assert_uploads(ecs, rt, frame, state, 5, 0.0, 0.0)
 
     skin_runtime_release(rt, frame, _test_free)
     ecs^.destroy()
