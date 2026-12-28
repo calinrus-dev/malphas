@@ -1,6 +1,7 @@
 """Exercise Play failure, retry and exact recovery through the command bus."""
 
 from std.benchmark import keep
+from std.math import exp
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, FrameState, VkCaps, VK_CAP_REBAR
@@ -82,7 +83,8 @@ def check_play_motion() raises:
             assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=2], free)
             var free_x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=2]
             assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), free).world_x, free_x, atol=1e-4)
-            assert_almost_equal(free_x, 3 * elapsed, atol=1e-3)
+            var damped_x = Float32(3.0) * (Float32(1.0) - exp(Float32(-0.05) * elapsed)) / Float32(0.05)
+            assert_almost_equal(free_x, damped_x, atol=1e-4)
             if advance:
                 assert_true(x > last_x)
                 assert_equal(frame.dirty_packet_count, UInt32(2))
