@@ -2900,6 +2900,19 @@ def test_fifty_layouts_of_a_state_share_one_slot() raises:
     _tracker_end(tr)
 
 
+def test_resource_block_follows_the_alignment_of_its_type() raises:
+    var tr = _tracker_begin()
+    var w = _tracked_world(64)
+    for align in [64, 128, 4096]:
+        assert_equal(ecs_claim_resource(w.raw_mut(), 1, UInt64(align), 4096, align), 0)
+        assert_equal(w.raw().resources()[unsafe_offset=0].address % UInt64(align), UInt64(0))
+    assert_equal(ecs_claim_resource(w.raw_mut(), 2, 1, 130, 128), 1)
+    assert_equal(w.raw().resources()[unsafe_offset=1].size_bytes, UInt32(256))
+    w^.destroy()
+    assert_equal((tr[] - tr[unsafe_offset=1], tr[unsafe_offset=2]), (UInt64(0), UInt64(0)))
+    _tracker_end(tr)
+
+
 def test_state_that_owns_memory_is_destroyed_once() raises:
     var tr = _tracker_begin()
     var ended = tr.unsafe_offset(3)

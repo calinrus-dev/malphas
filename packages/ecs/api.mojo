@@ -660,8 +660,10 @@ struct World(Movable):
     def insert_resource[T: Movable & Deinitable](mut self, var value: T) -> Bool:
         """Gives `value` to the world in place of the one of its type, which is destroyed. It does not move again until
         `take_resource`. False, and the end of `value`, without memory or with `MAX_RESOURCES` other types in the world."""
-        comptime assert align_of[T]() <= 64, "The host aligns blocks to 64 bytes"
-        var rid = ecs_claim_resource(self._raw, resource_name_hash[T](), schema_hash_of[T](), size_of[T]())
+        comptime assert align_of[T]() <= 4096, "The host aligns blocks to 4096 bytes at most"
+        var rid = ecs_claim_resource(
+            self._raw, resource_name_hash[T](), schema_hash_of[T](), size_of[T](), align_of[T]()
+        )
         if rid < 0:
             return False
         ref slot = self._raw.resources()[unsafe_offset=rid]

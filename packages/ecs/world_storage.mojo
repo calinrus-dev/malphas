@@ -250,17 +250,22 @@ def ecs_component_rows(world: EcsWorld, comp_id: Int) -> Int:
 # =========================================================================
 # Typed World Resources & Double-Buffered Pull Events
 # =========================================================================
-def ecs_claim_resource(mut world: EcsWorld, name_hash: UInt64, type_hash: UInt64, size_bytes: Int) -> Int:
-    """The slot of a type name, with a block of `size_bytes` aligned to 64 that holds no value yet. What it held before is
-    destroyed, also if another build of the type put it there. Without memory, or with `MAX_RESOURCES` other names in the
-    world, it returns -1 and changes nothing else than `resource_refused`."""
+def ecs_claim_resource(
+    mut world: EcsWorld, name_hash: UInt64, type_hash: UInt64, size_bytes: Int, align_bytes: Int = 64
+) -> Int:
+    """The slot of a type name, with a block of `size_bytes` that holds no value yet. `align_bytes` is a power of two up to
+    4096, and the block is aligned to 64 at least. What it held before is destroyed, also if another build of the type put
+    it there. Without memory, or with `MAX_RESOURCES` other names in the world, it returns -1 and changes nothing else than
+    `resource_refused`."""
     var slots = world.resources(); var count = Int(world.resource_count); var rid = 0
     while rid < count and slots[unsafe_offset=rid].name_hash != name_hash: rid += 1
     var old = slots[unsafe_offset=rid] if rid < count else ResourceSlot.empty()
-    var bytes = UInt32(max(size_bytes, 1)); var address = old.address
-    if old.size_bytes != bytes:
+    var align = max(align_bytes, 64); var size = max(size_bytes, 1); var address = old.address
+    # `aligned_alloc` wants a multiple of the alignment, and the host frees with the size it was asked for.
+    var bytes = UInt32((size + align - 1) & ~(align - 1) if align > 64 else size)
+    if old.size_bytes != bytes or (old.address & UInt64(align - 1)) != 0:
         var alloc_fn = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
-        address = _alloc_raw(alloc_fn, UInt64(bytes)) if rid < MAX_RESOURCES else UInt64(0)
+        address = _alloc_raw(alloc_fn, UInt64(bytes), UInt32(align)) if rid < MAX_RESOURCES else UInt64(0)
         if address == 0:
             world.resource_refused = max(world.resource_refused, 1)
             return -1
