@@ -33,8 +33,11 @@ on:
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
       - "tests/live_requirements.py"
+      - "bench/golden_master_rtx3070ti.json"
+      - "bench/run_golden_master.py"
       - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
+      - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -73,8 +76,11 @@ on:
       - "tests/*_dispatch.*"
       - "tests/test_sdf_clipmap.c"
       - "tests/live_requirements.py"
+      - "bench/golden_master_rtx3070ti.json"
+      - "bench/run_golden_master.py"
       - "tests/test_glb_persist.py"
       - "tests/test_glb_textures.py"
+      - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -107,7 +113,7 @@ jobs:
       - name: Install Mesa Lavapipe Vulkan software ICD
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev vulkan-tools spirv-tools xvfb libxcb1
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev vulkan-tools vulkan-validationlayers spirv-tools xvfb libxcb1
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
           if [ -z "$LVP_ICD" ] || [ ! -f "$LVP_ICD" ]; then
             echo "error: Lavapipe ICD manifest not found" >&2
@@ -117,6 +123,13 @@ jobs:
           echo "Using Lavapipe ICD: $LVP_ICD"
           echo "VK_ICD_FILENAMES=$LVP_ICD" >> "$GITHUB_ENV"
           VK_ICD_FILENAMES="$LVP_ICD" vulkaninfo --summary
+
+      - name: Check that Lavapipe has ray query and the validation layer is installed
+        run: |
+          vulkaninfo > "$RUNNER_TEMP/vulkaninfo.txt"
+          for name in VK_KHR_acceleration_structure VK_KHR_deferred_host_operations VK_KHR_ray_query VK_LAYER_KHRONOS_validation; do
+            grep -m1 "$name" "$RUNNER_TEMP/vulkaninfo.txt" || { echo "::error::$name not found"; exit 1; }
+          done
 
       - name: Set up Pixi (Mojo 1.3 + Slang + Clang/LLD + LLVM)
         uses: prefix-dev/setup-pixi@v0.11.4
@@ -142,6 +155,9 @@ jobs:
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py
+
+      - name: Test the golden master gate against recorded RTX 3070 Ti metrics
+        run: python3 -m unittest -v tests/test_golden_gate.py
 
       - name: Create, play, playtest, edit and break a project with the malphas command
         run: python3 -m unittest -v tests/test_user_journey.py

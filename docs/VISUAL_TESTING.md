@@ -103,7 +103,57 @@ done
 
 Always render the references on Lavapipe: the startup line must name `llvmpipe`, not a hardware GPU. The `golden_front.ppm` and `golden_side.ppm` files in the CI artifact also work as input.
 
-The limits leave room for driver updates. Mesa 25.2.8 and 26.3.3, 128-bit and 256-bit vectors, and 1 to 32 cores stay within MAE 0.75, tile MAE 4.8 and SSIM 0.985. Mesa 25.0.7 and older cannot create the pipelines. Removing sun shadows, sun specular, rough specular or metalness, desaturating albedo, scaling GI by 0.7 or exposure by 0.8 or 1.2 fails in both views, from MAE 1.27 up. Removing only ambient occlusion or only bloom stays within the noise of these views and passes. The gate does not cover automatic exposure or hardware ray tracing.
+The limits leave room for driver updates. Mesa 25.2.8 and 26.3.3, 128-bit and 256-bit vectors, and 1 to 32 cores stay within MAE 0.75, tile MAE 4.8 and SSIM 0.985. Mesa 25.0.7 and older cannot create the pipelines. Removing sun shadows, sun specular, rough specular or metalness, desaturating albedo, scaling GI by 0.7 or exposure by 0.8 or 1.2 fails in both views, from MAE 1.27 up. Removing only ambient occlusion or only bloom stays within the noise of these views and passes. The gate does not cover automatic exposure. It renders without ray query; the [golden master gate](#golden-master-gate-on-the-rtx-3070-ti) covers that tier.
+
+## Golden master gate on the RTX 3070 Ti
+
+[`bench/run_golden_master.py`](../bench/run_golden_master.py) renders 12 scenes and compares them with Mitsuba 3 references. With `--check` it exits with 1 when a scene or the mean of a tier is worse than [`bench/golden_master_rtx3070ti.json`](../bench/golden_master_rtx3070ti.json). The file holds both tiers: T1 (ray query) and T0 (`MALPHAS_DISABLE_RT=1`). Run it after a change to the renderer, the shaders or the RHI:
+
+```bash
+pixi run --frozen build-pal && pixi run --frozen build-shaders && pixi run --frozen build-player
+python3 bench/run_golden_master.py --both-tiers --check bench/golden_master_rtx3070ti.json
+```
+
+The script renders whatever is in `build/`, so without the first line it can check an old build.
+
+It needs an RTX 3070 Ti Laptop GPU, Python with `numpy` and `Pillow`, and the references (70 MiB, not in Git) in `bench/.cache/golden_master/`. The 24 renders take about 20 s. CI has neither the GPU nor the references: there [test_golden_gate.py](../tests/test_golden_gate.py) tests the gate with recorded metrics and a stand-in for `pal_posix`, and nothing renders the 12 scenes.
+
+| Metric | Tolerance per scene | Tolerance of the mean of all scenes | Fails on |
+| --- | --- | --- | --- |
+| `roi_psnr_db` | 0.25 dB | 0.1 dB | a drop |
+| `roi_energy_ratio` | 0.02 | 0.01 | a change in either direction |
+| `flip_mean` | 0.005 | 0.002 | a rise |
+
+The tolerance of the mean applies only when all 12 scenes run. With a subset in `--scenes` each scene is checked on its own. A metric that is not finite always fails. FLIP needs `flip_evaluator`: if this run or the baseline has no value for a scene, the gate prints a `WARN` line with the count and does not compare FLIP there.
+
+Repeated runs of one build with driver 620.85.02 give the same three decimals. The gate also fails on a blank frame, a scene that is missing, another GPU, a frame rendered on the wrong tier, or a T1 frame with `blas=0`, which has ray query on but no geometry to trace. It reads the tier from `rt=` in the `GPU_TELEMETRY` line, because `TIER=` in the startup line is what the device supports and stays 1 with `MALPHAS_DISABLE_RT=1`.
+
+`--sync-validation` turns on `VK_LAYER_KHRONOS_validation` with synchronization validation and fails on any `VUID-` or `SYNC-HAZARD` message, counted once each. If the layer is not installed it says so and goes on. `--require-validation` fails instead. The layer comes from the package `vulkan-validationlayers` on Debian and Ubuntu, and `vulkan-validation-layers` on Arch.
+
+```bash
+python3 bench/run_golden_master.py --both-tiers --require-validation --check bench/golden_master_rtx3070ti.json
+```
+
+`--inject-fault` breaks the render on purpose, to see that the gate still fails:
+
+```bash
+for fault in exposure wrong-scene tier-swap; do
+  python3 bench/run_golden_master.py --both-tiers --check bench/golden_master_rtx3070ti.json --inject-fault "$fault" \
+    && echo "error: $fault passed"
+done
+```
+
+`exposure` renders at 0.7 times the exposure, `wrong-scene` loads the next scene behind the same camera, and `tier-swap` runs T0 where T1 is expected and the reverse. Each one fails in all 12 scenes on both tiers.
+
+After an intended change to the image, replace the baseline and commit it with the change. Install `flip_evaluator` first, or the new file has no FLIP values:
+
+```bash
+python3 bench/run_golden_master.py --frames 64 --write-baseline bench/golden_master_rtx3070ti.json
+```
+
+## Ray query on Lavapipe
+
+Mesa 25.2.8 on Ubuntu 24.04 has `VK_KHR_acceleration_structure`, `VK_KHR_deferred_host_operations` and `VK_KHR_ray_query`, so Lavapipe can render T1. The workflow fails if one of them or the validation layer is missing. `test_live_lavapipe_renders_with_ray_query_and_no_validation_errors` then renders three frames of the showcase at 320x180 with ray query and synchronization validation. It checks the tier, that at least one BLAS was built, the validation output and that the frame is neither blank nor miscolored. It does not compare the image with a reference, so a subtle change in T1 only fails in the local gate above. The rest of the workflow runs on T0.
 
 ## Gate thresholds
 
@@ -132,4 +182,4 @@ Live Vulkan tests execute automatically when `build/verify/pal_posix`, `build/ho
 
 `pixi run test-slice` plays [the vertical slice](../samples/README.md#verify-it) in an Xvfb window with real key events. `pixi run test-journey` creates a project, plays it and breaks it through the `malphas` command, and fails if the host or a core is missing.
 
-The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `samples/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `tests/golden/**`, `tests/live_requirements.py`, `tests/test_glb_textures.py`, `tests/test_glb_persist.py`, `tests/test_text_latin1.py`, `tests/test_playable_slice.py`, `tests/test_visual_regression.py`, `tests/test_particles.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.
+The dedicated workflow [`.github/workflows/visual-ci.yml`](../.github/workflows/visual-ci.yml) triggers on `workflow_dispatch` and pushes to `main` and pull requests touching `pal/**`, `shaders/**`, `packages/**`, `modules/**`, `runtime/**`, `deps/**`, `samples/**`, `scripts/**`, `pixi.toml`, `pixi.lock`, `bench/run_golden_master.py`, `bench/golden_master_rtx3070ti.json`, `tests/golden/**`, `tests/test_golden_gate.py`, `tests/live_requirements.py`, `tests/test_glb_textures.py`, `tests/test_glb_persist.py`, `tests/test_text_latin1.py`, `tests/test_playable_slice.py`, `tests/test_visual_regression.py`, `tests/test_particles.py` or the workflow itself. Every run uploads both raw PPM frames and PNG previews (including the amplified diff heatmap) as the `lavapipe-visual-frames` workflow artifact.

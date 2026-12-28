@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -513,6 +514,7 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             unavailable("no Vulkan 1.3 device")
         self.assertEqual(proc.returncode, 0, f"{out_ppm.stem} render failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertTrue(out_ppm.is_file(), f"no {out_ppm.name}")
+        self.log = proc.stdout + proc.stderr
         return read_ppm(out_ppm)
 
     def _run_headless_consistency(self, extra_env: dict[str, str], label: str) -> None:
@@ -718,6 +720,31 @@ class LiveHeadlessVulkanTests(unittest.TestCase):
             {"VK_ICD_FILENAMES": str(icd), "MALPHAS_DISABLE_RT": "1"},
             "lavapipe",
         )
+
+    def test_live_lavapipe_renders_with_ray_query_and_no_validation_errors(self) -> None:
+        assets = _live_render_assets()
+        if assets is None:
+            unavailable(NOT_BUILT)
+        icd = _find_lavapipe_icd()
+        if icd is None:
+            unavailable("Lavapipe ICD (/usr/share/vulkan/icd.d/lvp_icd*.json) not installed")
+        sys.path.insert(0, str(ROOT / "bench"))
+        from run_golden_master import RE_RT, RE_VALIDATION, SYNC_VALIDATION_ENV, VALIDATION_LAYER, has_validation_layer
+
+        if not has_validation_layer():
+            unavailable(f"{VALIDATION_LAYER} not installed")
+        env = {"VK_ICD_FILENAMES": str(icd), "MALPHAS_GPU_TELEMETRY": "1", **SYNC_VALIDATION_ENV}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop("MALPHAS_DISABLE_RT", None)  # the workflow sets it for every other test
+            stats = analyze_frame(self._render(
+                Path(tmp) / "lavapipe_rt.ppm", env, "--pak", str(assets[3]), "--fixed-ev100", "0", "--width", "320", "--height", "180",
+            ))
+        self.assertIn("llvmpipe", self.log)
+        used = [(rt, int(blas) > 0) for rt, blas in RE_RT.findall(self.log)]
+        self.assertEqual(used, [("1", True)], f"not rendered with ray query and a BLAS:\n{self.log}")
+        self.assertEqual(RE_VALIDATION.findall(self.log), [])
+        self.assertGreaterEqual(stats.stddev, 5.0)
+        self.assertGreaterEqual(stats.mean_rgb[0] - stats.mean_rgb[2], 8.0)
 
 
 if __name__ == "__main__":
