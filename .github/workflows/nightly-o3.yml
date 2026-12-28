@@ -1,4 +1,4 @@
-name: Nightly Workbench -O3
+name: Nightly Workbench -O3 and parser mutation
 
 on:
   schedule:
@@ -30,3 +30,18 @@ jobs:
           locked: true
       - name: Run Workbench functional suite at -O3
         run: pixi run --frozen python3 scripts/run_workbench_tests.py --opt O3 --shards 2
+
+  parser-mutation:
+    name: Parser Mutation Tests (ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Run the C gates with a new seed and more mutation rounds
+        env:
+          MALPHAS_MUTATION_SCALE: "50"
+          MALPHAS_MUTATION_SEED: ${{ github.run_id }}
+        run: python3 scripts/verify_abi.py --compile-pal
