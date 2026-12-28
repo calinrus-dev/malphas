@@ -5,16 +5,29 @@ and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 """
 
 from std.memory import bitcast
+from std.reflection import reflect
 from std.sys import size_of
 from input import FNV64_OFFSET_BASIS, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
+from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_state
 from ecs import World
 from ecs.archetype import make_entity_id
+from ecs.planar_meta import schema_hash_of
+from ecs.registry import COMP_FLAG_INCOMPLETE, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA
 from ecs.slab import (
     COL_DATA_0, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z, COL_PACKED_META,
     COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z, COL_VEL_X, COL_VEL_Y, COL_VEL_Z,
     COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_YAW,
     slab_col_f32, slab_col_u32, slab_has_col, slab_header,
 )
+from ecs.world import (
+    EcsWorld, ecs_find_component_by_hash, ecs_get_dynamic_blob, ecs_get_planar_leaf_ptr, ecs_get_sparse_component,
+    ecs_has_component,
+)
+from ecs.world_memory import _raw_bytes
+from physics import (
+    BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, PhysicsWorld,
+)
+from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 
 comptime REPLAY_MAGIC: UInt64 = 0x3130303050524C4D  # "MLRP0001"
 comptime REPLAY_VERSION: UInt32 = 1
@@ -169,12 +182,93 @@ def _mix_vec3_cols(h_in: UInt64, slab: UInt64, row: Int, cx: Int, cy: Int, cz: I
     return replay_fnv64_mix_f32(h, slab_col_f32(slab, cz)[unsafe_offset=row])
 
 
+def _mix_bytes(h: UInt64, bytes: Span[UInt8, _]) -> UInt64:
+    var mixed = h
+    for b in bytes:
+        mixed = replay_fnv64_mix_u8(mixed, b)
+    return mixed
+
+
+def _sum_relations(raw: EcsWorld) -> UInt64:
+    """Adds up the edges, because their order depends on which ones were removed before."""
+    var total = UInt64(0)
+    for i in range(Int(raw.relations.edge_used)):
+        var edge = raw.relations.edges()[unsafe_offset=i]
+        if edge.alive == 0: continue
+        var h = replay_fnv64_mix_u64(FNV64_OFFSET_BASIS, raw.relations.types()[unsafe_offset=Int(edge.rel_id) - 1].name_hash)
+        h = replay_fnv64_mix_u64(replay_fnv64_mix_u64(h, edge.source_entity), edge.target_entity)
+        total += replay_fnv64_mix_u32(h, edge.payload_u32)
+    return total
+
+
+def _sum_components(raw: EcsWorld, entity: UInt64) -> UInt64:
+    """Adds up the components from id 8 on, as ids follow registration. Padding and session material slots do not enter."""
+    comptime MESH_ASSET_HASH = schema_hash_of[MeshAssetRef]()
+    comptime MATERIAL_OFFSET = reflect[MeshAssetRef].field_offset[name="material"]()
+    var total = UInt64(0)
+    for cid in range(8, Int(raw.comp_count)):
+        var desc = raw.comp_descs()[unsafe_offset=cid]
+        var sparse = desc.storage_kind == STORAGE_SPARSE_SET
+        var value = ecs_get_sparse_component(raw, entity, cid) if sparse else UInt64(0)
+        if value == 0 and (sparse or not ecs_has_component(raw, entity, cid)):
+            continue
+        var h = replay_fnv64_mix_u64(FNV64_OFFSET_BASIS, desc.name_hash)
+        var fields = Int(desc.field_desc_count) if (desc.flags & COMP_FLAG_INCOMPLETE) == 0 else 0
+        if not sparse:
+            value = ecs_get_dynamic_blob(raw, entity, cid)
+        for k in range(fields):
+            var field = raw.field_descs()[unsafe_offset=Int(desc.field_desc_start) + k]
+            if desc.name_hash == MESH_ASSET_HASH and Int(field.byte_offset) == MATERIAL_OFFSET: continue
+            var at = value + UInt64(field.byte_offset) if value != 0 else UInt64(0)
+            if desc.storage_kind == STORAGE_TABLE_PLANAR_SOA:
+                at = ecs_get_planar_leaf_ptr(raw, entity, cid, k)
+            if at != 0:
+                h = _mix_bytes(h, Span(unsafe_ptr=_raw_bytes(at), length=Int(field.byte_size)))
+            else:  # A cold column that nobody wrote reads as zeros.
+                for _ in range(Int(field.byte_size)): h = replay_fnv64_mix_u8(h, 0)
+        total += h
+    return total
+
+
+def _mix_bodies(h_in: UInt64, physics: PhysicsWorld) -> UInt64:
+    comptime KEPT = BODY_FLAG_ALIVE | BODY_FLAG_DYNAMIC | BODY_FLAG_KINEMATIC | BODY_FLAG_SLEEPING | BODY_FLAG_TRIGGER
+    var h = h_in
+    var columns: Array[Int, 14] = [
+        physics.off_px, physics.off_py, physics.off_pz, physics.off_qx, physics.off_qy, physics.off_qz, physics.off_qw,
+        physics.off_vx, physics.off_vy, physics.off_vz, physics.off_wx, physics.off_wy, physics.off_wz,
+        physics.off_sleep_timer,
+    ]
+    for idx in range(Int(physics.high_water)):
+        var flags = physics.u32_col(physics.off_flags)[unsafe_offset=idx] & KEPT
+        h = replay_fnv64_mix_u32(h, flags)
+        if (flags & BODY_FLAG_ALIVE) == 0: continue
+        h = replay_fnv64_mix_u64(h, physics.u64_col(physics.off_entity)[unsafe_offset=idx])
+        for c in range(len(columns)):
+            h = replay_fnv64_mix_f32(h, physics.f32_col(columns[c])[unsafe_offset=idx])
+    return h
+
+
+def sim_state_hash(world: World, physics: PhysicsWorld, skin: SkinRuntime, tick: UInt64) -> UInt64:
+    """Hash of a game after `tick` ticks, to compare runs of one binary. It leaves out state that only shows in a later
+    tick: contacts, joint impulses, queued motions and pending triggers."""
+    var h = _mix_bodies(replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(world), tick), physics)
+    for slot in range(Int(skin.slot_count)):
+        var state = skin_runtime_state(skin, slot)
+        for i in range(len(state)):
+            h = replay_fnv64_mix_f32(h, state[i])
+    return h
+
+
 def ecs_world_state_hash_fnv64(world: World) -> UInt64:
-    """Deterministic FNV-1a 64-bit world hash over alive entities and planar simulation state."""
+    """Hash of the live entities, their components and their relations. GPU slots, epochs and the mesh slots of a session
+    do not enter."""
     ref raw = world.raw()
     var h = replay_fnv64_mix_u32(FNV64_OFFSET_BASIS, raw.alive_entity_count)
     guard raw.entities_ptr != 0 else:
         return h
+    h = replay_fnv64_mix_u64(h, _sum_relations(raw))
+    var authored_cid = ecs_find_component_by_hash(raw, schema_hash_of[AuthoredMeshRef]())
+    var asset_cid = ecs_find_component_by_hash(raw, schema_hash_of[MeshAssetRef]())
 
     var ents = raw.entities()
     var limit = Int(raw.next_entity_index)
@@ -189,8 +283,10 @@ def ecs_world_state_hash_fnv64(world: World) -> UInt64:
         var hdr = slab_header(slab)[]
         var row = Int(rec.row_in_slab)
 
-        h = replay_fnv64_mix_u64(h, make_entity_id(UInt32(idx), raw.generation_of(idx)))
-        h = replay_fnv64_mix_u64(h, hdr.comp_mask)
+        var entity = make_entity_id(UInt32(idx), raw.generation_of(idx))
+        h = replay_fnv64_mix_u64(h, entity)
+        h = replay_fnv64_mix_u64(h, hdr.comp_mask & 0xFF)
+        h = replay_fnv64_mix_u64(h, _sum_components(raw, entity))
         if slab_has_col(hdr, COL_LOCAL_X):
             h = _mix_vec3_cols(h, slab, row, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z)
         if slab_has_col(hdr, COL_WORLD_X):
@@ -200,7 +296,10 @@ def ecs_world_state_hash_fnv64(world: World) -> UInt64:
         if slab_has_col(hdr, COL_SCALE_X):
             h = _mix_vec3_cols(h, slab, row, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z)
             h = replay_fnv64_mix_f32(h, slab_col_f32(slab, COL_YAW)[unsafe_offset=row])
-            h = replay_fnv64_mix_u32(h, slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row])
+            if not ecs_has_component(raw, entity, asset_cid):
+                var meta = slab_col_u32(slab, COL_PACKED_META)[unsafe_offset=row]
+                var named = ecs_has_component(raw, entity, authored_cid)
+                h = replay_fnv64_mix_u32(h, meta & ~(UInt32(0xFFF) << 16) if named else meta)
         if slab_has_col(hdr, COL_DATA_0):
             h = replay_fnv64_mix_f32(h, slab_col_f32(slab, COL_DATA_0)[unsafe_offset=row])
 

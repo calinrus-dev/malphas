@@ -1,5 +1,6 @@
 from std.memory import OpaquePointer
-from abi.host import AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn, HostIoTable, HostRenderTable
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable, HostRenderTable
+from anim_runtime.skin_runtime import skin_runtime_rewind
 from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -28,8 +29,8 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_joints_refused, sim_load_mesh_assets,
-    sim_mark_synced_positions, sim_step_physics_with_audio, sim_unbind_project_components, sim_world_destroy,
+    component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_load_mesh_assets,
+    sim_unbind_project_components, sim_world_destroy,
 )
 from sim_runtime.scene_ids import migrate_scene, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
@@ -116,26 +117,6 @@ def _pie_populate_physics(
     if state.pie_physics_enabled == 0:
         return True
     return sim_build_physics(state.physics, world, alloc_fn, free_fn, host)
-
-
-def pie_step_physics(mut state: EditorWorldState, dt_sec: Float32, dispatch_jobs: Optional[DispatchJobsFn] = None):
-    """Steps Play-in-Editor SoA physics, triggers modal impact audio on contacts, and syncs awake bodies."""
-    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
-        return
-    _ = sim_step_physics_with_audio(
-        state.ecs, state.physics, state.audio, state.pie_snapshot_ptr, state.pie_snapshot_cap,
-        dt_sec, state.materials.published, state.meshes.builtin_pool, dispatch_jobs,
-    )
-    if sim_joints_refused(state.ecs):
-        editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
-    state.pie_tick += 1
-
-
-def pie_mark_synced_positions(mut state: EditorWorldState):
-    """Mark current rows after the project tick, which may have moved an entity."""
-    if state.mode != EDITOR_MODE_PLAY or state.pie_physics_enabled == 0 or state.physics.storage_ptr == 0:
-        return
-    sim_mark_synced_positions(state.ecs, state.physics)
 
 
 def pie_draw_physics_debug_wireframe(mut state: EditorWorldState, vp: UiRect):
@@ -236,9 +217,9 @@ def pie_enter(
     state.pie_steps = 0
     state.pie_step_has_keys = False
     state.play_keys = make_third_person_input_map()  # As in a new Player: no jump buffered by the last session.
-    state.systems_refused = False
     state.mode = EDITOR_MODE_PLAY
-    state.pie_tick = 0
+    state.clock.restart()
+    skin_runtime_rewind(state.skin)
     scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1
     editor_set_status(state, "Playing")
@@ -280,6 +261,7 @@ def pie_stop(
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
     state.pie_steps = 0
+    state.clock.restart()
     state.mode = EDITOR_MODE_EDIT
     scene_set_sim_running(state.ecs, 0)
     state.cam_anim_active = 0

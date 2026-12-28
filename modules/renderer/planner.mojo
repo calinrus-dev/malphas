@@ -2,12 +2,11 @@ from std.math import sqrt
 from std.memory import pack_bits
 from std.sys import size_of
 from abi.host import (
-    DispatchJobsFn,
     FrameState,
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
-from scene.scene_camera import CameraView, scene_active_camera, scene_follow_camera
+from scene.scene_camera import CameraView, scene_active_camera
 from scene.scene_components import Projection, rhi_sync_world_lights_and_env
 from math.vec import TILE_WIDTH, TileF32
 from ecs import World
@@ -596,22 +595,12 @@ def rhi_view_camera(world: World, aspect: Float32, view: SceneView) -> CameraDat
     return build_camera_from_component(camera, aspect)
 
 
-def rhi_step_and_sync(
-    mut world: World,
-    mut frame: FrameState,
-    vp_w: Float32,
-    vp_h: Float32,
-    dispatch_jobs: Optional[DispatchJobsFn],
-    has_dispatch: Bool,
-    animate_demo: Bool = False,
-    view: SceneView = SceneView.editor,
+def rhi_sync_scene(
+    mut world: World, mut frame: FrameState, vp_w: Float32, vp_h: Float32, view: SceneView = SceneView.editor,
 ):
-    """Steps standalone ECS simulation and flushes dirty renderable tiles into GPU UploadRing."""
-    var active_gpu = scene_step_simulation(
-        world, frame.dt_seconds, frame.frame_index, dispatch_jobs, has_dispatch, animate_demo
-    )
-    if view == SceneView.game:
-        scene_follow_camera(world)
+    """Propagates what changed since the last tick, such as an edit, and flushes it to the GPU UploadRing. Moves nothing.
+    In frame 0 it marks the whole world as changed, except for a game, whose host does it before the tick."""
+    var active_gpu = scene_step_simulation(world, 0.0, UInt64(1) if view == SceneView.game else frame.frame_index, None, False)
     var camera = rhi_view_camera(world, vp_w / max(vp_h, Float32(1.0)), view)
     var st = scene_state_get(world)
     ref raw = world.raw_mut()

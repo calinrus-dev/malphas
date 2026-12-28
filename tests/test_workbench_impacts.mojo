@@ -16,7 +16,7 @@ from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _t
 from test_workbench_play_recovery import play_command
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_TOGGLE
-from workbench.play_session import pie_step_physics
+from workbench.project_systems import play_frame
 from workbench.state import EditorWorldState
 
 
@@ -56,6 +56,7 @@ def main() raises:
         var state = EditorWorldState()
         assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
         var frame = _make_empty_frame()
+        frame.dt_seconds = 1.0 / 60.0
         assert_true(play_command(state, frame, CMD_NEW_SCENE))
         var mask = COMP_RENDER | COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_VELOCITY
         var root = scene_root(state.ecs)
@@ -74,7 +75,7 @@ def main() raises:
         var voice = Int(AUDIO_MAT_STONE if raised else AUDIO_MAT_METAL) * MODAL_VOICES_PER_MATERIAL
         var landed = False
         for tick in range(60 if raised else 1):
-            pie_step_physics(state, 1.0 / 60.0)
+            play_frame(state, frame)
             ref voices = state.audio.modal.value()[]
             var hit = state.physics.stats.contact_count > 0
             if hit and not landed:

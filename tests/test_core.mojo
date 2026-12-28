@@ -140,7 +140,7 @@ from renderer.planner import (
     build_orbit_camera_gpu,
     build_ortho_2d_camera_gpu,
     project_world_to_screen,
-    rhi_step_and_sync,
+    rhi_sync_scene,
     verify_rhi_layouts,
 )
 from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guide_key, verify_sirius_layouts
@@ -212,9 +212,9 @@ from workbench.undo import (
     undo_push,
     undo_seal_coalesce,
 )
+from workbench.project_systems import play_frame
 from workbench.play_session import (
     pie_enter,
-    pie_step_physics,
     pie_stop,
     pie_toggle_pause,
     scene_load_mscene_path,
@@ -508,7 +508,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     frame.upload_ring_capacity = 512
     frame.camera_gpu_ptr = UInt64(Int(cams.unsafe_ptr()))
 
-    rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
+    rhi_sync_scene(ecs, frame, 720.0, 682.0)
     var g_after = ecs_get_telemetry(ecs.raw(), grand)
     assert_almost_equal(g_after.world_x, Float32(1.75), atol=1e-5)
     assert_almost_equal(g_after.world_y, Float32(3.50), atol=1e-5)
@@ -520,14 +520,14 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
 
     # Clean second frame emits 0 packets (O(0) CTZ skip)
     frame.frame_index = 1
-    rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
+    rhi_sync_scene(ecs, frame, 720.0, 682.0)
     assert_equal(ecs.raw().last_flushed_tiles, UInt32(0))
     assert_equal(frame.dirty_packet_count, UInt32(0))
 
     # Moving root cascades through Depth 0 -> Depth 1 -> Depth 2
     ecs_set_local_pos(ecs.raw_mut(), root, 3.0, 2.0, 3.0)
     frame.frame_index = 2
-    rhi_step_and_sync(ecs, frame, 720.0, 682.0, None, False)
+    rhi_sync_scene(ecs, frame, 720.0, 682.0)
     assert_almost_equal(ecs_get_telemetry(ecs.raw(), grand).world_x, Float32(3.75), atol=1e-5)
     assert_equal(frame.dirty_packet_count, UInt32(3))
 
@@ -650,7 +650,7 @@ def test_godot_workbench_undo_pie_mscene_dfs_inspector_gizmo_and_pick_drain() ra
     assert_equal(state.mode, EDITOR_MODE_PLAY)
     assert_equal(scene_sim_running(state.ecs), UInt32(1))
     assert_true(state.physics.body_count >= 2)
-    pie_step_physics(state, Float32(1.0 / 60.0))
+    play_frame(state, frame)
     ecs_set_local_pos(state.ecs.raw_mut(), orig_sel, 99.5, 4.0, -3.0)
     var temp_play = editor_dispatch_command(state, frame, EditorCommand.make(ED_CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
     assert_true(state.ecs.is_alive(Entity.from_raw(temp_play)))

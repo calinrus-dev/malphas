@@ -19,7 +19,7 @@ from workbench.commands import (
     CMD_GROUP, CMD_UNGROUP, CMD_SPAWN_PRIMITIVE, CMD_TOGGLE_VELOCITY, CMD_PLAY_TOGGLE,
     CMD_PLAY_STOP, CMD_SET_COLOR, EditorCommand, editor_dispatch_command,
 )
-from workbench.play_session import pie_step_physics
+from workbench.project_systems import play_frame
 from workbench.hierarchy_groups import can_group, can_ungroup
 from workbench.hierarchy_move import tree_parent
 from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT
@@ -205,7 +205,7 @@ def main() raises:
             assert_almost_equal(pz[unsafe_offset=i], pose.world_z, atol=1e-5)
             found += 1
     assert_equal(found, 2)
-    pie_step_physics(state, 1.0 / 60.0)
+    play_frame(state, frame)
     _ = ecs_propagate_waves(state.ecs.raw_mut(), True)
     var moved = ecs_get_telemetry(state.ecs.raw(), cube)
     assert_true(moved.local_y < 3)
