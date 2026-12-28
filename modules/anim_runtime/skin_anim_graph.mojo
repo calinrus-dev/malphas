@@ -77,11 +77,11 @@ struct SkinLayerConfig(Copyable, Movable, TrivialRegisterPassable):
     var speed: Float32
     var additive: UInt32
     var enabled: UInt32
-    var pad0: UInt32
+    var moved_s: Float32  # By the last tick, before any wrap
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0.0, 0.0, 1.0, 0, 0, 0)
+        return Self(0, 0, 0.0, 0.0, 1.0, 0, 0, 0.0)
 
 
 @fieldwise_init
@@ -163,6 +163,11 @@ def _skin_sample_time(start: Float32, end: Float32, c: AnimClipDesc) -> Float32:
 
 def skin_advance_clip_time(t: Float32, dt: Float32, speed: Float32, c: AnimClipDesc) -> Float32:
     return _skin_sample_time(t, t + dt * speed, c)
+
+
+def skin_clock_before(t: Float32, lag_s: Float32, c: AnimClipDesc) -> Float32:
+    """The clock `t` as it was `lag_s` seconds of the clip ago, across the seam of a loop."""
+    return _skin_sample_time(t, t - lag_s, c) if lag_s != 0.0 else t
 
 
 @always_inline
@@ -274,7 +279,9 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
 
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
         var lc = skin_get_clip_desc(d, g.layer.clip_idx)
-        g.layer.time_s = skin_advance_clip_time(g.layer.time_s, dt, g.layer.speed * speed, lc)
+        var start = g.layer.time_s
+        g.layer.time_s = skin_advance_clip_time(start, dt, g.layer.speed * speed, lc)
+        g.layer.moved_s = dt * g.layer.speed * speed if lc.looping != 0 else g.layer.time_s - start
 
 
 def skin_graph_inertialize(
@@ -328,8 +335,8 @@ def skin_graph_measure_pending(skel: SkeletonAsset, d: SkinDesc, mut g: SkinGrap
     g.fsm.inertia_pending = False
 
 
-def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlot, mut pose: PoseBuffer):
-    """Applies partial-body BoneMask/additive layer and analytic Two-Bone or LookAt IK onto `pose`."""
+def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlot, mut pose: PoseBuffer, alpha: Float32 = 1.0):
+    """Applies partial-body BoneMask/additive layer, at `alpha` of the last tick, and analytic Two-Bone or LookAt IK."""
     var jc = Int(skel.bone_count)
     if jc <= 0:
         return
@@ -337,7 +344,8 @@ def skin_graph_apply_post_base(skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlo
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
         var lc = skin_get_clip_desc(d, g.layer.clip_idx)
         var layer_pose = PoseBuffer(0)
-        skin_sample_clip_pose(skel, lc, g.layer.time_s, layer_pose)
+        var layer_time = skin_clock_before(g.layer.time_s, g.layer.moved_s * (1.0 - alpha), lc)
+        skin_sample_clip_pose(skel, lc, layer_time, layer_pose)
         var mask = BoneMask(jc)
         skeleton_build_branch_mask(skel, Int(g.layer.root_bone), mask)
         var weights = mask.weights.unsafe_ptr()

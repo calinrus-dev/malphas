@@ -198,11 +198,9 @@ def test_any_number_of_threads_gives_the_same_bits() raises:
         var w = PhysicsWorld.empty()
         var bank = PhysicsJointBank.empty()
         scene(w, bank, mesh, alloc)
-        var stepper = PhysicsFixedStepper.empty()
-        _ = physics_stepper_init(stepper, alloc, 500)
         var stopped = UInt32(0)
         for i in range(60):
-            assert_equal(physics_step_fixed(w, stepper, bank, DT, host), 1)
+            physics_step(w, bank, DT, host)
             stopped += w.stats.ccd_hits
             if i % 20 == 19:
                 if not host:

@@ -426,7 +426,7 @@ def test_extreme_state_stays_with_its_body() raises:
     physics_world_destroy(w, free)
 
 
-def test_new_contacts_and_bodies_between_steps() raises:
+def test_new_contacts_between_steps() raises:
     var w = world()
     var ball = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(0, 0.51, 0)))
     physics_set_velocity(w, ball, Vec3f(0, -2, 0))
@@ -435,14 +435,6 @@ def test_new_contacts_and_bodies_between_steps() raises:
         assert_equal(w.stats.contact_count, UInt32(1))
         assert_equal(physics_contact_began(w, 0), began)
 
-    var bank = PhysicsJointBank.empty()
-    var stepper = PhysicsFixedStepper.empty()
-    assert_equal(physics_stepper_init(stepper, alloc, 64, DT), Int32(0))
-    assert_equal(physics_step_fixed(w, stepper, bank, DT * 1.5), 1)
-    # A body without a previous position is where it was put, not halfway from the origin
-    var late = physics_spawn_body(w, solid(SHAPE_SPHERE, Vec3f(100, 5, 0)))
-    assert_equal(physics_stepper_interp_pos(w, stepper, body_handle_index(late)).x, Float32(100))
-    physics_stepper_destroy(stepper, free)
     physics_world_destroy(w, free)
 
 

@@ -53,7 +53,7 @@ def check_play_motion() raises:
     var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(packets))
     frame.upload_ring_ptr = UInt64(Int(packets))
     frame.upload_ring_capacity = 2
-    for hz in [60, 120]:
+    for hz in [60, 30]:
         frame.dt_seconds = 1.0 / Float32(hz)
         assert_true(play_command(state, frame, CMD_PLAY_TOGGLE))
         assert_equal(state.physics.u64_col(state.physics.off_entity)[unsafe_offset=1], box)
@@ -74,7 +74,7 @@ def check_play_motion() raises:
             var x = state.physics.f32_col(state.physics.off_px)[unsafe_offset=1]
             var pose = ecs_get_telemetry(state.ecs.raw(), box)
             if tick == 0:
-                assert_almost_equal(x, Float32(0.09991667 if hz == 60 else 0.04997917), atol=1e-4)
+                assert_almost_equal(x, 6 * elapsed, atol=5e-4)
             assert_equal(state.mode, EDITOR_MODE_PLAY if tick < 3 else EDITOR_MODE_PAUSED)
             assert_almost_equal(pose.world_x, x, atol=1e-4)
             assert_almost_equal(pose.world_y, state.physics.f32_col(state.physics.off_py)[unsafe_offset=1], atol=1e-4)

@@ -228,6 +228,7 @@ def pie_enter(
 
 def pie_toggle_pause(mut state: EditorWorldState):
     state.pie_steps = 0
+    state.clock.drop_input(state.play_keys)
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
         scene_set_sim_running(state.ecs, 0)

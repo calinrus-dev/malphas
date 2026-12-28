@@ -1,6 +1,6 @@
-"""One tick of a running game, the same for Workbench Play and the Player."""
+"""The clock of a running game and its tick of 1/60 s, the same for Workbench Play and the Player."""
 
-from abi.host import GpuTelemetry, ParticleEmitter, host_emit_particles
+from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
 from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, SlotCues, skin_cues_advance
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_owner, skin_runtime_sync_ecs,
@@ -13,8 +13,11 @@ from ecs.world import ecs_get_telemetry
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
+from renderer.planner import rhi_keep_poses
+from renderer.pose_blend import PoseBlend
 from scene.scene_camera import scene_follow_camera
 from scene.scene_runtime import scene_step_simulation
+from scene.scene_state import scene_sim_running
 from sim_runtime.clip_resource import CLIP_CAPACITY, sim_clips, sim_drain_clips
 from sim_runtime.hud_resource import HudBuffer, sim_bind_hud_resource
 from sim_runtime.physics_resource import sim_bind_physics_resource
@@ -23,23 +26,58 @@ from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 
+comptime FIXED_DT: Float32 = 1.0 / 60.0
+comptime MAX_FRAME_SECONDS: Float32 = 0.25
+comptime DISPLAY_SLACK: Float32 = 0.002  # The frame times of a display vary by less
+comptime DISPLAY_PULL: Float64 = 0.0001  # Per frame, 0.6 % of a tick
+
 
 struct SimClock(Movable):
-    """The ticks of a game, and what they leave for the log of the host."""
+    """The ticks of a game, the poses of the last two, and what they leave for the input map and the log of the host."""
 
     var ticks: UInt64  # Since the world was loaded
+    var debt: Float64  # Frame time minus tick time: from -FIXED_DT to 0 after a frame, give or take DISPLAY_SLACK
+    var blend: PoseBlend  # The host calls `reserve` before the first tick
+    var keys_read: Bool  # A tick has read the input map since the last `open_input`
+    var keys_held: UInt32  # `action_down_mask` that the last tick saw
     var refused: Bool  # The project library was built with other shared types. The host logs it once
     var failed_clips: Array[StaticString, CLIP_CAPACITY]  # Text of the project library, to log in the same frame
     var failed_clip_count: Int
 
     def __init__(out self):
         self.ticks = 0
+        self.debt = 0.0
+        self.blend = PoseBlend()
+        self.keys_read = False
+        self.keys_held = 0
         self.refused = False
         self.failed_clips = Array[StaticString, CLIP_CAPACITY](fill="")
         self.failed_clip_count = 0
 
+    def alpha(self) -> Float32:
+        """Where the frame lies in the last tick, from 0 to 1."""
+        return Float32(min(max(1.0 + self.debt / Float64(FIXED_DT), 0.0), 1.0))
+
     def restart(mut self):
+        """As a new clock, except that `blend` keeps its pages."""
+        var pages = self.blend.entries
         self = Self()
+        self.blend.entries = pages
+        self.blend.forget()
+
+    def open_input(mut self, mut keys: InputActionMap, modifiers: UInt32):
+        """Before the events of a frame. What no tick has read yet stays in the map."""
+        if self.keys_read:
+            keys.begin_frame(FIXED_DT, modifiers)
+            self.keys_read = False
+        keys.modifiers = modifiers
+
+    def drop_input(mut self, mut keys: InputActionMap):
+        """Forgets what no tick has read, and releases for the next tick what the last one saw held."""
+        keys.begin_frame(0.0, keys.modifiers)
+        keys.release_all()
+        keys.action_edge_released_mask = self.keys_held
+        self.keys_read = False
 
 
 @fieldwise_init
@@ -92,12 +130,12 @@ def _act_on_cue(
 @no_inline
 def sim_tick(
     mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime, cues: SlotCues,
-    keys: InputActionMap, mut clock: SimClock, gpu_telemetry_ptr: UInt64, host: SimHost, dt: Float32,
+    keys: InputActionMap, mut clock: SimClock, gpu_telemetry_ptr: UInt64, host: SimHost,
 ):
     """Physics, the project, the hierarchy and the skins, without anything of the rendered frame. With the project first,
     the solver would overwrite a `set_position` of the same tick."""
     _ = sim_step_physics_with_audio(
-        world, physics, audio, host.scratch_ptr, host.scratch_cap, dt, host.materials_published, host.builtin_pool,
+        world, physics, audio, host.scratch_ptr, host.scratch_cap, FIXED_DT, host.materials_published, host.builtin_pool,
         host.dispatch_jobs,
     )
     if host.service:
@@ -105,18 +143,52 @@ def sim_tick(
         sim_bind_host_swarm_resource(world, gpu_telemetry_ptr)
         sim_bind_physics_resource(world, physics)
         sim_bind_hud_resource(world, host.hud, host.hud_width, host.hud_height)
-        clock.refused = sim_tick_project_systems(world, audio, keys, dt, service.tick, host.dispatch_jobs) != 0
+        clock.refused = sim_tick_project_systems(world, audio, keys, FIXED_DT, service.tick, host.dispatch_jobs) != 0
         for i in range(sim_drain_clips(world, audio, service.base, host.root.value())):
             if clock.failed_clip_count < CLIP_CAPACITY:
                 clock.failed_clips[clock.failed_clip_count] = sim_clips(world).value()[].requests[i].path
                 clock.failed_clip_count += 1
     sim_mark_synced_positions(world, physics)
     # Only frame 0 of a host marks the whole world as changed, for its renderer.
-    _ = scene_step_simulation(world, dt, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
+    _ = scene_step_simulation(world, FIXED_DT, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
     scene_follow_camera(world)
 
     _ = skin_runtime_sync_ecs(world, skin)
     var crossed = Array[CrossedCue, SKIN_RUNTIME_MAX_SLOTS * 8](fill=CrossedCue(0, AnimCue(0, 0.0, 0, 0, 0.0)))
-    for i in range(skin_cues_advance(cues, skin, dt, Span(crossed))):
+    for i in range(skin_cues_advance(cues, skin, FIXED_DT, Span(crossed))):
         _act_on_cue(crossed[i], world, skin, audio, clock.ticks, gpu_telemetry_ptr)
     clock.ticks += 1
+    rhi_keep_poses(world, clock.blend)
+
+
+def sim_step_frame(
+    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime, cues: SlotCues,
+    mut keys: InputActionMap, mut clock: SimClock, frame: FrameState, host: SimHost, seconds: Float32,
+) -> Int:
+    """Runs ticks until the game has caught up with a frame of `seconds`, and returns how many."""
+    if scene_sim_running(world) == 0:
+        clock.debt = 0.0
+        clock.drop_input(keys)
+        return 0
+    guard seconds > 0.0 else:  # NaN too
+        return 0
+    var time = min(seconds, MAX_FRAME_SECONDS)
+    clock.debt += Float64(time)
+    # A frame within the slack of a whole number of ticks runs that number, so that jitter does not repeat or skip one.
+    var whole = Int(time / FIXED_DT + 0.5)
+    var slack = DISPLAY_SLACK if whole > 0 and abs(time - Float32(whole) * FIXED_DT) < DISPLAY_SLACK else Float32(0.0)
+    var ticks = 0
+    while scene_sim_running(world) != 0 and clock.debt > Float64(-slack if ticks < whole else slack):
+        if clock.keys_read:
+            keys.begin_frame(FIXED_DT, keys.modifiers)
+        keys.evaluate(FIXED_DT)
+        sim_tick(world, physics, audio, skin, cues, keys, clock, frame.gpu_telemetry_ptr, host)
+        clock.keys_read = True
+        clock.keys_held = keys.action_down_mask
+        clock.debt -= Float64(FIXED_DT)
+        ticks += 1
+    if scene_sim_running(world) == 0:  # The last tick stopped it
+        clock.debt = 0.0
+    elif slack > 0.0:
+        clock.debt -= min(max(clock.debt, -DISPLAY_PULL), DISPLAY_PULL)
+    return ticks

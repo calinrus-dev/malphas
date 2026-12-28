@@ -1,7 +1,7 @@
 """Shared freestanding simulation & project lifecycle for Workbench Play and standalone Player."""
 
 from std.benchmark import keep
-from std.math import atan2, ceil, isfinite
+from std.math import atan2, isfinite
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, HostRenderTable, RESOURCE_HOST_SWARM_HASH
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
@@ -40,7 +40,6 @@ from physics import (
 )
 from physics.hull_bodies import body_hull
 from physics.snapshot import physics_world_grow
-from physics.solver import MAX_STEP
 from physics.world import body_handle_index, body_quat, load_vec3
 from scene.acoustic_material import AcousticMaterial
 from scene.scene_components import (
@@ -70,7 +69,6 @@ from vfs.vfs import (
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
 comptime SNAP_EXACT_GROWTH: UInt64 = 64 * 1024  # Handles and generations of 4096 entities that a file can leave out
-comptime MAX_FRAME_STEPS: Int = 5
 
 
 def _sim_parent(world: World, eid: UInt64) -> UInt64:
@@ -529,16 +527,11 @@ def sim_step_physics_with_audio(
     _sim_sync_bodies(ecs, physics, Span(unsafe_ptr=scratch, length=Int(scratch_cap)))
     sim_drain_motions(ecs, physics)  # After the sync, which gives a body to what the project has just spawned.
     var jbank = sim_sync_joints(ecs, physics)
-    # `physics_step` cuts longer steps, so a slow frame takes several. Time beyond the last one is dropped.
-    var elapsed = min(dt_sec, Float32(MAX_FRAME_STEPS) * MAX_STEP)
-    var steps = max(Int(ceil(elapsed / MAX_STEP - Float32(1e-3))), 1)
-    var triggered = UInt32(0)
-    for _ in range(steps):
-        if jbank:
-            physics_step(physics, jbank.value()[], elapsed / Float32(steps), dispatch_jobs)
-        else:
-            physics_step(physics, elapsed / Float32(steps), dispatch_jobs)
-        triggered += _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
+    if jbank:
+        physics_step(physics, jbank.value()[], dt_sec, dispatch_jobs)
+    else:
+        physics_step(physics, dt_sec, dispatch_jobs)
+    var triggered = _sim_strike_new_contacts(ecs, physics, audio, materials_published, builtin_pool)
 
     var flags = physics.u32_col(physics.off_flags)
     var entities = physics.u64_col(physics.off_entity)

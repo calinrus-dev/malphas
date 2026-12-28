@@ -114,14 +114,8 @@ from .joints import physics_solve_joints
 from .events import (
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
-    PhysicsFixedStepper,
     physics_set_trigger,
     physics_collect_events,
-    physics_stepper_init,
-    physics_stepper_destroy,
-    physics_stepper_forget,
-    physics_step_fixed,
-    physics_stepper_interp_pos,
 )
 from .hull import PhysicsHull, physics_hull_build
 from .hull_bodies import physics_spawn_hull

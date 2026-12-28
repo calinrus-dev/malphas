@@ -6,9 +6,12 @@ from abi.host import (
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
-from scene.scene_camera import CameraView, scene_active_camera
+from renderer.pose_blend import DirtyXformPacket, PoseBlend
+from scene.gpu_slots import scene_gpu_slot_count
+from scene.scene_camera import CameraView, scene_active_camera, scene_game_view
 from scene.scene_components import Projection, rhi_sync_world_lights_and_env
-from math.vec import TILE_WIDTH, TileF32
+from math.vec import TILE_WIDTH, TileF32, Vec3f
+from math.xform import Quat
 from ecs import World
 from ecs.slab import (
     COMP_WORLD,
@@ -30,11 +33,12 @@ from ecs.slab import (
     slab_col_u32,
     pop_next_dirty_tile,
 )
-from ecs.archetype import Archetype
+from ecs.archetype import Archetype, make_entity_id
 from ecs.query import sincos_tile
 from ecs.world_basis import BasisCols, ecs_basis_component
+from ecs.world_core import EcsWorld
 from scene.scene_runtime import arch_slab_ptrs, scene_step_simulation
-from scene.scene_state import scene_state_get
+from scene.scene_state import scene_sim_running, scene_state_get
 
 
 @fieldwise_init
@@ -159,31 +163,6 @@ struct GpuMeshAsset(TrivialRegisterPassable):
     var meshlet_bounds_bda: UInt64
     var index_count: UInt32
     var meshlet_count: UInt32
-
-
-@fieldwise_init
-struct DirtyXformPacket(TrivialRegisterPassable):
-    """80-byte sequential write-only staging packet in UploadRing[frame_idx % 2]."""
-    var c0x: Float32
-    var c0y: Float32
-    var c0z: Float32
-    var c1x: Float32
-    var c1y: Float32
-    var c1z: Float32
-    var c2x: Float32
-    var c2y: Float32
-    var c2z: Float32
-    var c3x: Float32
-    var c3y: Float32
-    var c3z: Float32
-    var sphere_x: Float32
-    var sphere_y: Float32
-    var sphere_z: Float32
-    var sphere_r: Float32
-    var gpu_slot: UInt32
-    var mesh_asset_id: UInt32
-    var material_id: UInt32
-    var entity_id: UInt32
 
 
 @fieldwise_init
@@ -478,8 +457,8 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     Zero-Extract SIMD Write-Only GPU Scene Mirror Packer:
     - Hardware CTZ over DIRTY_CH_XFORM | DIRTY_CH_RENDER per 8-entity tile.
     - Pure 8-wide SIMD Cody-Waite sincos_tile + vectorized bounding sphere radius.
-    - Strictly sequential write-only 80B DirtyXformPacket stores (ZERO reads from mapped GPU WC memory).
-    - Preserves remaining dirty tile bits if the ring fills mid-frame.
+    - Strictly sequential write-only 80B DirtyXformPacket stores.
+    - Preserves remaining dirty tile bits if the ring fills, for the next call.
     """
     var emitted: UInt32 = 0
     var flushed_tiles: UInt32 = 0
@@ -531,30 +510,38 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     return emitted
 
 
-def system_flush_dirty_tiles_to_gpu_bda(
-    archetypes: Pointer[Archetype, MutUntrackedOrigin],
-    arch_count: Int,
-    mut frame: FrameState,
-    max_gpu_slots: UInt32,
-    camera: CameraDataGPU,
-    sim_running: UInt32,
-    basis_cid: Int = -1,
-) -> UInt32:
-    """
-    Zero-Extract Write-Only GPU UploadRing Flush via hardware CTZ + 8-wide SIMD sincos_tile.
-    Reads typed 192B FrameState upload_ring_ptr/capacity and camera_gpu_ptr; writes dirty_packet_count.
-    """
-    var flushed_tiles: UInt32 = 0
-    var emitted_packets: UInt32 = 0
+def rhi_keep_poses(mut world: World, mut blend: PoseBlend):
+    """Takes the poses of the rows that changed since the last call, and the game camera, as those of a new tick."""
+    blend.tick += 1
+    var seen = scene_game_view(world)
+    if seen:
+        blend.keep(_camera_pose(seen.value()), 1)
+    else:
+        blend.entries.value()[].entity = 0
+    ref raw = world.raw_mut()
+    var batch = Array[DirtyXformPacket, 256](uninitialized=True)
+    raw.last_flushed_tiles = 0
+    while True:
+        var tiles: UInt32 = 0
+        var count = _pack_dirty_xform_packets_impl(
+            raw.archetypes(), Int(raw.archetype_count), Span(batch), raw.max_entities, ecs_basis_component(raw), tiles
+        )
+        raw.last_flushed_tiles += tiles
+        if count == 0: break
+        for i in range(Int(count)):
+            var id = batch[i].entity_id
+            blend.keep(batch[i], make_entity_id(id, raw.generation_of(Int(id))))
 
+
+def system_flush_dirty_tiles_to_gpu_bda(
+    world: EcsWorld, mut blend: PoseBlend, alpha: Float32, mut frame: FrameState, camera: CameraDataGPU, sim_running: UInt32,
+):
+    """Writes the poses of `blend` at `alpha` to the upload ring of the frame, then its camera and flags."""
+    frame.dirty_packet_count = 0
     if frame.upload_ring_ptr != 0:
         var ring_ptr = Pointer[DirtyXformPacket, origin_of(frame)](unsafe_from_address=Int(frame.upload_ring_ptr))
-        var ring_cap = frame.upload_ring_capacity if frame.upload_ring_capacity != 0 else max_gpu_slots
-        var ring = Span(unsafe_ptr=ring_ptr, length=Int(ring_cap))
-        emitted_packets = _pack_dirty_xform_packets_impl(
-            archetypes, arch_count, ring, max_gpu_slots, basis_cid, flushed_tiles
-        )
-    frame.dirty_packet_count = emitted_packets
+        var ring_cap = frame.upload_ring_capacity if frame.upload_ring_capacity != 0 else world.max_entities
+        frame.dirty_packet_count = blend.show(world, Span(unsafe_ptr=ring_ptr, length=Int(ring_cap)), alpha)
 
     if frame.camera_gpu_ptr != 0:
         var cam_ptr = Pointer[CameraDataGPU, origin_of(frame)](unsafe_from_address=Int(frame.camera_gpu_ptr))
@@ -564,7 +551,6 @@ def system_flush_dirty_tiles_to_gpu_bda(
         frame.frame_flags |= FRAME_FLAG_SIM_RUNNING
     else:
         frame.frame_flags &= ~FRAME_FLAG_SIM_RUNNING
-    return flushed_tiles
 
 
 def rhi_sync_frame_inputs(world: World, frame: FrameState):
@@ -595,25 +581,41 @@ def rhi_view_camera(world: World, aspect: Float32, view: SceneView) -> CameraDat
     return build_camera_from_component(camera, aspect)
 
 
-def rhi_sync_scene(
-    mut world: World, mut frame: FrameState, vp_w: Float32, vp_h: Float32, view: SceneView = SceneView.editor,
-):
-    """Propagates what changed since the last tick, such as an edit, and flushes it to the GPU UploadRing. Moves nothing.
-    In frame 0 it marks the whole world as changed, except for a game, whose host does it before the tick."""
-    var active_gpu = scene_step_simulation(world, 0.0, UInt64(1) if view == SceneView.game else frame.frame_index, None, False)
-    var camera = rhi_view_camera(world, vp_w / max(vp_h, Float32(1.0)), view)
-    var st = scene_state_get(world)
-    ref raw = world.raw_mut()
-    raw.last_flushed_tiles = system_flush_dirty_tiles_to_gpu_bda(
-        raw.archetypes(),
-        Int(raw.archetype_count),
-        frame,
-        raw.max_entities,
-        camera,
-        st.sim_running,
-        ecs_basis_component(raw),
+def _camera_pose(view: CameraView) -> DirtyXformPacket:
+    """The axes and the eye of a camera, as the pose of index 0."""
+    var right, back = view.axes()
+    var up = back.cross(right); var eye = view.eye
+    return DirtyXformPacket(
+        right.x, right.y, right.z, up.x, up.y, up.z, back.x, back.y, back.z, eye.x, eye.y, eye.z,
+        eye.x, eye.y, eye.z, 0.0, 0, 0, 0, 0,
     )
-    frame.active_entity_count = active_gpu
+
+
+def rhi_sync_scene(
+    mut world: World, mut frame: FrameState, vp_w: Float32, vp_h: Float32, mut blend: PoseBlend, alpha: Float32 = 1.0,
+    view: SceneView = SceneView.editor,
+):
+    """Flushes the scene at `alpha` of the last tick to the GPU UploadRing. Moves nothing in the world.
+
+    Without a running game, or before the first tick of one, it propagates edits and takes the poses itself. In frame 0
+    it then marks the whole world as changed, except for a game, whose host does it before the tick.
+    """
+    var running = scene_sim_running(world)
+    if running == 0 or blend.tick == 0:
+        _ = scene_step_simulation(world, 0.0, UInt64(1) if view == SceneView.game else frame.frame_index, None, False)
+        rhi_keep_poses(world, blend)
+    var aspect = vp_w / max(vp_h, Float32(1.0))
+    var camera = rhi_view_camera(world, aspect, view)
+    var seen = scene_game_view(world) if view == SceneView.game and alpha < 1.0 else Optional[CameraView]()
+    if seen:
+        var shown = seen.value()
+        var pose = blend.camera(_camera_pose(shown), alpha)
+        shown.lens.yaw = 0.0; shown.lens.pitch = 0.0
+        shown.turn = Quat.from_axes(Vec3f(pose.c0x, pose.c0y, pose.c0z), Vec3f(pose.c1x, pose.c1y, pose.c1z))
+        shown.eye = Vec3f(pose.c3x, pose.c3y, pose.c3z)
+        camera = build_camera_from_component(shown, aspect)
+    system_flush_dirty_tiles_to_gpu_bda(world.raw(), blend, alpha, frame, camera, running)
+    frame.active_entity_count = scene_gpu_slot_count(world)
     frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN
 
 
@@ -623,7 +625,6 @@ def verify_rhi_layouts():
     comptime assert size_of[GpuInstanceXform]() == 64, "GpuInstanceXform must be 64 bytes"
     comptime assert size_of[GpuInstanceMeta]() == 16, "GpuInstanceMeta must be 16 bytes"
     comptime assert size_of[GpuMeshAsset]() == 48, "GpuMeshAsset must be 48 bytes"
-    comptime assert size_of[DirtyXformPacket]() == 80, "DirtyXformPacket must be 80 bytes"
     comptime assert size_of[DirtyWorldAabb]() == 32, "DirtyWorldAabb must be 32 bytes"
 
 

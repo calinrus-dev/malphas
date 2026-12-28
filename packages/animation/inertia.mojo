@@ -143,12 +143,12 @@ struct PoseInertializer(Copyable, Movable):
         p.unsafe_store(TILE_WIDTH, v.y)
         p.unsafe_store(2 * TILE_WIDTH, v.z)
 
-    def apply(self, mut pose: PoseBuffer):
-        """Add the remaining offset to a pose sampled from the playing clip."""
+    def apply(self, mut pose: PoseBuffer, lag_s: Float32 = 0.0):
+        """Add the offset that remained `lag_s` seconds ago to a pose sampled from the playing clip."""
         var n = min(self.bone_count, pose.bone_count)
         if n <= 0:
             return
-        var k = self._weights()
+        var k = self._weights(lag_s)
         for i in range(0, n, TILE_WIDTH):
             var b = BoneTile.load(pose, i, n)
             b.pos = b.pos + self._load[_POS](i) * k[0] + self._load[_POS_RATE](i) * k[1]
@@ -158,10 +158,10 @@ struct PoseInertializer(Copyable, Movable):
             b.store(pose, i, n)
 
     @always_inline
-    def _weights(self) -> SIMD[DType.float32, 4]:
+    def _weights(self, lag_s: Float32 = 0.0) -> SIMD[DType.float32, 4]:
         """Weights of the initial offset and rate, then their time derivatives. With `s = t / T` the offset is
         `x0 (1-s)^3 (1+3s+6s^2) + v0 T s (1-s)^4`."""
-        var s = self.elapsed_s / self.duration_s
+        var s = (self.elapsed_s - lag_s) / self.duration_s
         var u = Float32(1.0) - s
         var u3 = u * u * u
         return SIMD[DType.float32, 4](

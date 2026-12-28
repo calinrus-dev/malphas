@@ -10,8 +10,8 @@ from renderer.planner import SceneView
 from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
-    ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
-    sim_motions_overflowed, sim_tick,
+    FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
+    sim_motions_overflowed, sim_step_frame,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -149,31 +149,28 @@ def drop_closed_systems(mut state: EditorWorldState, frame: FrameState):
 
 
 def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Optional[DispatchJobsFn] = None):
-    """Runs the tick of a frame of Play, or one of 1/60 s while steps are left, also when paused."""
+    """Runs the ticks of a frame of Play, or exactly one while steps are left, also when paused."""
     var stepping = state.pie_steps != 0
-    var single = state.mode == EDITOR_MODE_PAUSED and stepping
-    if state.mode != EDITOR_MODE_PLAY and not single:
-        if not state.pie_step_has_keys:  # A key held by consecutive steps stays down in the frames between them.
-            state.play_keys.release_all()
+    # A key held by consecutive steps stays down in the paused frames between them.
+    if state.mode == EDITOR_MODE_EDIT or (state.mode == EDITOR_MODE_PAUSED and not stepping and state.pie_step_has_keys):
         return
-    var dt = Float32(1.0 / 60.0) if stepping else frame.dt_seconds
-    state.play_keys.begin_frame(dt, state.pie_step_mods if stepping else frame.key_modifiers)
-    if stepping != state.pie_step_has_keys:  # Input switches between the user and a step: release the held keys.
+    if stepping != state.pie_step_has_keys:  # Input switches between the user and a step.
         state.pie_step_has_keys = stepping
-        state.play_keys.release_all()
+        state.clock.drop_input(state.play_keys)
+    var single = state.mode == EDITOR_MODE_PAUSED and stepping
     if stepping:
         state.pie_steps -= 1
+        state.clock.debt = 0.0
+        state.clock.open_input(state.play_keys, state.pie_step_mods)
         state.play_keys.keys_down = state.pie_step_keys.copy()
     elif state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
-        state.play_keys.release_all()
+        state.clock.drop_input(state.play_keys)
     else:
+        state.clock.open_input(state.play_keys, frame.key_modifiers)
         var events = frame.input_events()
         if len(events) > 0:
             state.play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
-    state.play_keys.evaluate(dt)
     if single: scene_set_sim_running(state.ecs, 1)
-    if scene_sim_running(state.ecs) == 0 or not dt > 0.0:
-        return
     var game = SimHost(
         None, None, state.pie_snapshot_ptr, state.pie_snapshot_cap, state.hud_buffer, frame.vp_w, frame.vp_h,
         state.materials.published, state.meshes.builtin_pool, state.document.animate_demo, dispatch_jobs,
@@ -183,11 +180,12 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         game.service = service.value()
         game.root = _launched_root(service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
     var refused = state.clock.refused
-    sim_tick(
-        state.ecs, state.physics, state.audio, state.skin, state.anim_cues.view(), state.play_keys, state.clock,
-        frame.gpu_telemetry_ptr, game, dt,
+    var ticks = sim_step_frame(
+        state.ecs, state.physics, state.audio, state.skin, state.anim_cues.view(), state.play_keys, state.clock, frame, game,
+        FIXED_DT if stepping else frame.dt_seconds,
     )
     if single: scene_set_sim_running(state.ecs, 0)
+    if ticks == 0: return
     if sim_joints_refused(state.ecs):
         editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
     if not game.service: return

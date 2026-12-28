@@ -1,6 +1,6 @@
 """The player: WASD, sprint and jump drive a capsule through the physics world, and the camera follows it on a spring arm."""
 
-from std.math import ceil, cos, sin, sqrt
+from std.math import cos, sin, sqrt
 from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs import World
 from foley import FoleyKind
@@ -21,8 +21,6 @@ from .effects import CHECKPOINT, FOOTSTEP, LANDING, TAKEOFF, emit_burst, emit_fo
 from .readout import Readout, draw_readout
 from .sound import SliceSound
 
-comptime STEP: Float32 = 1.0 / 60.0
-comptime MAX_FRAME_TIME: Float32 = 0.25  # As in the physics step: a slower frame slows the game down.
 comptime ROOM_HALF: Float32 = 5.5  # Outside the walls. The ground goes on there, so the player returns to the checkpoint.
 comptime LANDING_TRAUMA: Float32 = 0.1  # Per m/s of the impact.
 comptime BUMP_TRAUMA: Float32 = 0.35
@@ -35,7 +33,7 @@ comptime REPORT_ARM: Float32 = 0.15  # Print a line whenever the camera arm chan
 
 
 struct SlicePlayer(Copyable, Movable):
-    """What the player keeps between frames. It is a resource of the world, so a restart clears it."""
+    """What the player keeps between ticks. It is a resource of the world, so a restart clears it."""
 
     var controller: ThirdPersonController
     var camera: SpringArmCamera
@@ -152,28 +150,22 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32):
     player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
     var table = scene_resource[UInt64](world, RESOURCE_HOST_SWARM_HASH)
     var swarm = table.value()[] if table else UInt64(0)
-    var elapsed = min(dt, MAX_FRAME_TIME)
-    var steps = Int(ceil(elapsed / STEP))
     inp.sprint = inp.sprint and not player.winded
     var running = inp.sprint and (inp.move_x != 0.0 or inp.move_y != 0.0)
-    var change = -elapsed / SPRINT_TIME if running else elapsed / RECOVERY_TIME
+    var change = -dt / SPRINT_TIME if running else dt / RECOVERY_TIME
     player.stamina = min(max(player.stamina + change, 0.0), 1.0)
     player.winded = player.stamina == 0.0 or (player.winded and player.stamina < SECOND_WIND)
-    player.seconds += elapsed
+    player.seconds += dt
     player.respawned = False
-    for _ in range(steps):
-        player.step(physics.value()[], inp, elapsed / Float32(steps), swarm, sim_cues(world).value()[])
-        inp.jump_pressed = False
-        inp.orbit_yaw = 0
-        inp.orbit_pitch = 0
+    player.step(physics.value()[], inp, dt, swarm, sim_cues(world).value()[])
 
     var at = player.controller.body.position
     var eye = player.camera.eye - at
     # The avatar is an ellipsoid 0.7 m wide and 1.8 m high. The margin covers the near plane.
     var inside = (eye.x * eye.x + eye.z * eye.z) / (0.35 * 0.35) + eye.y * eye.y / (0.9 * 0.9) < 1.3
     set_position(world, avatar.value(), Vec3f(at.x, HIDDEN_Y if inside else at.y, at.z))
-    var flashes = player.arena.show(world, player.respawned, elapsed)
-    var chased = tick_drone(world, physics.value()[], at, elapsed)
+    var flashes = player.arena.show(world, player.respawned, dt)
+    var chased = tick_drone(world, physics.value()[], at, dt)
     player.sound.tick(world, keys, chased)
     draw_readout(world, Readout(
         player.arena.beacons.collected_count(), player.arena.beacons.total_count(), player.stamina,

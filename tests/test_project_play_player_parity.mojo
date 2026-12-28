@@ -1,28 +1,32 @@
-"""Issue #213: Exact fixed-step parity between Workbench Play and standalone Player. Issue #626: one tick and one hash."""
+"""Issue #213: Exact fixed-step parity between Workbench Play and standalone Player. Issue #626: one tick of 1/60 s, one hash
+and what a frame shows between two ticks."""
 
 from std.benchmark import keep
 from std.ffi import external_call
+from std.math import atan2, cos, sin
 from std.memory import OpaquePointer
 from std.sys import argv
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
     EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
-    FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC, KEY_F11,
-    MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOUSE_LEFT, VK_CAP_REBAR, FrameState, GpuTelemetry, HostIoTable, HostTable,
-    InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
+    EVENT_POINTER_SCROLL, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN, KEY_DELETE, KEY_ESC,
+    KEY_F11, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
+    FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
 from anim_runtime.skin_cues import SlotCues
 from anim_runtime.skin_runtime import (
-    SkinRuntime, skin_runtime_get_fsm_state, skin_runtime_release, skin_runtime_set_playback, skin_runtime_sync,
+    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_fsm_add_transition, skin_runtime_fsm_trigger,
+    skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_owner, skin_runtime_release, skin_runtime_set_layer,
+    skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
 )
-from animation.cues import CueKind
+from animation.cues import AnimCue, CueKind
 from audio import (
-    AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_render_block,
+    AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AudioBus, MalphasAudioWorld, audio_render_block,
 )
 from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from ecs import Changed, Entity, Query, Read, World
-from ecs.archetype import OBS_ON_SET, entity_index
+from ecs.archetype import OBS_ON_SET, entity_generation, entity_index, make_entity_id
 from ecs.handle import Sparse
 from ecs.planar_meta import Cold, schema_hash_of
 from ecs.world_memory import free_pages
@@ -31,14 +35,14 @@ from scene.scene_refs import (
     ROLE_MOVE, ROLE_SPIN, AuthoredMeshRef, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role,
     ecs_set_authored_mesh,
 )
-from scene.scene_runtime import scene_world_init
-from scene.scene_state import scene_root, scene_set_sim_running, scene_sim_running
+from scene.scene_runtime import scene_step_simulation, scene_world_init
+from scene.scene_state import scene_root, scene_set_camera, scene_set_sim_running, scene_sim_running
 from ecs.slab import (
     COL_GPU_SLOT, COL_PACKED_META, COL_VEL_Z, COL_YAW, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY,
     COMP_WORLD, slab_col_f32, slab_col_u32,
 )
 from ecs.world import (
-    LocalRotation, WorldBasis, ecs_add_relation, ecs_find_component_by_hash, ecs_get_dynamic_blob,
+    LocalRotation, WorldBasis, ecs_add_relation, ecs_despawn, ecs_find_component_by_hash, ecs_get_dynamic_blob,
     ecs_get_planar_leaf_ptr, ecs_get_sparse_component, ecs_get_telemetry, ecs_get_typed, ecs_propagate_waves,
     ecs_register_relation, ecs_register_world_hook, ecs_reparent, ecs_set_local_pos, ecs_set_rotation, ecs_set_typed,
     ecs_spawn_archetype,
@@ -52,19 +56,22 @@ from math.vec import Vec3f
 from math.xform import Quat
 from physics import PhysicsWorld, body_handle_index, physics_world_destroy
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
-from renderer.planner import CameraDataGPU
+from renderer.planner import CameraDataGPU, SceneView, rhi_keep_poses, rhi_sync_scene
+from renderer.pose_blend import DirtyXformPacket, PoseBlend
 from scene.scene_components import (
-    ANIM_COMP_FLAG_FSM, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Joint, SceneAnimator, SceneCamera, ecs_spawn_primitive,
-    rhi_register_scene_components,
+    ANIM_COMP_FLAG_FSM, COLLIDER_NONE, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Collider, Joint, SceneAnimator,
+    SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
 )
 from sim_runtime import (
-    GAMEPLAY_ACTION_JUMP, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick, make_third_person_input_map,
-    sim_body_of, sim_build_physics, sim_load_mscene, sim_register_level_hull, sim_set_joint, sim_tick,
-    sim_tick_project_systems, sim_world_destroy,
+    FIXED_DT, GAMEPLAY_ACTION_JUMP, GAMEPLAY_ACTION_SPRINT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick,
+    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_load_mscene, sim_register_level_hull,
+    sim_set_joint, sim_tick, sim_tick_project_systems, sim_world_destroy,
 )
+from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
 from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
-from test_skin_runtime import STATE_BYTES, _make_frame, _make_mock_state, _test_free
+from test_physics_threads import on_threads
+from test_skin_runtime import OFF_CLIPS, OFF_ROWS, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free
 from ui.ui import UIPrimitive, rgba8
 from vfs.scene_fmt import MsceneCamera
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -73,7 +80,7 @@ from workbench.commands import (
     EditorCommand, editor_dispatch_command,
 )
 from workbench.play_session import scene_save_mscene_path
-from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
+from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState, ViewportDrag
 
 
 def _posix_read_file(
@@ -284,8 +291,11 @@ def _keep_burst(ctx: OpaquePointer[MutUntrackedOrigin], burst: Pointer[ParticleE
 comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
 
 
-def _author_tick_scene(mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32) raises:
-    """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`."""
+def _author_tick_scene(
+    mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False
+) raises:
+    """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. With `joined`, also a
+    door on a hinge and an entity with a velocity and no body."""
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
@@ -310,6 +320,15 @@ def _author_tick_scene(mut pio: ProjectIo, scene: String, speed: Float32, animat
     animator.speed = speed
     animator.flags = animator_flags
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
+    if joined:
+        var post = ecs_spawn_archetype(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, root, -6, 5, 0)
+        var door = ecs_spawn_archetype(
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid | COMP_VELOCITY, 0, root, -4, 5, 0)
+        var hinge = Joint.hinge(post, Vec3f(1, 0, 0), Vec3f(-1, 0, 0), Vec3f(0, 0, 1))
+        assert_true(sim_set_joint(s.ecs, door, hinge))
+        var drifter = ecs_spawn_archetype(
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid | COMP_VELOCITY, 0, root, 0, 9, -9, 0.5, 0, 0)
+        assert_true(s.ecs.insert(Entity.from_raw(drifter), Collider(COLLIDER_NONE, 1, 1, 1, 0.5, 0.0, 1.0)))
     assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, _c_str(scene)), Int32(0))
     editor_world_destroy(s, _test_free_pages)
 
@@ -389,6 +408,7 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     assert_equal(skin_runtime_sync(skin, f, _test_alloc_pages, _test_free_pages), 1)
     var audio = MalphasAudioWorld.empty()
     var clock = SimClock()
+    assert_true(clock.blend.reserve(_test_alloc_pages))
     var keys = make_third_person_input_map()
     var scratch = _test_alloc_pages(4096, 64).value()
     var folder = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=Int(pio.root))
@@ -398,8 +418,9 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     for _ in range(100):
         if project_first:
             assert_equal(sim_tick_project_systems(world, audio, keys, 1.0 / 60.0, pio.tick), Int32(0))
-        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host, 1.0 / 60.0)
+        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
     var hash = sim_state_hash(world, physics, skin, clock.ticks)
+    clock.blend.release(_test_free_pages)
     skin_runtime_release(skin, f, _test_free_pages)
     physics_world_destroy(physics, _test_free_pages)
     sim_world_destroy(world, _test_free_pages)
@@ -504,6 +525,729 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
         editor_world_destroy(wb, _test_free_pages)
         keep(host); keep(pf); keep(pio); keep(caps)
     keep(bursts); keep(tables); keep(gpu)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
+    pio.base.render_table_ptr = 0
+
+
+@fieldwise_init
+struct Tally(TrivialRegisterPassable):
+    """What a project has seen of the input and of its requests, on the entity of `ROLE_MOVE`."""
+
+    var ticks: UInt32
+    var jumps: UInt32
+    var held: UInt32
+    var releases: UInt32
+    var sprints: UInt32
+    var sprint_releases: UInt32
+    var plays: UInt32
+    var refused: UInt32
+    var spawned: UInt32
+    var motion: Float32
+    var scroll: Float32
+
+
+def _count(mut w: World, keys: UInt64) -> Tally:
+    """Adds one tick and its input to the tally of the hero."""
+    ref held = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[]
+    var hero = Entity.from_raw(ecs_resolve_role(w, ROLE_MOVE))
+    var found = w.get[Tally](hero)
+    var tally = found.value() if found else Tally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0)
+    tally.ticks += 1
+    tally.jumps += UInt32(Int(held.action_just_pressed(GAMEPLAY_ACTION_JUMP)))
+    tally.held += UInt32(Int(held.action_down(GAMEPLAY_ACTION_JUMP)))
+    tally.releases += UInt32(Int(held.action_just_released(GAMEPLAY_ACTION_JUMP)))
+    tally.sprints += UInt32(Int(held.action_just_pressed(GAMEPLAY_ACTION_SPRINT)))
+    tally.sprint_releases += UInt32(Int(held.action_just_released(GAMEPLAY_ACTION_SPRINT)))
+    tally.motion += held.mouse_dx
+    tally.scroll += held.scroll_y
+    return tally
+
+
+def _drive(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Rolls the hero by an axis, spawns at ticks 120 and 360, despawns at 240 and sends the skin to state 0 at 300."""
+    ref w = world_from_hook(world)
+    var tally = _count(w, keys)
+    ref held = Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[]
+    var hero = ecs_resolve_role(w, ROLE_MOVE)
+    var bits = dt_bits
+    var step = 2 * Pointer(to=bits).unsafe_bitcast[Float32]()[] * held.axis(0)
+    if step != 0.0:
+        var at = ecs_get_telemetry(w.raw(), hero)
+        ecs_set_local_pos(w.raw_mut(), hero, at.local_x + step, at.local_y, at.local_z)
+    if tally.ticks == 120 or tally.ticks == 360:
+        var solid = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
+        var born = ecs_spawn_archetype(
+            w.raw_mut(), _test_alloc_pages, _test_free_pages, solid | COMP_VELOCITY, 0, scene_root(w), 9, 2, 0)
+        tally.spawned = entity_index(born)
+    elif tally.ticks == 240:
+        _ = ecs_despawn(w.raw_mut(), make_entity_id(tally.spawned, w.raw().generation_of(Int(tally.spawned))))
+    elif tally.ticks == 300:
+        var cid = rhi_register_scene_components(w, _test_alloc_pages, _test_free_pages).animator_cid
+        var owner = skin_runtime_owner(w, 0)
+        var animator = SceneAnimator.default(0)
+        _ = ecs_get_typed[SceneAnimator](w.raw(), owner, cid, animator)
+        animator.fsm_trigger = 0
+        _ = ecs_set_typed(w.raw_mut(), _test_alloc_pages, _test_free_pages, owner, cid, animator)
+    _ = w.insert(Entity.from_raw(hero), tally)
+    return 0
+
+
+def _halt(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """A project that stops its own simulation in tick 51."""
+    ref w = world_from_hook(world)
+    var tally = _count(w, keys)
+    _ = w.insert(Entity.from_raw(ecs_resolve_role(w, ROLE_MOVE)), tally)
+    if tally.ticks == 51:
+        scene_set_sim_running(w, 0)
+    return 0
+
+
+def _sing(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Three requests per tick. Ticks 1 and 2 are the first to ask for one of two files that are missing."""
+    ref w = world_from_hook(world)
+    var tally = _count(w, keys)
+    for bus in [AudioBus.sfx, AudioBus.music]:
+        tally.refused += UInt32(Int(not sim_set_bus_gain(w, bus, 0.5)))
+    var play = sim_play_clip(w, "assets/lost.wav") if tally.ticks == 2 else sim_play_clip(w, "assets/gone.wav")
+    tally.plays += play.number
+    tally.refused += UInt32(Int(play.number == 0))
+    _ = w.insert(Entity.from_raw(ecs_resolve_role(w, ROLE_MOVE)), tally)
+    return 0
+
+
+def _shout(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """One request more than a tick takes."""
+    ref w = world_from_hook(world)
+    var tally = _count(w, keys)
+    for _ in range(33):
+        tally.refused += UInt32(Int(not sim_set_bus_gain(w, AudioBus.sfx, 0.5)))
+    _ = w.insert(Entity.from_raw(ecs_resolve_role(w, ROLE_MOVE)), tally)
+    return 0
+
+
+comptime RING_PACKETS: Int = 4096
+comptime RING_BYTES: UInt64 = UInt64(RING_PACKETS * 80 + 4096)
+comptime GUARD: UInt32 = 0x5A5A5A5A
+
+
+@fieldwise_init
+struct Stage(TrivialRegisterPassable):
+    """Addresses of the buffers that the hosts of a test share."""
+
+    var project: UInt64
+    var ui: UInt64
+    var camera: UInt64
+    var gpu: UInt64
+    var ring: UInt64
+
+
+struct Rig(Movable):
+    """Workbench Play or the Player on the scene of a project, behind the same calls."""
+
+    var wb: EditorWorldState
+    var page: Int  # FrameState, then VkCaps at 256, HostTable at 512, the events at 1024 and the cues of the Player at 2048
+    var player: Bool
+
+    def __init__(out self, stage: Stage, player: Bool, has_project: Bool = True) raises:
+        self.wb = EditorWorldState()
+        self.page = Int(_test_alloc_pages(4096, 64).value())
+        self.player = player
+        var f = _make_empty_frame()
+        f.dt_seconds = 0.0
+        f.io_table_ptr = stage.project
+        f.frame_flags = FRAME_FLAG_PROJECT if has_project else UInt32(0)
+        f.ui_primitives_ptr = stage.ui
+        f.camera_gpu_ptr = stage.camera
+        f.gpu_telemetry_ptr = stage.gpu
+        f.upload_ring_ptr = stage.ring
+        f.upload_ring_capacity = UInt32(RING_PACKETS)
+        self.at[FrameState](0)[] = f
+        self.at[VkCaps](256)[] = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+        # Play has no threads here, and the Player has 8. Their hashes have to agree.
+        self.at[HostTable](512)[] = HostTable(
+            MALPHAS_ABI_VERSION, 2, _test_alloc_pages, _test_free_pages, on_threads[8], _dummy_reg_schema, _count_log,
+            self.at[VkCaps](256), self.at[FrameState](0),
+        )
+        var kinds: Array[CueKind, 3] = [CueKind.audio, CueKind.vfx, CueKind.gameplay]
+        if player:
+            assert_equal(malphas_init(self.at[HostTable](512)), Int32(0))
+            var cues = SlotCues()  # No scene can fill them yet.
+            for i in range(3):
+                var trigger = UInt32(1) if i == 2 else UInt32(0)
+                self.at[AnimCue](2048)[unsafe_offset=i] = AnimCue(0, 0.5, kinds[i].to_u32(), trigger, 0.0)
+            cues.cues = self.at[AnimCue](2048)
+            cues.counts[0] = 3
+            self.game()[].cues = cues^
+            return
+        assert_equal(editor_world_init(self.wb, _test_alloc_pages, _test_free_pages), Int32(0))
+        self.draw(0.0)
+        assert_true(self.wb.document.project.length > 0)
+        for i in range(3):
+            var cue = EditorCommand.make(CMD_ANIM_CUE)
+            cue.f0 = 0.5
+            cue.f1 = Float32(kinds[i].to_u32())
+            cue.f3 = 1.0 if i == 2 else 0.0  # Trigger 1 leads to clip 1.
+            assert_true(editor_dispatch_command(self.wb, self.frame()[], cue, _test_alloc_pages, _test_free_pages).ok)
+        self.command(CMD_PLAY_TOGGLE)
+
+    def at[T: AnyType](self, offset: Int) -> Pointer[T, MutUntrackedOrigin]:
+        return Pointer[T, MutUntrackedOrigin](unsafe_from_address=self.page + offset)
+
+    def frame(self) -> Pointer[FrameState, MutUntrackedOrigin]:
+        return self.at[FrameState](0)
+
+    def game(self) -> Pointer[PlayerWorldState, MutUntrackedOrigin]:
+        return Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(self.frame()[].world_state_ptr))
+
+    def clock(mut self) -> Pointer[SimClock, MutUntrackedOrigin]:
+        if self.player:
+            return Pointer(to=self.game()[].clock).unsafe_origin_cast[MutUntrackedOrigin]()
+        return Pointer(to=self.wb.clock).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def world(mut self) -> Pointer[World, MutUntrackedOrigin]:
+        if self.player:
+            return Pointer(to=self.game()[].ecs).unsafe_origin_cast[MutUntrackedOrigin]()
+        return Pointer(to=self.wb.ecs).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def physics(mut self) -> Pointer[PhysicsWorld, MutUntrackedOrigin]:
+        if self.player:
+            return Pointer(to=self.game()[].physics).unsafe_origin_cast[MutUntrackedOrigin]()
+        return Pointer(to=self.wb.physics).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def skin(mut self) -> Pointer[SkinRuntime, MutUntrackedOrigin]:
+        if self.player:
+            return Pointer(to=self.game()[].skin).unsafe_origin_cast[MutUntrackedOrigin]()
+        return Pointer(to=self.wb.skin).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    def voices(mut self) -> Int:
+        if self.player:
+            return self.game()[].audio.foley.value()[].bank.active_voices()
+        return self.wb.audio.foley.value()[].bank.active_voices()
+
+    def hash(mut self) -> UInt64:
+        return sim_state_hash(self.world()[], self.physics()[], self.skin()[], self.clock()[].ticks)
+
+    def tally(mut self) -> Tally:
+        var hero = ecs_resolve_role(self.world()[], ROLE_MOVE)
+        return self.world()[].get[Tally](Entity.from_raw(hero)).value()
+
+    def command(mut self, kind: UInt32) raises:
+        var cmd = EditorCommand.make(kind)
+        assert_true(editor_dispatch_command(self.wb, self.frame()[], cmd, _test_alloc_pages, _test_free_pages).ok)
+
+    def send(self, kind: UInt32, code: UInt32 = 0, x: Float32 = 0.0, y: Float32 = 0.0):
+        """Adds an event to the next frame."""
+        ref f = self.frame()[]
+        self.at[InputEvent](1024)[unsafe_offset=Int(f.input_count)] = InputEvent(kind, code, x, y)
+        f.input_events_ptr = UInt64(self.page + 1024)
+        f.input_count += 1
+
+    def draw(mut self, seconds: Float32) raises:
+        ref f = self.frame()[]
+        f.dt_seconds = seconds
+        if self.player:
+            assert_equal(malphas_tick(self.at[HostTable](512)), Int32(0))
+        else:
+            var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+            _ = step_workbench_world(
+                self.wb, f, self.at[VkCaps](256)[], prims, 16384, _test_alloc_pages, _test_free_pages, None, False
+            )
+        f.frame_index += 1
+        f.input_count = 0
+
+    def run(mut self, frames: Int, seconds: Float32) raises:
+        for _ in range(frames):
+            self.draw(seconds)
+
+    def place_of(self, entity: UInt32) raises -> Vec3f:
+        """Where the upload ring of the last frame puts an entity."""
+        var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(self.frame()[].upload_ring_ptr))
+        for i in range(Int(self.frame()[].dirty_packet_count)):
+            var packet = ring[unsafe_offset=i]
+            if packet.entity_id == entity:
+                return Vec3f(packet.c3x, packet.c3y, packet.c3z)
+        raise Error("The frame has no packet of the entity")
+
+    def close(mut self) raises:
+        if self.player:
+            malphas_shutdown(self.at[HostTable](512))
+        else:
+            skin_runtime_release(self.wb.skin, self.frame()[], _test_free_pages)
+            editor_world_destroy(self.wb, _test_free_pages)
+        _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=self.page), 4096)
+
+
+def _use(mut pio: ProjectIo, project: SystemsTick):
+    var function = project
+    pio.tick = Pointer(to=function).unsafe_bitcast[UInt64]()[]
+    keep(pio)
+
+
+comptime BOX: UInt32 = 2  # The tilted box of `_author_tick_scene`
+
+
+def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64) raises:
+    """Oracle 4: 600 ticks at 30, 60 and 144 FPS, in Play without threads and in the Player with 8."""
+    _use(pio, _drive)
+    ref dust = Pointer[List[ParticleEmitter], MutUntrackedOrigin](unsafe_from_address=Int(bursts))[]
+    var expected = List[UInt64]()
+    for player in [False, True]:
+        for fps in [30, 60, 144]:
+            dust.clear()
+            var rig = Rig(stage, player)
+            # The input for tick 10m comes in a frame without ticks at 144 FPS, two before the one that reads it.
+            var lead = 2 if fps == 144 else 0
+            var notes = List[UInt64]()
+            for frame in range(10 * fps):
+                var m = (frame + lead) * 6 // fps
+                if (frame + lead) * 6 % fps == 0 and m > 0:
+                    rig.send(EVENT_KEY if m % 2 == 1 else EVENT_KEY_UP, INPUT_KEY_SPACE)
+                    rig.send(EVENT_POINTER_DELTA, 0, 3.0, 0.0)
+                    if m % 2 == 1:
+                        rig.send(EVENT_KEY if m % 4 == 1 else EVENT_KEY_UP, UInt32(ord("D")))
+                rig.draw(Float32(1.0) / Float32(fps))
+                if (frame + 1) * 60 % fps != 0:
+                    continue
+                var tick = (frame + 1) * 60 // fps
+                if tick == 100 or tick == 300 or tick == 600:
+                    assert_equal(rig.clock()[].ticks, UInt64(tick))
+                    notes.append(rig.hash())
+                if tick == 100 or tick == 310:
+                    assert_equal(skin_runtime_get_fsm_state(rig.skin()[], 0), 1 if tick == 100 else 0)
+            if len(expected) == 0:
+                expected = notes.copy()
+            for i in range(3):
+                assert_equal(notes[i], expected[i], String("fps ", fps, " note ", i))
+            var tally = rig.tally()
+            assert_equal((tally.jumps, tally.releases, tally.motion), (UInt32(30), UInt32(29), Float32(177)))
+            assert_true(rig.voices() > 0 and len(dust) > 0)
+            assert_true(rig.physics()[].stats.sleeping_count > 0)
+            var turn = rig.world()[].get[LocalRotation](Entity.from_raw(UInt64(BOX))).value()
+            assert_true(abs(turn.x / turn.w - 0.2) > 0.01)
+            rig.close()
+
+
+def check_clip_queue(mut pio: ProjectIo, stage: Stage) raises:
+    """Oracle 4: each tick has the whole queue, however many run in a frame, and each missing file is logged once."""
+    _use(pio, _sing)
+    var expected = List[UInt64]()
+    for player in [False, True]:
+        for frames in [20, 300]:
+            _logged()[] = 0
+            var rig = Rig(stage, player)
+            var seconds = Float32(5.0) / Float32(frames)
+            rig.draw(seconds)
+            if player and frames == 20:
+                assert_equal(rig.clock()[].failed_clip_count, 0)
+                assert_equal(_logged()[], UInt64(4))  # The reason and the path of two files
+            rig.run(frames - 1, seconds)
+            var notes: List[UInt64] = [rig.hash()]
+            rig.run(frames, seconds)
+            notes.append(rig.hash())
+            assert_equal(rig.clock()[].ticks, UInt64(600))
+            assert_equal(rig.tally().refused, UInt32(0))
+            if player:
+                assert_equal(_logged()[], UInt64(4))
+            if len(expected) == 0:
+                expected = notes.copy()
+            assert_equal((notes[0], notes[1]), (expected[0], expected[1]))
+            rig.close()
+    _use(pio, _shout)
+    for frames in [4, 60]:
+        var rig = Rig(stage, True)
+        rig.run(frames, Float32(1.0) / Float32(frames))
+        assert_equal((rig.tally().ticks, rig.tally().refused), (UInt32(60), UInt32(60)))
+        rig.close()
+    _logged()[] = 0
+
+
+def check_input(mut pio: ProjectIo, stage: Stage) raises:
+    """Oracle 5: one tick reads each press, and none reads what a pause, a text field or a camera drag took."""
+    _use(pio, _drive)
+    for player in [False, True]:
+        for fps in [30, 60, 144]:
+            var rig = Rig(stage, player)
+            var cycle = 24 if fps == 144 else fps // 6
+            for frame in range(40 * cycle):
+                var at = frame % cycle
+                if at == (22 if fps == 144 else 0):
+                    rig.send(EVENT_KEY, INPUT_KEY_SPACE)
+                    rig.send(EVENT_POINTER_DELTA, 0, 3.0, 0.0)
+                if at == (23 if fps == 144 else 0):  # At 144 FPS neither of the two frames runs a tick.
+                    rig.send(EVENT_KEY_UP, INPUT_KEY_SPACE)
+                rig.draw(Float32(1.0) / Float32(fps))
+            rig.draw(Float32(1.0 / 60.0))
+            var tally = rig.tally()
+            assert_equal((tally.jumps, tally.held, tally.motion), (UInt32(40), UInt32(0), Float32(120)))
+            rig.close()
+
+    comptime SECONDS: Float32 = 1.0 / 144.0
+    for taken_by in range(3):  # A pause, a text field, a camera drag
+        var rig = Rig(stage, False)
+        rig.send(EVENT_KEY, UInt32(ord("J")))
+        rig.run(22, SECONDS)
+        var ticks = rig.clock()[].ticks
+        rig.send(EVENT_KEY, UInt32(ord("Q")))
+        rig.send(EVENT_POINTER_DELTA, 0, 50.0, 0.0)
+        rig.send(EVENT_POINTER_SCROLL, 0, 0.0, 1.0)
+        rig.draw(SECONDS)
+        assert_equal(rig.clock()[].ticks, ticks)
+        if taken_by == 0:
+            rig.command(CMD_PLAY_TOGGLE)
+            rig.draw(SECONDS)
+            rig.command(CMD_PLAY_TOGGLE)
+        elif taken_by == 1:
+            rig.wb.cmd_palette_open = 1  # Its search field has the keyboard.
+            rig.run(4, SECONDS)
+            rig.wb.cmd_palette_open = 0
+        else:
+            ref f = rig.frame()[]
+            var x = Float32(f.vp_x) + Float32(f.vp_w) * 0.5
+            var y = Float32(f.vp_y) + Float32(f.vp_h) * 0.4
+            rig.send(EVENT_POINTER_BTN, MOUSE_RIGHT, x, y)
+            rig.draw(SECONDS)
+            assert_true(rig.wb.vp_drag_mode != ViewportDrag.none)
+            rig.send(EVENT_POINTER_BTN, MOUSE_RIGHT | MOUSE_RELEASE_BIT, x, y)
+        rig.run(12, SECONDS)
+        var tally = rig.tally()
+        assert_true(rig.clock()[].ticks > ticks + 2)
+        assert_equal((tally.jumps, tally.releases), (UInt32(1), UInt32(1)), String("taken by ", taken_by))
+        assert_equal((tally.sprints, tally.sprint_releases), (UInt32(0), UInt32(0)), String("taken by ", taken_by))
+        assert_equal((tally.motion, tally.scroll), (Float32(0), Float32(0)), String("taken by ", taken_by))
+        rig.close()
+
+
+def check_hosts_blend(mut pio: ProjectIo, stage: Stage) raises:
+    """Oracle 6: at 120 FPS both hosts show the falling box halfway, then where the tick left it."""
+    _use(pio, _drive)
+    for player in [False, True]:
+        var rig = Rig(stage, player)
+        rig.run(2, Float32(1.0 / 120.0))
+        var before = ecs_get_telemetry(rig.world()[].raw(), UInt64(BOX)).world_y
+        rig.draw(Float32(1.0 / 120.0))
+        var after = ecs_get_telemetry(rig.world()[].raw(), UInt64(BOX)).world_y
+        assert_true(after < before)
+        assert_equal((rig.clock()[].ticks, rig.clock()[].alpha()), (UInt64(2), Float32(0.5)))
+        assert_almost_equal(rig.place_of(BOX).y, (before + after) * 0.5, atol=1e-5)
+        var hash = rig.hash()
+        rig.draw(Float32(1.0 / 120.0))
+        assert_equal((rig.clock()[].ticks, rig.clock()[].alpha()), (UInt64(2), Float32(1.0)))
+        assert_equal(rig.place_of(BOX).y, after)
+        assert_equal(rig.hash(), hash)
+        rig.close()
+
+
+def check_clock(mut pio: ProjectIo, stage: Stage) raises:
+    """Oracle 7: which ticks a frame runs, and what stops them."""
+    _use(pio, _drive)
+    var infinite = Float32(1.0) / Float32(0.0)
+    var expected = UInt64(0)
+    for player in [False, True]:
+        var rig = Rig(stage, player)
+        for frame in range(600):
+            rig.draw(Float32(1.0 / 60.0) + (Float32(0.0003) if frame % 2 == 0 else Float32(-0.0003)))
+            assert_equal(rig.clock()[].ticks, UInt64(frame + 1))
+        for seconds in [Float32(0.0), Float32(-1.0), infinite - infinite]:
+            rig.draw(seconds)
+            assert_equal(rig.clock()[].ticks, UInt64(600))
+        pio.generation += 1
+        keep(pio)
+        rig.draw(FIXED_DT)
+        assert_equal(rig.clock()[].ticks, UInt64(601))
+        rig.close()
+
+        for seconds in [FIXED_DT, Float32(2.0), infinite]:
+            rig = Rig(stage, player)
+            rig.run(15 if seconds == FIXED_DT else 1, seconds)
+            assert_equal(rig.clock()[].ticks, UInt64(15))
+            if expected == 0:
+                expected = rig.hash()
+            assert_equal(rig.hash(), expected)
+            rig.close()
+
+    var played = Rig(stage, False)
+    played.run(60, FIXED_DT)
+    var hash = played.hash()
+    played.command(CMD_PLAY_TOGGLE)
+    played.run(100, FIXED_DT)
+    assert_equal(played.hash(), hash)
+    played.close()
+    for fps in [144, 30]:
+        var stepped = Rig(stage, False)
+        stepped.command(CMD_PLAY_TOGGLE)
+        stepped.wb.pie_steps = 60
+        stepped.run(70, Float32(1.0) / Float32(fps))
+        assert_equal(stepped.clock()[].ticks, UInt64(60))
+        assert_equal(stepped.hash(), hash)
+        stepped.close()
+
+    _use(pio, _halt)
+    expected = 0
+    for player in [False, True]:
+        for fps in [30, 60, 144]:  # At 30 FPS, tick 51 is the first of its frame.
+            var rig = Rig(stage, player)
+            rig.run(2 * fps, Float32(1.0) / Float32(fps))
+            assert_equal(rig.clock()[].ticks, UInt64(51))
+            assert_equal((rig.clock()[].debt, rig.clock()[].alpha()), (Float64(0.0), Float32(1.0)))
+            if expected == 0:
+                expected = rig.hash()
+            assert_equal(rig.hash(), expected)
+            rig.close()
+
+    # Space in the built-in scene.
+    var rig = Rig(stage, True, has_project=False)
+    rig.run(3, Float32(1.0 / 144.0))
+    assert_true(rig.clock()[].alpha() < 1.0)
+    assert_true(skin_runtime_get_slot(rig.skin()[], 0).pose_dirty != 0)
+    rig.send(EVENT_KEY, INPUT_KEY_SPACE)
+    rig.draw(Float32(1.0 / 144.0))
+    assert_equal((rig.clock()[].debt, rig.clock()[].alpha()), (Float64(0.0), Float32(1.0)))
+    assert_equal(skin_runtime_get_slot(rig.skin()[], 0).pose_dirty, UInt32(0))
+    rig.close()
+
+    # R in a frame that runs no tick shows the authored world.
+    _use(pio, _drive)
+    rig = Rig(stage, True)
+    rig.run(30, FIXED_DT)
+    assert_true(ecs_get_telemetry(rig.world()[].raw(), UInt64(BOX)).world_y < 2.5)
+    rig.clock()[].refused = True
+    rig.send(EVENT_KEY, UInt32(ord("R")))
+    rig.draw(0.0)
+    assert_equal((rig.clock()[].ticks, rig.clock()[].refused), (UInt64(0), False))
+    assert_equal(rig.place_of(BOX).y, Float32(3))
+    rig.close()
+
+
+def _packet(ring: UInt64, index: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """The 20 words of a packet, 80 bytes after those of the one before."""
+    return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ring) + index * 80)
+
+
+def _show(mut world: World, mut blend: PoseBlend, mut frame: FrameState, alpha: Float32) raises -> Int:
+    """Draws a frame between ticks and checks that nothing was written after its last packet."""
+    for i in range(Int(RING_BYTES) // 4):
+        _packet(frame.upload_ring_ptr, 0)[unsafe_offset=i] = GUARD
+    rhi_sync_scene(world, frame, 100.0, 100.0, blend, alpha, SceneView.game)
+    var count = Int(frame.dirty_packet_count)
+    for i in range(20):
+        assert_equal(_packet(frame.upload_ring_ptr, count)[unsafe_offset=i], GUARD)
+    return count
+
+
+def _shown(frame: FrameState, entity: UInt64) raises -> DirtyXformPacket:
+    for i in range(Int(frame.dirty_packet_count)):
+        var packet = _packet(frame.upload_ring_ptr, i).unsafe_bitcast[DirtyXformPacket]()[]
+        if packet.entity_id == entity_index(entity):
+            return packet
+    raise Error("The frame has no packet of the entity")
+
+
+def _tick(mut world: World, mut blend: PoseBlend):
+    _ = scene_step_simulation(world, FIXED_DT, 1, None, False)
+    rhi_keep_poses(world, blend)
+
+
+def check_blend(stage: Stage) raises:
+    """Oracle 6: the packets of a frame at alpha 0.5 and at 1."""
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _test_alloc_pages, 1, 4096, _test_free_pages), Int32(0))
+    var cids = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages)
+    var blend = PoseBlend()
+    assert_true(blend.reserve(_test_alloc_pages))
+    var frame = _make_empty_frame()
+    frame.upload_ring_ptr = stage.ring
+    frame.upload_ring_capacity = UInt32(RING_PACKETS)
+    frame.camera_gpu_ptr = stage.camera
+    ref camera = Pointer[CameraDataGPU, MutUntrackedOrigin](unsafe_from_address=Int(stage.camera))[]
+    var solid = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+    var ids = List[UInt64]()
+    for i in range(3):
+        ids.append(ecs_spawn_archetype(
+            world.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, 0, Float32(i) * 5, 0, 0,
+            material_id=UInt32(i + 1), mesh_asset_id=UInt32(i),
+        ))
+
+    # Three moving objects. The first tick has no earlier pose to blend with.
+    for tick in range(2):
+        for i in range(3):
+            ecs_set_local_pos(world.raw_mut(), ids[i], Float32(i) * 5 + Float32(tick), 0, 0)
+        _tick(world, blend)
+        assert_true(world.raw().last_flushed_tiles > 0)
+        for alpha in [Float32(0.5), Float32(1.0)]:
+            assert_equal(_show(world, blend, frame, alpha), 3)
+            for i in range(3):
+                var words = _packet(stage.ring, i)
+                assert_equal((words[unsafe_offset=16], words[unsafe_offset=17]), (UInt32(i), UInt32(i)))
+                assert_equal((words[unsafe_offset=18], words[unsafe_offset=19]), (UInt32(i + 1), entity_index(ids[i])))
+                var x = Float32(i) * 5 + Float32(tick) * (alpha if tick == 1 else Float32(1.0))
+                assert_almost_equal(words.unsafe_bitcast[Float32]()[unsafe_offset=9], x, atol=1e-5)
+                var kept = Pointer(to=blend.entries.value()[unsafe_offset=Int(entity_index(ids[i]))].after)
+                for word in range(20 if alpha == 1.0 else 0):
+                    assert_equal(words[unsafe_offset=word], kept.unsafe_bitcast[UInt32]()[unsafe_offset=word])
+        assert_equal(_show(world, blend, frame, 1.0), 0)
+    _tick(world, blend)
+    assert_equal(world.raw().last_flushed_tiles, UInt32(0))
+
+    # From 170 to -170 degrees the short way is through 180. A mirrored object turns too, and a jump is not blended.
+    comptime DEGREE: Float32 = 0.017453292
+    set_scale(world, Entity.from_raw(ids[1]), Vec3f(-1.0, 1.0, 1.0))
+    for degrees in [Float32(170), Float32(190)]:
+        for i in range(2):
+            var turn = Quat.from_yaw((degrees if i == 0 else degrees - 170) * DEGREE)
+            assert_true(ecs_set_rotation(world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[i], turn))
+        ecs_set_local_pos(world.raw_mut(), ids[2], degrees, 0, 0)
+        _tick(world, blend)
+    _ = _show(world, blend, frame, 0.5)
+    var half = _shown(frame, ids[0])
+    assert_almost_equal(half.c0x, Float32(-1), atol=1e-5)
+    assert_almost_equal(half.c0z, Float32(0), atol=1e-5)
+    assert_almost_equal(half.c2z, Float32(-1), atol=1e-5)
+    half = _shown(frame, ids[1])
+    assert_almost_equal(half.c0x, -cos(10 * DEGREE), atol=1e-5)
+    assert_almost_equal(half.c0z, sin(10 * DEGREE), atol=1e-5)
+    assert_almost_equal(half.c2z, cos(10 * DEGREE), atol=1e-5)
+    assert_equal(_shown(frame, ids[2]).c3x, Float32(190))
+
+    # An axis without length has no turn, so a scale to 0 and back shows the pose of the tick.
+    for size in [Float32(0), Float32(1)]:
+        set_scale(world, Entity.from_raw(ids[2]), Vec3f(1.0, size, 1.0))
+        _tick(world, blend)
+        _ = _show(world, blend, frame, 0.5)
+        assert_equal((_shown(frame, ids[2]).c0x, _shown(frame, ids[2]).c1y), (Float32(1), size))
+
+    # A new entity with the index and the GPU slot of one that died in the tick shows its own pose.
+    var dead = ids[2]
+    assert_true(ecs_despawn(world.raw_mut(), dead))
+    ids[2] = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, 0, 188, 0, 0)
+    assert_equal(entity_index(ids[2]), entity_index(dead))
+    assert_true(entity_generation(ids[2]) != entity_generation(dead))
+    _tick(world, blend)
+    _ = _show(world, blend, frame, 0.5)
+    assert_equal((_shown(frame, ids[2]).c3x, _shown(frame, ids[2]).gpu_slot), (Float32(188), UInt32(2)))
+
+    # The object with the last slot takes the one of an object that goes, and still lies halfway.
+    ecs_set_local_pos(world.raw_mut(), ids[2], 189, 0, 0)
+    ecs_set_local_pos(world.raw_mut(), ids[1], 6, 1, 0)
+    assert_true(ecs_despawn(world.raw_mut(), ids[0]))
+    _tick(world, blend)
+    assert_equal(_show(world, blend, frame, 0.5), 2)
+    assert_almost_equal(_shown(frame, ids[2]).c3x, Float32(188.5), atol=1e-4)
+    assert_equal((_shown(frame, ids[2]).gpu_slot, _shown(frame, ids[1]).gpu_slot), (UInt32(0), UInt32(1)))
+
+    # The camera of the scene blends, and so does an orbit that the project leads with. One that the user moved does not.
+    var eye = ecs_spawn_primitive(world, cids, PRIM_CAMERA, 0.0, 1.0, 9.0, _test_alloc_pages, _test_free_pages)
+    _tick(world, blend)
+    ecs_set_local_pos(world.raw_mut(), eye, 0, 1, 10)
+    _tick(world, blend)
+    for alpha in [Float32(0.5), Float32(1.0)]:
+        _ = _show(world, blend, frame, alpha)
+        assert_almost_equal(camera.cam_local_z, 9 + alpha, atol=1e-5)
+    for x in range(2):
+        scene_set_camera(world, 0.0, 0.0, 5.0, Float32(x), 0.0, 0.0)
+        _tick(world, blend)
+    _ = _show(world, blend, frame, 0.5)
+    assert_almost_equal(camera.cam_local_x, Float32(0.5), atol=1e-5)
+    scene_set_camera(world, 0.0, 0.0, 5.0, 2.0, 0.0, 0.0)
+    _ = _show(world, blend, frame, 0.5)
+    assert_almost_equal(camera.cam_local_x, Float32(2), atol=1e-5)
+
+    # A full world. `_show` checks the words after its last packet.
+    var crowd = List[UInt64]()
+    for i in range(4000):
+        crowd.append(ecs_spawn_archetype(
+            world.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, 0, Float32(i), 5, 0))
+    _tick(world, blend)
+    for i in range(4000):
+        ecs_set_local_pos(world.raw_mut(), crowd[i], Float32(i), 6, 0)
+    _tick(world, blend)
+    assert_equal(_show(world, blend, frame, 0.5), 4000)
+    for i in range(0, 4000, 333):
+        assert_almost_equal(_shown(frame, crowd[i]).c3y, Float32(5.5), atol=1e-5)
+    blend.release(_test_free_pages)
+    world^.destroy()
+
+
+def _clip_time(mock: Int) -> Float32:
+    """The time of the clip that the last palette shows. Joint 1 turns 90 degrees in 1 s, by a normalized lerp."""
+    var rows = _f32p(mock, OFF_ROWS)
+    var turn = abs(atan2(rows[unsafe_offset=16], rows[unsafe_offset=12]))
+    var slope = sin(turn * 0.5) / cos(turn * 0.5)
+    return slope / (Float32(0.70710678) + slope * Float32(0.29289322))
+
+
+def check_skin_clocks() raises:
+    """Oracle 6: the clocks of a skin at alpha 0.5, across an end, a transition, a loop seam and in a layer."""
+    for scenario in range(3):  # A clip that ends, a state that begins, a layer
+        var mock = _make_mock_state()
+        if scenario == 0:
+            Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=mock + OFF_CLIPS)[].looping = 0
+        var tbl = 0
+        var addr = 0
+        var frame = _make_frame(mock, tbl, addr)
+        var skin = SkinRuntime.empty()
+        assert_equal(skin_runtime_sync(skin, frame, _test_alloc_pages, _test_free_pages), 1)
+        if scenario == 1:
+            assert_true(skin_runtime_fsm_add_transition(skin, 0, 0, 1, 7, 0.0) >= 0)
+            for _ in range(20):
+                skin_runtime_advance(skin, 0, FIXED_DT)
+            skin_runtime_fsm_trigger(skin, 0, 7)
+            skin_runtime_advance(skin, 0, FIXED_DT)
+            assert_equal(skin_runtime_get_fsm_state(skin, 0), 1)
+            assert_equal(skin_runtime_show(skin, frame, 0.5), 1)
+            assert_almost_equal(_clip_time(mock), Float32(0), atol=1e-4)
+        elif scenario == 2:
+            skin_runtime_set_playback(skin, 0, 2.0, True)
+            skin_runtime_set_layer(skin, 0, 1, 1, 1.0)
+            _graph_at(skin, 0)[].layer.speed = 0.5
+        for tick in range(1, 91):
+            skin_runtime_advance(skin, 0, FIXED_DT)
+            assert_equal(skin_runtime_show(skin, frame, 0.5), 1)
+            var between = _clip_time(mock)
+            assert_equal(skin_runtime_show(skin, frame, 1.0), 1)
+            var end = _clip_time(mock)
+            assert_equal(skin_runtime_show(skin, frame, 1.0), 0)
+            if scenario == 0 and tick > 62:
+                assert_equal(between, end)
+            elif scenario != 0 or tick < 60:
+                # Half a tick before the end of the tick, also where that is on the other side of the seam.
+                var time = (Float32(tick) - 0.5) / 60.0
+                assert_almost_equal(between, time - Float32(Int(time)), atol=2e-4, msg=String(scenario, " tick ", tick))
+        skin_runtime_release(skin, frame, _test_free_pages)
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
+
+
+def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    _ = _make_frame(mock, tbl, addr)
+    pio.base.render_table_ptr = UInt64(tbl)
+    pio.status = 0
+    var bursts = List[ParticleEmitter]()
+    var emit: ParticleEmitFn = _keep_burst
+    var tables: Array[UInt64, 7] = [  # As in `check_same_tick`
+        0, 0, 0, 32 << 32, UInt64(Int(Pointer(to=bursts))), Pointer(to=emit).unsafe_bitcast[UInt64]()[], 0,
+    ]
+    var gpu = GpuTelemetry.empty()
+    gpu.swarm_table_ptr = UInt64(Int(tables.unsafe_ptr()))
+    gpu.reserved0 = MESH_POOL_BUILTIN
+    gpu.mesh_count = 3
+    var ring = _test_alloc_pages(RING_BYTES, 64).value()
+    var stage = Stage(UInt64(Int(Pointer(to=pio))), ui, camera, UInt64(Int(Pointer(to=gpu))), UInt64(Int(ring)))
+    _author_tick_scene(pio, scene, 1.0, ANIM_COMP_FLAG_FSM, joined=True)
+    check_blend(stage)
+    check_skin_clocks()
+    check_hosts_blend(pio, stage)
+    check_input(pio, stage)
+    check_clock(pio, stage)
+    check_clip_queue(pio, stage)
+    check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))))
+    keep(bursts); keep(tables); keep(gpu); keep(pio)
+    _test_free_pages(ring, RING_BYTES)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 32)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
@@ -995,10 +1739,11 @@ def main() raises:
     pio.root = UInt64(Int(proj_cstr.as_bytes().unsafe_ptr()))
     check_hash_coverage()
     check_same_tick(pio, scene_cstr, UInt64(Int(ui_mem)), UInt64(Int(camera_mem)))
+    check_fixed_step(pio, scene_cstr, UInt64(Int(ui_mem)), UInt64(Int(camera_mem)))
     _test_free_pages(ui_mem, 16384 * 64)
     _test_free_pages(camera_mem, 20480)
     keep(proj_cstr); keep(scene_cstr); keep(pio); keep(io_base); keep(host); keep(caps); keep(pf)
     _ = external_call["dlclose", Int32](dl_handle)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio, clean restart, state hash and timeline cues match")
+    print("PASS PLAY/PLAYER PARITY | transforms, animation, collisions, scene camera, project HUD and sounds, modal audio, clean restart, state hash, timeline cues, 30/60/144 FPS and blended frames match")

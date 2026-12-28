@@ -38,11 +38,9 @@ from physics import (
     compute_local_inv_inertia,
     shape_kind_from_u32,
     shape_kind_to_u32,
-    PhysicsFixedStepper,
     PhysicsJointBank,
     PhysicsWorld,
     TriMeshTriangle,
-    body_handle_index,
     physics_apply_angular_impulse,
     physics_apply_impulse,
     physics_apply_impulse_at_point,
@@ -68,10 +66,6 @@ from physics import (
     physics_spawn_body,
     physics_spherecast,
     physics_step,
-    physics_step_fixed,
-    physics_stepper_destroy,
-    physics_stepper_init,
-    physics_stepper_interp_pos,
     physics_sync_from_soa,
     physics_sync_to_soa,
     physics_trimesh_raycast,
@@ -384,14 +378,12 @@ def test_trigger_pairs_emit_once_without_stopping_fall() raises:
                 physics_world_destroy(w, _test_free)
 
 
-def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
+def test_joints_triggers_spherecast_and_trimesh() raises:
     verify_constraint_layouts()
     var w = PhysicsWorld.empty()
     assert_equal(physics_world_init(w, _test_alloc, 128), Int32(0))
     var bank = PhysicsJointBank.empty()
     assert_equal(physics_joint_bank_init(bank, _test_alloc, 64, 128), Int32(0))
-    var stepper = PhysicsFixedStepper.empty()
-    assert_equal(physics_stepper_init(stepper, _test_alloc, 128, Float32(1.0 / 60.0), 4), Int32(0))
 
     # 1. Fixed + Distance joints hold tethered dynamic body near rest_length=2.0 below static anchor
     var anchor = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0.0, 6.0, 0.0), Vec3f(0.2, 0.2, 0.2), 0.1, 0.5, 100))
@@ -403,16 +395,12 @@ def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
     var trig = physics_spawn_body(w, BodyDesc.kinematic_box(Vec3f(0.0, 3.8, 0.0), Vec3f(1.5, 1.5, 1.5), 0.0, 0.0, 200))
     assert_true(physics_set_trigger(w, trig, True))
 
-    # Run deterministic fixed-timestep accumulator (30 frames @ 120Hz -> 15 fixed 60Hz substeps + smooth alpha)
-    var total_sub = 0
-    for _ in range(30):
-        total_sub += physics_step_fixed(w, stepper, bank, Float32(1.0 / 120.0))
-    assert_true(total_sub >= 14 and total_sub <= 16)
+    for _ in range(15):
+        physics_step(w, bank, Float32(1.0 / 60.0))
+    _ = physics_collect_events(w, bank)
     var bpos = physics_get_position(w, bob)
-    var ipos = physics_stepper_interp_pos(w, stepper, body_handle_index(bob))
     var dist_from_anchor = abs(6.0 - bpos.y)
     assert_true(dist_from_anchor > 1.75 and dist_from_anchor < 2.45)
-    assert_true(abs(ipos.y - bpos.y) < 0.25)
 
     # Verify trigger event emitted for entity 200 <-> 101
     var saw_trigger = False
@@ -445,7 +433,6 @@ def test_joints_triggers_fixed_stepper_spherecast_and_trimesh() raises:
     assert_almost_equal(sph_c.y, Float32(0.5), atol=1e-4)
     _ = tris[0]
 
-    physics_stepper_destroy(stepper, _test_free)
     physics_joint_bank_destroy(bank, _test_free)
     physics_world_destroy(w, _test_free)
 
@@ -460,46 +447,24 @@ def _sphere_impact_world() raises -> PhysicsWorld:
     return w^
 
 
-def test_fixed_step_events() raises:
-    from physics import PhysicsEvent
-
+def test_step_events() raises:
     var dt = Float32(1.0 / 60.0)
-    var stepper = PhysicsFixedStepper.empty()
-    assert_equal(physics_stepper_init(stepper, _test_alloc, 16, dt, 4), Int32(0))
     var bank = PhysicsJointBank.empty()
     assert_equal(physics_joint_bank_init(bank, _test_alloc, 16, 16), Int32(0))
-    var w = _sphere_impact_world()
-    var expected = List[PhysicsEvent]()
-    for _ in range(2):
-        assert_equal(physics_step_fixed(w, stepper, bank, dt), 1)
-        assert_equal(bank.event_count, 1)
-        assert_equal(bank.events()[].kind, PHYS_EVENT_COLLISION)
-        expected.append(bank.events()[])
-    assert_true(expected[0].impulse != expected[1].impulse)
-    physics_world_destroy(w, _test_free)
-
-    for cap in range(2, 0, -1):
-        w = _sphere_impact_world()
+    for cap in [16, 1, 0]:
         bank.event_cap = cap
-        assert_equal(physics_step_fixed(w, stepper, bank, 2 * dt), 2)
-        assert_equal(bank.event_count, cap)
-        # Compare each complete 64-byte event, including its position in the sequence.
-        var actual = bank.events().unsafe_bitcast[UInt64]()
-        var reference = expected.unsafe_ptr().unsafe_bitcast[UInt64]()
-        for i in range(cap * 8):
-            assert_equal(actual[unsafe_offset=i], reference[unsafe_offset=i])
-        assert_equal(physics_collect_events(w, bank), 1)
-        assert_equal(bank.events()[].impulse, expected[1].impulse)
+        var w = _sphere_impact_world()
+        var impulses = List[Float32]()
+        for _ in range(2):
+            physics_step(w, bank, dt)
+            assert_equal(physics_collect_events(w, bank), min(cap, 1))
+            assert_equal(bank.event_count, min(cap, 1))
+            if cap > 0:
+                assert_equal(bank.events()[].kind, PHYS_EVENT_COLLISION)
+                impulses.append(bank.events()[].impulse)
+        assert_true(cap == 0 or impulses[0] != impulses[1])  # The second collection replaces the first.
         physics_world_destroy(w, _test_free)
-
-    w = _sphere_impact_world()
-    assert_equal(physics_step_fixed(w, stepper, bank, dt), 1)
-    assert_equal(bank.event_count, 1)
-    assert_equal(physics_step_fixed(w, stepper, bank, dt / 2), 0)
-    assert_equal(bank.event_count, 0)
-    physics_world_destroy(w, _test_free)
     physics_joint_bank_destroy(bank, _test_free)
-    physics_stepper_destroy(stepper, _test_free)
 
 
 def test_ccd_sweep_and_character_controller() raises:
