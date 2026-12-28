@@ -42,8 +42,8 @@ from scene.scene_components import (
 from sim_runtime import (
     HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
     project_first_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
-    sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored, sim_tick,
-    sim_world_destroy,
+    sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
+    sim_step_frame, sim_world_destroy,
 )
 from sirius.light_guide import verify_sirius_layouts
 from vfs.asset_server import AnyAssetHandle, AssetServer
@@ -51,7 +51,7 @@ from vfs.pak_stream import PakStreamCache, StreamPageHandle
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x4E3D964617598520
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x32E61A231D96BC18
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -356,7 +356,10 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         return -3
 
     var ecs = World.empty()
-    if scene_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
+    var clock = SimClock()
+    var ready = clock.blend.reserve(h[].alloc_pages_fn)
+    if not ready or scene_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
+        clock.blend.release(h[].free_pages_fn)
         h[].free_pages_fn(mem.value(), PLAYER_PAGE_BYTES)
         return -4
 
@@ -367,7 +370,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     # An assignment would first destroy whatever the new page holds.
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
-        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), SlotCues(), SimClock(),
+        PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), SlotCues(), clock^,
         0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
         _player_stream_init(h[].alloc_pages_fn),
     ))
@@ -434,10 +437,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 skin_runtime_rewind(wp[].skin)
             else:
                 _log_error(h, "Cannot restart the project. The game goes on")
-        wp[].play_keys.begin_frame(dt, fp[].key_modifiers)
+        wp[].clock.open_input(wp[].play_keys, fp[].key_modifiers)
         if len(events) > 0:
             wp[].play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
-        wp[].play_keys.evaluate(dt)
     else:
         if wp[].input_map.action_just_pressed(ACT_TOGGLE_SIM):
             scene_set_sim_running(wp[].ecs, UInt32(0) if scene_sim_running(wp[].ecs) != 0 else UInt32(1))
@@ -483,22 +485,19 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var fb_h = fp[].fb_height
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     if fp[].frame_index == 0: ecs_mark_all_sim_dirty(wp[].ecs.raw_mut())  # Later, `Changed[T]` would see it in tick 2.
-    var running = scene_sim_running(wp[].ecs) != 0
-    if running and dt > 0.0:
-        var game = SimHost(
-            None, None, wp[].contact_scratch_ptr, wp[].contact_scratch_cap, wp[].hud_buffer, fb_w, fb_h, False, True,
-            wp[].project_mode == 0, h[].dispatch_jobs_fn,
-        )
-        if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
-            game.service = _project_service(fp[])
-            game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
-        sim_tick(
-            wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].cues, wp[].play_keys, wp[].clock, fp[].gpu_telemetry_ptr,
-            game, dt,
-        )
-        if game.service:
-            _log_tick(wp[], h, game.service.value())
-    var audio_active = (not restarted and running) or wp[].audio.active_voice_count > 0
+    var game = SimHost(
+        None, None, wp[].contact_scratch_ptr, wp[].contact_scratch_cap, wp[].hud_buffer, fb_w, fb_h, False, True,
+        wp[].project_mode == 0, h[].dispatch_jobs_fn,
+    )
+    if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
+        game.service = _project_service(fp[])
+        game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
+    var ticks = sim_step_frame(
+        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].cues, wp[].play_keys, wp[].clock, fp[], game, fp[].dt_seconds,
+    )
+    if ticks > 0 and game.service:
+        _log_tick(wp[], h, game.service.value())
+    var audio_active = (not restarted and scene_sim_running(wp[].ecs) != 0) or wp[].audio.active_voice_count > 0
     if wp[].project_mode != 0 and (audio_active or wp[].audio.stream_opened != 0):
         var cam_st = scene_state_get(wp[].ecs)
         var lpos = audio_orbit_listener_pos(
@@ -512,10 +511,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     fp[].vp_x = 0; fp[].vp_y = 0; fp[].vp_w = fb_w; fp[].vp_h = fb_h
     var cam_w = Float32(fb_w) if fb_w > 0 else Float32(1.0)
     var cam_h = Float32(fb_h) if fb_h > 0 else Float32(1.0)
-    rhi_sync_scene(wp[].ecs, fp[], cam_w, cam_h, SceneView.game)
+    rhi_sync_scene(wp[].ecs, fp[], cam_w, cam_h, wp[].clock.blend, wp[].clock.alpha(), SceneView.game)
     rhi_sync_frame_inputs(wp[].ecs, fp[])
     _player_stream_pump(wp[], fp[])
-    var skin_animated = skin_runtime_show(wp[].skin, fp[])
+    var skin_animated = skin_runtime_show(wp[].skin, fp[], wp[].clock.alpha())
 
     if wp[].show_guides != 0:
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
@@ -579,6 +578,7 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
         free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
         free_pages(h[].free_pages_fn, wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         wp[].hud_buffer.release(h[].free_pages_fn)
+        wp[].clock.blend.release(h[].free_pages_fn)
         _player_stream_destroy(wp[], h[].free_pages_fn)
         sim_world_destroy(wp[].ecs, h[].free_pages_fn)
         free_pages(h[].free_pages_fn, ptr, PLAYER_PAGE_BYTES)

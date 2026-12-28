@@ -78,6 +78,14 @@ def scene_active_camera(world: World) -> Optional[CameraView]:
     return CameraView(lens, stands.at, stands.turn)
 
 
+def scene_game_view(world: World) -> Optional[CameraView]:
+    """The active camera, or the orbit once the project leads with it. None while only the user moves the orbit."""
+    var st = scene_state_get(world)
+    var found = scene_active_camera(world)
+    if st.orbit_leads == 0: return found
+    return CameraView.on_orbit(found.value().lens if found else SceneCamera.perspective(45.0), st)
+
+
 def scene_follow_camera(mut world: World):
     """Puts the orbit where the active camera is, unless the project leads with it.
 

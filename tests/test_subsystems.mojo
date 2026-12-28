@@ -4,7 +4,10 @@ from std.ffi import external_call
 from std.math import cos, sin, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from std.utils import StaticTuple
-from abi.host import GlbImport, GlbInstance, GlbMesh, HostRenderTable
+from anim_runtime.skin_cues import SlotCues
+from anim_runtime.skin_runtime import SkinRuntime
+from input import InputActionMap
+from abi.host import FrameState, GlbImport, GlbInstance, GlbMesh, HostRenderTable
 from math.vec import PI, TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
@@ -163,7 +166,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from scene.scene_camera import CameraView, scene_active_camera, scene_follow_camera
-from scene.scene_state import SceneState, scene_set_camera, scene_state_get, scene_state_set
+from scene.scene_state import SceneState, scene_set_camera, scene_set_sim_running, scene_state_get, scene_state_set
 from renderer.planner import (
     CameraDataGPU, DirtyXformPacket, SceneView, ScreenProj, _pack_dirty_xform_packets_impl,
     build_camera_from_component, build_orbit_camera_gpu, project_world_to_screen, rhi_view_camera,
@@ -179,7 +182,10 @@ from physics import (
 )
 from physics.world import body_quat, load_vec3
 from sim_runtime import (
+    HudBuffer,
     MOTION_CAPACITY,
+    SimClock,
+    SimHost,
     find_role,
     get_position,
     mesh_asset_path_valid,
@@ -204,6 +210,7 @@ from sim_runtime import (
     sim_set_joint,
     sim_set_level_collider,
     sim_set_velocity,
+    sim_step_frame,
     sim_step_physics_with_audio,
     sim_sync_joints,
     sim_world_destroy,
@@ -1601,19 +1608,32 @@ def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:
     w^.destroy()
 
 
-def test_scene_physics_keeps_real_time_at_low_frame_rates() raises:
+def test_scene_physics_keeps_real_time_at_any_frame_rate() raises:
     var audio = MalphasAudioWorld.empty()
     var scratch = Array[UInt8, 64](fill=255)
     var sp = UInt64(Int(scratch.unsafe_ptr()))
-    for fps in [60, 10, 4]:
+    var keys = InputActionMap.empty()
+    var skin = SkinRuntime.empty()
+    var frame = FrameState(
+        0, 0.0, 0.0, 0, 0, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    )
+    for fps in [144, 60, 10, 4]:
         var w = _tracked_world(64)
         var box = ecs_spawn_archetype(
             w.raw_mut(), _tracked_alloc, _tracked_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_VELOCITY, 0, INVALID_ENTITY, 0, 20, 0
         )
         var physics = PhysicsWorld.empty()
         assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+        scene_set_sim_running(w, 1)
+        var clock = SimClock()
+        assert_true(clock.blend.reserve(_tracked_alloc))
+        var host = SimHost(None, None, sp, 64, HudBuffer(), 0, 0, False, True, False, None)
+        var ticks = 0
         for _ in range(fps):
-            _ = sim_step_physics_with_audio(w, physics, audio, sp, 64, Float32(1.0) / Float32(fps))
+            ticks += sim_step_frame(w, physics, audio, skin, SlotCues(), keys, clock, frame, host, Float32(1.0) / Float32(fps))
+        assert_equal(ticks, 60)
+        clock.blend.release(_tracked_free)
         assert_almost_equal(ecs_get_telemetry(w.raw(), box).world_y, Float32(15.176), atol=5e-3)
         physics_world_destroy(physics, _tracked_free)
         w^.destroy()

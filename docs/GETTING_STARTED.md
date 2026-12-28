@@ -132,7 +132,7 @@ See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iter
 
 ### Write systems
 
-`tick` in `systems/gameplay.mojo` runs once per frame. These calls of `sim_runtime` take the `Entity` that `find_role` returns, and positions and angles are relative to the parent:
+`tick` in `systems/gameplay.mojo` runs 60 times per second at any frame rate, so `dt` is always 1/60 s. These calls of `sim_runtime` take the `Entity` that `find_role` returns, and positions and angles are relative to the parent:
 
 | Call | Effect |
 | --- | --- |

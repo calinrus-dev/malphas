@@ -133,6 +133,7 @@ from scene.scene_prefabs import (
 )
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_root, scene_sim_running, scene_state_get, scene_state_set
+from renderer.pose_blend import PoseBlend
 from renderer.planner import (
     CameraDataGPU,
     DirtyXformPacket,
@@ -424,7 +425,7 @@ def _mock_read_file(
 
 def _make_empty_frame() -> FrameState:
     return FrameState(
-        0, 0.016, 0.0, 1280, 720, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0,
+        0, 1.0 / 60.0, 0.0, 1280, 720, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0,
         0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 16384, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0,
@@ -508,7 +509,9 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     frame.upload_ring_capacity = 512
     frame.camera_gpu_ptr = UInt64(Int(cams.unsafe_ptr()))
 
-    rhi_sync_scene(ecs, frame, 720.0, 682.0)
+    var blend = PoseBlend()
+    assert_true(blend.reserve(_test_alloc_pages))
+    rhi_sync_scene(ecs, frame, 720.0, 682.0, blend)
     var g_after = ecs_get_telemetry(ecs.raw(), grand)
     assert_almost_equal(g_after.world_x, Float32(1.75), atol=1e-5)
     assert_almost_equal(g_after.world_y, Float32(3.50), atol=1e-5)
@@ -520,14 +523,14 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
 
     # Clean second frame emits 0 packets (O(0) CTZ skip)
     frame.frame_index = 1
-    rhi_sync_scene(ecs, frame, 720.0, 682.0)
+    rhi_sync_scene(ecs, frame, 720.0, 682.0, blend)
     assert_equal(ecs.raw().last_flushed_tiles, UInt32(0))
     assert_equal(frame.dirty_packet_count, UInt32(0))
 
     # Moving root cascades through Depth 0 -> Depth 1 -> Depth 2
     ecs_set_local_pos(ecs.raw_mut(), root, 3.0, 2.0, 3.0)
     frame.frame_index = 2
-    rhi_sync_scene(ecs, frame, 720.0, 682.0)
+    rhi_sync_scene(ecs, frame, 720.0, 682.0, blend)
     assert_almost_equal(ecs_get_telemetry(ecs.raw(), grand).world_x, Float32(3.75), atol=1e-5)
     assert_equal(frame.dirty_packet_count, UInt32(3))
 
@@ -569,6 +572,7 @@ def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:
     assert_equal(emitted_big, UInt32(66000))
     assert_equal(big_ring[65999].gpu_slot, UInt32(65999))
     keep(big_ring)
+    blend.release(_test_free_pages)
     ecs_big^.destroy()
     ecs^.destroy()
 

@@ -194,7 +194,8 @@ def editor_world_init(
     state.ui_atlas_bytes = atlas_bytes
     state.atlas_uploaded = 0
 
-    if not state.editor_ids.init(alloc_fn):
+    if not state.editor_ids.init(alloc_fn) or not state.clock.blend.reserve(alloc_fn):
+        state.editor_ids.release(free_fn)
         free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
         state.ui_atlas_ptr = 0
         state.ui_atlas_bytes = 0
@@ -221,6 +222,7 @@ def editor_world_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.tree_rows_bytes = 0
     audio_world_destroy(state.audio, free_fn)
     pie_destroy(state, free_fn)
+    state.clock.blend.release(free_fn)
     checkpoint_bank_destroy(state.checkpoints, free_fn)
     undo_destroy(state.undo, free_fn)
     ui_ctx_destroy(state.ui_ctx, free_fn)
@@ -546,7 +548,7 @@ def step_workbench_world(
     frame.request_idle_wait = 0
     # An idle host sleeps until the next input, so pending edits are copied now.
     if can_try_idle and not recovery_tick(state, frame, alloc_fn, free_fn, idle=True):
-        rhi_sync_scene(state.ecs, frame, vp.w, vp.h, play_view(state))
+        rhi_sync_scene(state.ecs, frame, vp.w, vp.h, state.clock.blend, state.clock.alpha(), play_view(state))
         _write_ortho_camera(state, frame, vp.w / max(vp.h, Float32(1.0)))
         rhi_sync_frame_inputs(state.ecs, frame)
         frame.selected_entity_id = entity_index(state.selected_entity_id)
@@ -697,8 +699,8 @@ def step_workbench_world(
     frame.vp_y = UInt32(max(Int(vp.y), 0))
     frame.vp_w = UInt32(max(Int(vp.w), 1))
     frame.vp_h = UInt32(max(Int(vp.h), 1))
-    rhi_sync_scene(state.ecs, frame, vp.w, vp.h, play_view(state))
-    _ = skin_runtime_show(state.skin, frame)
+    rhi_sync_scene(state.ecs, frame, vp.w, vp.h, state.clock.blend, state.clock.alpha(), play_view(state))
+    _ = skin_runtime_show(state.skin, frame, state.clock.alpha())
     _write_ortho_camera(state, frame, aspect)
     rhi_sync_frame_inputs(state.ecs, frame)
 

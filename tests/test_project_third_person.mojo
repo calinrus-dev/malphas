@@ -1,12 +1,15 @@
-"""Run the third-person template through the per-frame steps of the Player, into a wall and into two loose boxes."""
+"""Run the third-person template through the ticks of the hosts, into a wall and into two loose boxes."""
 
 from std.benchmark import keep
 from std.ffi import OwnedDLHandle, external_call
 from std.memory import OpaquePointer
 from std.sys import argv
 from std.testing import assert_equal, assert_true
+from std.utils import StaticTuple
 
 from abi.host import HostIoTable
+from anim_runtime.skin_cues import SlotCues
+from anim_runtime.skin_runtime import SkinRuntime
 from audio import MalphasAudioWorld
 from ecs import World
 from ecs.archetype import entity_index
@@ -16,11 +19,9 @@ from ecs.slab import (
 from ecs.world import ecs_despawn, ecs_get_telemetry, ecs_spawn_archetype
 from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, INPUT_MOD_SHIFT, InputActionMap
 from physics import PhysicsWorld, physics_world_destroy
-from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_root, scene_state_get
 from sim_runtime import (
-    LogText, make_third_person_input_map, sim_bind_physics_resource, sim_build_physics, sim_load_mscene,
-    sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
+    HudBuffer, LogText, ProjectIo, SimClock, SimHost, make_third_person_input_map, sim_build_physics, sim_load_mscene, sim_tick,
 )
 from vfs.scene_fmt import MsceneCamera
 
@@ -57,17 +58,6 @@ def _write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin]
     return -1
 
 
-def _frame(
-    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, keys: InputActionMap, scratch: UInt64, tick: UInt64
-) raises:
-    """What the Player does with a project in a frame, in its order."""
-    _ = sim_step_physics_with_audio(world, physics, audio, scratch, SCRATCH_BYTES, DT)
-    sim_bind_physics_resource(world, physics)
-    assert_equal(sim_tick_project_systems(world, audio, keys, DT, tick), Int32(0))
-    sim_mark_synced_positions(world, physics)
-    _ = scene_step_simulation(world, DT, 1, None, False)  # The body follows the new pose.
-
-
 def _speed_ahead(world: World, entity: UInt64) -> Float32:
     """The Velocity component along -Z, where W leads."""
     var rec = world.raw().entities()[unsafe_offset=Int(entity_index(entity))]
@@ -99,6 +89,12 @@ def main() raises:
     assert_true(sim_build_physics(physics, world, _alloc, _free))
     var audio = MalphasAudioWorld()
     var scratch = _alloc(SCRATCH_BYTES, 64).value()
+    var skin = SkinRuntime.empty()
+    var clock = SimClock()
+    assert_true(clock.blend.reserve(_alloc))
+    var folder = Pointer[UInt8, ImmUntrackedOrigin](unsafe_from_address=Int(scene.as_bytes().unsafe_ptr()))
+    var service = ProjectIo(io, UInt64(Int(folder)), UInt64(Int(tick)), 1, 0, StaticTuple[UInt8, 80](fill=0))
+    var host = SimHost(service, folder, UInt64(Int(scratch)), SCRATCH_BYTES, HudBuffer(), 0, 0, False, True, False, None)
 
     var keys = make_third_person_input_map()
     var start = ecs_get_telemetry(world.raw(), AVATAR)
@@ -112,7 +108,7 @@ def main() raises:
             keys.push_event(INPUT_EVENT_KEY_UP, UInt32(ord("D")), 0, 0)
             keys.push_event(INPUT_EVENT_KEY, UInt32(ord("J")), 0, 0)
         keys.evaluate(DT)
-        _frame(world, physics, audio, keys, UInt64(Int(scratch)), UInt64(Int(tick)))
+        sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
         var at = ecs_get_telemetry(world.raw(), AVATAR)
         farthest = max(farthest, at.local_x)
         if frame < 120:
@@ -140,7 +136,7 @@ def main() raises:
             if frame == 0 and modifiers == 0:
                 keys.push_event(INPUT_EVENT_KEY, UInt32(ord("W")), 0, 0)
             keys.evaluate(DT)
-            _frame(world, physics, audio, keys, UInt64(Int(scratch)), UInt64(Int(tick)))
+            sim_tick(world, physics, audio, skin, SlotCues(), keys, clock, 0, host)
             fastest = max(fastest, _speed_ahead(world, box))
         if modifiers == 0:
             assert_true(3.2 < fastest and fastest < 3.6, String("The box does not slide at walking speed: ", fastest))
@@ -150,8 +146,12 @@ def main() raises:
         assert_true(slid > 1.0, String("The box stayed behind: ", slid))
         assert_true(ecs_despawn(world.raw_mut(), box))
 
+    assert_true(not clock.refused)
+    keep(scene)
+    clock.blend.release(_free)
     physics_world_destroy(physics, _free)
     _free(scratch, SCRATCH_BYTES)
     _free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snapshot)), capacity)
     world^.destroy()
+    keep(module)  # `service` has only the address of its tick, and the last use of the handle closes the library.
     print("Third-person project passed")

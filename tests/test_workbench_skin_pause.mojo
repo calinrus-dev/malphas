@@ -28,9 +28,9 @@ from workbench.state import EDITOR_MODE_PAUSED, EditorWorldState
 def draw(mut s: EditorWorldState, mut f: FrameState) -> Float32:
     var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
     var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
-    f.dt_seconds = 0.04
+    f.dt_seconds = 1.0 / 30.0
     f.frame_index += 1
-    f.time_seconds += 0.04
+    f.time_seconds += f.dt_seconds
     _ = step_workbench_world(s, f, caps, prims, 16384, _test_alloc_pages, _test_free_pages, None, False)
     return skin_runtime_get_slot(s.skin, 0).time_s
 
@@ -80,13 +80,13 @@ def check_cues(mut s: EditorWorldState, mut f: FrameState, place: Vec3f) raises:
         assert_true(editor_dispatch_command(s, f, cue, _test_alloc_pages, _test_free_pages).ok)
 
     ref foley = s.audio.foley.value()[]
-    for _ in range(25):  # One loop of the clip
+    for _ in range(30):  # One loop of the clip
         _ = draw(s, f)
     assert_equal((foley.bank.active_voices(), len(bursts), skin_runtime_get_fsm_state(s.skin, 0)), (0, 0, 0))
 
     # Nothing renders the sound here, so each voice that starts still plays at the end.
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
-    for _ in range(25):
+    for _ in range(30):
         if foley.bank.active_voices() == 0:
             _ = draw(s, f)
     assert_equal((foley.bank.active_voices(), len(bursts)), (1, 1))
@@ -129,13 +129,13 @@ def main() raises:
     assert_true(agent_command(s, f, '{"tool":"add_animation"}'))
     check_commands(s, f)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
-    # Steps during a running Play also advance 1/60 s per frame. The next frame uses the host frame time again.
+    # Steps during a running Play also advance 1/60 s per frame. The next frame runs the two ticks of its time again.
     assert_true(agent_command(s, f, '{"tool":"play_step","ticks":2}'))
     var stepped = draw(s, f)
     assert_true(stepped > 0)
     assert_almost_equal(draw(s, f), stepped + Float32(1.0 / 60.0), atol=1e-5)
     var time = draw(s, f)
-    assert_almost_equal(time, stepped + Float32(1.0 / 60.0) + Float32(0.04), atol=1e-5)
+    assert_almost_equal(time, stepped + Float32(1.0 / 60.0) + Float32(1.0 / 30.0), atol=1e-5)
     var calls = _u32p(mock, OFF_CALLS)[]
     assert_true(calls > 0)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))

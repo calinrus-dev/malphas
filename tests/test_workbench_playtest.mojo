@@ -93,6 +93,7 @@ def check_play(mut s: EditorWorldState, mut f: FrameState) raises:
     _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[3.2000,3.0000,1.0000]')
 
     # During a running Play, a step holds its keys for its ticks only.
+    f.dt_seconds = 1.0 / 60.0
     _check(s, f, '{"tool":"play_toggle"}', '"ok":true')
     _check(s, f, '{"tool":"play_step","ticks":3,"keys":["A"]}', '"ok":true')
     _frames(s, f, 5)

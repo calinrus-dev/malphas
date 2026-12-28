@@ -125,9 +125,7 @@ def _push(mut world: World, physics: PhysicsWorld, avatar: ThirdPersonController
 
 
 def tick(mut world: World, keys: InputActionMap, dt: Float32):
-    """Runs after the physics step of each frame, in Workbench Play and in the Player."""
-    if dt <= 0.0:
-        return
+    """Runs after the physics step of each tick of 1/60 s, in Workbench Play and in the Player."""
     var relic = find_role(world, "spin", STARTER_RELIC)
     if relic:
         rotate_y(world, relic.value(), dt * RELIC_TURN_RATE)

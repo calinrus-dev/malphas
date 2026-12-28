@@ -122,9 +122,8 @@ def physics_snapshot_load(
     mut world: PhysicsWorld, mut bank: PhysicsJointBank, buffer: BytesPtr, bytes: UInt64
 ) -> Bool:
     """Puts back a snapshot of a world and a bank of the same capacity. Handles of its bodies are valid
-    again, those of later ones are not. The hulls of its bodies have to be where they were, and a
-    stepper that blends positions needs `physics_stepper_forget`. Returns False, and changes nothing, if
-    it does not fit."""
+    again, those of later ones are not. The hulls of its bodies have to be where they were.
+    Returns False, and changes nothing, if it does not fit."""
     if world.storage_ptr == 0 or bytes < UInt64(size_of[_Header]()):
         return False
     var header = _Header(0, 0, 0, 0.0)
