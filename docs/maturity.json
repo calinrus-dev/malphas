@@ -251,7 +251,7 @@
         { "label": "test_malphas_mcp", "path": "tests/test_malphas_mcp.py" },
         { "label": "test_pal_watcher", "path": "tests/test_pal_watcher.c" }
       ],
-      "known_limit": "15 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC remains open.",
+      "known_limit": "14 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC remains open.",
       "checks": {
         "file_exists": [
           "runtime/workbench/documents.mojo",
