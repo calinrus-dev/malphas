@@ -131,7 +131,7 @@ The rest of that tick still runs. Then the host loads the file and replaces the 
 - The new scene starts at tick 0 with its own entities, bodies, camera and HUD. Voices stop, and the gain of the buses returns to 1.
 - A resource goes on in the next scene if its type has the `SessionState` trait of `ecs`: `struct Score(Movable, SessionState)`. Do not keep an `Entity` in it. The other resources end with their world.
 - Keys and buttons that are down stay down without a second press. A captured pointer stays captured if the new scene asks for it in its first tick.
-- `sim_change_scene` returns `False` for a name that the manifest cannot hold. If the scene is not in `scenes=`, its file is missing or damaged, or memory runs out, the game goes on in the running scene and the log says why. Later calls with that name return `False` until another scene loads.
+- `sim_change_scene` returns `False` for a name that the manifest cannot hold. If the scene is not in `scenes=`, its file is missing or damaged, or memory runs out, the game goes on in the running scene and the log says why. Only the last name that failed is remembered: calls with it return `False` until another scene loads or another name fails.
 - Loading takes place inside the frame, so a large scene shows as a pause.
 - R in the Player restarts the scene that runs, without the `SessionState` resources. Stop in Workbench returns to the open scene. If the project comes back to that scene during Play, it loads the saved file, without unsaved edits.
 

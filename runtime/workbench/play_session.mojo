@@ -256,7 +256,7 @@ def pie_enter_scene(
     _keep_registrations(state, alloc_fn, free_fn)
     var note = LogText()
     var entered = sim_enter_scene(
-        state.ecs, state.physics, state.audio, state.skin, state.clock, frame, root, alloc_fn, free_fn, note,
+        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, frame, root, alloc_fn, free_fn, note,
     )
     if note.view():
         editor_set_status(state, note.view(), LOG_WARN if entered else LOG_ERR)
@@ -301,6 +301,8 @@ def pie_stop(
     scene_set_sim_running(state.ecs, 0)
     state.cam_anim_active = 0
     ecs_mark_all_sim_dirty(state.ecs.raw_mut())
+    if state.pie_left_scene:  # Its ids are those of other objects here.
+        state.tree_selection.clear()
     var saved = state.pie_saved_selected
     state.selected_entity_id = saved if state.ecs.is_alive(Entity.from_raw(saved)) else scene_root(state.ecs)
     state.layout_dirty = 1

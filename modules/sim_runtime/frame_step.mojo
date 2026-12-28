@@ -9,7 +9,7 @@ from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
-from input import InputActionMap
+from input import MAX_INPUT_ACTIONS, InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
 from renderer.planner import rhi_keep_poses
@@ -65,8 +65,9 @@ struct SimClock(Movable):
         self.blend.entries = pages
         self.blend.forget()
 
-    def enter_scene(mut self):
-        """Tick 0 of another world, with the keys that are down."""
+    def enter_scene(mut self, mut keys: InputActionMap):
+        """Tick 0 of another world, with the keys that are down but no buffered press."""
+        keys.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
         self.ticks = 0
         self.debt = 0.0
         self.blend.forget()

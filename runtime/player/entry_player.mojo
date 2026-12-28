@@ -431,8 +431,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         if sim_scene_requested(wp[].ecs):
             var note = LogText()
             var entered = sim_enter_scene(
-                wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].clock, fp[], _project_root(game.service.value()),
-                h[].alloc_pages_fn, h[].free_pages_fn, note,
+                wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[],
+                _project_root(game.service.value()), h[].alloc_pages_fn, h[].free_pages_fn, note,
             )
             if entered:  # R starts this scene from now on.
                 free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)

@@ -7,6 +7,7 @@ from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_memory import free_pages
 from ecs.world_storage import ecs_move_session_resources
+from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_world_destroy
 from sim_runtime.frame_step import SimClock
@@ -33,8 +34,9 @@ struct AuthoredScene(TrivialRegisterPassable):
 
 
 def sim_enter_scene(
-    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime, mut clock: SimClock,
-    mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
+    mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
+    mut keys: InputActionMap, mut clock: SimClock, mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin],
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
 ) -> Optional[AuthoredScene]:
     """Loads the scene that the last tick asked for and starts it at tick 0. The host calls it when `sim_scene_requested`.
 
@@ -81,7 +83,7 @@ def sim_enter_scene(
     sim_world_destroy(world, free_fn)
     world = next^
     physics = bodies^
-    clock.enter_scene()
+    clock.enter_scene(keys)
     frame.sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     _ = skin_runtime_sync(skin, frame, alloc_fn, free_fn)  # A .glb of the scene can have rebuilt the pools.
     skin_runtime_rewind(skin)

@@ -9,6 +9,7 @@ from abi.host import (
     HostIoTable,
 )
 from ecs import SessionState, World
+from ecs.archetype import INVALID_ENTITY
 from ecs.planar_meta import _fnv_u64
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_spawn_archetype
@@ -68,12 +69,14 @@ struct Visit(Movable):
     var ticks: UInt64
     var held: UInt64
     var jumps: UInt64
+    var buffered: UInt64
     var releases: UInt64
 
     def __init__(out self):
         self.ticks = 0
         self.held = 0
         self.jumps = 0
+        self.buffered = 0
         self.releases = 0
 
     def __deinit__(deinit self):
@@ -123,6 +126,7 @@ def _tour(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C")
     visit.ticks += 1
     visit.held += UInt64(Int(held.action_down(GAMEPLAY_ACTION_JUMP)))
     visit.jumps += UInt64(Int(held.action_just_pressed(GAMEPLAY_ACTION_JUMP)))
+    visit.buffered += UInt64(Int(held.action_buffered(GAMEPLAY_ACTION_JUMP)))
     visit.releases += UInt64(Int(held.action_just_released(GAMEPLAY_ACTION_JUMP)))
     # In the second scene the types get their ids in another order.
     if trip.scenes == 2:
@@ -291,13 +295,15 @@ def check_input(mut pio: ProjectIo, stage: Stage, flow: String) raises:
             var left = rig.world()[].take_resource[Visit]()
             var visit = left.take()
             assert_equal((visit.ticks, visit.held, visit.jumps, visit.releases), (UInt64(4), UInt64(2), UInt64(0), UInt64(1)))
+            assert_equal(visit.buffered, UInt64(0))  # From the first tick on, inside the 0.12 s of the old press.
             rig.close()
 
 
 def check_workbench(mut pio: ProjectIo, stage: Stage, flow: String) raises:
-    """Stop goes back to the open scene, with its components and its GI switch. A step while paused leaves the game paused."""
+    """Stop goes back to the open scene, with its components, selection and GI switch, also after a failed load. A step
+    while paused leaves the game paused."""
     var registry = List[UInt64]()
-    for ask in [0, 1]:
+    for ask in [0, 1, 4]:
         var rig = _open(pio, flow, stage, False, UInt64(ask))
         var authored = rig.wb.pie_authored.raw().entities_ptr
         var selected = rig.wb.pie_saved_selected
@@ -308,18 +314,30 @@ def check_workbench(mut pio: ProjectIo, stage: Stage, flow: String) raises:
         if ask == 1:
             assert_equal(rig.clock()[].ticks, UInt64(0))
             assert_equal(rig.wb.selected_entity_id, scene_root(rig.wb.ecs))
+        assert_equal(_script()[].answers, UInt64(Int(ask != 0)))
+        assert_equal(rig.wb.pie_left_scene, ask == 1)
         rig.run(3, FIXED_DT)
         assert_equal(scene_sim_running(rig.wb.ecs), UInt32(0))
         assert_equal(rig.clock()[].ticks, UInt64(0) if ask == 1 else ASK_TICK)
         rig.command(CMD_PLAY_TOGGLE)
         rig.run(20, FIXED_DT)
+        rig.wb.selected_entity_id = INVALID_ENTITY
+        if ask == 1:  # Two objects of the other scene, the main one with the id of the saved selection.
+            rig.wb.selected_entity_id = selected
+            assert_true(rig.wb.tree_selection.reserve(2, _test_alloc_pages, _test_free_pages))
+            rig.wb.tree_selection.ids()[unsafe_offset=0] = selected
+            rig.wb.tree_selection.ids()[unsafe_offset=1] = selected + 1
+            rig.wb.tree_selection.count = 2
+            rig.wb.tree_selection.primary = selected
         rig.command(CMD_PLAY_STOP)
+        assert_equal(rig.wb.tree_selection.count, 0)
         assert_equal((rig.wb.ecs.raw().entities_ptr, rig.wb.selected_entity_id), (authored, selected))
         assert_equal(rig.frame()[].sirius_guiding_enabled, UInt32(1))
         assert_equal(_script()[].ended, UInt64(1))
         registry.append(_registry(rig.wb.ecs))
         rig.close()
     assert_equal(registry[0], registry[1])
+    assert_equal(registry[0], registry[2])
 
 
 def main() raises:

@@ -47,9 +47,9 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Optional[Bool]:
             menu.open = False
             menu.respawn = chosen == RESPAWN
             if chosen == NEW_GAME and sim_change_scene(world, "main"):
-                print("MENU new game", flush=True)
-                return None
-            print(StaticString("MENU respawn") if menu.respawn else StaticString("MENU resume"), flush=True)
+                print("MENU new game", flush=True)  # If the scene does not load, the game goes on with the menu closed.
+            else:
+                print(StaticString("MENU respawn") if menu.respawn else StaticString("MENU resume"), flush=True)
     if menu.open != was_open:
         scene_capture_pointer(world, not menu.open)
     var result = Optional[Bool](None)
