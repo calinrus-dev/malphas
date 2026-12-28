@@ -1,0 +1,32 @@
+{
+"gpu": "NVIDIA GeForce RTX 3070 Ti Laptop GPU",
+"frames": 64,
+"T1": {
+  "01_cornell_classic": {"roi_psnr_db": 29.327, "roi_energy_ratio": 1.0041, "flip_mean": 0.0927},
+  "02_cornell_glossy_boxes": {"roi_psnr_db": 27.549, "roi_energy_ratio": 1.0157, "flip_mean": 0.12768},
+  "03_slit_aperture_indirect": {"roi_psnr_db": 24.443, "roi_energy_ratio": 1.0753, "flip_mean": 0.14439},
+  "04_rough_metallic_gallery": {"roi_psnr_db": 23.586, "roi_energy_ratio": 1.1237, "flip_mean": 0.16372},
+  "05_small_area_contact": {"roi_psnr_db": 33.944, "roi_energy_ratio": 0.972, "flip_mean": 0.08109},
+  "06_color_bleed_corridor": {"roi_psnr_db": 29.72, "roi_energy_ratio": 0.3396, "flip_mean": 0.06294},
+  "07_thin_wall_leak_test": {"roi_psnr_db": 35.533, "roi_energy_ratio": 1.0294, "flip_mean": 0.08405},
+  "08_emissive_grid_16": {"roi_psnr_db": 25.663, "roi_energy_ratio": 0.9887, "flip_mean": 0.14743},
+  "09_grazing_floor_reflections": {"roi_psnr_db": 25.371, "roi_energy_ratio": 1.0925, "flip_mean": 0.19391},
+  "10_double_sided_baffles": {"roi_psnr_db": 26.818, "roi_energy_ratio": 0.9493, "flip_mean": 0.13359},
+  "11_white_furnace_room": {"roi_psnr_db": 31.863, "roi_energy_ratio": 0.9341, "flip_mean": 0.11716},
+  "12_high_contrast_alcove": {"roi_psnr_db": 27.095, "roi_energy_ratio": 1.0377, "flip_mean": 0.11085}
+},
+"T0": {
+  "01_cornell_classic": {"roi_psnr_db": 27.699, "roi_energy_ratio": 0.986, "flip_mean": 0.11878},
+  "02_cornell_glossy_boxes": {"roi_psnr_db": 26.773, "roi_energy_ratio": 1.0027, "flip_mean": 0.14124},
+  "03_slit_aperture_indirect": {"roi_psnr_db": 24.179, "roi_energy_ratio": 1.0586, "flip_mean": 0.16498},
+  "04_rough_metallic_gallery": {"roi_psnr_db": 24.452, "roi_energy_ratio": 1.0731, "flip_mean": 0.15496},
+  "05_small_area_contact": {"roi_psnr_db": 29.495, "roi_energy_ratio": 0.9289, "flip_mean": 0.11725},
+  "06_color_bleed_corridor": {"roi_psnr_db": 28.909, "roi_energy_ratio": 0.2478, "flip_mean": 0.06941},
+  "07_thin_wall_leak_test": {"roi_psnr_db": 35.147, "roi_energy_ratio": 1.0071, "flip_mean": 0.09303},
+  "08_emissive_grid_16": {"roi_psnr_db": 25.31, "roi_energy_ratio": 0.9757, "flip_mean": 0.15836},
+  "09_grazing_floor_reflections": {"roi_psnr_db": 26.093, "roi_energy_ratio": 1.0797, "flip_mean": 0.19028},
+  "10_double_sided_baffles": {"roi_psnr_db": 26.246, "roi_energy_ratio": 0.9257, "flip_mean": 0.15397},
+  "11_white_furnace_room": {"roi_psnr_db": 29.405, "roi_energy_ratio": 0.9082, "flip_mean": 0.14121},
+  "12_high_contrast_alcove": {"roi_psnr_db": 27.461, "roi_energy_ratio": 1.0324, "flip_mean": 0.10549}
+}
+}
