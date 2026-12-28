@@ -14,13 +14,16 @@ from workbench.documents import (
 from workbench.play_session import pie_enter, scene_load_default
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import (
-    CloseChoice, recovery_due, recovery_open, recovery_save_if_due, recovery_tick, resolve_close,
+    CloseChoice, recovery_due, recovery_open, recovery_save_if_due, recovery_save_on_shutdown, recovery_tick,
+    resolve_close,
 )
 from workbench.state import EditorWorldState, RecoverySession, editor_set_custom_accent
 from workbench.state_fmt import text_ptr
 from workbench.undo import undo_push
-from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project
-from workbench.commands import CMD_LOAD_SCENE, CMD_SAVE_SCENE
+from scene_fixtures import (
+    WRITE_FAILS, disk_counter, disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project,
+)
+from workbench.commands import CMD_LOAD_SCENE, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE
 from workbench.workspace_io import (
     workbench_layout_flush,
     workbench_layout_load,
@@ -140,6 +143,7 @@ def check_crash_copy() raises:
     assert_true(next.recovery.pending)
     move_x(next, frame, -4)
     tick(next, frame, 100, True)
+    recovery_save_on_shutdown(next, frame, _test_alloc_pages, _test_free_pages)
     assert_true(disk_read(copy) == crashed)
     var offer = next.recovery.copy()
     assert_true(recovery_open(offer, next, frame, io, text_ptr(offer.path), _test_alloc_pages, _test_free_pages))
@@ -163,6 +167,32 @@ def check_crash_copy() raises:
     _ = io.audio_table_ptr
     disk_remove_dir(dir, ["hall.mscene", "hall.mscene.recovery"])
     disk_remove_dir(elsewhere, [])
+
+
+def check_copy_after_play() raises:
+    """If the copy before Play fails, the shutdown saves the authored scene and not the world of Play."""
+    var dir = disk_temp_dir()
+    var io = disk_io()
+    var frame = _make_empty_frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    use_project(state, dir)
+    name_scene(state, "hall")
+    var moved = state.selected_entity_id
+    move_x(state, frame, 31)
+    disk_counter(WRITE_FAILS)[] = 1
+    assert_true(run(state, frame, CMD_PLAY_TOGGLE))
+    disk_counter(WRITE_FAILS)[] = 0
+    ecs_set_local_pos(state.ecs.raw_mut(), moved, 117, 0, 0)
+    recovery_save_on_shutdown(state, frame, _test_alloc_pages, _test_free_pages)
+    var offer = state.recovery.copy()
+    move_x(state, frame, 5)
+    assert_true(recovery_open(offer, state, frame, io, text_ptr(offer.path), _test_alloc_pages, _test_free_pages))
+    assert_equal(ecs_get_telemetry(state.ecs.raw(), moved).local_x, Float32(31))
+    editor_world_destroy(state, _test_free_pages)
+    _ = io.audio_table_ptr
+    disk_remove_dir(dir, ["hall.mscene.recovery"])
 
 
 def main() raises:
@@ -235,6 +265,7 @@ def main() raises:
     assert_equal(state.left_w, Float32(277.0))
 
     check_crash_copy()
+    check_copy_after_play()
 
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]

@@ -100,6 +100,7 @@ from workbench.play_session import (
     scene_load_default,
     scene_save_default,
 )
+from workbench.recovery import recovery_tick
 from workbench.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PLAY,
@@ -268,6 +269,7 @@ def editor_dispatch_command(
 
     if cmd.kind == CMD_PLAY_TOGGLE:
         if state.mode == EDITOR_MODE_EDIT:
+            _ = recovery_tick(state, frame, alloc_fn, free_fn, force=True)  # A project system can crash the editor.
             guard pie_enter(state, alloc_fn, free_fn, frame.render_table()) else:
                 return CommandResult.fail()
             if cmd.arg0 != 0:
