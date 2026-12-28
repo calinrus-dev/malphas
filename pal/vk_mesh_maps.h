@@ -15,6 +15,7 @@
  * memory, because a small file can hold huge images. */
 #define IMPORT_MAP_BATCH  8u
 #define IMPORT_MAP_PIXELS (PAL_IMAGE_MAX_DIM * PAL_IMAGE_MAX_DIM)
+#define IMPORT_OVER_BUDGET "The imported files would take more than 2 GiB" /* MAX_IMPORT_BYTES */
 
 /* One GPU texture: a color image, or a normal and a metallic-roughness image in the channels of nrm_arm_slot. */
 typedef struct ImportMap {
@@ -233,7 +234,7 @@ static void fill_color_tables(ImportMaps* im) {
 }
 
 /* Decodes and uploads the list, and gives the materials their bindless slots. */
-static const char* upload_maps(MalphasVkRenderer* r, ImportMaps* im, MeshImport* rec) {
+static const char* upload_maps(MalphasVkRenderer* r, ImportMaps* im, MeshImport* rec, uint64_t free_bytes) {
     const MalphasJobFn job = decode_map_job;
     void* fn = NULL;
     memcpy(&fn, &job, sizeof(fn));
@@ -256,16 +257,18 @@ static const char* upload_maps(MalphasVkRenderer* r, ImportMaps* im, MeshImport*
                 if (im->skipped++ == 0u) im->reason = m->problem;
             }
             if (!m->pixels) continue;
+            for (uint32_t i = 0u; i < m->view.header.mip_count; ++i) rec->bytes += m->view.mip_sizes[i];
             views[n]  = m->view;
             used[n++] = m;
         }
         PoolTexture* const textures = rec->textures + rec->texture_count;
-        const int uploaded = n == 0u || malphas_vk_tex_upload(r, views, n, textures) == 0;
+        const int fits     = rec->bytes <= free_bytes;
+        const int uploaded = fits && (n == 0u || malphas_vk_tex_upload(r, views, n, textures) == 0);
         for (uint32_t i = 0u; i < n; ++i) {
             if (uploaded) used[i]->slot = textures[i].slot;
             free(used[i]->pixels);
         }
-        if (!uploaded) return "The texture table or the GPU memory is full";
+        if (!uploaded) return fits ? "The texture table or the GPU memory is full" : IMPORT_OVER_BUDGET;
         rec->texture_count += n;
     }
     MalphasGlbInstance* const objects = (MalphasGlbInstance*)(uintptr_t)rec->result.instances_ptr;

@@ -56,7 +56,7 @@ Use a Vulkan desktop. Repeat with `instanced.mpak` from the same camera. Check s
 
 ## Drop a file on Workbench
 
-Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes and textures join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Skins, animations and lights are not imported.
+Drop a `.glb` on the Workbench window (X11 or Windows), or start the host with `--import <file.glb>`. Its meshes and textures join the live pool without a bake, and its objects arrive in one group that Undo removes. Node rotations are baked into the meshes. Skins, animations and lights are not imported. The vertices, indices and textures of all the files imported since the host started, those of scenes opened before included, take at most 2 GiB. A file that would exceed this is refused.
 
 With a project open, Workbench copies the file to the assets folder under a name of ASCII letters, digits, `-` and `_`. If a different file has that name already, the copy gets a number. A file that lies in the assets folder, or below it, stays where it is if its path from the project folder has at most 62 bytes. Every object keeps this path and its place in the file (`MeshAssetRef`), so Workbench and the Player load the meshes and textures with the scene, and `malphas pack` ships the file. Open the scene again to see a file that you exported anew. Where the file or an object in it is missing, a cube shows and the Console names the file. Without a project the file is not copied, and a saved scene does not keep the meshes.
 

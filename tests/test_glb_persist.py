@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
+from live_requirements import unavailable  # noqa: E402
 from malphas_ctl import advance_play  # noqa: E402
 from new_project import create_project  # noqa: E402
 from playtest_runner import HOST_OPTIONS, Ask, _editor  # noqa: E402
@@ -40,6 +41,7 @@ VIEW = (
 SIZE = ("--width", "320", "--height", "180")
 TICKS = 240
 RADIUS = 0.5  # Of the sphere of Workbench
+RED, GREEN, BLUE = (230, 40, 30), (40, 200, 40), (30, 60, 220)
 Point = tuple[float, float, float]
 
 
@@ -55,7 +57,7 @@ def tile() -> list[list[Point]]:
     return [[corners[i] for i in face] for face in faces]
 
 
-def model() -> bytes:
+def model(*colors: tuple[int, int, int], z: float = 0) -> bytes:
     """The trough at a height of 1 m and the tile beside it, with a color per quarter of each quad."""
     parts: list[bytes] = []
     accessors, meshes = [], []
@@ -80,10 +82,10 @@ def model() -> bytes:
         ]
         attributes = {"POSITION": first, "NORMAL": first + 1, "TEXCOORD_0": first + 2}
         meshes.append({"primitives": [{"attributes": attributes, "indices": first + 3, "material": 0}]})
-    parts.append(png((230, 40, 30), (40, 200, 40), (30, 60, 220), (230, 200, 40)))
+    parts.append(png(*colors))
     return pack_glb({
         "scene": 0, "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"mesh": 0, "translation": [0, 1, 0]}, {"mesh": 1, "translation": [3.5, 1, 0]}],
+        "nodes": [{"mesh": 0, "translation": [0, 1, z]}, {"mesh": 1, "translation": [3.5, 1, z]}],
         "meshes": meshes, "materials": [surface(baseColorTexture={"index": 0})], "accessors": accessors,
         "textures": [{"source": 0}], "images": [{"bufferView": len(parts) - 1, "mimeType": "image/png"}],
     }, parts)
@@ -95,15 +97,16 @@ class GlbReachTests(unittest.TestCase):
         self.assertEqual({name: program.explain(name)[0] for name in COLLIDER_SYMBOLS}, dict.fromkeys(COLLIDER_SYMBOLS, "product"))
 
 
-@unittest.skipIf(MISSING or not PLAYER.exists(), "build the PAL, the shaders and both cores first")
 class GlbPersistTests(unittest.TestCase):
     def setUp(self) -> None:
+        if MISSING or not PLAYER.exists():
+            unavailable("build the PAL, the shaders and both cores first")
         directory = tempfile.TemporaryDirectory(prefix="malphas-glb-")
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
         self.game = self.folder / "game"
         create_project(self.game)
-        (self.folder / "My model.glb").write_bytes(model())
+        (self.folder / "My model.glb").write_bytes(model(RED, GREEN, BLUE, (230, 200, 40)))
 
     def command(self, core: Path, *options: str) -> list[str]:
         host = [str(HOST), "--core", str(core), "--shaders", str(SHADERS), "--pak", "@builtin"]
@@ -118,14 +121,21 @@ class GlbPersistTests(unittest.TestCase):
                 pass
             yield ask
 
-    def render(self, core: Path, frames: int) -> PpmImage:
-        """The last of some frames of the saved scene, which the Player spends playing."""
+    def render(self, core: Path, frames: int, lost: bool = False) -> PpmImage:
+        """The last of some frames of the saved scene, which the Player spends playing. The scene loads its files in one
+        rebuild of the mesh pool, after the one at startup."""
         command = self.command(core, "--headless-render", *SIZE, "--max-frames", str(frames), *VIEW, "--screenshot", "out.ppm")
         env = {**os.environ, "XDG_RUNTIME_DIR": str(self.folder), "MALPHAS_AUDIO_BACKEND": "null", "MALPHAS_STRICT": "1"}
         run = subprocess.run(command, cwd=self.folder, env=env, capture_output=True, text=True, timeout=300, check=False)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertNotIn("cannot import", run.stderr)
+        self.assertEqual("cannot import" in run.stderr, lost, run.stderr)
+        self.assertEqual(run.stderr.count("MESH POOL |"), 2, run.stderr)
         return read_ppm(self.folder / "out.ppm")
+
+    def shows(self, image: PpmImage, channel: int) -> bool:
+        """Whether a pixel is clearly red, green or blue."""
+        colors = {image.data[i : i + 3] for i in range(0, len(image.data), 3)}
+        return any(color[channel] > max(color[:channel] + color[channel + 1 :]) + 60 for color in colors)
 
     def assert_alike(self, image: PpmImage, reference: PpmImage) -> None:
         self.assertGreater(compare_images(image, reference).psnr, 40)
@@ -163,10 +173,8 @@ class GlbPersistTests(unittest.TestCase):
 
         with self.subTest("the reopened scene and the Player show the same"):
             editor = self.render(CORE, 8)
-            colors = {editor.data[i : i + 3] for i in range(0, len(editor.data), 3)}
             for channel in range(3):  # Red, green and blue quarters, not a gray box
-                others = [k for k in range(3) if k != channel]
-                self.assertTrue(any(color[channel] > max(color[k] for k in others) + 60 for color in colors))
+                self.assertTrue(self.shows(editor, channel))
             self.assert_alike(self.render(PLAYER, 8), editor)
 
         trough_id, tile_id = models
@@ -191,6 +199,21 @@ class GlbPersistTests(unittest.TestCase):
                     self.send(ask, "set_transform", entity_id=entity, x=x, y=y, z=0)
                 self.send(ask, "save_scene")
             self.assert_alike(played, self.render(PLAYER, TICKS))
+
+    def test_a_scene_loads_its_files_in_one_rebuild(self) -> None:
+        names = ("red.glb", "blue.glb", "green.glb")
+        for name, color, z in zip(names, (RED, BLUE, GREEN), (-3, 0, 3)):
+            (self.folder / name).write_bytes(model(color, color, color, color, z=z))
+        with self.workbench(*(option for name in names for option in ("--import", name))) as ask:
+            for entity in (2, 3, 4):  # The objects of the starter scene
+                self.send(ask, "delete_entity", entity_id=entity)
+            self.send(ask, "save_scene")
+        self.assertEqual({file.name for file in (self.game / "assets").iterdir()}, set(names))
+        (self.game / "assets" / "blue.glb").unlink()
+        for core in (CORE, PLAYER):
+            with self.subTest(core=core.parent.name):
+                image = self.render(core, 8, lost=True)
+                self.assertTrue(self.shows(image, 0) and self.shows(image, 1))
 
 
 if __name__ == "__main__":

@@ -86,20 +86,15 @@ def _shown_before(world: World, idx: Int, asset: MeshAssetRef, cid: Int) -> Bool
     return False
 
 
-def sim_load_mesh_assets(
-    mut world: World, host: Optional[HostRenderTable], scene: Pointer[UInt8, ImmAnyOrigin],
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-) -> Tuple[Int, Optional[MeshAssetRef]]:
-    """Gives the objects of a world just read from the file `scene` the meshes and materials of their .glb files.
-
-    Returns how many objects there are, and the first one whose file or place in it is missing. Such an object shows
-    a cube of its size, and finds its mesh again once the file is back.
-    """
+def _bind_mesh_assets(
+    mut world: World, host: HostRenderTable, scene: Pointer[UInt8, ImmAnyOrigin], cid: Int,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, together: Bool,
+) -> Tuple[Int, Optional[MeshAssetRef], Optional[UInt32]]:
+    """The results of `sim_load_mesh_assets`, and the first mesh of the last file that the host took. With `together` the
+    files wait for one rebuild of the pools."""
     var shown = 0
     var lost = Optional[MeshAssetRef](None)
-    var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
-    guard host and cid >= 0 else:
-        return (shown, lost)
+    var last = Optional[UInt32](None)
     var limit = Int(world.raw().next_entity_index)
     for first in range(1, limit):
         var found = _shown_asset(world, first, cid)
@@ -109,8 +104,12 @@ def sim_load_mesh_assets(
         var file = GlbImport.empty()
         if mesh_asset_path_valid(asset.file()):
             var path = _beside(scene, asset.file())
-            file = host.value().load_glb(path.unsafe_ptr().as_imm())[1]
+            var c_path = path.unsafe_ptr().as_imm()
+            var taken = host.stage_glb(c_path) if together else host.load_glb(c_path)
             _ = path[0]
+            file = taken[1]
+            if taken[0] == 0:
+                last = file.first_mesh_id
         for idx in range(first, limit):
             var other = _shown_asset(world, idx, cid)
             if not other or not _same_file(other.value(), asset):
@@ -131,4 +130,23 @@ def sim_load_mesh_assets(
             var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
             _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, one)
             shown += 1
-    return (shown, lost)
+    return (shown, lost, last)
+
+
+def sim_load_mesh_assets(
+    mut world: World, host: Optional[HostRenderTable], scene: Pointer[UInt8, ImmAnyOrigin],
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Tuple[Int, Optional[MeshAssetRef]]:
+    """Gives the objects of a world just read from the file `scene` the meshes and materials of their .glb files.
+
+    Returns how many objects there are, and the first one whose file or place in it is missing. Such an object shows
+    a cube of its size, and finds its mesh again once the file is back.
+    """
+    var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
+    guard host and cid >= 0 else:
+        return (Int(0), Optional[MeshAssetRef](None))
+    var bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, True)
+    if bound[2] and not host.value().glb_of(bound[2].value()):
+        # The files do not fit together. One by one, those that fit stay.
+        bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, False)
+    return (bound[0], bound[1])

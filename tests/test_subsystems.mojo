@@ -2102,9 +2102,13 @@ def test_level_collider_scale() raises:
 
 
 struct _MeshHost:
-    """A renderer with one imported file. Its meshes follow `first_mesh_id`: a slab, a plinth and a flat card."""
+    """A renderer whose imported files hold the same meshes from `first_mesh_id` on: a slab, a plinth and a flat card."""
     var file: GlbImport
+    var full: Bool  # No room for big.glb, which shows when the pool is rebuilt
+    var waiting: Int
+    var stages: Int
     var loads: Int
+    var queries: Int
     var path: Array[UInt8, 64]
     var points: List[Vec3f]
     var triangles: List[UInt32]
@@ -2113,7 +2117,11 @@ struct _MeshHost:
 
     def __init__(out self):
         self.file = GlbImport.empty()
+        self.full = False
+        self.waiting = 0
+        self.stages = 0
         self.loads = 0
+        self.queries = 0
         self.path = Array[UInt8, 64](fill=0)
         self.points = _corners(Vec3f(0.5, 0.1, 0.5), 1.0)
         self.points.extend(_corners(Vec3f(0.3, 0.5, 0.3), 0.5))
@@ -2144,15 +2152,28 @@ def _import_glb(
     result: OpaquePointer[MutUntrackedOrigin],
 ) abi("C") -> Int32:
     ref host = ctx.unsafe_bitcast[_MeshHost]()[]
+    var file = host.file
     if path:
-        host.loads += 1
         for i in range(64):
             host.path[i] = path.value()[unsafe_offset=i]
             if host.path[i] == 0:
                 break
-    elif not host.file.mesh_of(mesh):
-        return -1
-    result.unsafe_bitcast[GlbImport]()[] = host.file
+        if mesh != 0:
+            file.first_mesh_id += UInt32(3 * host.waiting)
+            file.first_material_id += UInt32(3 * host.waiting)
+            host.waiting += 1
+            host.stages += 1
+        else:
+            host.loads += 1
+            if host.full and bytes_equal(Span(host.path), "/home/me/game/assets/big.glb\0"):
+                return -1
+    else:
+        var batch = host.waiting
+        host.waiting = 0
+        host.queries += 1
+        if (host.full and batch > 0) or mesh - file.first_mesh_id >= UInt32(3 * max(batch, 1)):
+            return -1
+    result.unsafe_bitcast[GlbImport]()[] = file
     return 0
 
 
@@ -2283,7 +2304,9 @@ def test_scene_finds_its_mesh_files() raises:
         var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
         assert_equal(result[0], 4)
         assert_equal(result[1].value().object, 3)
-        assert_equal(host.loads, again + 1)
+        assert_equal(host.stages, again + 1)
+        assert_equal(host.queries, again + 1)
+        assert_equal(host.loads, 0)
         assert_true(bytes_equal(Span(host.path), "/home/me/game/assets/ramp.glb\0"))
         for i in range(6):
             var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
@@ -2294,6 +2317,47 @@ def test_scene_finds_its_mesh_files() raises:
         host.file.first_mesh_id += 100
         host.file.first_material_id += 100
     w^.destroy()
+
+
+def test_scene_loads_its_mesh_files_together() raises:
+    # Both files fit, the batch fails because big.glb does not fit, and no path is valid.
+    var stages: List[Int] = [2, 2, 0]
+    var queries: List[Int] = [1, 1, 0]
+    var loads: List[Int] = [0, 2, 0]
+    var meshes: List[List[Int]] = [[5, 9, 10], [0, 6, 7], [0, 0, 0]]
+    var materials: List[List[Int]] = [[11, 15, 40], [1, 12, 40], [1, 1, 40]]
+    for run in range(3):
+        var host = _MeshHost()
+        host.publish()
+        host.full = run == 1
+        var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+        var w = World.empty()
+        assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+        _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+        var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+        var assets = [_asset("assets/big.glb", 0, 40), _asset("assets/ramp.glb", 1, 40), _asset("assets/ramp.glb", 2, 39)]
+        if run == 2:
+            assets = [_asset("../big.glb", 0, 40), _asset("../ramp.glb", 1, 40), _asset("../ramp.glb", 2, 39)]
+        var objects = List[UInt64]()
+        for asset in assets:
+            objects.append(ecs_spawn_archetype(
+                w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+            ))
+            assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[len(objects) - 1], cid, asset))
+        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+        assert_equal(result[0], 3)
+        assert_equal(host.stages, stages[run])
+        assert_equal(host.queries, queries[run])
+        assert_equal(host.loads, loads[run])
+        assert_equal(Bool(result[1]), run != 0)
+        if result[1]:
+            assert_equal(result[1].value().object, 0)  # Of big.glb
+        for i in range(3):
+            var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
+            var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+            assert_equal(Int(unpack_mesh_asset_id(meta)), meshes[run][i], String(i))
+            assert_equal(Int(unpack_material_id(meta)), materials[run][i], String(i))
+        w^.destroy()
 
 
 def bytes_equal(a: Span[UInt8, _], b: StaticString) -> Bool:
