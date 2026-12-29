@@ -94,9 +94,11 @@ def _u32p(base: Int, off: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
     return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=base + off)
 
 
-def mock_slot_count(ctx: OpaquePointer[MutUntrackedOrigin]) abi("C") -> UInt32:
-    _ = ctx
-    return 1
+def mock_set_instances(
+    ctx: OpaquePointer[MutUntrackedOrigin], slots: Optional[Pointer[UInt32, ImmAnyOrigin]], count: UInt32,
+    first: Pointer[UInt32, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    return 0 if count == 0 else -2
 
 
 def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
@@ -110,13 +112,6 @@ def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc
     d.parents_ptr = UInt64(b + OFF_PARENTS)
     d.bind_trs_ptr = UInt64(b + OFF_TRS)
     d.inv_bind_ptr = UInt64(b + OFF_IBM)
-    d.clip_channels_ptr = UInt64(b + OFF_CHAN)
-    d.clip_times_ptr = UInt64(b + OFF_TIMES)
-    d.clip_values_ptr = UInt64(b + OFF_VALUES)
-    d.clip_channel_count = 1
-    d.clip_keyframe_count = 2
-    d.clip_duration = 1.0
-    d.clip_looping = 1
     d.clip_count = 2
     d.morph_target_count = 2
     d.clips_ptr = UInt64(b + OFF_CLIPS)
@@ -209,7 +204,7 @@ def _make_frame(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
     tbl_addr = Int(_test_alloc(64, 64).value())
     Pointer[HostRenderTable, MutUntrackedOrigin](unsafe_from_address=tbl_addr)[] = HostRenderTable(
         OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state),
-        mock_slot_count,
+        mock_set_instances,
         mock_describe,
         mock_set_palette,
         1,
@@ -217,7 +212,7 @@ def _make_frame(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameState:
         0,
         mock_import_glb,
     )
-    io_addr = Int(_test_alloc(32, 64).value())
+    io_addr = Int(_test_alloc(48, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
     var fs_addr = Int(_test_alloc(192, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=fs_addr + 112)[] = UInt64(io_addr)
@@ -284,7 +279,7 @@ def test_skin_runtime_clip_palette_reload_and_release() raises:
     assert_equal(Int(rt.block_ptr), 0)
 
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -315,7 +310,7 @@ def test_skin_runtime_crossfade() raises:
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -355,7 +350,7 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
     tbl_addr = Int(_test_alloc(64, 64).value())
     Pointer[HostRenderTable, MutUntrackedOrigin](unsafe_from_address=tbl_addr)[] = HostRenderTable(
         OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state),
-        mock_slot_count,
+        mock_set_instances,
         mock_describe_3bone,
         mock_set_palette,
         1,
@@ -363,7 +358,7 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
         0,
         mock_import_glb,
     )
-    io_addr = Int(_test_alloc(32, 64).value())
+    io_addr = Int(_test_alloc(48, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=io_addr + 24)[] = UInt64(tbl_addr)
     var fs_addr = Int(_test_alloc(192, 64).value())
     Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=fs_addr + 112)[] = UInt64(io_addr)
@@ -545,25 +540,26 @@ comptime CHAIN_TRS = CHAIN_JOINTS * 4
 comptime CHAIN_IBM = CHAIN_TRS + CHAIN_JOINTS * 40
 comptime CHAIN_ROWS = CHAIN_IBM + CHAIN_JOINTS * 48
 comptime CHAIN_KEYS = CHAIN_ROWS + CHAIN_JOINTS * 48
-comptime CHAIN_BYTES = CHAIN_KEYS + 64
+comptime CHAIN_CLIP = CHAIN_KEYS + 64
+comptime CHAIN_BYTES = CHAIN_CLIP + 64
 
 
 def mock_describe_chain(
     ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc: OpaquePointer[MutUntrackedOrigin]
 ) abi("C") -> Int32:
-    _ = slot
+    if slot != 0:
+        return -1
     var b = Int(ctx)
     var d = SkinDesc.zero()
     d.joint_count = CHAIN_JOINTS
     d.parents_ptr = UInt64(b)
     d.bind_trs_ptr = UInt64(b + CHAIN_TRS)
     d.inv_bind_ptr = UInt64(b + CHAIN_IBM)
-    d.clip_channels_ptr = UInt64(b + CHAIN_KEYS)
-    d.clip_times_ptr = UInt64(b + CHAIN_KEYS + 16)
-    d.clip_values_ptr = UInt64(b + CHAIN_KEYS + 32)
-    d.clip_channel_count = 1
-    d.clip_keyframe_count = 1
-    d.clip_duration = 1.0
+    d.clip_count = 1
+    d.clips_ptr = UInt64(b + CHAIN_CLIP)
+    Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=b + CHAIN_CLIP)[] = AnimClipDesc(
+        UInt64(b + CHAIN_KEYS), UInt64(b + CHAIN_KEYS + 16), UInt64(b + CHAIN_KEYS + 32), 1, 1, 1.0, 0
+    )
     Pointer[SkinDesc, MutUntrackedOrigin](unsafe_from_address=Int(out_desc))[] = d
     return 0
 
@@ -612,7 +608,7 @@ def test_a_rig_of_256_joints_is_driven() raises:
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(CHAIN_BYTES))
 
 
@@ -653,7 +649,7 @@ def test_interrupted_crossfade_and_fsm_takeover_keep_the_pose() raises:
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -679,7 +675,7 @@ def test_leaving_a_held_clip_does_not_overshoot() raises:
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -726,7 +722,7 @@ def test_skin_runtime_fsm_layer_and_ik() raises:
 
     skin_runtime_release(rt, frame, _test_free)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -779,7 +775,7 @@ def test_scene_animator_ecs_sync() raises:
     skin_runtime_release(rt, frame, _test_free)
     ecs^.destroy()
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -815,7 +811,7 @@ def test_only_the_owner_of_a_shared_slot_drives_it() raises:
     skin_runtime_release(rt, frame, _test_free)
     ecs^.destroy()
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 
@@ -872,7 +868,7 @@ def test_morph_weights_follow_the_owner_of_the_slot() raises:
     skin_runtime_release(rt, frame, _test_free)
     ecs^.destroy()
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
-    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 32)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
 
 

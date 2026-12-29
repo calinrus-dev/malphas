@@ -122,7 +122,7 @@ The Player stores the owning world pointer in the host frame state. Initializati
 3. **Linkage.** [build_core.py](../scripts/build_core.py) inspects undefined symbols with `llvm-nm` or `nm` against its prefix list and weak runtime exceptions. The Linux Player additionally checks the final ELF for library search paths and unexpected dependencies. That final dependency check has a narrower scope than the symbol check.
 4. **Verified ABI Struct Sizes (`pal/malphas_abi.h` <-> `runtime/abi/host.mojo`):**
    - `MalphasHostTable` (64 B, aligned to 64) stores `abi_version`, `platform_id`, the five callbacks (`alloc_pages`, `free_pages`, `dispatch_jobs`, `register_schema`, `log_msg`), then `vk_caps` and `frame_state` on 64-bit targets.
-   - `MalphasHostIoTable` (40 B) contains file callbacks followed by `audio_table_ptr` at byte 16, `render_table_ptr` at byte 24, and `stream_table_ptr` at byte 32 on 64-bit targets. `render_table_ptr` is zero until a renderer is available. `MalphasHostRenderTable` (64 B) supplies skin descriptors, palette and morph callbacks, the skin generation and `import_glb`, which loads a `.glb`, alone or in a batch that shares one rebuild of the mesh pool, or finds the one that a mesh slot belongs to, with its triangles.
+   - `MalphasHostIoTable` (48 B) contains file callbacks followed by `audio_table_ptr` at byte 16, `render_table_ptr` at byte 24, `stream_table_ptr` at byte 32, and `file_table_ptr` at byte 40 on 64-bit targets. `MalphasFileTable` (32 B) removes, renames and lists files below a trusted root without following links, and gives the folder for saved games in `save_root`, or `NULL` when none is writable. `render_table_ptr` is zero until a renderer is available. `MalphasHostRenderTable` (64 B) supplies skin descriptors, palette and morph callbacks, the skin generation and `import_glb`, which loads a `.glb`, alone or in a batch that shares one rebuild of the mesh pool, or finds the one that a mesh slot belongs to, with its triangles.
    - `MalphasAudioTable` / `MalphasAudioTelemetry` / `MalphasFdtdBakeDesc`: `64 B` each (`alignas(8)`, pointed to by `io_table->audio_table_ptr`: bridges `modules/audio/` to `deps/phoenix` wait-free 64B-aligned SPSC PipeWire/ALSA/WASAPI hardware audio & Vulkan 1.1+ SPIR-V compute 2D/3D FDTD IR baking with strict `<= 4` scalar args)
    - `MalphasFrameState`: `192 B` (`alignas(64)`, zero `reserved` bit-packing):
      - `0..95`: `frame_index`, `dt_seconds`, `time_seconds`, `fb_width`, `fb_height`, `dpi_scale`, `input_count`, `mouse_x`, `mouse_y`, `request_idle_wait`, `ui_primitive_count`, `active_entity_count`, `sirius_guiding_enabled` (`@52`), `ray_tier`, `frame_flags`, `world_state_ptr` (`@64`), `input_events_ptr`, `ui_primitives_ptr`, `light_guides_ptr`
@@ -360,7 +360,7 @@ Each joint channel stores one time and one four-float value per key. A three-com
 .mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0..15.manim + MMORP001 morph/*.mmorph)
    -> pal/vk_skin.c: loads skeletons, up to 16 clips (MalphasAnimClipDesc 40 B), up to 8 morph
         targets per mesh (pos + normal deltas), and rest vertices; exposes MalphasHostRenderTable
-        via MalphasHostIoTable.render_table_ptr (skin_slot_count / skin_describe /
+        via MalphasHostIoTable.render_table_ptr (skin_set_instances / skin_describe /
         skin_set_palette / skin_set_morph_weights)
    -> modules/anim_runtime/skin_runtime.mojo + modules/anim_runtime/skin_anim_graph.mojo: builds malphas_animation
         SkeletonAssets and per-slot AnimStateMachine graphs, syncs 64B Planar SoA ECS

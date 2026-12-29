@@ -31,6 +31,7 @@ GITIGNORE = b""".malphas/
 .malphas-recent
 .malphas-backup-*/
 *.mscene.recovery
+/saves/
 /dist/
 """
 

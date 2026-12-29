@@ -24,7 +24,7 @@ from workbench.play_session import log_kept, pie_enter_scene
 
 def _project_service(frame: FrameState) -> Optional[ProjectIo]:
     """The table of the project launcher, which extends the I/O table of the frame."""
-    comptime assert size_of[ProjectIo]() == 144
+    comptime assert size_of[ProjectIo]() == 152
     if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
         return None
     return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]

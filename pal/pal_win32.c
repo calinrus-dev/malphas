@@ -472,6 +472,9 @@ int main(int argc, char** argv) {
 
     io_table.read_file  = host_read_file;
     io_table.write_file = malphas_write_file;
+    char save_dir[241];
+    MalphasFileTable file_table = { malphas_remove_file, malphas_rename_file, malphas_list_files, malphas_save_root(getenv("MALPHAS_SAVE_DIR"), project_root, save_dir) };
+    io_table.file_table_ptr = (uint64_t)(uintptr_t)&file_table;
     MalphasAudioHost* audio_host = pal_audio_attach(&io_table);
     MalphasStreamHost* stream_host = pal_stream_attach(&io_table);
     frame.io_table_ptr  = (uint64_t)(uintptr_t)&io_table;

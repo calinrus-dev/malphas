@@ -490,13 +490,15 @@ uint32_t malphas_vk_skin_active_count(const MalphasVkRenderer* r) {
 
 /* ---- MalphasHostRenderTable services (core-driven skeletal animation) ---- */
 
-static uint32_t render_skin_slot_count(void* ctx) {
-    return malphas_vk_skin_active_count((const MalphasVkRenderer*)ctx);
+/* No mesh row is set aside for posed instances, so only the empty list fits. */
+static int32_t render_skin_set_instances(void* ctx, const uint32_t* slots, uint32_t count, uint32_t* out_first_mesh) {
+    (void)ctx; (void)slots; (void)out_first_mesh;
+    return count == 0u ? 0 : -2;
 }
 
-static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_96b) {
+static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_56b) {
     const MalphasVkRenderer* r = (const MalphasVkRenderer*)ctx;
-    if (!r || !out_desc_96b || !r->skin || slot >= r->skin->mesh_count) return -1;
+    if (!out_desc_56b || slot >= malphas_vk_skin_active_count(r)) return -1;
     const SkinnedMeshSlot* m = &r->skin->meshes[slot];
     MalphasSkinDesc d;
     memset(&d, 0, sizeof(d));
@@ -510,17 +512,7 @@ static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_96b
     d.clip_count         = r->skin->clip_count;
     d.morph_target_count = m->morph_target_count;
     d.clips_ptr          = r->skin->clip_count > 0u ? (uint64_t)(uintptr_t)r->skin->clip_descs : 0ULL;
-    if (r->skin->clip_count > 0u) {
-        const SkinClipData* c = &r->skin->clips[0];
-        d.clip_channels_ptr   = (uint64_t)(uintptr_t)c->channels;
-        d.clip_times_ptr      = (uint64_t)(uintptr_t)c->times;
-        d.clip_values_ptr     = (uint64_t)(uintptr_t)c->values;
-        d.clip_channel_count  = c->channel_count;
-        d.clip_keyframe_count = c->keyframe_count;
-        d.clip_duration       = c->duration;
-        d.clip_looping        = c->looping;
-    }
-    memcpy(out_desc_96b, &d, sizeof(d));
+    memcpy(out_desc_56b, &d, sizeof(d));
     return 0;
 }
 
@@ -536,7 +528,7 @@ void* malphas_vk_renderer_render_table_ptr(void* renderer, MalphasImportGlbFn im
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
     if (!r) return NULL;
     r->render_table.ctx                    = r;
-    r->render_table.skin_slot_count        = render_skin_slot_count;
+    r->render_table.skin_set_instances     = render_skin_set_instances;
     r->render_table.skin_describe          = render_skin_describe;
     r->render_table.skin_set_palette       = render_skin_set_palette;
     r->render_table.skin_set_morph_weights = render_skin_set_morph_weights;

@@ -1,4 +1,4 @@
-/* Private extension after the 40-byte host I/O table, enabled per tick. */
+/* Private extension after the 48-byte host I/O table, enabled per tick. */
 #include <sys/socket.h>
 
 #define PROJECT_UPDATES_FLAG 32u
@@ -40,8 +40,8 @@ typedef struct {
     int         updates_fd;  /* socket of the update panel, or -1 */
 } ProjectHost;
 
-_Static_assert(offsetof(ProjectIo, request) == 144, "Editor project table prefix");
-_Static_assert(sizeof(ProjectUpdateResult) == 402 && sizeof(ProjectIo) == 552, "Editor update layout");
+_Static_assert(offsetof(ProjectIo, request) == 152, "Editor project table prefix");
+_Static_assert(sizeof(ProjectUpdateResult) == 402 && sizeof(ProjectIo) == 560, "Editor update layout");
 
 static void project_update_error(ProjectIo* io, int* fd) {
     close(*fd);

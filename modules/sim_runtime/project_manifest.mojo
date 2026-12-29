@@ -7,7 +7,7 @@ from abi.host import HostIoTable
 
 @fieldwise_init
 struct ProjectIo(TrivialRegisterPassable):
-    """136-byte ABI prefix matching pal/pal_project.h ProjectIo."""
+    """152-byte ABI prefix matching pal/pal_project.h ProjectIo."""
 
     var base: HostIoTable
     var root: UInt64

@@ -1008,6 +1008,11 @@ static void test_failures_reach_the_log(void) {
 }
 
 int main(void) {
+    char text[4096];
+    uint64_t text_size = 0u;
+    /* A sysfs file reports 4096 bytes and has fewer. */
+    assert(android_read_file("/sys/devices/system/cpu/online", text, sizeof(text), &text_size) == -4 && text_size > 0u);
+    assert(android_read_file(".", text, sizeof(text), &text_size) == -3); /* a folder opens, and its read fails */
     test_reload_keeps_ray_tracing();
     test_failed_reload_keeps_the_pipelines();
     assert(!malphas_android_create(NULL, 640, 360, NULL, NULL, "/dev/null/no-player.so"));

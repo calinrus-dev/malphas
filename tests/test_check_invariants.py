@@ -730,6 +730,7 @@ INPUT, VFS, IDS = "packages/input/input.mojo", "packages/vfs/archive.mojo", "mod
 SCENE, REGISTRY, SKIN = "modules/scene/scene_components.mojo", "packages/ecs/registry.mojo", "pal/vk_skin.h"
 ABI_JSON, FORMATS_JSON, LIMITS_JSON = (f"docs/contracts/{name}.json" for name in ("abi", "formats", "limits"))
 FIX = "--fix-schema"
+ABI = json.loads((ROOT / ABI_JSON).read_text())["version"]
 
 
 def version(old: int, new: int) -> list[tuple]:
@@ -766,6 +767,9 @@ class ContractTest(unittest.TestCase):
             if not path.startswith("deps/") and (ROOT / path).is_file():
                 (cls.root / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, cls.root / path)
+        # The base is a release, where a change needs a bump.
+        cls.tables["abi"]["released"] = ABI
+        (cls.root / ABI_JSON).write_text(gate.table_text(cls.tables["abi"]) + "\n")
         git(cls.root, "init", "-q")
         git(cls.root, "add", ".")
         cls.pin = cls.tables["abi"]["submodules"]["deps/stolas"]
@@ -869,26 +873,26 @@ class ContractTest(unittest.TestCase):
         ])
 
     def test_each_release_takes_one_bump(self):
-        released = (ABI_JSON, '"released": 4', '"released": 5')
+        released = (ABI_JSON, f'"released": {ABI}', f'"released": {ABI + 1}')
         self.check([
-            ("change without a bump", [*io_field("file_table_ptr"), FIX], "ABI-001"),
-            ("change with a bump", [*version(4, 5), *io_field("file_table_ptr"), FIX], ""),
-            ("bump in C only", [version(4, 5)[0], *io_field("file_table_ptr"), FIX], "ABI-002"),
-            ("bump without a change", [*version(4, 5), FIX], "ABI-001"),
-            ("two bumps", [*version(4, 6), *io_field("file_table_ptr"), FIX], "ABI-004"),
-            ("released by hand", [*version(4, 5), *io_field("file_table_ptr"), released, FIX], "ABI-004"),
+            ("change without a bump", [*io_field("extra_table_ptr"), FIX], "ABI-001"),
+            ("change with a bump", [*version(ABI, ABI + 1), *io_field("extra_table_ptr"), FIX], ""),
+            ("bump in C only", [version(ABI, ABI + 1)[0], *io_field("extra_table_ptr"), FIX], "ABI-002"),
+            ("bump without a change", [*version(ABI, ABI + 1), FIX], "ABI-001"),
+            ("two bumps", [*version(ABI, ABI + 2), *io_field("extra_table_ptr"), FIX], "ABI-004"),
+            ("released by hand", [*version(ABI, ABI + 1), *io_field("extra_table_ptr"), released, FIX], "ABI-004"),
         ])
-        unreleased = [*version(4, 5), *io_field("file_table_ptr"), FIX]
+        unreleased = [*version(ABI, ABI + 1), *io_field("extra_table_ptr"), FIX]
         self.check([
             ("refinement before the release", [*io_field("net_table_ptr"), FIX], ""),
-            ("second bump before the release", [*version(5, 6), *io_field("net_table_ptr"), FIX], "ABI-004"),
-            ("version taken back", [*version(5, 4), *io_field("net_table_ptr"), FIX], "ABI-004"),
+            ("second bump before the release", [*version(ABI + 1, ABI + 2), *io_field("net_table_ptr"), FIX], "ABI-004"),
+            ("version taken back", [*version(ABI + 1, ABI), *io_field("net_table_ptr"), FIX], "ABI-004"),
             ("release with a hidden change", [released, *io_field("net_table_ptr"), FIX], "ABI-001"),
             ("release", [released, FIX], ""),
         ], unreleased)
         self.check([
             ("change after the release", [*io_field("net_table_ptr"), FIX], "ABI-001"),
-            ("next bump", [*version(5, 6), *io_field("net_table_ptr"), FIX], ""),
+            ("next bump", [*version(ABI + 1, ABI + 2), *io_field("net_table_ptr"), FIX], ""),
         ], [*unreleased, released, FIX])
 
     def test_saved_components_and_released_hashes_stay(self):
@@ -1011,8 +1015,8 @@ class ContractTest(unittest.TestCase):
         self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
         self.assertEqual([run("--base", "HEAD"), run("--base", "missing"), run(FIX)], [0, 2, 0])
         tables = {path: (self.root / path).read_text() for path in gate.CONTRACTS.values()}
-        self.assertEqual(tables, {path: (ROOT / path).read_text() for path in tables})
-        for path, old, new in io_field("file_table_ptr"):
+        self.assertEqual(tables, {path: gate.git(self.root, "show", f"HEAD:{path}") for path in tables})
+        for path, old, new in io_field("extra_table_ptr"):
             file = self.root / path
             file.write_text(file.read_text().replace(old, new, 1))
         self.assertEqual([run(), run(FIX), run(), run("--base", "HEAD"), run(FIX)], [1, 0, 0, 1, 0])

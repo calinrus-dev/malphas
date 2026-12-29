@@ -24,6 +24,7 @@ Thumbs.db
 .malphas-recent
 .malphas/
 *.mscene.recovery
+saves/
 CLAUDE.local.md
 .claude/settings.local.json
 .claude/audit-report.md

@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 4u
+#define MALPHAS_ABI_VERSION 5u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u
@@ -195,8 +195,11 @@ typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, 
 #define MALPHAS_VOXEL_META_FLAG_EMISSIVE  128u
 
 /* Host render services (skeletal skin palettes & GPU Swarm voxel uploads); see MalphasHostRenderTable */
-typedef uint32_t (*MalphasSkinSlotCountFn)(void* ctx);
-typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_96b);
+/* States the whole list of skinned instances. Entry i shows the mesh of slots[i] in a pose of its own, as mesh
+ * *out_first_mesh + i. Returns 0, -1 for an unknown slot, or -2 without room. After an error the last list stays. */
+typedef int32_t  (*MalphasSkinSetInstancesFn)(void* ctx, const uint32_t* slots, uint32_t count, uint32_t* out_first_mesh);
+/* Returns -1 after the last slot, and for every slot without a skinning pipeline. */
+typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_56b);
 typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count);
 typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t slot, const float* weights, uint32_t target_count);
 typedef int32_t  (*MalphasSwarmConfigureFn)(void* ctx, uint32_t count, uint32_t mode);
@@ -236,9 +239,11 @@ typedef struct MalphasGlbInstance {
     uint32_t alpha_mode; /* 0 = opaque, 1 = mask, 2 = blend */
     uint32_t mesh;       /* added to first_mesh_id */
     uint32_t material;   /* added to first_material_id. It holds the maps, and the factors above multiply them. */
+    uint32_t name_offset; /* of the node name in names_ptr */
+    uint32_t name_length; /* 0 to 63 bytes, 0 for a node without a name */
 } MalphasGlbInstance;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 72, "MalphasGlbInstance must be 72 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbInstance) == 80, "MalphasGlbInstance must be 80 bytes");
 
 /* Triangles of a mesh of an imported .glb. Their corners run counterclockwise seen from outside. */
 typedef struct MALPHAS_ALIGN(8) MalphasGlbMesh {
@@ -254,6 +259,7 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbMesh) == 24, "MalphasGlbMesh must be 24 b
 typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
     uint64_t instances_ptr; /* const MalphasGlbInstance[instance_count] */
     uint64_t meshes_ptr;    /* const MalphasGlbMesh[mesh_count] */
+    uint64_t names_ptr;     /* const char[], UTF-8, without terminators */
     uint32_t instance_count;
     uint32_t mesh_count;
     uint32_t first_mesh_id;
@@ -261,14 +267,14 @@ typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
     char     message[96];   /* what was imported, or why the import failed */
 } MalphasGlbImport;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbImport) == 128, "MalphasGlbImport must be 128 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbImport) == 136, "MalphasGlbImport must be 136 bytes");
 
 /* Adds the meshes and textures of a .glb to the live pool. A file with the same bytes as an earlier one is not added
  * again. With a nonzero `mesh_id` the file waits, and its ids hold if the next call without one can rebuild the pool.
  * A NULL path rebuilds the pool with the files that wait, then asks for the import that `mesh_id` of the pool belongs
  * to. A failed rebuild drops those files and leaves the pool as it was. Returns 0, or -1 with a message if there was a
  * path. */
-typedef int32_t (*MalphasImportGlbFn)(void* ctx, const char* path, uint32_t mesh_id, void* out_import_128b);
+typedef int32_t (*MalphasImportGlbFn)(void* ctx, const char* path, uint32_t mesh_id, void* out_import_136b);
 
 /* Takes the path of the oldest file dropped on the window. Returns its length, or 0 if none waits. */
 typedef int32_t (*MalphasTakeDropFn)(void* ctx, char* out_path, uint32_t path_cap);
@@ -327,17 +333,54 @@ typedef struct MALPHAS_ALIGN(8) MalphasStreamTable {
 MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamTable) == 40 || sizeof(void*) != 8,
                       "MalphasStreamTable must be 40 bytes on 64-bit targets");
 
-/* 40-byte host binary file I/O, audio, render & stream service table (pointed to by frame_state->io_table_ptr) */
+/* `root` is trusted. `path` has 1 to 255 bytes and is relative to it, and no host follows a link below `root`. A path that
+ * one host refuses is refused by all: control characters, any of \\ : * ? " < > |, a component that is empty, ends in a
+ * dot or a space, is .git, or is a Windows device name. */
+#define MALPHAS_WRITE_CREATE_ONLY 1u
+#define MALPHAS_RENAME_REPLACE    1u
+#define MALPHAS_FILE_ERR_PATH     (-1)  /* refused path, folder or link. Nothing changed */
+#define MALPHAS_FILE_ERR_MISSING  (-7)
+#define MALPHAS_FILE_ERR_EXISTS   (-9)
+#define MALPHAS_FILE_ERR_IO       (-11)
+
+typedef struct MALPHAS_ALIGN(8) MalphasFileEntry {
+    char     name[64];    /* zero-terminated */
+    uint64_t size_bytes;
+    uint64_t mtime_ns;    /* since 1970 */
+} MalphasFileEntry;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasFileEntry) == 80, "MalphasFileEntry must be 80 bytes");
+
+typedef int32_t (*MalphasRemoveFileFn)(const char* root, const char* path);
+/* Never copies to another volume. Refuses an existing target without MALPHAS_RENAME_REPLACE. */
+typedef int32_t (*MalphasRenameFileFn)(const char* root, const char* from, const char* to, uint32_t flags);
+/* Returns the number of regular files with a valid name of up to 63 bytes, and writes the first ones by byte order. An
+ * empty `folder` is `root`. */
+typedef int32_t (*MalphasListFilesFn)(const char* root, const char* folder, MalphasFileEntry* out_entries, uint32_t max_entries);
+
+/* 32-byte table of the file operations beside read_file and write_file (pointed to by io_table->file_table_ptr) */
+typedef struct MALPHAS_ALIGN(8) MalphasFileTable {
+    MalphasRemoveFileFn remove_file;
+    MalphasRenameFileFn rename_file;
+    MalphasListFilesFn  list_files;
+    const char*         save_root; /* absolute, at most 240 bytes, NULL without a writable folder. Lives until shutdown */
+} MalphasFileTable;
+
+MALPHAS_STATIC_ASSERT(sizeof(MalphasFileTable) == 32 || sizeof(void*) != 8,
+                      "MalphasFileTable must be 32 bytes on 64-bit targets");
+
+/* 48-byte host binary file I/O, audio, render & stream service table (pointed to by frame_state->io_table_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostIoTable {
     MalphasReadFileFn  read_file;
     MalphasWriteFileFn write_file;
     uint64_t           audio_table_ptr;
     uint64_t           render_table_ptr; /* MalphasHostRenderTable*, 0 until a renderer exists */
     uint64_t           stream_table_ptr; /* MalphasStreamTable*, 0 when host has no async streaming */
+    uint64_t           file_table_ptr;   /* MalphasFileTable* */
 } MalphasHostIoTable;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 40 || sizeof(void*) != 8,
-                      "MalphasHostIoTable must be 40 bytes on 64-bit targets");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 48 || sizeof(void*) != 8,
+                      "MalphasHostIoTable must be 48 bytes on 64-bit targets");
 
 /* 40-byte read-only descriptor of one baked animation clip (pointed to by MalphasSkinDesc.clips_ptr) */
 typedef struct MALPHAS_ALIGN(8) MalphasAnimClipDesc {
@@ -352,7 +395,7 @@ typedef struct MALPHAS_ALIGN(8) MalphasAnimClipDesc {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc must be 40 bytes");
 
-/* 96-byte read-only description of one GPU-skinned / morph-target mesh slot (filled by skin_describe) */
+/* 56-byte read-only description of one GPU-skinned / morph-target mesh slot (filled by skin_describe) */
 typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint32_t mesh_index;
     uint32_t joint_count;
@@ -361,19 +404,12 @@ typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint64_t parents_ptr;         /* const int32_t[joint_count], -1 = root */
     uint64_t inv_bind_ptr;        /* const float[joint_count * 12], row-major 3x4 */
     uint64_t bind_trs_ptr;        /* const float[joint_count * 10]: t.xyz, q.xyzw, s.xyz */
-    uint64_t clip_channels_ptr;   /* clip 0 channels (backward-compatible mirror of clips_ptr[0]) */
-    uint64_t clip_times_ptr;      /* clip 0 times */
-    uint64_t clip_values_ptr;     /* clip 0 values */
-    uint32_t clip_channel_count;
-    uint32_t clip_keyframe_count;
-    float    clip_duration;
-    uint32_t clip_looping;
     uint32_t clip_count;          /* number of valid MalphasAnimClipDesc entries at clips_ptr */
     uint32_t morph_target_count;  /* number of GPU morph targets (0..8) */
     uint64_t clips_ptr;           /* const MalphasAnimClipDesc[clip_count] */
 } MalphasSkinDesc;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc must be 96 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 56, "MalphasSkinDesc must be 56 bytes");
 
 /* 32-byte compact external GPU Swarm voxel instance (MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) */
 typedef struct MalphasVoxelInstance32 {
@@ -439,10 +475,10 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasParticleTable) == 24 || sizeof(void*) != 8,
 
 /* 64-byte host render service table (pointed to by io_table->render_table_ptr; NULL when headless-check) */
 typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
-    void*                   ctx;
-    MalphasSkinSlotCountFn  skin_slot_count;
-    MalphasSkinDescribeFn   skin_describe;
-    MalphasSkinSetPaletteFn skin_set_palette;       /* rows_3x4 == NULL returns the slot to the PAL clip */
+    void*                     ctx;
+    MalphasSkinSetInstancesFn skin_set_instances;
+    MalphasSkinDescribeFn     skin_describe;
+    MalphasSkinSetPaletteFn   skin_set_palette;     /* rows_3x4 == NULL returns the slot to the PAL clip */
     uint64_t                skin_generation;        /* mirrors MalphasSkinDesc.generation without a call */
     MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the slot */
     uint64_t                surface_ptr;   /* Optional per-frame material overrides, valid after begin_frame. */

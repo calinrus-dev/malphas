@@ -113,12 +113,23 @@ static int build_mesh(ImportSource* src, TempMesh* out) {
     return 1;
 }
 
+/* Cuts a name at 63 bytes, at the end of a code point. */
+static uint32_t copy_name(char* out, const char* name) {
+    size_t n = name ? strlen(name) : 0u;
+    if (n > 63u) for (n = 63u; ((uint8_t)name[n] & 0xC0u) == 0x80u; ) --n;
+    for (size_t i = 0u; i < n; ++i) out[i] = (uint8_t)name[i] < 32u || name[i] == 127 ? '_' : name[i];
+    return (uint32_t)n;
+}
+
 static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, uint64_t free_bytes, MeshImport* rec, ImportSource* src, ImportMaps* maps) {
     static const PalGlbMaterial standard = { .base_color = { 1.0f, 1.0f, 1.0f, 1.0f }, .emissive_strength = 1.0f,
                                              .metallic = 1.0f, .roughness = 1.0f, .alpha_cutoff = 0.5f };
     MalphasGlbInstance* out = (MalphasGlbInstance*)(uintptr_t)rec->result.instances_ptr;
+    char* const names = (char*)(uintptr_t)rec->result.names_ptr;
+    uint32_t names_size = 0u;
     for (const PalGlbNode* node = s->nodes; node < s->nodes + s->node_count; ++node) {
         if (!node->in_scene || node->mesh_index < 0) continue;
+        const uint32_t name_length = copy_name(names + names_size, node->name);
         const PalGlbMesh* mesh = &s->meshes[node->mesh_index];
         for (uint32_t i = 0u; i < mesh->primitive_count; ++i) {
             const PalGlbPrimitive* prim = &s->primitives[mesh->first_primitive + i];
@@ -138,7 +149,8 @@ static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, uin
             }
             *out = (MalphasGlbInstance){ .size = src[slot].size, .mesh = slot, .material = find_material(maps, rec, m, prim),
                                          .emissive_strength = m->emissive_strength, .roughness = m->roughness, .metallic = m->metallic,
-                                         .alpha_mode = m->alpha_mode, .alpha_cutoff = m->alpha_cutoff };
+                                         .alpha_mode = m->alpha_mode, .alpha_cutoff = m->alpha_cutoff,
+                                         .name_offset = names_size, .name_length = name_length };
             memcpy(out->base_color, m->base_color, sizeof(out->base_color));
             memcpy(out->emissive, m->emissive, sizeof(out->emissive));
             for (unsigned k = 0u; k < 3u; ++k)
@@ -146,6 +158,7 @@ static const char* build_objects(const PalGlbScene* s, uint32_t free_meshes, uin
             ++out;
             rec->result.instance_count++;
         }
+        names_size += name_length;
     }
     return rec->result.instance_count ? NULL : "The file has no visible meshes";
 }
@@ -184,7 +197,9 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     ImportMap*    list = (ImportMap*)calloc((size_t)total * 4u + 1u, sizeof(*list)); /* a material has up to four */
     rec->meshes    = (TempMesh*)calloc((size_t)total + 1u, sizeof(*rec->meshes));
     rec->materials = (ImportMaterial*)calloc((size_t)total + 1u, sizeof(*rec->materials));
-    rec->result.instances_ptr = (uint64_t)(uintptr_t)calloc((size_t)total + 1u, sizeof(MalphasGlbInstance));
+    MalphasGlbInstance* const objects = (MalphasGlbInstance*)calloc((size_t)total + 1u, sizeof(*objects) + 63u); /* names last */
+    rec->result.instances_ptr = (uint64_t)(uintptr_t)objects;
+    rec->result.names_ptr = (uint64_t)(uintptr_t)(objects + total + 1u);
     rec->result.meshes_ptr = (uint64_t)(uintptr_t)calloc((size_t)total + 1u, sizeof(MalphasGlbMesh));
     const char* problem = "Out of memory";
     if (src && maps && list && rec->meshes && rec->materials && rec->result.instances_ptr && rec->result.meshes_ptr) {
@@ -230,9 +245,9 @@ static MeshImport** find_import(MeshImport** link, uint64_t hash) {
     return link;
 }
 
-int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_128b) {
+int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_136b) {
     MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
-    MalphasGlbImport* out = (MalphasGlbImport*)out_import_128b;
+    MalphasGlbImport* out = (MalphasGlbImport*)out_import_136b;
     memset(out, 0, sizeof(*out));
     if (!path) {
         if (commit_imports(r) != 0) return -1;

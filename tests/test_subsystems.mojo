@@ -2137,7 +2137,7 @@ struct _MeshHost:
             self.meshes.append(GlbMesh(corners.unsafe_offset(24 * i), indices, 8, 36))
             self.objects.append(GlbInstance(
                 StaticTuple[Float32, 3](fill=0), 1, StaticTuple[Float32, 4](fill=1), StaticTuple[Float32, 3](fill=0), 1, 1, 0, 0, 0,
-                UInt32(i), UInt32(i),
+                UInt32(i), UInt32(i), 0, 0,
             ))
         self.file.meshes_ptr = UInt64(Int(self.meshes.unsafe_ptr()))
         self.file.mesh_count = 3

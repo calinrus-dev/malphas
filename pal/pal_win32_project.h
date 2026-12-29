@@ -3,7 +3,7 @@
 
 /*
  * Portable C11 Win32 ProjectIo + native systems DLL hot-reload state machine.
- * Mirrors pal/pal_project.h (552-byte ABI, request at offset 144) and works
+ * Mirrors pal/pal_project.h (560-byte ABI, request at offset 152) and works
  * directly with pal_watcher (ReadDirectoryChangesW) without Python.
  * Strictly portable <stdint.h> types; tested on Linux/macOS and Win64 MSVC /W4 /WX.
  */
@@ -44,8 +44,8 @@ typedef struct Win32ProjectIo {
     Win32ProjectUpdateResult updates;
 } Win32ProjectIo;
 
-_Static_assert(offsetof(Win32ProjectIo, request) == 144, "Win32 ProjectIo prefix mismatch");
-_Static_assert(sizeof(Win32ProjectUpdateResult) == 402 && sizeof(Win32ProjectIo) == 552, "Win32 ProjectIo layout mismatch");
+_Static_assert(offsetof(Win32ProjectIo, request) == 152, "Win32 ProjectIo prefix mismatch");
+_Static_assert(sizeof(Win32ProjectUpdateResult) == 402 && sizeof(Win32ProjectIo) == 560, "Win32 ProjectIo layout mismatch");
 
 typedef struct Win32AssetReloadCtx {
     void*                vk_renderer;

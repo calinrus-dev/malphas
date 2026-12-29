@@ -89,10 +89,21 @@ def _capture(mut session: RecoverySession, state: EditorWorldState):
 
 
 def recovery_retire(mut session: RecoverySession, io_addr: UInt64):
-    """Empty the copy. The host table has no delete."""
+    """Delete the copy."""
     var io = HostIoTable.at(io_addr)
-    if io:
-        _ = io.value().write_file(text_ptr(session.path), StaticString("\0").as_bytes()[:0])
+    var files = io.value().file_table() if io else None
+    if files:
+        # `_recovery_path` joins the folder of the project and the file with the last slash.
+        var folder = session.path.copy()
+        var leaf = 0
+        for i in range(304):
+            if folder[i] == 47:
+                leaf = i + 1
+        if leaf > 0:
+            folder[leaf - 1] = 0
+        else:
+            folder[0], folder[1] = 46, 0
+        _ = files.value().remove_file_fn(text_ptr(folder), text_ptr(session.path).unsafe_offset(leaf))
     session.owns = False
     session.pending = False
     session.captured = 0
