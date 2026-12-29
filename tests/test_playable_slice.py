@@ -520,6 +520,7 @@ class PlayableSliceTest(unittest.TestCase):
         press_until(KEY_P, "open")
         player.until_menu("focus 1")
         press_until(KEY_UP, "focus 4")  # From the first button to the last one.
+        time.sleep(0.5)  # Let Lavapipe process the key release before pressing KEY_UP again.
         press_until(KEY_UP, "focus 3")  # Move up to NEW GAME.
         press_until(KEY_ENTER, "new game")
         fresh = player.until("a landing after the new game", lambda s: s.gait == "idle" and s.grounded)
