@@ -512,6 +512,7 @@ class ExtractedReleaseTests(unittest.TestCase):
         for name in (*packages, *cores, "build/assets/showcase.mpak", *(f"build/shaders/{target[3]}" for target in TARGETS)):
             (engine / name).parent.mkdir(parents=True, exist_ok=True)
             (engine / name).write_bytes(b"stub")
+        (build / "host-editor" / "build_stamp.json").write_text(json.dumps({"opt_mode": "O3", "output_size": 4}), encoding="utf-8")
         path = f"{cls.tools}:{os.environ['PATH']}"
         with mock.patch.multiple(package_dist, ROOT=engine, DIST_DIR=engine / "dist", _capture=lambda _: "abc1234"), \
                 mock.patch.dict(os.environ, PATH=path, MOJO_VERSION=RELEASE_MOJO):

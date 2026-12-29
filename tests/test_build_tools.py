@@ -360,13 +360,52 @@ class BuildToolsTest(unittest.TestCase):
                 pool.assert_not_called()
 
     def test_release_rejects_a_fast_isel_editor(self):
-        stamp = self.root / "build_stamp.json"
-        package_dist._require_optimized_editor(self.root, "build-editor")
-        for fast_isel in (False, True):
-            saved = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "mojo", fast_isel=fast_isel)
-            stamp.write_text(json.dumps(saved), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "pixi run build-editor") if fast_isel else contextlib.nullcontext():
-                package_dist._require_optimized_editor(self.root, "build-editor")
+        lib = self.root / "libmalphas_core.so"
+        lib.write_bytes(b"core")
+        for name, stamp, accepted in (
+            ("missing", None, False),
+            ("corrupt", "{", False),
+            ("fast-isel", json.dumps({"opt_mode": "fast-isel", "output_size": 4}), False),
+            ("other size", json.dumps({"opt_mode": "O3", "output_size": 5}), False),
+            ("optimized", json.dumps({"opt_mode": "O3", "output_size": 4}), True),
+        ):
+            with self.subTest(name):
+                if stamp is not None:
+                    (self.root / "build_stamp.json").write_text(stamp, encoding="utf-8")
+                with contextlib.nullcontext() if accepted else self.assertRaisesRegex(RuntimeError, "pixi run build-editor"):
+                    package_dist._require_optimized_editor(lib, "build-editor")
+
+    def test_editor_build_is_optimized_unless_fast_isel(self):
+        def fake_run(cmd, *args, **kwargs):
+            if "-o" in cmd:
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"OUT")
+            for arg in cmd:
+                if arg.startswith("/OUT:"):
+                    Path(arg[5:]).write_bytes(b"DLL!")
+            return subprocess.CompletedProcess(cmd, 0, stdout="test 1.0", stderr="")
+
+        libs = {"host": f"libmalphas_core{build_core.host_core_ext()}", "win64": "malphas_core.dll"}
+        for target, lib in libs.items():
+            for flags, fast_isel in (([], False), (["--fast-isel"], True)):
+                with (
+                    self.subTest(target=target, fast_isel=fast_isel),
+                    mock.patch.object(build_core, "ROOT", self.root),
+                    mock.patch.object(sys, "argv", ["build_core.py", "--target", target, "--entry", "editor", *flags]),
+                    mock.patch.object(shutil, "which", side_effect=lambda tool: f"/fake/{tool}"),
+                    mock.patch.object(subprocess, "run", side_effect=fake_run),
+                    mock.patch.object(build_core, "require_llvm"),
+                    mock.patch.object(build_core, "check_symbol_whitelist"),
+                    mock.patch.object(build_core, "check_linux_linkage"),
+                    mock.patch.object(build_core, "_lower_ir_to_obj", return_value=[self.root / "core.o"]) as lower,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(build_core.main(), 0)
+                    options = lower.call_args.kwargs
+                    self.assertEqual((options["split_opt"], options["fast_isel"]), (True, fast_isel))
+                    out = self.root / "build" / f"{target}-editor" / lib
+                    stamp = json.loads(out.with_name("build_stamp.json").read_text(encoding="utf-8"))
+                    self.assertEqual(stamp["opt_mode"], "fast-isel" if fast_isel else "O3")
+                    self.assertEqual(stamp["output_size"], out.stat().st_size)
 
     def test_workbench_mojoc_cache_invalidates_on_math_edit_and_prunes_stale(self):
         import run_workbench_tests as rwt

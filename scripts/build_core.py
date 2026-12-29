@@ -638,12 +638,14 @@ def main() -> int:
     ])
 
     if args.target == "win64":
+        out_dll = build_dir / "malphas_core.dll"
         link_win64_dll(
-            clang, ir_file, build_dir / "malphas_core.dll", CORE_EXPORTS,
+            clang, ir_file, out_dll, CORE_EXPORTS,
             fast_isel=args.fast_isel, split_opt=args.entry == "editor",
         )
-        # package_dist.py reads the mode. This target has no build cache.
+        # package_dist.py reads the mode and size. This target has no build cache.
         stamp = compute_core_stamp(ROOT, args.target, args.entry, mojo, clang, fast_isel=args.fast_isel)
+        stamp["output_size"] = out_dll.stat().st_size
         (build_dir / "build_stamp.json").write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 0
 
