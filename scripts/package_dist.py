@@ -241,6 +241,16 @@ def _stage_project_build(share: Path) -> None:
         shutil.copy2(ROOT / name, share / name)
 
 
+def _require_optimized_editor(lib_path: Path, task: str) -> None:
+    """Rejects an editor core unless the stamp next to it records -O3 and the size of this file."""
+    try:
+        stamp = json.loads((lib_path.parent / "build_stamp.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        raise RuntimeError(f"{lib_path} has no readable build stamp; rebuild it (pixi run {task})") from err
+    if stamp.get("opt_mode") != "O3" or stamp.get("output_size") != lib_path.stat().st_size:
+        raise RuntimeError(f"{lib_path} does not match an -O3 build stamp; rebuild it without --fast-isel (pixi run {task})")
+
+
 def build_release_bundle() -> tuple[Path, Path]:
     """Assembles a relocatable FHS release directory, pkg-config SDK, SHA256SUMS, and .tar.gz."""
     sys_name = platform.system().lower()
@@ -265,6 +275,10 @@ def build_release_bundle() -> tuple[Path, Path]:
     for label, path in required_files.items():
         if not path.exists():
             raise RuntimeError(f"Missing build artifact '{label}' at {path}; run build-pal, build-shaders, build-editor, build-player, bake-showcase first")
+    _require_optimized_editor(required_files["editor_lib"], "build-editor")
+    win64_dll = ROOT / "build" / "win64-editor" / "malphas_core.dll"
+    if win64_dll.is_file():
+        _require_optimized_editor(win64_dll, "build-win64")
 
     for sub in ("bin", "libexec", "lib/pkgconfig", "include/malphas", "packages", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)
@@ -300,7 +314,7 @@ def build_release_bundle() -> tuple[Path, Path]:
 
     # Optional cross-compiled core artifacts
     cross_candidates = (
-        (ROOT / "build" / "win64-editor" / "malphas_core.dll", "malphas_core_win64_editor.dll"),
+        (win64_dll, "malphas_core_win64_editor.dll"),
         (ROOT / "build" / "win64-player" / "malphas_core.dll", "malphas_core_win64_player.dll"),
         (ROOT / "build" / "verify" / "pal_win32.exe", "pal_win32.exe"),
         (ROOT / "build" / "android-arm64-player" / "malphas_core_android.o", "malphas_core_android_arm64_player.o"),

@@ -13,7 +13,7 @@ from sim_runtime import mesh_asset_path_valid
 from vfs.vfs import VFS_ERR_DUPLICATE
 from workbench.command_types import CMD_ERR_HISTORY, CMD_IMPORT_GLB, CommandResult
 from workbench.project import ProjectSpec, valid_scene_name
-from workbench.state import LOG_ERR, LOG_INFO, LOG_WARN, EditorWorldState, editor_set_expanded, editor_set_status
+from workbench.state import IMPORT_PATH_BYTES, LOG_ERR, LOG_INFO, LOG_WARN, EditorWorldState, editor_set_expanded, editor_set_status
 from workbench.state_fmt import LabelText, text_ptr, text_span
 from workbench.undo import record_edit
 
@@ -115,7 +115,7 @@ def _keep_in_project(
     assets.text(text_span(project.assets, length))
     assets.text("/")
     length = 0
-    while dropped[unsafe_offset=length] != 0:
+    while length < IMPORT_PATH_BYTES and dropped[unsafe_offset=length] != 0:  # Unbounded, -O3 emits a call to strlen
         length += 1
     var path = Span(unsafe_ptr=dropped, length=length)
     var file = _file_in_assets(project, assets, path)

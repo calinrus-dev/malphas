@@ -102,7 +102,7 @@ jobs:
   lavapipe-visual-gate:
     name: Headless Vulkan visual regression gate (Lavapipe)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       MALPHAS_DISABLE_RT: "1"
       MALPHAS_STRICT: "1" # Page leaks at shutdown exit with code 6.

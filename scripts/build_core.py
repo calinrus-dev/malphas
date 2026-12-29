@@ -47,6 +47,9 @@ ALLOWED_UNDEF_PREFIXES = (
 CORE_EXPORTS = ("malphas_init", "malphas_tick", "malphas_reload", "malphas_shutdown")
 SYSTEMS_EXPORTS = ("malphas_reload", "malphas_system_tick")
 
+# Parts of the editor IR at -O3. At most four compile at once, which bounds memory.
+EDITOR_SPLIT_PARTS = 12
+
 # Mojo 1.3 IR writes `f0x...` float literals, which older LLVM cannot parse.
 MIN_LLVM = 23
 
@@ -227,11 +230,13 @@ def _lower_ir_to_obj(
     fast_isel: bool,
     extra_flags: list[str],
     opt_level: str = "-O3",
+    split_opt: bool = False,
 ) -> list[Path]:
-    """Lowers cleaned Mojo LLVM IR to one or more object files (parallel llvm-split for FastISel editor builds)."""
+    """Lowers cleaned Mojo LLVM IR to one or more object files. FastISel and `split_opt` compile llvm-split parts in parallel."""
+    split = fast_isel or split_opt
     compile_in = ir_path
     opt = shutil.which("opt")
-    if fast_isel and opt:
+    if split and opt:
         bc_path = ir_path.with_suffix(".bc")
         run_cmd([
             opt,
@@ -240,14 +245,15 @@ def _lower_ir_to_obj(
         ])
         compile_in = bc_path
     opt_flag = "-O0" if fast_isel else opt_level
-    lsplit = shutil.which("llvm-split") if fast_isel else None
-    if fast_isel and lsplit and compile_in.suffix == ".bc":
-        workers = min(12, max(2, os.cpu_count() or 4))
+    lsplit = shutil.which("llvm-split") if split else None
+    if lsplit and compile_in.suffix == ".bc":
+        workers = min(12, max(2, os.cpu_count() or 4)) if fast_isel else min(4, os.cpu_count() or 1)
+        part_count = workers if fast_isel else EDITOR_SPLIT_PARTS
         split_dir = obj_path.parent / "split"
         if split_dir.exists():
             shutil.rmtree(split_dir)
         split_dir.mkdir(parents=True, exist_ok=True)
-        run_cmd([lsplit, "-j", str(workers), "-o", str(split_dir / "part"), str(compile_in)])
+        run_cmd([lsplit, "-j", str(part_count), "-o", str(split_dir / "part"), str(compile_in)])
         parts = sorted(split_dir.glob("part*"))
         if parts:
             obj_ext = obj_path.suffix or ".o"
@@ -448,10 +454,11 @@ def _tool_version_line(tool: str) -> str:
     return text.splitlines()[0] if text else ""
 
 
-def compute_core_stamp(root: Path, target: str, entry: str, mojo: str, cc: str) -> dict:
+def compute_core_stamp(root: Path, target: str, entry: str, mojo: str, cc: str, *, fast_isel: bool = False) -> dict:
     """Computes a deterministic content-hash stamp for host core builds."""
+    opt_mode = "fast-isel" if fast_isel else "O3"
     h = hashlib.sha256()
-    h.update(f"{target}:{entry}:{platform.system()}:{platform.machine()}\n".encode("utf-8"))
+    h.update(f"{target}:{entry}:{opt_mode}:{platform.system()}:{platform.machine()}\n".encode("utf-8"))
     h.update(f"mojo={_tool_version_line(mojo)}\ncc={_tool_version_line(cc)}\n".encode("utf-8"))
     roots = ["packages", "modules", "runtime/abi", "deps/stolas/src", "deps/phoenix/src"]
     roots.append("runtime/workbench" if entry == "editor" else "runtime/player")
@@ -478,6 +485,7 @@ def compute_core_stamp(root: Path, target: str, entry: str, mojo: str, cc: str) 
         "schema": 1,
         "target": target,
         "entry": entry,
+        "opt_mode": opt_mode,
         "abi_version": _read_abi_version(root),
         "digest": h.hexdigest(),
     }
@@ -500,6 +508,7 @@ def _stamp_matches(stamp_path: Path, out_lib: Path, expected: dict) -> bool:
 
 def link_win64_dll(
     clang: str, ir_file: Path, out_dll: Path, exports: tuple[str, ...], *, fast_isel: bool = False, opt_level: str = "-O3",
+    split_opt: bool = False,
 ) -> None:
     """Lowers Mojo IR from this host to a Win64 DLL without a C runtime. The object stays next to it as `<name>.obj`."""
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
@@ -513,6 +522,7 @@ def link_win64_dll(
         fast_isel=fast_isel,
         extra_flags=["--target=x86_64-pc-windows-msvc", "-fno-stack-protector"],
         opt_level=opt_level,
+        split_opt=split_opt,
     )
     check_symbol_whitelist(win_objs)
     run_cmd([
@@ -541,7 +551,10 @@ def main() -> int:
     parser.add_argument("--target", choices=["host", "win64", "android-arm64"], default="host")
     parser.add_argument("--entry", choices=["editor", "player"], default="editor")
     parser.add_argument("--force", action="store_true", help="Rebuild even if content-hash stamp matches")
+    parser.add_argument("--fast-isel", action="store_true", help="Lower a host or win64 editor at -O0 for fast local builds")
     args = parser.parse_args()
+    if args.fast_isel and (args.entry != "editor" or args.target == "android-arm64"):
+        parser.error("--fast-isel needs --entry editor and --target host or win64")
 
     mojo = shutil.which("mojo")
     if not mojo:
@@ -565,7 +578,7 @@ def main() -> int:
         if not cc:
             raise RuntimeError("A C compiler is required to link the host core")
         stamp_path = build_dir / "build_stamp.json"
-        expected_stamp = compute_core_stamp(ROOT, args.target, args.entry, mojo, cc)
+        expected_stamp = compute_core_stamp(ROOT, args.target, args.entry, mojo, cc, fast_isel=args.fast_isel)
         if not args.force and _stamp_matches(stamp_path, out_lib, expected_stamp):
             print(f"PASS CORE CACHE | host-{args.entry} up to date (abi={expected_stamp['abi_version']}, 0 compilers)")
             return 0
@@ -577,7 +590,9 @@ def main() -> int:
         obj = build_dir / "malphas_core.o"
         run_cmd([mojo, "build", *host_cpu_flags(), *mojo_includes, "-D", "ASSERT=none", "--emit", "llvm", str(entry_file), "-o", str(ir_file)])
         clean_ir.write_text(strip_freestanding_abort_io(ir_file.read_text(encoding="utf-8")), encoding="utf-8")
-        objs = _lower_ir_to_obj(cc, clean_ir, obj, fast_isel=(args.entry == "editor"), extra_flags=["-fPIC"])
+        objs = _lower_ir_to_obj(
+            cc, clean_ir, obj, fast_isel=args.fast_isel, extra_flags=["-fPIC"], split_opt=args.entry == "editor",
+        )
         check_symbol_whitelist(objs)
         link_inputs = [str(o) for o in objs]
         if args.entry == "editor":
@@ -623,7 +638,15 @@ def main() -> int:
     ])
 
     if args.target == "win64":
-        link_win64_dll(clang, ir_file, build_dir / "malphas_core.dll", CORE_EXPORTS, fast_isel=(args.entry == "editor"))
+        out_dll = build_dir / "malphas_core.dll"
+        link_win64_dll(
+            clang, ir_file, out_dll, CORE_EXPORTS,
+            fast_isel=args.fast_isel, split_opt=args.entry == "editor",
+        )
+        # package_dist.py reads the mode and size. This target has no build cache.
+        stamp = compute_core_stamp(ROOT, args.target, args.entry, mojo, clang, fast_isel=args.fast_isel)
+        stamp["output_size"] = out_dll.stat().st_size
+        (build_dir / "build_stamp.json").write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 0
 
     if args.target == "android-arm64":
