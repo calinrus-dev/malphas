@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Release builds use -O3. Lifetime and rounding defects can show at only one level.
 OPT_LEVELS = ("-O0", "-O3")
 # Peak memory of the largest suite at -O0 on Linux x86-64.
-SUITE_MIB = 2100
+SUITE_MIB = 2500
 
 MATH_SMOKE_MOJO = """\"\"\"Standalone smoke test for malphas_math (compiles with ONLY math/).\"\"\"
 
