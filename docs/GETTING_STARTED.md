@@ -175,6 +175,14 @@ In a source checkout, build the PAL, shaders and Player first, and run `pixi run
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player opens that pack, other packs and WAV files where they are, and never unpacks the archive with the other assets.
 
+The launcher creates a folder for saved games outside the bundle, so an installed game can be read-only. Set `MALPHAS_SAVE_DIR` to choose another one. `<project>` is the project folder name, with `_` and two hex digits for each byte that is not a letter, a digit, a space or one of `.-~`. The launcher also escapes the first letter of a Windows device name such as `con` and a dot or space at the end, and shortens a name of more than 64 characters to its start and a hash.
+
+| System | Default folder |
+| --- | --- |
+| Linux | `${XDG_DATA_HOME:-~/.local/share}/malphas/<project>/saves`, without a relative `XDG_DATA_HOME` |
+| macOS | `~/Library/Application Support/malphas/<project>/saves` |
+| Windows | `%LOCALAPPDATA%\malphas\<project>\saves` |
+
 ### Windows bundles
 
 `--target win64` packs the same project for Windows x64, by default into `dist/<project>-<profile>-win64`:

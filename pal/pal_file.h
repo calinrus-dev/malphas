@@ -96,12 +96,20 @@ static int32_t malphas_write_file(const char* path, const void* data, uint64_t s
 /* The path rules of malphas_abi.h. */
 static inline int malphas_file_name_ok(const char* name, size_t len) {
     if (len == 0u || name[len - 1u] == '.' || name[len - 1u] == ' ') return 0;
-    size_t stem = 0u;
-    while (stem < len && name[stem] != '.') ++stem;
-    char low[5] = { 0 };
-    for (size_t i = 0u; i < 4u && i < len; ++i) low[i] = (char)(name[i] | 32);
-    if (stem == 0u) return len != 4u || strcmp(low, ".git") != 0;
-    if (stem == 3u) return memcmp(low, "con", 3u) && memcmp(low, "prn", 3u) && memcmp(low, "aux", 3u) && memcmp(low, "nul", 3u);
+    size_t dot = 0u;
+    while (dot < len && name[dot] != '.') ++dot;
+    /* An NTFS short name such as GIT~1 can open a file that has another name. */
+    size_t tail = dot;
+    while (tail > 0u && name[tail - 1u] >= '0' && name[tail - 1u] <= '9') --tail;
+    if (dot <= 8u && len - dot <= 4u && tail < dot && tail > 0u && name[tail - 1u] == '~') return 0;
+    /* Windows ignores the spaces before the dot of a device name. */
+    size_t stem = dot;
+    while (stem > 0u && name[stem - 1u] == ' ') --stem;
+    char low[9] = { 0 };
+    for (size_t i = 0u; i < 8u && i < (dot ? stem : len); ++i) low[i] = (char)(name[i] | 32);
+    static const char* const reserved[] = { ".git", "con", "prn", "aux", "nul", "conin$", "conout$" };
+    for (size_t i = 0u; i < sizeof(reserved) / sizeof(reserved[0]); ++i)
+        if (strcmp(low, reserved[i]) == 0) return 0;
     return stem != 4u || low[3] < '1' || low[3] > '9' || (memcmp(low, "com", 3u) && memcmp(low, "lpt", 3u));
 }
 
@@ -163,6 +171,7 @@ static inline int32_t malphas_remove_file(const char* root, const char* path) {
 }
 
 static inline int32_t malphas_rename_file(const char* root, const char* from, const char* to, uint32_t flags) {
+    if (!malphas_file_path_ok(from) || !malphas_file_path_ok(to)) return MALPHAS_FILE_ERR_PATH;
     char source[MAX_PATH], target[MAX_PATH];
     int32_t rc = malphas_file_resolve(source, root, from, 0);
     if (rc) return rc;
@@ -253,10 +262,9 @@ static inline int32_t malphas_rename_file(const char* root, const char* from, co
     const int to_dir = malphas_file_parent(root, to, &target);
     if (to_dir < 0) rc = malphas_file_error();
     if (!rc) rc = malphas_file_stat(from_dir, source, &st);
-    if (!rc && flags & MALPHAS_RENAME_REPLACE) {
-        if (malphas_file_stat(to_dir, target, &st) == MALPHAS_FILE_ERR_PATH) rc = MALPHAS_FILE_ERR_PATH;
-        else if (renameat(from_dir, source, to_dir, target) != 0) rc = malphas_file_error();
-    } else if (!rc && malphas_rename_new(from_dir, source, to_dir, target) != 0) rc = malphas_file_error();
+    if (!rc && malphas_file_stat(to_dir, target, &st) == MALPHAS_FILE_ERR_PATH) rc = MALPHAS_FILE_ERR_PATH;
+    if (!rc && (flags & MALPHAS_RENAME_REPLACE ? renameat(from_dir, source, to_dir, target)
+                                               : malphas_rename_new(from_dir, source, to_dir, target)) != 0) rc = malphas_file_error();
     if (to_dir >= 0) close(to_dir);
     close(from_dir);
     return rc;
