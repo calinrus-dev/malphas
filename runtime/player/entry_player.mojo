@@ -40,7 +40,7 @@ from scene.scene_components import (
 from sim_runtime import (
     HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
-    sim_enter_scene, sim_scene_requested,
+    sim_enter_scene, sim_scene_requested, sim_take_quit_request,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     sim_state_refused, sim_step_frame, sim_world_destroy,
 )
@@ -428,7 +428,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())
-        if sim_scene_requested(wp[].ecs):
+        if sim_take_quit_request(wp[].ecs):
+            fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
+        elif sim_scene_requested(wp[].ecs):
             var note = LogText()
             var entered = sim_enter_scene(
                 wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[],
@@ -464,7 +466,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         fp[].frame_flags |= FRAME_FLAG_SHOW_GUIDES_OVERLAY
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
-    wp[].pointer_held = _holds_pointer(wp[].ecs, events, wp[].pointer_held, wp[].clock.ticks)
+    var quits = (fp[].frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0
+    wp[].pointer_held = not quits and _holds_pointer(wp[].ecs, events, wp[].pointer_held, wp[].clock.ticks)
     if wp[].pointer_held:
         fp[].frame_flags |= FRAME_FLAG_POINTER_CAPTURE
     else:

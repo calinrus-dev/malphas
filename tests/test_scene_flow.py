@@ -1,4 +1,4 @@
-"""Go from one scene of a project to another in Workbench Play and in the Player."""
+"""Go from one scene of a project to another and quit in Workbench Play and in the Player."""
 
 from pathlib import Path
 import subprocess
@@ -19,6 +19,7 @@ class SceneFlowTest(unittest.TestCase):
             (flow / "broken.mscene").write_bytes(b"MSCENE01")
             job = subprocess.run(
                 ["mojo", "run", "-O0", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "tests",
+                 "-I", "samples/playable_slice",
                  "-I", "deps/stolas/src", "-I", "deps/phoenix/src", "tests/test_scene_flow.mojo", str(flow), str(direct)],
                 cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(job.returncode, 0, job.stdout)
