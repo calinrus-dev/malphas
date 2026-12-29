@@ -1,5 +1,5 @@
 /* The TLAS never holds a destroyed structure, and a frame reuses it only while its inputs are unchanged. */
-#include "vk_internal.h"
+#include "../pal/vk_skin.c"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +17,7 @@
     } while (0)
 
 static uint64_t g_handle = 0x1000ULL;
-static int g_live_buffers;
+static int g_live_buffers, g_live_as, g_buffers_left = INT32_MAX, g_submits_left = INT32_MAX;
 
 int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage,
@@ -25,6 +25,7 @@ int32_t malphas_vk_create_bda_buffer_ex(
 ) {
     (void)r; (void)usage; (void)pref; (void)req;
     memset(out, 0, sizeof(*out));
+    if (g_buffers_left-- <= 0) return -1;
     ++g_live_buffers;
     out->buf  = ++g_handle;
     out->bda  = g_handle << 8u;
@@ -42,10 +43,15 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
     (void)r; (void)dir; (void)file; return 0;
 }
 
+int32_t malphas_vram_alloc(MalphasVramAllocator* a, uint32_t type, uint32_t cls, uint64_t size, uint64_t align, uint32_t flags, MalphasVramAlloc* out) {
+    (void)a; (void)type; (void)cls; (void)size; (void)align; (void)flags; (void)out;
+    return -1;
+}
+int32_t malphas_mpak_find_path(const MalphasMpakView* mpak, const char* path, MalphasMpakSlice* out) { (void)mpak; (void)path; (void)out; return -1; }
 static VkResult mock_reset_cmd_buf(VkCommandBuffer cb, VkFlags f) { (void)cb; (void)f; return VK_SUCCESS; }
 static VkResult mock_begin_cmd_buf(VkCommandBuffer cb, const VkCommandBufferBeginInfo* bi) { (void)cb; (void)bi; return VK_SUCCESS; }
 static VkResult mock_end_cmd_buf(VkCommandBuffer cb) { (void)cb; return VK_SUCCESS; }
-static VkResult mock_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) { (void)q; (void)n; (void)si; (void)f; return VK_SUCCESS; }
+static VkResult mock_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) { (void)q; (void)n; (void)si; (void)f; return g_submits_left-- > 0 ? VK_SUCCESS : VK_NOT_READY; }
 static VkResult mock_device_wait_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
 static void mock_cmd_bind_pipe(VkCommandBuffer cb, uint32_t bp, VkPipeline p) { (void)cb; (void)bp; (void)p; }
 static void mock_cmd_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { (void)cb; (void)x; (void)y; (void)z; }
@@ -56,10 +62,11 @@ static void mock_cmd_barrier2(VkCommandBuffer cb, const VkDependencyInfo* dep) {
 static VkResult mock_create_as(VkDevice d, const VkAccelerationStructureCreateInfoKHR* ci, const void* a, VkAccelerationStructureKHR* out) {
     (void)d; (void)a;
     if (g_blas_fails && ci->type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR) return VK_NOT_READY;
+    ++g_live_as;
     *out = ++g_handle;
     return VK_SUCCESS;
 }
-static void mock_destroy_as(VkDevice d, VkAccelerationStructureKHR as, const void* a) { (void)d; (void)as; (void)a; }
+static void mock_destroy_as(VkDevice d, VkAccelerationStructureKHR as, const void* a) { (void)d; (void)as; (void)a; --g_live_as; }
 static void mock_as_sizes(VkDevice d, uint32_t type, const VkAccelerationStructureBuildGeometryInfoKHR* bgi,
                           const uint32_t* count, VkAccelerationStructureBuildSizesInfoKHR* out) {
     (void)d; (void)type; (void)bgi; (void)count;
@@ -279,6 +286,125 @@ static int test_refit_batches_visibility_toggle_and_tlas_reset(void) {
     return 0;
 }
 
+static SkinPush128 g_pushes[SKIN_POSES];
+static uint32_t g_dispatches, g_idles;
+static VkResult mock_no_buffer(VkDevice d, const VkBufferCreateInfo* ci, const void* a, VkBuffer* out) { (void)d; (void)ci; (void)a; (void)out; return VK_NOT_READY; }
+static void mock_cmd_push_skin(VkCommandBuffer cb, VkPipelineLayout l, VkFlags st, uint32_t off, uint32_t sz, const void* v) {
+    (void)cb; (void)l; (void)st; (void)off;
+    memcpy(&g_pushes[g_dispatches++ % SKIN_POSES], v, sz);
+}
+static VkResult mock_counted_idle(VkDevice d) { (void)d; ++g_idles; return VK_SUCCESS; }
+
+static int test_posed_instances(void) {
+    enum { P = FIRST_POSED_MESH };
+    static GpuMeshAsset assets[MAX_MESH_ASSETS], before[MAX_MESH_ASSETS];
+    static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static uint8_t alpha[MAX_MESH_ASSETS];
+    static float inv_bind[24], bind_trs[20];
+    static int32_t parents[2] = { -1, 0 };
+    MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
+    CHECK(r != NULL, "alloc renderer");
+    r->device = (VkDevice)0x1; r->rt_enabled = 1u; r->rt_tlas_inst_pipe = 0x8004ULL; r->mesh_count = 3u;
+    r->create_as = mock_create_as; r->destroy_as = mock_destroy_as; r->get_as_sizes = mock_as_sizes; r->get_as_bda = mock_as_bda;
+    r->cmd_build_as = mock_cmd_build_as; r->update_desc_sets = mock_update_desc_sets; r->reset_cmd_buf = mock_reset_cmd_buf;
+    r->begin_cmd_buf = mock_begin_cmd_buf; r->end_cmd_buf = mock_end_cmd_buf; r->queue_submit = mock_queue_submit;
+    r->device_wait_idle = mock_counted_idle; r->cmd_bind_pipe = mock_cmd_bind_pipe; r->cmd_push_constants = mock_cmd_push_skin;
+    r->cmd_dispatch = mock_cmd_dispatch; r->cmd_barrier2 = mock_cmd_barrier2; r->create_buffer = mock_no_buffer;
+    r->rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r->rt_blas));
+    r->rt_blas_bda = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r->rt_blas_bda));
+    r->buf_rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r->buf_rt_blas));
+    r->mesh_vcounts = vcounts; r->mesh_bounds = bounds; r->mesh_alpha_mask = alpha; r->buf_mesh_assets.mapped = assets;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        assets[i] = (GpuMeshAsset){ .vertex_pos_bda = 64u + i, .vertex_attr_bda = 128u + i, .index_bda = 256u + i, .volume_bda = 512u + i, .index_count = 3u };
+        vcounts[i] = 3u + i; bounds[i].max_p[0] = (float)(i + 1u); alpha[i] = (uint8_t)i;
+    }
+    const int none = g_live_buffers, none_as = g_live_as;
+    CHECK(malphas_vk_rt_rebuild_blas(r) == 0, "static BLASes");
+    r->skin = calloc(1u, sizeof(*r->skin));
+    r->skin->pipe = 1u; r->skin->mesh_count = 2u;
+    for (uint32_t s = 0u; s < 2u; ++s) { /* meshes 1 and 2 have two joints */
+        SkinnedMeshSlot* m = &r->skin->meshes[s];
+        m->mesh_index = s + 1u; m->vertex_count = vcounts[s + 1u]; m->joint_count = 2u; m->pose_changed = 1u;
+        m->parents = memcpy(malloc(sizeof(parents)), parents, sizeof(parents));
+        m->inv_bind = memcpy(malloc(sizeof(inv_bind)), inv_bind, sizeof(inv_bind));
+        m->bind_trs = memcpy(malloc(sizeof(bind_trs)), bind_trs, sizeof(bind_trs));
+        for (uint32_t f = 0u; f < 2u; ++f) CHECK(skin_create_buffer(r, 96u, &m->buf_palette[f]) == 0, "slot palette");
+        CHECK(skin_create_buffer(r, 12u * m->vertex_count, &m->buf_rest_pos) == 0, "rest pose");
+    }
+    r->skin->meshes[2].vertex_count = 9u; /* what a mesh that failed to load leaves */
+    MalphasHostRenderTable* table = malphas_vk_renderer_render_table_ptr(r, NULL);
+    const int slots_only = g_live_buffers, static_as = g_live_as;
+    const uint32_t pair[3] = { 0u, 0u, 1u }, hole[3] = { 0u, MALPHAS_SKIN_NO_SLOT, 1u }, bad[2] = { 1u, 2u };
+    uint32_t many[65] = { 0u }, first = 7u;
+
+    r->rt_tlas_built = 4u;
+    CHECK(table->skin_set_instances(r, pair, 3u, &first) == 0 && first == P, "two instances of a skin and one of another");
+    CHECK(assets[P].vertex_pos_bda != assets[P + 1].vertex_pos_bda && assets[P].vertex_attr_bda != assets[P + 1].vertex_attr_bda
+          && assets[P].vertex_pos_bda != assets[1].vertex_pos_bda, "vertices of their own");
+    CHECK(assets[P].index_bda == assets[1].index_bda && assets[P + 2].volume_bda == assets[2].volume_bda && vcounts[P + 2] == 5u
+          && bounds[P + 2].max_p[0] == 3.0f && alpha[P + 2] == 2u, "the rest is that of the slot");
+    const uint64_t* blas = (const uint64_t*)r->buf_rt_blas_table.mapped;
+    CHECK(blas[P] && blas[P] != blas[P + 1] && blas[P] != blas[1] && blas[P + 3] == blas[0], "BLASes of their own");
+    CHECK(r->rt_tlas_built == 0u && g_live_as == static_as + 3, "the TLAS is built again");
+
+    float rows[2][24] = { { 1.0f }, { 2.0f } };
+    CHECK(!table->skin_set_palette(r, 16u, rows[0], 2u) && !table->skin_set_palette(r, 17u, rows[1], 2u), "poses 16 and 17");
+    CHECK(table->skin_set_palette(r, 2u, rows[0], 2u) == -1 && table->skin_set_palette(r, 19u, rows[0], 2u) == -1
+          && table->skin_set_palette(r, 80u, rows[0], 2u) == -1 && table->skin_set_morph_weights(r, 19u, rows[0], 1u) == -1, "no such pose");
+    g_dispatches = 0u;
+    r->frame_submitted[0] = 1u;
+    malphas_vk_skin_record(r, r, 1u, 0.0f);
+    CHECK(g_dispatches == 5u && g_pushes[2].bda_dst_pos == assets[P].vertex_pos_bda && g_pushes[3].bda_dst_pos == assets[P + 1].vertex_pos_bda
+          && g_pushes[2].bda_bone_palette != g_pushes[3].bda_bone_palette && g_pushes[2].bda_rest_pos && g_pushes[2].bda_rest_pos == g_pushes[0].bda_rest_pos, "a dispatch each");
+    CHECK(((float*)r->skin->meshes[16].buf_palette[1].mapped)[0] == 1.0f && ((float*)r->skin->meshes[17].buf_palette[1].mapped)[0] == 2.0f, "palettes");
+    r->frame_submitted[1] = 1u; g_dispatches = 0u;
+    malphas_vk_skin_record(r, r, 0u, 0.0f);
+    CHECK(g_dispatches == 0u, "poses at rest cost nothing");
+
+    /* The same list, also with a longer tail of holes, touches nothing. */
+    memcpy(before, assets, sizeof(before));
+    const uint32_t tail[4] = { 0u, 0u, 1u, MALPHAS_SKIN_NO_SLOT };
+    const uint64_t handle = g_handle; const uint32_t idles = g_idles;
+    CHECK(!table->skin_set_instances(r, pair, 3u, &first) && !table->skin_set_instances(r, tail, 4u, &first), "the same list");
+    CHECK(g_handle == handle && g_idles == idles && g_dispatches == 0u, "costs no GPU work");
+    first = 7u;
+    CHECK(table->skin_set_instances(r, many, 65u, &first) == -1 && table->skin_set_instances(r, bad, 2u, &first) == -1, "refused lists");
+    const int live = g_live_buffers, live_as = g_live_as;
+    memset(many, 0, sizeof(many)); many[0] = 1u; /* replaces entry 0 and adds 61 */
+    int fails = 0;
+    for (g_buffers_left = 0; table->skin_set_instances(r, many, 64u, &first) != 0; g_buffers_left = ++fails) {
+        CHECK(first == 7u && g_live_buffers == live && g_live_as == live_as && !memcmp(before, assets, sizeof(before)), "a full memory keeps the list");
+    }
+    CHECK(fails == 63 * 4 + 63 + 1 && first == P, "every allocation failed once");
+    g_buffers_left = INT32_MAX;
+    CHECK(!table->skin_set_instances(r, pair, 3u, &first) && g_live_buffers == live && g_live_as == live_as, "back to three");
+    memcpy(before, assets, sizeof(before));
+    g_submits_left = 0;
+    CHECK(table->skin_set_instances(r, many, 64u, &first) == -2 && !memcmp(before, assets, sizeof(before)) && g_live_as == live_as, "a lost device too");
+    g_submits_left = INT32_MAX;
+    r->mesh_count = FIRST_POSED_MESH + 1u;
+    CHECK(table->skin_set_instances(r, hole, 3u, &first) == -2, "a pack in the last rows");
+    r->mesh_count = 3u;
+
+    CHECK(!table->skin_set_palette(r, 16u, rows[0], 2u), "a palette for entry 0");
+    CHECK(!table->skin_set_instances(r, hole, 3u, &first) && !memcmp(&before[P], &assets[P], sizeof(*assets))
+          && !memcmp(&before[P + 2], &assets[P + 2], sizeof(*assets)) && !memcmp(&assets[P + 1], &assets[0], sizeof(*assets)), "a hole moves no sibling");
+    CHECK(r->skin->meshes[16].ext_palette_bones == 2u && table->skin_set_palette(r, 17u, rows[0], 2u) == -1 && blas[P + 1] == blas[0], "nor its pose");
+
+    const uint64_t generation = table->skin_generation;
+    malphas_vk_rt_destroy_blas(r);
+    malphas_vk_skin_unload(r);
+    CHECK(table->skin_generation == generation + 1u && table->skin_set_palette(r, 16u, rows[0], 2u) == -1, "a reload drops the list");
+    free(r->skin);
+    r->rt_tlas_inst_pipe = 0u;
+    malphas_vk_rt_destroy(r);
+    CHECK(g_live_buffers == none && g_live_as == none_as && slots_only > none, "nothing is left");
+    free(r->rt_blas); free(r->rt_blas_bda); free(r->buf_rt_blas); free(r);
+    printf("PASS VK_SKIN INSTANCES | own vertices, palettes and BLAS, holes, same list, %d failures\n", fails);
+    return 0;
+}
+
 int main(void) {
-    return test_failed_blas_rebuild() || test_tlas_reuse() || test_refit_batches_visibility_toggle_and_tlas_reset();
+    return test_posed_instances() || test_failed_blas_rebuild() || test_tlas_reuse() || test_refit_batches_visibility_toggle_and_tlas_reset();
 }

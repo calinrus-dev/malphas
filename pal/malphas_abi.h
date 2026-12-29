@@ -195,6 +195,9 @@ typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, 
 #define MALPHAS_VOXEL_META_FLAG_EMISSIVE  128u
 
 /* Host render services (skeletal skin palettes & GPU Swarm voxel uploads); see MalphasHostRenderTable */
+#define MALPHAS_SKIN_MAX_SLOTS     16u
+#define MALPHAS_SKIN_MAX_INSTANCES 64u
+#define MALPHAS_SKIN_NO_SLOT       0xFFFFFFFFu
 /* States the whole list of skinned instances. Entry i shows the mesh of slots[i] in a pose of its own, as mesh
  * *out_first_mesh + i. Returns 0, -1 for an unknown slot, or -2 without room. After an error the last list stays. */
 typedef int32_t  (*MalphasSkinSetInstancesFn)(void* ctx, const uint32_t* slots, uint32_t count, uint32_t* out_first_mesh);

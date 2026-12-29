@@ -1,0 +1,1 @@
+- Host ABI: `skin_set_instances` shows up to 64 instances of the skinned meshes, each with its own pose. The core does not send a list yet. The last 64 of the 2,048 mesh rows are set aside for them, so `.glb` imports stop at 1,984 meshes.

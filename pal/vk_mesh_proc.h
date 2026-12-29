@@ -44,7 +44,7 @@ void malphas_vk_imports_free(MalphasVkRenderer* r, MeshImport* first) {
 
 /* Imported meshes take the slots after the pool's own. Those that no longer fit after a larger pack show mesh 0. */
 static uint32_t append_imports(const MalphasVkRenderer* r, TempMesh* meshes, uint32_t count) {
-    for (MeshImport* it = r->imports; it && count + it->mesh_count <= MAX_MESH_ASSETS; it = it->next) {
+    for (MeshImport* it = r->imports; it && count + it->mesh_count <= FIRST_POSED_MESH; it = it->next) {
         memcpy(meshes + count, it->meshes, it->mesh_count * sizeof(*meshes));
         count += it->mesh_count;
     }
@@ -67,7 +67,7 @@ static uint32_t append_import_materials(
 
 /* The ids change only once the pool that they lead to is live. */
 static void number_imports(const MalphasVkRenderer* r, uint32_t meshes, uint32_t mats) {
-    for (MeshImport* it = r->imports; it && meshes + it->mesh_count <= MAX_MESH_ASSETS; it = it->next) {
+    for (MeshImport* it = r->imports; it && meshes + it->mesh_count <= FIRST_POSED_MESH; it = it->next) {
         it->result.first_mesh_id = meshes;
         meshes += it->mesh_count;
     }
