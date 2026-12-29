@@ -7,6 +7,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuit
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import AnimClipAsset, PoseBuffer
 from ecs import Entity, World
+from ecs.slab import COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
     EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
 )
@@ -23,6 +24,8 @@ from anim_runtime.skin_anim_graph import (
     skin_graph_init_default_fsm,
 )
 from anim_runtime.skin_runtime import (
+    SKIN_NO_SLOT,
+    SKIN_RUNTIME_MAX_INSTANCES,
     SkinRuntime,
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
@@ -31,6 +34,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_get_fsm_state,
     skin_runtime_get_slot,
     skin_runtime_owner,
+    skin_runtime_posed,
     skin_runtime_release,
     skin_runtime_rewind,
     skin_runtime_sample_pose,
@@ -63,7 +67,11 @@ comptime OFF_VALUES1 = 928
 comptime OFF_MORPH_W = 992
 comptime OFF_MORPH_CALLS = 1028
 comptime OFF_MORPH_COUNT = 1032
-comptime STATE_BYTES = 1280
+comptime OFF_TAKES = 1036  # Whether the renderer takes a list of instances. If not, it answers -2
+comptime OFF_LISTS = 1040  # How many lists it got
+comptime OFF_LIST = 1088  # The last one
+comptime OFF_TILT = 1344  # What the last palette of each pose does to joint 1: the sine of its turn
+comptime STATE_BYTES = 1664
 
 
 def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -98,7 +106,16 @@ def mock_set_instances(
     ctx: OpaquePointer[MutUntrackedOrigin], slots: Optional[Pointer[UInt32, ImmAnyOrigin]], count: UInt32,
     first: Pointer[UInt32, MutUntrackedOrigin],
 ) abi("C") -> Int32:
-    return 0 if count == 0 else -2
+    var b = Int(ctx)
+    if count == 0:
+        return 0
+    _u32p(b, OFF_LISTS)[] += 1
+    if _u32p(b, OFF_TAKES)[] == 0:
+        return -2
+    for i in range(Int(count)):
+        _u32p(b, OFF_LIST)[unsafe_offset=i] = slots.value()[unsafe_offset=i]
+    first[] = 1984
+    return 0
 
 
 def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
@@ -138,7 +155,6 @@ def mock_set_morph_weights(
 def mock_set_palette(
     ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, rows: Optional[Pointer[Float32, ImmAnyOrigin]], bone_count: UInt32
 ) abi("C") -> Int32:
-    _ = slot
     var b = Int(ctx)
     if not rows:
         _u32p(b, OFF_RELEASED)[] = 1
@@ -148,6 +164,7 @@ def mock_set_palette(
         _f32p(b, OFF_ROWS)[unsafe_offset=i] = src[unsafe_offset=i]
     _u32p(b, OFF_CALLS)[] = _u32p(b, OFF_CALLS)[] + 1
     _u32p(b, OFF_BONES)[] = bone_count
+    _f32p(b, OFF_TILT)[unsafe_offset=Int(slot)] = src[unsafe_offset=16]
     return 0
 
 
@@ -799,7 +816,7 @@ def test_only_the_owner_of_a_shared_slot_drives_it() raises:
 
     # Without the last entity, the slot goes to the one that is left.
     for clip in [1, 0]:
-        assert_equal(skin_runtime_owner(ecs, 0), entities[clip])
+        assert_equal(skin_runtime_owner(ecs, rt, 0), entities[clip])
         for step in range(1, 5):
             _ = skin_runtime_sync_ecs(ecs, rt)
             assert_equal(skin_runtime_tick(rt, frame, Float32(0.125)), 1)
@@ -870,6 +887,157 @@ def test_morph_weights_follow_the_owner_of_the_slot() raises:
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl_addr), 64)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io_addr), 48)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=state), UInt64(STATE_BYTES))
+
+
+def _live() -> Pointer[UInt8, MutUntrackedOrigin]:
+    """Blocks that `_counted_alloc` gave and `_counted_free` did not get back. The value of an environment variable holds them."""
+    var name = String("MALPHAS_TEST_LIVE\0"); var value = String("@\0")
+    _ = external_call["setenv", Int32](name.unsafe_ptr(), value.unsafe_ptr(), Int32(0))
+    var at = external_call["getenv", Int](name.unsafe_ptr())
+    _ = name.unsafe_ptr(); _ = value.unsafe_ptr()
+    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=at)
+
+
+def _counted_alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    _live()[] += 1
+    return _test_alloc(size, align)
+
+
+def _counted_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C") -> None:
+    _live()[] -= 1
+    _test_free(ptr, size)
+
+
+struct Crowd(Movable):
+    """A world whose entities name slot 0, and a renderer that takes instances."""
+
+    var state: Int
+    var tbl: Int
+    var io: Int
+    var frame: FrameState
+    var rt: SkinRuntime
+    var world: World
+    var animator: Int
+    var ids: List[UInt64]
+
+    def __init__(out self, count: Int, takes: Bool = True) raises:
+        self.state = _make_mock_state()
+        _u32p(self.state, OFF_TAKES)[] = UInt32(Int(takes))
+        self.tbl = 0; self.io = 0
+        self.frame = _make_frame(self.state, self.tbl, self.io)
+        self.rt = SkinRuntime.empty()
+        assert_equal(skin_runtime_sync(self.rt, self.frame, _counted_alloc, _counted_free), 1)
+        var raw = EcsWorld.empty()
+        assert_equal(ecs_world_init(raw, _test_alloc, 128, _test_free), 0)
+        self.world = World.from_raw(raw^)
+        self.animator = rhi_register_scene_components(self.world, _test_alloc, _test_free).animator_cid
+        self.ids = List[UInt64]()
+        for _ in range(count): self.add()
+
+    def add(mut self, clip: UInt32 = 0) raises:
+        var eid = ecs_spawn_archetype(
+            self.world.raw_mut(), _test_alloc, _test_free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER, 0, 0, 0.0, 0.0, 0.0)
+        var anim = SceneAnimator.default(0)
+        anim.clip_index = clip
+        assert_true(ecs_set_typed(self.world.raw_mut(), _test_alloc, _test_free, eid, self.animator, anim))
+        self.ids.append(eid)
+
+    def remove(mut self, index: Int) raises:
+        assert_true(ecs_despawn(self.world.raw_mut(), self.ids.pop(index)))
+
+    def tick(mut self) -> Int:
+        """How many entities have a pose, after 1/8 s."""
+        var synced = skin_runtime_sync_ecs(self.world, self.rt)
+        _ = skin_runtime_tick(self.rt, self.frame, 0.125)
+        return synced
+
+    def lists(self) -> Int:
+        return Int(_u32p(self.state, OFF_LISTS)[])
+
+    def tilt(self, pose: Int) -> Float32:
+        return _f32p(self.state, OFF_TILT)[unsafe_offset=pose]
+
+    def close(deinit self):
+        skin_runtime_release(self.rt, self.frame, _counted_free)
+        self.world^.destroy()
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=self.tbl), 64)
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=self.io), 48)
+        _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=self.state), UInt64(STATE_BYTES))
+
+
+def test_two_drawn_entities_play_their_own_clips() raises:
+    var c = Crowd(0)
+    c.add(clip=1)
+    c.add(clip=0)
+    for _ in range(3): assert_equal(c.tick(), 2)
+    assert_equal((skin_runtime_owner(c.world, c.rt, 0), skin_runtime_posed(c.rt)[0]), (c.ids[1], c.ids[0]))
+    assert_true(c.tilt(0) > 0.3 and c.tilt(16) < -0.3)
+    assert_equal((c.lists(), c.rt.first_mesh), (1, UInt32(1984)))
+    # The slot keeps its entity when one with a higher index comes.
+    c.add()
+    assert_equal(c.tick(), 3)
+    assert_equal((skin_runtime_owner(c.world, c.rt, 0), skin_runtime_get_slot(c.rt, 0).time_s), (c.ids[1], Float32(0.5)))
+    c^.close()
+
+
+def test_the_66th_entity_of_a_slot_shares_its_pose() raises:
+    for takes in [True, False]:
+        var c = Crowd(SKIN_RUNTIME_MAX_INSTANCES + 2, takes)
+        for _ in range(3): assert_equal(c.tick(), SKIN_RUNTIME_MAX_INSTANCES + 1)
+        var posed = skin_runtime_posed(c.rt)
+        for i in range(SKIN_RUNTIME_MAX_INSTANCES):
+            assert_true(posed[i] != c.ids[0])
+            assert_equal(posed[i] != 0, takes)
+            assert_equal(skin_runtime_get_slot(c.rt, 16 + i).time_s, Float32(0.375))
+        assert_equal(c.lists(), 1)  # A refused list is not sent again in each tick.
+        c^.close()
+
+
+def test_an_entity_reuses_the_instance_of_one_that_died() raises:
+    var c = Crowd(3)
+    var weights = MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert_true(c.world.insert(Entity.from_raw(c.ids[1]), weights))
+    for _ in range(2): _ = c.tick()
+    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], _f32p(c.state, OFF_MORPH_W)[]), (UInt32(1), Float32(0.75)))
+    c.remove(1)
+    c.add()
+    assert_equal(c.tick(), 3)
+    assert_equal((skin_runtime_posed(c.rt)[0], skin_runtime_get_slot(c.rt, 16).time_s), (c.ids[2], Float32(0.125)))
+    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], _f32p(c.state, OFF_MORPH_W)[]), (UInt32(2), Float32(0.0)))
+    assert_equal(c.lists(), 1)
+    c^.close()
+
+
+def test_an_instance_inherits_the_slot_with_its_clock() raises:
+    var c = Crowd(2)
+    for _ in range(2): _ = c.tick()
+    c.add(clip=1)
+    for _ in range(3): _ = c.tick()
+    # The slot goes to the living entity with the highest index, which came last.
+    c.remove(1)
+    assert_equal(skin_runtime_owner(c.world, c.rt, 0), c.ids[1])
+    assert_equal(c.tick(), 2)
+    var s = skin_runtime_get_slot(c.rt, 0)
+    assert_equal((s.owner, s.active_clip, s.time_s), (c.ids[1], UInt32(1), Float32(0.5)))
+    assert_true(c.tilt(0) < -0.3)
+    var posed = skin_runtime_posed(c.rt)
+    assert_equal((posed[0], posed[1], c.lists()), (c.ids[0], UInt64(0), 2))
+    c^.close()
+
+
+def test_a_reload_sends_one_list_and_frees_each_skeleton_once() raises:
+    var before = _live()[]
+    var c = Crowd(5)
+    _ = c.tick()
+    var held = _live()[]
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=c.tbl + 32)[] = 2
+    assert_equal(skin_runtime_sync(c.rt, c.frame, _counted_alloc, _counted_free), 1)
+    for _ in range(2): assert_equal(c.tick(), 5)
+    assert_equal((c.lists(), _live()[]), (2, held))
+    for i in range(SKIN_RUNTIME_MAX_INSTANCES):
+        assert_equal(_u32p(c.state, OFF_LIST)[unsafe_offset=i], UInt32(0) if i < 4 else SKIN_NO_SLOT)
+    c^.close()
+    assert_equal(_live()[], before)
 
 
 def main() raises:

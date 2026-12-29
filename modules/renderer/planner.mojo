@@ -6,7 +6,7 @@ from abi.host import (
     FRAME_FLAG_CAMERA_WRITTEN,
     FRAME_FLAG_SIM_RUNNING, FRAME_FLAG_SCENE_WRITTEN,
 )
-from renderer.pose_blend import DirtyXformPacket, PoseBlend
+from renderer.pose_blend import MAX_POSED_MESHES, DirtyXformPacket, PoseBlend
 from scene.gpu_slots import scene_gpu_slot_count
 from scene.scene_camera import CameraView, scene_active_camera, scene_game_view
 from scene.scene_components import Projection, rhi_sync_world_lights_and_env
@@ -33,10 +33,10 @@ from ecs.slab import (
     slab_col_u32,
     pop_next_dirty_tile,
 )
-from ecs.archetype import Archetype, make_entity_id
+from ecs.archetype import INVALID_ENTITY, Archetype, entity_index, make_entity_id
 from ecs.query import sincos_tile
 from ecs.world_basis import BasisCols, ecs_basis_component
-from ecs.world_core import EcsWorld
+from ecs.world_core import EcsWorld, ecs_is_alive
 from scene.scene_runtime import arch_slab_ptrs, scene_step_simulation
 from scene.scene_state import scene_sim_running, scene_state_get
 
@@ -510,6 +510,13 @@ def _pack_dirty_xform_packets_impl[ring_origin: MutOrigin](
     return emitted
 
 
+def _repack(raw: EcsWorld, entity: UInt64):
+    """Sends an entity again. Its columns did not change, so no epoch moves and `Changed` does not see it."""
+    if ecs_is_alive(raw, entity):
+        var rec = raw.entities()[unsafe_offset=Int(entity_index(entity))]
+        slab_header(rec.slab_ptr)[].dirty_ch2_render |= UInt64(1) << UInt64(rec.row_in_slab >> 3)
+
+
 def rhi_keep_poses(mut world: World, mut blend: PoseBlend):
     """Takes the poses of the rows that changed since the last call, and the game camera, as those of a new tick."""
     blend.tick += 1
@@ -519,6 +526,11 @@ def rhi_keep_poses(mut world: World, mut blend: PoseBlend):
     else:
         blend.entries.value()[].entity = 0
     ref raw = world.raw_mut()
+    for i in range(MAX_POSED_MESHES):
+        if blend.posed[i] != blend.kept[i] or blend.posed_first != blend.kept_first:
+            _repack(raw, blend.kept[i])
+            _repack(raw, blend.posed[i])
+    blend.kept = blend.posed.copy(); blend.kept_first = blend.posed_first
     var batch = Array[DirtyXformPacket, 256](uninitialized=True)
     raw.last_flushed_tiles = 0
     while True:
@@ -531,6 +543,8 @@ def rhi_keep_poses(mut world: World, mut blend: PoseBlend):
         for i in range(Int(count)):
             var id = batch[i].entity_id
             blend.keep(batch[i], make_entity_id(id, raw.generation_of(Int(id))))
+    for i in range(MAX_POSED_MESHES):
+        if blend.posed[i] != INVALID_ENTITY: blend.pose(blend.posed[i], blend.posed_first + UInt32(i))
 
 
 def system_flush_dirty_tiles_to_gpu_bda(

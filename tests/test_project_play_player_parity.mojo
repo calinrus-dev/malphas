@@ -69,14 +69,14 @@ from scene.scene_components import (
 from sim_runtime import (
     FIXED_DT, GAMEPLAY_ACTION_JUMP, GAMEPLAY_ACTION_SPRINT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick,
     make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_hud, sim_load_mscene, sim_register_level_hull,
-    sim_set_joint, sim_tick, sim_tick_project_systems, sim_world_destroy,
+    sim_set_joint, sim_sync_skins, sim_tick, sim_tick_project_systems, sim_world_destroy,
 )
 from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
 from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from test_physics_threads import on_threads
 from test_skin_runtime import (
-    OFF_CLIPS, OFF_MORPH_CALLS, OFF_MORPH_W, OFF_ROWS, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
+    OFF_CLIPS, OFF_MORPH_CALLS, OFF_MORPH_W, OFF_ROWS, OFF_TAKES, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
 )
 from ui.ui import UIPrimitive, rgba8
 from vfs.scene_fmt import MsceneCamera
@@ -303,11 +303,11 @@ comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
 
 
 def _author_tick_scene(
-    mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False
+    mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False, twins: Int = 0
 ) raises:
     """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. The skin has two
     morph weights and a cue of each kind at 0.5 s, `gameplay` only with a state machine. With `joined`, also a door on a
-    hinge and an entity with a velocity and no body."""
+    hinge and an entity with a velocity and no body. The `twins` share the skin and play clip 1."""
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
@@ -333,6 +333,12 @@ def _author_tick_scene(
     animator.flags = animator_flags
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
     assert_true(s.ecs.insert(Entity.from_raw(walker), MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    animator.clip_index = 1
+    for i in range(twins):
+        var twin = ecs_spawn_archetype(
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, root, Float32(i) - 9.0, 0.5, 8)
+        assert_true(ecs_set_authored_mesh(s.ecs, _test_alloc_pages, _test_free_pages, twin, PRIM_CUBE))
+        assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, twin, cid, animator))
     for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
         if kind == CueKind.gameplay and animator_flags != ANIM_COMP_FLAG_FSM:
             continue
@@ -601,7 +607,7 @@ def _drive(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C"
         _ = ecs_despawn(w.raw_mut(), make_entity_id(tally.spawned, w.raw().generation_of(Int(tally.spawned))))
     elif tally.ticks == 300:
         var cid = rhi_register_scene_components(w, _test_alloc_pages, _test_free_pages).animator_cid
-        var owner = skin_runtime_owner(w, 0)
+        var owner = skin_runtime_owner(w, SkinRuntime.empty(), 0)
         var animator = SceneAnimator.default(0)
         _ = ecs_get_typed[SceneAnimator](w.raw(), owner, cid, animator)
         animator.fsm_trigger = 0
@@ -1520,6 +1526,70 @@ def check_skin_clocks() raises:
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
 
 
+def check_instance_packets(stage: Stage, mock: Int) raises:
+    """An entity at rest is sent once when it gets an instance and once when it leaves it."""
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _test_alloc_pages, 1, 64, _test_free_pages), Int32(0))
+    var cid = rhi_register_scene_components(world, _test_alloc_pages, _test_free_pages).animator_cid
+    var blend = PoseBlend()
+    assert_true(blend.reserve(_test_alloc_pages))
+    var frame = _make_empty_frame()
+    frame.io_table_ptr = stage.project
+    frame.upload_ring_ptr = stage.ring
+    frame.upload_ring_capacity = UInt32(RING_PACKETS)
+    frame.camera_gpu_ptr = stage.camera
+    var skin = SkinRuntime.empty()
+    assert_equal(skin_runtime_sync(skin, frame, _test_alloc_pages, _test_free_pages), 1)
+    # The others are in another archetype, so nothing in the world marks the tile of the first one.
+    var ids = List[UInt64]()
+    for step in range(4):
+        _u32p(mock, OFF_TAKES)[] = UInt32(Int(step > 0))
+        for i in range([2, 1, 0, 0][step]):
+            var mask = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | (UInt64(0) if step + i == 0 else COMP_HIERARCHY)
+            ids.append(ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, 0, 0, 0, 0))
+            assert_true(ecs_set_typed(
+                world.raw_mut(), _test_alloc_pages, _test_free_pages, ids[len(ids) - 1], cid, SceneAnimator.default(0)))
+        if step > 1: assert_true(ecs_despawn(world.raw_mut(), ids.pop()))
+        sim_sync_skins(world, skin, blend)
+        _tick(world, blend)
+        _ = _show(world, blend, frame, 1.0)
+        # Refused, then taken with the third entity. Its death changes nothing, and that of the second leaves the slot.
+        var packets = 0
+        for i in range(Int(frame.dirty_packet_count)):
+            var packet = _packet(stage.ring, i).unsafe_bitcast[DirtyXformPacket]()[]
+            if packet.entity_id == entity_index(ids[0]):
+                packets += 1
+                assert_equal(packet.mesh_asset_id, UInt32(1984) if step == 1 else UInt32(0))
+        assert_equal(packets, 0 if step == 2 else 1, String("step ", step))
+        sim_sync_skins(world, skin, blend)
+        _tick(world, blend)
+        assert_equal(_show(world, blend, frame, 1.0), 0)
+    skin_runtime_release(skin, frame, _test_free_pages)
+    blend.release(_test_free_pages)
+    world^.destroy()
+
+
+def check_twins(mut pio: ProjectIo, scene: String, stage: Stage, mock: Int) raises:
+    """Skins that share a mesh play the same in Play, the Player and without a host, also if the renderer has no room for
+    their instances. `_shove` adds what `Changed` yields to the hash."""
+    _author_tick_scene(pio, scene, 1.0, 0, twins=2)
+    _use(pio, _shove)
+    var hashes = List[UInt64]()
+    for takes in [UInt32(1), UInt32(0)]:
+        _u32p(mock, OFF_TAKES)[] = takes
+        hashes.append(_hash_without_host(pio, scene, project_first=False))
+        for player in [False, True]:
+            var rig = Rig(stage, player)
+            rig.run(100, FIXED_DT)
+            assert_equal(rig.clock()[].ticks, UInt64(100))
+            assert_equal(rig.clock()[].blend.posed[0] != 0, takes == 1)
+            hashes.append(rig.hash())
+            rig.close()
+    for i in range(1, len(hashes)):
+        assert_equal(hashes[i], hashes[0], String("run ", i))
+    _u32p(mock, OFF_TAKES)[] = 0
+
+
 def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
     var mock = _make_mock_state()
     var tbl = 0
@@ -1548,6 +1618,8 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_clip_queue(pio, stage)
     check_project_state(pio, stage)
     check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))), mock)
+    check_instance_packets(stage, mock)
+    check_twins(pio, scene, stage, mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)

@@ -5,7 +5,7 @@ from animation.cues import AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
 from animation.curves import WRAP_CLAMP, WRAP_LOOP
 from anim_runtime.skin_anim_graph import skin_get_clip_desc
 from anim_runtime.skin_runtime import (
-    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_get_slot,
+    SKIN_RUNTIME_POSES, SkinRuntime, _graph_at, _has_pose, skin_runtime_advance, skin_runtime_get_slot,
 )
 from ecs import Entity, World
 from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues
@@ -13,8 +13,8 @@ from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues
 
 @fieldwise_init
 struct CrossedCue(TrivialRegisterPassable):
-    var slot: Int
-    var owner: UInt64  # The object that drives the slot and holds the cue
+    var slot: Int  # The pose, of a slot or of an instance
+    var owner: UInt64  # The object that has the pose and holds the cue
     var cue: AnimCue
 
 
@@ -31,14 +31,15 @@ def skin_cue_track[o: MutOrigin, //](world: World, object: UInt64, places: Span[
 def skin_cues_advance[o: MutOrigin, //](
     world: World, mut skin: SkinRuntime, dt: Float32, crossed: Span[CrossedCue, o]
 ) -> Int:
-    """Moves the clocks of every slot by `dt` and writes the cues that they crossed, by slot and in playback order.
+    """Moves the clocks of every pose by `dt` and writes the cues that they crossed, by pose and in playback order.
 
     Returns how many were written. Those that do not fit in `crossed` are dropped.
     """
     var written = 0
     var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
     var step = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
-    for slot in range(Int(skin.slot_count)):
+    for slot in range(SKIN_RUNTIME_POSES):
+        if not _has_pose(skin, slot): continue
         var before = skin_runtime_get_slot(skin, slot)
         var clip = before.active_clip; var start = before.time_s; var speed = before.speed
         var graph = _graph_at(skin, slot)

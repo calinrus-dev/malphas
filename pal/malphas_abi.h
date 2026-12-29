@@ -198,13 +198,14 @@ typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, 
 #define MALPHAS_SKIN_MAX_SLOTS     16u
 #define MALPHAS_SKIN_MAX_INSTANCES 64u
 #define MALPHAS_SKIN_NO_SLOT       0xFFFFFFFFu
-/* States the whole list of skinned instances. Entry i shows the mesh of slots[i] in a pose of its own, as mesh
- * *out_first_mesh + i. Returns 0, -1 for an unknown slot, or -2 without room. After an error the last list stays. */
+/* States the whole list of skinned instances. Entry i shows the mesh of slots[i] as mesh *out_first_mesh + i, in pose
+ * MALPHAS_SKIN_MAX_SLOTS + i. Returns 0, -1 for an unknown slot or more than MALPHAS_SKIN_MAX_INSTANCES entries, or -2
+ * without room. After an error the last list stays. Poses below MALPHAS_SKIN_MAX_SLOTS are those of the slots. */
 typedef int32_t  (*MalphasSkinSetInstancesFn)(void* ctx, const uint32_t* slots, uint32_t count, uint32_t* out_first_mesh);
 /* Returns -1 after the last slot, and for every slot without a skinning pipeline. */
 typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_56b);
-typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t slot, const float* rows_3x4, uint32_t bone_count);
-typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t slot, const float* weights, uint32_t target_count);
+typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t pose, const float* rows_3x4, uint32_t bone_count);
+typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t pose, const float* weights, uint32_t target_count);
 typedef int32_t  (*MalphasSwarmConfigureFn)(void* ctx, uint32_t count, uint32_t mode);
 typedef int32_t  (*MalphasSwarmWriteVoxelsFn)(void* ctx, uint32_t first_slot, const void* voxels_ptr, uint32_t count);
 typedef int32_t  (*MalphasParticleEmitFn)(void* ctx, const void* emitter_80b);
@@ -338,7 +339,8 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamTable) == 40 || sizeof(void*) != 8,
 
 /* `root` is trusted. `path` has 1 to 255 bytes and is relative to it, and no host follows a link below `root`. A path that
  * one host refuses is refused by all: control characters, any of \\ : * ? " < > |, a component that is empty, ends in a
- * dot or a space, is .git, or is a Windows device name. */
+ * dot or a space, is .git, has the form of an NTFS 8.3 short name (GIT~1), or is a Windows device name, also CONIN$,
+ * CONOUT$ and one with spaces before the dot. */
 #define MALPHAS_WRITE_CREATE_ONLY 1u
 #define MALPHAS_RENAME_REPLACE    1u
 #define MALPHAS_FILE_ERR_PATH     (-1)  /* refused path, folder or link. Nothing changed */
@@ -481,9 +483,9 @@ typedef struct MALPHAS_ALIGN(8) MalphasHostRenderTable {
     void*                     ctx;
     MalphasSkinSetInstancesFn skin_set_instances;
     MalphasSkinDescribeFn     skin_describe;
-    MalphasSkinSetPaletteFn   skin_set_palette;     /* rows_3x4 == NULL returns the slot to the PAL clip */
+    MalphasSkinSetPaletteFn   skin_set_palette;     /* rows_3x4 == NULL returns the pose to the PAL clip */
     uint64_t                skin_generation;        /* mirrors MalphasSkinDesc.generation without a call */
-    MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the slot */
+    MalphasSkinSetMorphFn   skin_set_morph_weights; /* uploads up to 8 float morph weights for the pose */
     uint64_t                surface_ptr;   /* Optional per-frame material overrides, valid after begin_frame. */
     MalphasImportGlbFn      import_glb;    /* NULL on Android */
 } MalphasHostRenderTable;

@@ -1,7 +1,7 @@
 {
   "version": 5,
   "released": 4,
-  "hash": "0x5C59945F9AA875F6",
+  "hash": "0xB099BAE510450876",
   "submodules": {"deps/stolas": "bdcae602e7a6485823cf808509457cf44b492da7"},
   "structs": {
     "MalphasAiStatus": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:AiStatus"], "size": 64, "fields": "state:u4@0 queued_count:u4@4 response_seq:u4@8 text_len:u4@12 prompt_tokens:u4@16 completion_tokens:u4@20 total_tokens:u4@24 est_cost_microusd:u4@28 provider_id:u4@32 ipc_clients:u4@36 active_tool_count:u4@40 error_code:u4@44 reserved0:u8@48 reserved1:u8@56"},
@@ -296,8 +296,8 @@
     "MALPHAS_FILE_ERR_MISSING": {"c": "pal/malphas_abi.h", "value": -7, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_NOT_FOUND"]},
     "MALPHAS_FILE_ERR_EXISTS": {"c": "pal/malphas_abi.h", "value": -9, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_DUPLICATE"]},
     "MALPHAS_FILE_ERR_IO": {"c": "pal/malphas_abi.h", "value": -11, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_IO"]},
-    "MALPHAS_SKIN_MAX_SLOTS": {"c": "pal/malphas_abi.h", "value": 16, "mojo": []},
-    "MALPHAS_SKIN_MAX_INSTANCES": {"c": "pal/malphas_abi.h", "value": 64, "mojo": []},
-    "MALPHAS_SKIN_NO_SLOT": {"c": "pal/malphas_abi.h", "value": 4294967295, "mojo": []}
+    "MALPHAS_SKIN_MAX_SLOTS": {"c": "pal/malphas_abi.h", "value": 16, "mojo": ["modules/anim_runtime/skin_runtime.mojo:SKIN_RUNTIME_MAX_SLOTS"]},
+    "MALPHAS_SKIN_MAX_INSTANCES": {"c": "pal/malphas_abi.h", "value": 64, "mojo": ["modules/anim_runtime/skin_runtime.mojo:SKIN_RUNTIME_MAX_INSTANCES", "modules/renderer/pose_blend.mojo:MAX_POSED_MESHES"]},
+    "MALPHAS_SKIN_NO_SLOT": {"c": "pal/malphas_abi.h", "value": 4294967295, "mojo": ["modules/anim_runtime/skin_runtime.mojo:SKIN_NO_SLOT"]}
   }
 }

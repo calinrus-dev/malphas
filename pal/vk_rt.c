@@ -152,7 +152,10 @@ static int32_t blas_create(
     asci.buffer = buf->buf;
     asci.size   = bytes;
     asci.type   = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-    if (r->create_as(r->device, &asci, NULL, as) != VK_SUCCESS) return -4;
+    if (r->create_as(r->device, &asci, NULL, as) != VK_SUCCESS) {
+        *as = 0; /* undefined after an error, and the caller destroys what it finds */
+        return -4;
+    }
 
     const VkAccelerationStructureDeviceAddressInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = *as

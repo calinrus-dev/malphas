@@ -1,1 +1,2 @@
-- Host ABI: `skin_set_instances` shows up to 64 instances of the skinned meshes, each with its own pose. The core does not send a list yet. The last 64 of the 2,048 mesh rows are set aside for them, so `.glb` imports stop at 1,984 meshes.
+- Animation: up to 64 more objects can share the skinned meshes of a pack, each with its own clip, state machine, IK, cues and morph weights. Before, all objects with the same `skin_slot` showed the pose of one. An object needs a `SceneAnimator` that names the slot and the mesh of that slot.
+- Renderer: the last 64 of the 2,048 mesh rows are set aside for those objects, so `.glb` imports stop at 1,984 meshes.

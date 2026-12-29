@@ -40,13 +40,13 @@ from renderer.planner import (
     rhi_sync_frame_inputs, rhi_sync_scene, rhi_view_camera,
     write_ortho_2d_camera_gpu,
 )
-from anim_runtime.skin_runtime import skin_runtime_show, skin_runtime_sync, skin_runtime_sync_ecs, skin_runtime_tick
+from anim_runtime.skin_runtime import skin_runtime_show, skin_runtime_sync, skin_runtime_tick
 from scene.scene_components import (
     rhi_register_scene_components,
     rhi_seed_sanctum_lighting,
     verify_scene_component_layouts,
 )
-from sim_runtime import sim_world_destroy
+from sim_runtime import sim_sync_skins, sim_world_destroy
 from ui.ui import (
     UI_ATLAS_BYTES,
     UI_ATLAS_H, UiRect,
@@ -523,7 +523,7 @@ def step_workbench_world(
     _ = skin_runtime_sync(state.skin, frame, alloc_fn, free_fn)
     var skin_animated = 0
     if state.mode == EDITOR_MODE_EDIT:
-        _ = skin_runtime_sync_ecs(state.ecs, state.skin, take_triggers=False)
+        sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
         skin_animated = skin_runtime_tick(state.skin, frame, frame.dt_seconds)
     var can_try_idle = (
         (frame.frame_flags & FRAME_FLAG_CLOSE_REQUEST) == 0
