@@ -129,7 +129,25 @@ comptime AudioNullPumpFn = def(
     Pointer[Float32, MutUntrackedOrigin],
     UInt32,
 ) thin abi("C") -> Int32
-comptime SkinSlotCountFn = def(OpaquePointer[MutUntrackedOrigin]) thin abi("C") -> UInt32
+comptime RemoveFileFn = def(Pointer[UInt8, ImmAnyOrigin], Pointer[UInt8, ImmAnyOrigin]) thin abi("C") -> Int32
+comptime RenameFileFn = def(
+    Pointer[UInt8, ImmAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
+    UInt32,
+) thin abi("C") -> Int32
+comptime ListFilesFn = def(
+    Pointer[UInt8, ImmAnyOrigin],
+    Pointer[UInt8, ImmAnyOrigin],
+    Optional[Pointer[FileEntry, MutUntrackedOrigin]],
+    UInt32,
+) thin abi("C") -> Int32
+comptime SkinSetInstancesFn = def(
+    OpaquePointer[MutUntrackedOrigin],
+    Optional[Pointer[UInt32, ImmAnyOrigin]],
+    UInt32,
+    Pointer[UInt32, MutUntrackedOrigin],
+) thin abi("C") -> Int32
 comptime SkinDescribeFn = def(
     OpaquePointer[MutUntrackedOrigin],
     UInt32,
@@ -249,12 +267,40 @@ struct StreamTable(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct FileEntry(TrivialRegisterPassable):
+    """80-byte entry of a folder (mirrors MalphasFileEntry)."""
+    var name: StaticTuple[UInt8, 64]
+    var size_bytes: UInt64
+    var mtime_ns: UInt64
+
+
+@fieldwise_init
+struct FileTable(TrivialRegisterPassable):
+    """32-byte table of file operations below a trusted root (mirrors MalphasFileTable, which gives the path rules)."""
+    var remove_file_fn: RemoveFileFn
+    var rename_file_fn: RenameFileFn
+    var list_files_fn: ListFilesFn
+    var save_root: UInt64
+
+
 struct HostIoTable(TrivialRegisterPassable):
     var read_file_fn: ReadFileFn
     var write_file_fn: WriteFileFn
     var audio_table_ptr: UInt64
     var render_table_ptr: UInt64
     var stream_table_ptr: UInt64
+    var file_table_ptr: UInt64
+
+    def __init__(
+        out self, read_file_fn: ReadFileFn, write_file_fn: WriteFileFn, audio_table_ptr: UInt64, render_table_ptr: UInt64,
+        stream_table_ptr: UInt64, file_table_ptr: UInt64 = 0,
+    ):
+        self.read_file_fn = read_file_fn
+        self.write_file_fn = write_file_fn
+        self.audio_table_ptr = audio_table_ptr
+        self.render_table_ptr = render_table_ptr
+        self.stream_table_ptr = stream_table_ptr
+        self.file_table_ptr = file_table_ptr
 
     @staticmethod
     def at(addr: UInt64) -> Optional[Self]:
@@ -263,6 +309,9 @@ struct HostIoTable(TrivialRegisterPassable):
 
     def stream_table(self) -> Optional[StreamTable]:
         return StreamTable.at(self.stream_table_ptr)
+
+    def file_table(self) -> Optional[FileTable]:
+        return _struct_at[FileTable](self.file_table_ptr)
 
     def read_file(self, path: Pointer[UInt8, ImmAnyOrigin], dst: Span[mut=True, UInt8, _], mut size: UInt64) -> Int32:
         """Reads the file at a C string path. `size` receives its length, also with -2 when `dst` is too small."""
@@ -312,7 +361,7 @@ struct AnimClipDesc(TrivialRegisterPassable):
 
 @fieldwise_init
 struct SkinDesc(TrivialRegisterPassable):
-    """96-byte read-only description of one GPU-skinned / morph-target mesh slot (mirrors MalphasSkinDesc)."""
+    """56-byte read-only description of one GPU-skinned / morph-target mesh slot (mirrors MalphasSkinDesc)."""
     var mesh_index: UInt32
     var joint_count: UInt32
     var vertex_count: UInt32
@@ -320,20 +369,13 @@ struct SkinDesc(TrivialRegisterPassable):
     var parents_ptr: UInt64
     var inv_bind_ptr: UInt64
     var bind_trs_ptr: UInt64
-    var clip_channels_ptr: UInt64
-    var clip_times_ptr: UInt64
-    var clip_values_ptr: UInt64
-    var clip_channel_count: UInt32
-    var clip_keyframe_count: UInt32
-    var clip_duration: Float32
-    var clip_looping: UInt32
     var clip_count: UInt32
     var morph_target_count: UInt32
     var clips_ptr: UInt64
 
     @staticmethod
     def zero() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
 @fieldwise_init
@@ -414,7 +456,7 @@ def host_emit_particles(swarm_table_addr: UInt64, emitter: ParticleEmitter) -> I
 struct HostRenderTable(TrivialRegisterPassable):
     """64-byte host render service table (mirrors MalphasHostRenderTable)."""
     var ctx: OpaquePointer[MutUntrackedOrigin]
-    var skin_slot_count: SkinSlotCountFn
+    var skin_set_instances: SkinSetInstancesFn
     var skin_describe: SkinDescribeFn
     var skin_set_palette: SkinSetPaletteFn
     var skin_generation: UInt64
@@ -577,6 +619,8 @@ struct GlbInstance(TrivialRegisterPassable):
     var alpha_mode: UInt32
     var mesh: UInt32
     var material: UInt32
+    var name_offset: UInt32
+    var name_length: UInt32
 
 
 @fieldwise_init
@@ -592,6 +636,7 @@ struct GlbMesh(TrivialRegisterPassable):
 struct GlbImport(TrivialRegisterPassable):
     var instances_ptr: UInt64
     var meshes_ptr: UInt64
+    var names_ptr: UInt64
     var instance_count: UInt32
     var mesh_count: UInt32
     var first_mesh_id: UInt32
@@ -600,7 +645,7 @@ struct GlbImport(TrivialRegisterPassable):
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, StaticTuple[UInt8, 96](fill=0))
+        return Self(0, 0, 0, 0, 0, 0, 0, StaticTuple[UInt8, 96](fill=0))
 
     def mesh_of(self, mesh: UInt32) -> Optional[GlbMesh]:
         """The triangles of a mesh of the pool that belongs to this file. The host keeps them with its renderer."""
@@ -764,9 +809,11 @@ def verify_abi_sizes():
     comptime assert size_of[StreamReadDesc]() == 40, "StreamReadDesc must be 40 bytes"
     comptime assert size_of[StreamCompletion]() == 24, "StreamCompletion must be 24 bytes"
     comptime assert size_of[StreamTable]() == 40, "StreamTable must be 40 bytes"
-    comptime assert size_of[HostIoTable]() == 40, "HostIoTable must be 40 bytes"
+    comptime assert size_of[HostIoTable]() == 48, "HostIoTable must be 48 bytes"
+    comptime assert size_of[FileEntry]() == 80, "FileEntry must be 80 bytes"
+    comptime assert size_of[FileTable]() == 32, "FileTable must be 32 bytes"
     comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
-    comptime assert size_of[SkinDesc]() == 96, "SkinDesc must be 96 bytes"
+    comptime assert size_of[SkinDesc]() == 56, "SkinDesc must be 56 bytes"
     comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"
     comptime assert size_of[SwarmTable]() == 32, "SwarmTable must be 32 bytes"
     comptime assert size_of[ParticleEmitter]() == 80, "ParticleEmitter must be 80 bytes"
@@ -777,9 +824,9 @@ def verify_abi_sizes():
     comptime assert size_of[AudioTable]() == 64, "AudioTable must be 64 bytes"
     comptime assert size_of[AiStatus]() == 64, "AiStatus must be 64 bytes"
     comptime assert size_of[AiBridgeTable]() == 64, "AiBridgeTable must be 64 bytes"
-    comptime assert size_of[GlbInstance]() == 72, "GlbInstance must be 72 bytes"
+    comptime assert size_of[GlbInstance]() == 80, "GlbInstance must be 80 bytes"
     comptime assert size_of[GlbMesh]() == 24, "GlbMesh must be 24 bytes"
-    comptime assert size_of[GlbImport]() == 128, "GlbImport must be 128 bytes"
+    comptime assert size_of[GlbImport]() == 136, "GlbImport must be 136 bytes"
     comptime assert size_of[VkCaps]() == 64, "VkCaps must be 64 bytes"
     comptime assert size_of[GpuTelemetry]() == 128, "GpuTelemetry must be 128 bytes"
     comptime assert size_of[FrameState]() == 192, "FrameState must be 192 bytes"

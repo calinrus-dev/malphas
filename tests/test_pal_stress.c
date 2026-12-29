@@ -104,22 +104,24 @@ MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, device_name_hash) == 48, "VkCaps.d
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, transfer_caps) == 56, "VkCaps.transfer_caps");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasVkCaps, max_gpu_instances) == 60, "VkCaps.max_gpu_instances");
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 40, "MalphasHostIoTable size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 48, "MalphasHostIoTable size");
 MALPHAS_STATIC_ASSERT(alignof(MalphasHostIoTable) == 8, "MalphasHostIoTable align");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, read_file) == 0, "IoTable.read_file");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, write_file) == 8, "IoTable.write_file");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, audio_table_ptr) == 16, "IoTable.audio_table_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, render_table_ptr) == 24, "IoTable.render_table_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, stream_table_ptr) == 32, "IoTable.stream_table_ptr");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasHostIoTable, file_table_ptr) == 40, "IoTable.file_table_ptr");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasFileTable) == 32, "MalphasFileTable size");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasFileTable, save_root) == 24, "FileTable.save_root");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamTable) == 40, "MalphasStreamTable size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasStreamTable, ring_depth) == 32, "StreamTable.ring_depth");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasStreamTable, backend_kind) == 36, "StreamTable.backend_kind");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc size");
-MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 96, "MalphasSkinDesc size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 56, "MalphasSkinDesc size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, parents_ptr) == 16, "SkinDesc.parents_ptr");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_channel_count) == 64, "SkinDesc.clip_channel_count");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_count) == 80, "SkinDesc.clip_count");
-MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clips_ptr) == 88, "SkinDesc.clips_ptr");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_count) == 40, "SkinDesc.clip_count");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clips_ptr) == 48, "SkinDesc.clips_ptr");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64, "MalphasHostRenderTable size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_palette) == 24, "RenderTable.skin_set_palette");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_generation) == 32, "RenderTable.skin_generation");
@@ -206,7 +208,7 @@ static int test_abi_layouts(void) {
     const AbiExpect table[] = {
         { "MalphasInputEvent",       sizeof(MalphasInputEvent),       16u,  alignof(MalphasInputEvent),       4u  },
         { "MalphasComponentSchema",  sizeof(MalphasComponentSchema),  32u,  alignof(MalphasComponentSchema),  8u  },
-        { "MalphasHostIoTable",      sizeof(MalphasHostIoTable),      40u,  alignof(MalphasHostIoTable),      8u  },
+        { "MalphasHostIoTable",      sizeof(MalphasHostIoTable),      48u,  alignof(MalphasHostIoTable),      8u  },
         { "MalphasStreamTable",      sizeof(MalphasStreamTable),      40u,  alignof(MalphasStreamTable),      8u  },
         { "MalphasLightGuideCell",   sizeof(MalphasLightGuideCell),   32u,  alignof(MalphasLightGuideCell),   32u },
         { "MalphasUIPrimitive",      sizeof(MalphasUIPrimitive),      64u,  alignof(MalphasUIPrimitive),      64u },
@@ -303,7 +305,7 @@ static int test_keys_and_io_table(void) {
     CHECK(stolas_evdev_mod_bit(29u) == MALPHAS_MOD_CTRL,  "left ctrl mod");
     CHECK(stolas_evdev_mod_bit(56u) == MALPHAS_MOD_ALT,   "left alt mod");
 
-    MalphasHostIoTable io = { test_posix_read_file, test_posix_write_file, 0ULL, 0ULL, 0ULL };
+    MalphasHostIoTable io = { test_posix_read_file, test_posix_write_file, 0ULL, 0ULL, 0ULL, 0ULL };
     char tmp_path[128];
     snprintf(tmp_path, sizeof(tmp_path), "/tmp/malphas_pal_io_test_%d.bin", (int)getpid());
     const uint8_t payload[16] = { 0x4Du,0x50u,0x41u,0x4Bu,0u,1u,2u,3u,0xFEu,0xEDu,0xFAu,0xCEu,9u,8u,7u,6u };
@@ -1123,7 +1125,7 @@ int main(void) {
     if (test_job_pool_stress(&total_jobs, &parked_wakeups, &workers_seen, &env_cases) != 0) return 2;
     if (test_page_and_kgen_allocators() != 0) return 3;
 
-    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=40B | ai_ipc=OK | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+gamepad+io+mmap+kgen=OK\n",
+    printf("PASS PAL_STRESS | abi_structs=18 | frame=192B | io=48B | ai_ipc=OK | threads=16 (seen=%u/16) | jobs=%llu | dekker_park_wakeups=%u | env_clamps=%u | keys+gamepad+io+mmap+kgen=OK\n",
            workers_seen,
            (unsigned long long)total_jobs,
            parked_wakeups,

@@ -1,4 +1,6 @@
-#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+#if defined(__linux__)
+  #define _GNU_SOURCE
+#elif !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
   #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -10,12 +12,17 @@
 #include <string.h>
 
 #if defined(_WIN32)
+  #include <direct.h>
   #include <process.h>
+  #define MAKE_DIR(path) _mkdir(path)
+  #define REMOVE_DIR(path) _rmdir(path)
   #define GET_PID() ((unsigned)_getpid())
 #else
   #include <signal.h>
   #include <sys/resource.h>
   #include <unistd.h>
+  #define MAKE_DIR(path) mkdir(path, 0755)
+  #define REMOVE_DIR(path) rmdir(path)
   #define GET_PID() ((unsigned)getpid())
 #endif
 
@@ -63,7 +70,7 @@ static int check_failed_replacement(const char* path) {
     CHECK(malphas_write_file("", NULL, 0u, MALPHAS_WRITE_CREATE_ONLY) == MALPHAS_WRITE_CREATE_ONLY,
           "probe exclusive write support");
     CHECK(malphas_write_file(path, "previous", 8u, MALPHAS_WRITE_CREATE_ONLY) == 0, "create original");
-    CHECK(malphas_write_file(path, "lost", 4u, MALPHAS_WRITE_CREATE_ONLY) == MALPHAS_WRITE_EXISTS,
+    CHECK(malphas_write_file(path, "lost", 4u, MALPHAS_WRITE_CREATE_ONLY) == MALPHAS_FILE_ERR_EXISTS,
           "refuse an unconfirmed replacement");
 #if defined(_WIN32)
     /* Keep the destination open without FILE_SHARE_DELETE. */
@@ -91,6 +98,82 @@ static int check_failed_replacement(const char* path) {
     return 0;
 }
 
+#define COUNT(list) (sizeof(list) / sizeof((list)[0]))
+
+static const char* under(const char* root, const char* name) {
+    static char path[512];
+    snprintf(path, sizeof(path), "%s/%s", root, name);
+    return path;
+}
+
+static int check_file_paths(const char* root) {
+    static const char* const refused[] = {
+        "", "/a", "a/", "a//b", ".", "..", "a/../b", "a.", "a ", "CON", "con.txt", "x/nul", "COM1.a", "lpt9", ".git",
+        ".GIT/config", "a\\b", "a:b", "a*", "a\nb", "a\177",
+    };
+    static const char* const missing[] = {
+        "com0", "com", "cone", ".gitignore", ".gi", ".a", "\xc3\xa1.b", "+untitled.mscene.recovery", "a/b/c",
+    };
+    for (size_t i = 0u; i < COUNT(refused); ++i)
+        CHECK(malphas_remove_file(root, refused[i]) == MALPHAS_FILE_ERR_PATH, refused[i]);
+    for (size_t i = 0u; i < COUNT(missing); ++i)
+        CHECK(malphas_remove_file(root, missing[i]) == MALPHAS_FILE_ERR_MISSING, missing[i]);
+    char name[257] = { 0 };
+    memset(name, 'a', 255u);
+    CHECK(malphas_file_path_ok(name), "a path of 255 bytes");
+    name[255] = 'a';
+    CHECK(!malphas_file_path_ok(name), "a path of 256 bytes");
+    return 0;
+}
+
+static int check_file_table(const char* root) {
+    static const char* const files[] = { "c", "a", "b", "Z", "d/x" };
+    MalphasFileEntry e[3];
+    CHECK(MAKE_DIR(root) == 0 && MAKE_DIR(under(root, "d")) == 0, "create folders");
+    CHECK(check_file_paths(root) == 0, "path rules");
+    for (size_t i = 0u; i < COUNT(files); ++i)
+        CHECK(malphas_write_file(under(root, files[i]), "12345", i, 0u) == 0, "write file");
+
+    CHECK(malphas_list_files(root, "", e, 3u) == 4, "count the files past the capacity");
+    CHECK(!strcmp(e[0].name, "Z") && !strcmp(e[1].name, "a") && !strcmp(e[2].name, "b"), "byte order");
+    CHECK(e[2].size_bytes == 2u && e[2].mtime_ns > 1700000000000000000ull, "size and time");
+    CHECK(malphas_list_files(root, "", NULL, 0u) == 4 && malphas_list_files(root, "d", e, 3u) == 1, "list a folder");
+    CHECK(malphas_list_files(root, "none", e, 3u) == MALPHAS_FILE_ERR_MISSING, "list a missing folder");
+    CHECK(malphas_list_files(root, "a", e, 3u) == MALPHAS_FILE_ERR_PATH, "list a file");
+
+    CHECK(malphas_remove_file(root, "d") == MALPHAS_FILE_ERR_PATH, "keep a folder");
+    CHECK(malphas_rename_file(root, "a", "b", 0u) == MALPHAS_FILE_ERR_EXISTS, "keep an existing target");
+    CHECK(malphas_rename_file(root, "a", "d", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_PATH, "keep a target folder");
+    CHECK(malphas_rename_file(root, "none", "b", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_MISSING, "missing source");
+#if !defined(_WIN32)
+    CHECK(symlink("d", under(root, "dir_link")) == 0 && symlink("b", under(root, "file_link")) == 0, "create links");
+    CHECK(malphas_list_files(root, "", e, 3u) == 4, "leave links out");
+    CHECK(malphas_list_files(root, "dir_link", e, 3u) == MALPHAS_FILE_ERR_PATH, "list through a link");
+    CHECK(malphas_remove_file(root, "file_link") == MALPHAS_FILE_ERR_PATH, "remove a link");
+    CHECK(malphas_remove_file(root, "dir_link/x") == MALPHAS_FILE_ERR_PATH, "remove through a link");
+    CHECK(malphas_rename_file(root, "a", "dir_link/z", 0u) == MALPHAS_FILE_ERR_PATH, "rename through a link");
+    CHECK(malphas_rename_file(root, "a", "file_link", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_PATH, "replace a link");
+    CHECK(unlink(under(root, "dir_link")) == 0 && unlink(under(root, "file_link")) == 0, "remove links");
+#endif
+    CHECK(malphas_rename_file(root, "a", "d/new", 0u) == 0, "move to a folder");
+    CHECK(malphas_rename_file(root, "c", "b", MALPHAS_RENAME_REPLACE) == 0, "replace");
+    CHECK(malphas_list_files(root, "", e, 3u) == 2 && !strcmp(e[1].name, "b") && e[1].size_bytes == 0u, "replaced bytes");
+
+    char saves[241], other[241];
+    CHECK(malphas_save_root(NULL, root, saves) == saves, "saves in the project");
+    CHECK(malphas_write_file(under(saves, "slot"), "1", 1u, 0u) == 0 && malphas_list_files(root, "saves", e, 3u) == 1, "same folder");
+    CHECK(malphas_save_root(under(root, "mine"), NULL, other) == other, "chosen folder");
+    CHECK(!malphas_save_root(NULL, NULL, other), "no project");
+    CHECK(!malphas_save_root("", under(root, "none"), other), "missing project");
+    CHECK(!malphas_save_root(under(root, "b"), root, other), "a file in the place of the folder");
+
+    static const char* const left[] = { "b", "Z", "d/x", "d/new", "saves/slot" };
+    for (size_t i = 0u; i < COUNT(left); ++i) CHECK(malphas_remove_file(root, left[i]) == 0, left[i]);
+    CHECK(REMOVE_DIR(under(root, "d")) == 0 && REMOVE_DIR(under(root, "saves")) == 0 && REMOVE_DIR(under(root, "mine")) == 0
+          && REMOVE_DIR(root) == 0, "nothing else is left");
+    return 0;
+}
+
 int main(void) {
     char tmp_path[160];
 #if defined(_WIN32)
@@ -100,6 +183,9 @@ int main(void) {
 #endif
 
     CHECK(check_failed_replacement(tmp_path) == 0, "failed replacement");
+    char folder[176];
+    snprintf(folder, sizeof(folder), "%s.files", tmp_path);
+    CHECK(check_file_table(folder) == 0, "file table");
     uint8_t* ref_pak = NULL;
     size_t   pak_sz  = 0u;
     CHECK(write_synthetic_mpak(tmp_path, &ref_pak, &pak_sz) == 0, "write synthetic mpak");
@@ -147,7 +233,7 @@ int main(void) {
     malphas_stream_destroy(q);
 
     /* Verify host bridge attach/submit/poll/wait/detach through MalphasHostIoTable. */
-    CHECK(MALPHAS_ABI_VERSION == 4u, "MALPHAS_ABI_VERSION must be 4");
+    CHECK(MALPHAS_ABI_VERSION == 5u, "MALPHAS_ABI_VERSION must be 5");
     MalphasHostIoTable io_table;
     memset(&io_table, 0, sizeof(io_table));
     MalphasStreamHost* sh = pal_stream_attach(&io_table);

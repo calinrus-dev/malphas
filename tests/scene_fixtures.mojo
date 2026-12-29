@@ -2,7 +2,7 @@
 from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.testing import assert_true
-from abi.host import FrameState, HostIoTable
+from abi.host import FileEntry, FileTable, FrameState, HostIoTable
 from ecs.world import ecs_get_telemetry
 from test_core import _test_alloc_pages, _test_free_pages, _trk_addr
 from workbench.commands import (
@@ -12,6 +12,7 @@ from workbench.state import EditorWorldState
 
 comptime WRITE_ATTEMPTS: Int = 0
 comptime WRITE_FAILS: Int = 1
+comptime FILE_TABLE: Int = 2  # Four words.
 
 
 def disk_counter(i: Int) -> Pointer[UInt64, MutUntrackedOrigin]:
@@ -56,11 +57,33 @@ def _read(path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOri
     return 0 if out_n[] <= cap else -2
 
 
+def _remove(root: Pointer[UInt8, ImmAnyOrigin], path: Pointer[UInt8, ImmAnyOrigin]) abi("C") -> Int32:
+    var folder = external_call["openat", Int32](Int32(0), root, Int32(0))
+    var rc = external_call["unlinkat", Int32](folder, path, Int32(0))
+    _ = external_call["close", Int32](folder)
+    return 0 if rc == 0 else -7
+
+
+def _rename(
+    root: Pointer[UInt8, ImmAnyOrigin], source: Pointer[UInt8, ImmAnyOrigin], target: Pointer[UInt8, ImmAnyOrigin], flags: UInt32
+) abi("C") -> Int32:
+    return -11
+
+
+def _list(
+    root: Pointer[UInt8, ImmAnyOrigin], folder: Pointer[UInt8, ImmAnyOrigin],
+    entries: Optional[Pointer[FileEntry, MutUntrackedOrigin]], capacity: UInt32,
+) abi("C") -> Int32:
+    return -11
+
+
 def disk_io() -> HostIoTable:
     # The counters share the tracker block with the one-file mock, so clear its bytes.
     disk_counter(WRITE_ATTEMPTS)[] = 0
     disk_counter(WRITE_FAILS)[] = 0
-    return HostIoTable(_read, _write, 0, 0, 0)
+    var files = Int(disk_counter(FILE_TABLE))
+    Pointer[FileTable, MutUntrackedOrigin](unsafe_from_address=files)[] = FileTable(_remove, _rename, _list, 0)
+    return HostIoTable(_read, _write, 0, 0, 0, UInt64(files))
 
 
 def disk_temp_dir() raises -> String:

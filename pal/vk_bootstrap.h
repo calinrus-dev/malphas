@@ -169,7 +169,7 @@ int32_t  malphas_vk_renderer_request_capture(
 /* Returns 1 once per capture, after begin_frame has seen its fence. `pixels` lasts until the next request. */
 int32_t  malphas_vk_renderer_poll_capture(void* renderer, MalphasVkCapture* out);
 int32_t  malphas_vk_renderer_load_pak(void* renderer, const char* pak_path);
-int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_128b); /* MalphasImportGlbFn */
+int32_t  malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_t mesh_id, void* out_import_136b); /* MalphasImportGlbFn */
 int32_t  malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* caps, const char* shader_dir);
 int32_t  malphas_vk_renderer_set_swarm(void* renderer, uint32_t count, uint32_t mode);
 int32_t  malphas_vk_renderer_write_swarm_voxels(

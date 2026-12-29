@@ -143,11 +143,6 @@ def skin_desc_span[D: AnyType, o: ImmOrigin, //, T: AnyType](ref [o] desc: D, ad
 def skin_get_clip_desc(d: SkinDesc, clip_idx: UInt32) -> AnimClipDesc:
     if d.clips_ptr != 0 and clip_idx < d.clip_count:
         return skin_desc_span[AnimClipDesc](d, d.clips_ptr, Int(d.clip_count))[Int(clip_idx)]
-    if clip_idx == 0 and d.clip_channel_count > 0 and d.clip_channels_ptr != 0:
-        return AnimClipDesc(
-            d.clip_channels_ptr, d.clip_times_ptr, d.clip_values_ptr,
-            d.clip_channel_count, d.clip_keyframe_count, d.clip_duration, d.clip_looping,
-        )
     return AnimClipDesc.zero()
 
 

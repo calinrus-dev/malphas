@@ -177,12 +177,12 @@ def main() raises:
     var before = UInt32(s.ecs.entity_count())
     s.import_path[0] = 47
     run(s, f, CMD_IMPORT_GLB, False, before)  # No renderer
-    var item = GlbInstance(StaticTuple[Float32, 3](1, 2, 3), 4, StaticTuple[Float32, 4](fill=0.5), StaticTuple[Float32, 3](fill=0.25), 6, 0.375, 0.75, 0.125, 2, 1, 3)
+    var item = GlbInstance(StaticTuple[Float32, 3](1, 2, 3), 4, StaticTuple[Float32, 4](fill=0.5), StaticTuple[Float32, 3](fill=0.25), 6, 0.375, 0.75, 0.125, 2, 1, 3, 0, 0)
     var items = _test_alloc_pages(ITEMS_BYTES, 64).value().unsafe_bitcast[GlbInstance]()
     for i in range(5000):
         items[unsafe_offset=i] = item
     var host = _test_alloc_pages(UInt64(size_of[Host]()), 64).value().unsafe_bitcast[Host]()
-    host.unsafe_write(Host(GlbImport(UInt64(Int(items)), 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0))))
+    host.unsafe_write(Host(GlbImport(UInt64(Int(items)), 0, 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0))))
     var words = StaticTuple[UInt64, 8](fill=UInt64(Int(host)))  # Only the context and one callback are used
     var bridge = Pointer(to=words).unsafe_bitcast[AiBridgeTable]()[]
     bridge.take_drop = host_drop

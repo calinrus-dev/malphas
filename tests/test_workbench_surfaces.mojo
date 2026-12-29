@@ -14,7 +14,7 @@ from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
 )
-from test_skin_runtime import mock_describe, mock_import_glb, mock_set_morph_weights, mock_set_palette, mock_slot_count
+from test_skin_runtime import mock_describe, mock_import_glb, mock_set_morph_weights, mock_set_palette, mock_set_instances
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_SET_MATERIAL_PREVIEW, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
@@ -67,7 +67,7 @@ def main() raises:
     var buffer = _test_alloc_pages(UInt64(SURFACE_BYTES), 64).value()
     var camera = _test_alloc_pages(128 + 1024 * 64, 64).value()
     var table = HostRenderTable(
-        buffer, mock_slot_count, mock_describe, mock_set_palette, 0,
+        buffer, mock_set_instances, mock_describe, mock_set_palette, 0,
         mock_set_morph_weights, UInt64(Int(buffer)), mock_import_glb,
     )
     var io = HostIoTable(_mock_read_file, _mock_write_file, 0, UInt64(Int(Pointer(to=table))), 0)

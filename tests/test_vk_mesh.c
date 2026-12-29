@@ -204,6 +204,7 @@ static int check_solid_tree(void) {
 }
 
 /* Two nodes share one triangle: a plain one, and one that mirrors, stretches and shears it. */
+#define LONG_NAME "12345678901234567890123456789012345678901234567890123456789012"
 static int check_glb_import(void) {
     static const float positions[9] = { 1.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 1.0f, 4.0f, 1.0f };
     char json[1024];
@@ -211,7 +212,7 @@ static int check_glb_import(void) {
         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
         "\"type\":\"VEC3\",\"min\":[1,0,0],\"max\":[3,4,1]}],\"materials\":[{\"alphaMode\":\"BLEND\",\"pbrMetallicRoughness\":"
         "{\"baseColorFactor\":[1,0.5,0,0.25]}}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
-        "\"nodes\":[{\"mesh\":0},{\"mesh\":0,\"matrix\":[-2,0,0,0,1,3,0,0,0,0,1,0,5,6,7,1]},{\"mesh\":0,\"translation\":[9,0,0]}]}");
+        "\"nodes\":[{\"mesh\":0,\"name\":\"Cube\\n\\u007f\"},{\"mesh\":0,\"matrix\":[-2,0,0,0,1,3,0,0,0,0,1,0,5,6,7,1]},{\"mesh\":0,\"translation\":[9,0,0],\"name\":\"" LONG_NAME "\\u00e9\"}]}");
     const uint32_t head[5] = { 0x46546C67u, 2u, 20u + 1020u + 8u + 36u, 1020u, 0x4E4F534Au }, bin[2] = { 36u, 0x004E4942u };
     const char* path = "build/test_import.glb";
     FILE* f = fopen(path, "wb");
@@ -239,8 +240,10 @@ static int check_glb_import(void) {
     CHECK(assets[2].volume_bda && !assets[0].volume_bda && !assets[1].volume_bda);
     CHECK(tree && tree[0].escape == 5u && tree[4].slot == 0u);
     const float node[3][12] = { { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, { -2, 0, 0, 1, 3, 0, 0, 0, 1, 5, 6, 7 }, { 1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 0, 0 } };
+    static const char* const names[3] = { "Cube__", "", LONG_NAME }; /* the last one is cut before a code point of two bytes */
     for (uint32_t i = 0u; i < 3u; ++i) {
         const MalphasGlbInstance* it = (const MalphasGlbInstance*)(uintptr_t)got.instances_ptr + i;
+        CHECK(it->name_length == strlen(names[i]) && memcmp((const char*)(uintptr_t)got.names_ptr + it->name_offset, names[i], it->name_length) == 0);
         const GpuMeshAsset* mesh = &assets[got.first_mesh_id + it->mesh];
         const float *pos = (const float*)(uintptr_t)mesh->vertex_pos_bda, *m = node[i];
         const MalphasGlbMesh* part = (const MalphasGlbMesh*)(uintptr_t)got.meshes_ptr + it->mesh;

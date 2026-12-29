@@ -23,7 +23,7 @@ from playtest_runner import HOST_OPTIONS, _editor  # noqa: E402
 from test_glb_textures import CORE, HOST, MISSING, SHADERS  # noqa: E402
 
 # A core that runs the real one. After the tick of STOP_FRAME it raises STOP_SIGNAL, or fails the tick if that is 0.
-# With CLOSE_X it asks to close the window in frame 1 and clicks the prompt there in frame 2.
+# With CLOSE_X it asks to close the window in CLOSE_FRAME and clicks the prompt there in the next one.
 STOPPING_CORE = r"""
 #include <dlfcn.h>
 #include <signal.h>
@@ -51,8 +51,9 @@ void malphas_shutdown(MalphasHostTable* host) {
 int32_t malphas_tick(MalphasHostTable* host) {
     MalphasFrameState* frame = host->frame_state;
     const char* close_x = getenv("CLOSE_X");
-    if (close_x && frame->frame_index == 1u) frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
-    if (close_x && frame->frame_index == 2u) {
+    const uint64_t close_frame = strtoull(getenv("CLOSE_FRAME"), NULL, 10);
+    if (close_x && frame->frame_index == close_frame) frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
+    if (close_x && frame->frame_index == close_frame + 1u) {
         MalphasInputEvent* events = (MalphasInputEvent*)(uintptr_t)frame->input_events_ptr;
         const float x = (float)atof(close_x), y = 222.0f;
         frame->mouse_x = x;
@@ -113,6 +114,7 @@ class EditorRecoveryTests(unittest.TestCase):
             env={
                 **os.environ, "XDG_RUNTIME_DIR": str(self.folder), "MALPHAS_AUDIO_BACKEND": "null", "MALPHAS_STRICT": "1",
                 "MALPHAS_INIT_KEYS": keys, "EDITOR_CORE": str(CORE), "STOP_FRAME": str(NEVER), "STOP_SIGNAL": "0",
+                "CLOSE_FRAME": "1",
                 **{key: str(value) for key, value in env.items()},
             },
         )
@@ -130,7 +132,9 @@ class EditorRecoveryTests(unittest.TestCase):
         discarded = self.stop("discarded", 4, EDIT, CLOSE_X=DISCARD_X)
         self.assertEqual((discarded / "main.mscene").read_bytes(), (starter / "main.mscene").read_bytes())
         saved = self.stop("saved", 4, EDIT, CLOSE_X=SAVE_X)
-        for game in (discarded, saved):
+        # By frame 20 the periodic copy exists, and saving deletes it.
+        retired = self.stop("retired", 4, EDIT, CLOSE_X=SAVE_X, CLOSE_FRAME=20)
+        for game in (discarded, saved, retired):
             self.assertFalse((game / "main.mscene.recovery").exists(), game.name)
         shutil.copy(saved / "main.mscene", starter / "saved.mscene")
 

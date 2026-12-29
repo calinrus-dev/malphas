@@ -426,7 +426,7 @@ This prompt covers normal window close requests on Linux.
 
 ### Recovery copies
 
-While a scene has unsaved edits, the editor writes `<name>.mscene.recovery` beside the scene file, or `+untitled.mscene.recovery` for an untitled one. The first copy is immediate, later ones wait 60 seconds or until the editor goes idle, and a failed write retries after five seconds. Entering Play writes one first, and so does an editor that stops for SIGTERM, a failed tick or a failed frame. Camera moves alone write none. Saving empties the copy. **Discard** on close keeps it.
+While a scene has unsaved edits, the editor writes `<name>.mscene.recovery` beside the scene file, or `+untitled.mscene.recovery` for an untitled one. The first copy is immediate, later ones wait 60 seconds or until the editor goes idle, and a failed write retries after five seconds. Entering Play writes one first, and so does an editor that stops for SIGTERM, a failed tick or a failed frame. Camera moves alone write none. Saving deletes the copy. **Discard** on close keeps it.
 
 Opening a scene that has a copy from an earlier run shows **Recover** and **Discard copy**. Ignoring the offer keeps the copy and writes no new ones for that scene until you choose. Recover leaves the document modified, and Undo returns to the file's content. Edits made after the last write can still be lost.
 

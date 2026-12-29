@@ -226,12 +226,13 @@ def skin_runtime_sync(
             _graph_at(rt, i)[] = SkinGraphSlot.empty()
 
     _free_slots(rt, free_fn)
-    var n = min(Int(tbl.skin_slot_count(tbl.ctx)), SKIN_RUNTIME_MAX_SLOTS)
+    var n = 0
     var desc = _block_span[SkinDesc](rt, _OFF_DESC, 1).unsafe_ptr()
     var slots = _slots(rt)
-    for i in range(n):
+    for i in range(SKIN_RUNTIME_MAX_SLOTS):
         if tbl.skin_describe(tbl.ctx, UInt32(i), OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(desc))) != 0:
-            continue
+            break
+        n += 1
         var d = desc[]
         var slot = SkinSlot.empty()
         _ = _build_slot(alloc_fn, d, slot)

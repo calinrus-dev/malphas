@@ -25,6 +25,7 @@ struct MalphasAndroidApp {
     MALPHAS_ALIGN(64) MalphasFrameState frame;
     MALPHAS_ALIGN(64) MalphasHostTable  host;
     MalphasHostIoTable io_table;
+    MalphasFileTable   file_table;
     MalphasVkRuntime   vk_rt;
     MalphasAudioHost*  audio_host;
     MalphasStreamHost* stream_host;
@@ -99,9 +100,11 @@ static int32_t android_read_file(const char* path, void* out_buf, uint64_t max_b
     FILE* f = fopen(path, "rb");
     if (!f) return -1;
     const size_t got = fread(out_buf, 1u, (size_t)fsz, f);
+    const int failed = ferror(f);
     fclose(f);
+    if (failed) return -3;
     *out_size = (uint64_t)got;
-    return (got == (size_t)fsz) ? 0 : -3;
+    return (got == (size_t)fsz) ? 0 : -4;
 }
 
 static int32_t android_init_host(
@@ -195,6 +198,8 @@ MALPHAS_EXPORT MalphasAndroidApp* malphas_android_create(
 
     app->io_table.read_file  = android_read_file;
     app->io_table.write_file = malphas_write_file;
+    app->file_table = (MalphasFileTable){ malphas_remove_file, malphas_rename_file, malphas_list_files, NULL };
+    app->io_table.file_table_ptr = (uint64_t)(uintptr_t)&app->file_table;
     malphas_job_pool_init();
     app->audio_host = pal_audio_attach(&app->io_table);
     app->stream_host = pal_stream_attach(&app->io_table);
