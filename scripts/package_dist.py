@@ -241,6 +241,13 @@ def _stage_project_build(share: Path) -> None:
         shutil.copy2(ROOT / name, share / name)
 
 
+def _require_optimized_editor(build_dir: Path, task: str) -> None:
+    """Rejects an editor core whose stamp does not record -O3, as those of --fast-isel do not."""
+    stamp = build_dir / "build_stamp.json"
+    if stamp.is_file() and json.loads(stamp.read_text(encoding="utf-8")).get("opt_mode") != "O3":
+        raise RuntimeError(f"{build_dir} holds an editor core that was not built at -O3; rebuild it without --fast-isel (pixi run {task})")
+
+
 def build_release_bundle() -> tuple[Path, Path]:
     """Assembles a relocatable FHS release directory, pkg-config SDK, SHA256SUMS, and .tar.gz."""
     sys_name = platform.system().lower()
@@ -265,6 +272,8 @@ def build_release_bundle() -> tuple[Path, Path]:
     for label, path in required_files.items():
         if not path.exists():
             raise RuntimeError(f"Missing build artifact '{label}' at {path}; run build-pal, build-shaders, build-editor, build-player, bake-showcase first")
+    _require_optimized_editor(ROOT / "build" / "host-editor", "build-editor")
+    _require_optimized_editor(ROOT / "build" / "win64-editor", "build-win64")
 
     for sub in ("bin", "libexec", "lib/pkgconfig", "include/malphas", "packages", "share/malphas/shaders", "share/malphas/assets"):
         (stage / sub).mkdir(parents=True, exist_ok=True)

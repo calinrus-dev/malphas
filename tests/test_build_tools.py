@@ -3,6 +3,7 @@
 import contextlib
 import faulthandler
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -293,10 +294,12 @@ class BuildToolsTest(unittest.TestCase):
             self.assertEqual(s1["abi_version"], 2)
             self.assertFalse(build_core._stamp_matches(stamp_path, out_lib, s1))
             stamp_path.write_text(
-                __import__("json").dumps({**s1, "output_size": out_lib.stat().st_size}),
+                json.dumps({**s1, "output_size": out_lib.stat().st_size}),
                 encoding="utf-8",
             )
             self.assertTrue(build_core._stamp_matches(stamp_path, out_lib, s1))
+            fast = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "clang", fast_isel=True)
+            self.assertFalse(build_core._stamp_matches(stamp_path, out_lib, fast))
 
             vec.write_text("comptime X = 2\n", encoding="utf-8")
             s2 = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "clang")
@@ -307,39 +310,63 @@ class BuildToolsTest(unittest.TestCase):
             self.assertEqual(s3["abi_version"], 3)
             self.assertNotEqual(s3["digest"], s2["digest"])
 
-    def test_lower_ir_uses_llvm_split_when_available(self):
+    def lower_with_stubs(self, tools: tuple[str, ...], **options) -> tuple[list[Path], list[list[str]], mock.Mock]:
         ir_path = self.root / "core.ll"
         ir_path.write_text("; ir\n", encoding="utf-8")
-        bc_path = ir_path.with_suffix(".bc")
-        obj_path = self.root / "core.o"
         calls: list[list[str]] = []
 
         def fake_run(cmd, *args, **kwargs):
             calls.append(list(cmd))
-            if cmd[0] == "/fake/opt":
-                bc_path.write_bytes(b"BC")
-            elif cmd[0] == "/fake/llvm-split":
-                prefix = Path(cmd[cmd.index("-o") + 1])
-                for i in range(3):
-                    Path(f"{prefix}{i}").write_bytes(b"BC")
-            elif cmd[0] == "/fake/clang" and "-o" in cmd:
-                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"OBJ")
+            out = Path(cmd[cmd.index("-o") + 1])
+            if cmd[0] == "/fake/llvm-split":
+                for i in range(int(cmd[cmd.index("-j") + 1])):
+                    Path(f"{out}{i}").write_bytes(b"BC")
+            else:
+                out.write_bytes(b"OUT")
             return subprocess.CompletedProcess(cmd, 0)
 
-        which_map = {"opt": "/fake/opt", "llvm-split": "/fake/llvm-split"}
+        executor = build_core.concurrent.futures.ThreadPoolExecutor
         with (
-            mock.patch.object(shutil, "which", side_effect=lambda k: which_map.get(k)),
+            mock.patch.object(shutil, "which", side_effect=lambda k: f"/fake/{k}" if k in tools else None),
             mock.patch.object(subprocess, "run", side_effect=fake_run),
+            mock.patch.object(os, "cpu_count", return_value=16),
+            mock.patch.object(build_core.concurrent.futures, "ThreadPoolExecutor", side_effect=executor) as pool,
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            objs = build_core._lower_ir_to_obj(
-                "/fake/clang", ir_path, obj_path, fast_isel=True, extra_flags=["-fPIC"]
-            )
-        self.assertEqual(len(objs), 3)
-        self.assertTrue(any(c[0] == "/fake/llvm-split" for c in calls))
-        clang_calls = [c for c in calls if c[0] == "/fake/clang"]
-        self.assertEqual(len(clang_calls), 3)
-        self.assertTrue(all("-x" in c and "ir" in c for c in clang_calls))
+            objs = build_core._lower_ir_to_obj("/fake/clang", ir_path, self.root / "core.o", extra_flags=["-fPIC"], **options)
+        return objs, calls, pool
+
+    def test_lower_ir_uses_llvm_split_when_available(self):
+        tools = ("opt", "llvm-split")
+        for options, level, workers in (
+            ({"fast_isel": True}, "-O0", 12),
+            ({"fast_isel": True, "split_opt": True}, "-O0", 12),
+            ({"fast_isel": False, "split_opt": True}, "-O3", 4),
+        ):
+            with self.subTest(options=options):
+                objs, calls, pool = self.lower_with_stubs(tools, **options)
+                self.assertEqual([c[0] for c in calls[:2]], ["/fake/opt", "/fake/llvm-split"])
+                clang_calls = calls[2:]
+                self.assertEqual((len(objs), len(clang_calls)), (12, 12))
+                self.assertTrue(all("-x" in c and "ir" in c and level in c for c in clang_calls))
+                pool.assert_called_once_with(max_workers=workers)
+
+    def test_lower_ir_compiles_one_object_without_split(self):
+        for tools, split_opt in (((), True), (("opt",), True), (("llvm-split",), True), (("opt", "llvm-split"), False)):
+            with self.subTest(tools=tools, split_opt=split_opt):
+                objs, calls, pool = self.lower_with_stubs(tools, fast_isel=False, split_opt=split_opt)
+                self.assertEqual(objs, [self.root / "core.o"])
+                self.assertIn("-O3", calls[-1])
+                pool.assert_not_called()
+
+    def test_release_rejects_a_fast_isel_editor(self):
+        stamp = self.root / "build_stamp.json"
+        package_dist._require_optimized_editor(self.root, "build-editor")
+        for fast_isel in (False, True):
+            saved = build_core.compute_core_stamp(self.root, "host", "editor", "mojo", "mojo", fast_isel=fast_isel)
+            stamp.write_text(json.dumps(saved), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "pixi run build-editor") if fast_isel else contextlib.nullcontext():
+                package_dist._require_optimized_editor(self.root, "build-editor")
 
     def test_workbench_mojoc_cache_invalidates_on_math_edit_and_prunes_stale(self):
         import run_workbench_tests as rwt
