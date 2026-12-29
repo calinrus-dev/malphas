@@ -40,7 +40,7 @@ from scene.scene_components import (
 from sim_runtime import (
     HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
-    sim_enter_scene, sim_scene_requested, sim_take_quit_request,
+    scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     sim_state_refused, sim_step_frame, sim_world_destroy,
 )
@@ -48,7 +48,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xC2AAD277ED549A74
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xC842C5623D092442
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -168,6 +168,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     guard rc == VFS_OK else:
         return "Cannot load the first scene of malphas.project"
     wp.authored_cam = cam
+    wp.clock.scene = scene_name(Span(unsafe_ptr=Pointer(to=spec.scenes).unsafe_bitcast[UInt8](), length=32))
     fp[].sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     if wp.audio.arena_base == 0:
         _ = audio_world_init(wp.audio, h[].alloc_pages_fn, h[].free_pages_fn)
@@ -214,6 +215,9 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
     if sim_state_refused(wp.ecs):
         _log_error(h, "No room for a resource: out of memory, or over 64 types. What a system keeps in it starts anew each tick")
+    var misread = sim_misread_note(wp.ecs)
+    if misread:
+        _log_error(h, misread, LOG_LEVEL_WARN)
     if sim_joints_refused(wp.ecs):
         _log_error(h, "A Joint was not applied: a value is out of range or memory ran out")
 
@@ -428,6 +432,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())
+        var root = _project_root(game.service.value()); var problem = LogText()
+        if not sim_write_save(wp[].ecs, wp[].clock, fp[], root, h[].alloc_pages_fn, h[].free_pages_fn, problem):
+            _log_error(h, problem.view())
         if sim_take_quit_request(wp[].ecs):
             fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         elif sim_scene_requested(wp[].ecs):

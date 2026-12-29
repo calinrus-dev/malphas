@@ -51,8 +51,10 @@ comptime MAX_FIELD_DESCS: Int = 1024     # Runtime FieldDesc introspection table
 comptime MAX_RESOURCES: Int = 64         # `SystemNode` keeps their slots in 64-bit masks
 comptime RESOURCE_HELD: UInt32 = 1 << 0  # In `ResourceSlot.flags`: the block holds a value
 comptime RESOURCE_SESSION: UInt32 = 1 << 1  # Its type has the `SessionState` trait
+comptime RESOURCE_PENDING: UInt32 = 1 << 2  # The block holds the `SavedRecord` of a saved game, which its type has not claimed yet
 comptime RESOURCE_DROP: UInt64 = 0       # Operations of a `ResourceOpFn`
 comptime RESOURCE_HASH: UInt64 = 1
+comptime RESOURCE_SAVE: UInt64 = 2       # The argument is the address of a `StateWriter`
 comptime MAX_EVENT_CHANNELS: Int = 16
 comptime EVENT_CHANNEL_CAP: Int = 512    # 512 events/frame per buffer (double-buffered = 1024 slots)
 comptime MAX_SCHEDULE_SYSTEMS: Int = 32
@@ -312,7 +314,7 @@ struct ResourceSlot(TrivialRegisterPassable):
     var size_bytes: UInt32     # Of the block
     var changed_epoch: UInt32
     var flags: UInt32
-    var pad0: UInt32
+    var misread: UInt32        # 1 from when the saved value did not fit its type until the host logs it
 
     @staticmethod
     @always_inline

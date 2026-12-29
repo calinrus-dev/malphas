@@ -24,7 +24,7 @@ from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
-from sim_runtime.scene_request import sim_quit_requested, sim_scene_requested
+from sim_runtime.scene_request import sim_quit_requested, sim_save_requested, sim_scene_requested
 
 comptime FIXED_DT: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_SECONDS: Float32 = 0.25
@@ -35,6 +35,7 @@ comptime DISPLAY_PULL: Float64 = 0.0001  # Per frame, 0.6 % of a tick
 struct SimClock(Movable):
     """The ticks of a game, the poses of the last two, and what they leave for the input map and the log of the host."""
 
+    var scene: SIMD[DType.uint8, 32]  # Name of the running scene, for a saved game. Empty without a project
     var ticks: UInt64  # Since the world was loaded
     var debt: Float64  # Frame time minus tick time: from -FIXED_DT to 0 after a frame, give or take DISPLAY_SLACK
     var blend: PoseBlend  # The host calls `reserve` before the first tick
@@ -45,6 +46,7 @@ struct SimClock(Movable):
     var failed_clip_count: Int
 
     def __init__(out self):
+        self.scene = SIMD[DType.uint8, 32](0)
         self.ticks = 0
         self.debt = 0.0
         self.blend = PoseBlend()
@@ -59,15 +61,17 @@ struct SimClock(Movable):
         return Float32(min(max(1.0 + self.debt / Float64(FIXED_DT), 0.0), 1.0))
 
     def restart(mut self):
-        """As a new clock, except that `blend` keeps its pages."""
-        var pages = self.blend.entries
+        """As a new clock, except for the scene and the pages of `blend`."""
+        var pages = self.blend.entries; var scene = self.scene
         self = Self()
+        self.scene = scene
         self.blend.entries = pages
         self.blend.forget()
 
-    def enter_scene(mut self, mut keys: InputActionMap):
+    def enter_scene(mut self, mut keys: InputActionMap, scene: SIMD[DType.uint8, 32]):
         """Tick 0 of another world, with the keys that are down but no buffered press."""
         keys.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
+        self.scene = scene
         self.ticks = 0
         self.debt = 0.0
         self.blend.forget()
@@ -189,7 +193,7 @@ def sim_step_frame(
     guard seconds > 0.0 else:  # NaN too
         return 0
     var time = min(seconds, MAX_FRAME_SECONDS)
-    clock.debt += Float64(time)
+    clock.debt = min(clock.debt + Float64(time), 2.0 * Float64(MAX_FRAME_SECONDS))  # A save per tick runs one per frame
     # A frame within the slack of a whole number of ticks runs that number, so that jitter does not repeat or skip one.
     var whole = Int(time / FIXED_DT + 0.5)
     var slack = DISPLAY_SLACK if whole > 0 and abs(time - Float32(whole) * FIXED_DT) < DISPLAY_SLACK else Float32(0.0)
@@ -203,7 +207,7 @@ def sim_step_frame(
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)
         ticks += 1
-        if sim_scene_requested(world) or sim_quit_requested(world):  # The rest of the frame is not for this scene.
+        if sim_scene_requested(world) or sim_quit_requested(world) or sim_save_requested(world)[0] != 0:  # The host acts first.
             break
     if scene_sim_running(world) == 0:  # The last tick stopped it
         clock.debt = 0.0

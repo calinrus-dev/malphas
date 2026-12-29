@@ -5,15 +5,14 @@ from audio import audio_reset_playback
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.query import sincos_tile
-from ecs.registry import COMP_FLAG_INCOMPLETE, COMP_FLAG_RETIRED, MAX_COMPONENTS, STORAGE_TAG_ZERO, CompMask256, FieldDesc
+from ecs.registry import MAX_COMPONENTS, STORAGE_TAG_ZERO, CompMask256
 from ecs.slab import (
     COMP_TRANSFORM, COMP_WORLD, COMP_HIERARCHY,
 )
 from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_archetype, ecs_world_snapshot_save
 from ecs.world_memory import free_pages
 from ecs.world_migrate import ecs_copy_registrations
-from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
-from scene.scene_components import rhi_lookup_scene_comp_ids
+from ecs.world_storage import ecs_find_component_by_hash
 from scene.scene_refs import MeshAssetRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
@@ -29,15 +28,15 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    LogText, component_note, make_third_person_input_map, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
+    LogText, component_note, make_third_person_input_map, scene_name, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
     sim_unbind_project_components, sim_world_destroy,
 )
-from sim_runtime.scene_ids import migrate_scene, sim_next_note
+from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, migrate_scene, scene_schema_table, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
     MSCENE_ENV_SKY_ENABLED,
     MSCENE_MAX_SCHEMAS,
-    MSCENE_FIELD_BYTES, MSCENE_MAX_TABLE_BYTES, mscene_fields_valid, mscene_open_overrides_span,
+    MSCENE_MAX_TABLE_BYTES, mscene_open_overrides_span,
     MSCENE_SIRIUS_GUIDING,
     MSCENE_SIRIUS_SHOW_LOBES,
     MsceneCamera,
@@ -47,6 +46,7 @@ from vfs.vfs import (
     VFS_ERR_ALLOC,
     VFS_ERR_CORRUPT,
     VFS_ERR_DUPLICATE,
+    VFS_ERR_MAGIC,
     VFS_ERR_NULL,
     VFS_ERR_OVERFLOW,
     VFS_OK,
@@ -220,6 +220,7 @@ def pie_enter(
     state.play_keys = make_third_person_input_map()  # As in a new Player: no jump buffered by the last session.
     state.mode = EDITOR_MODE_PLAY
     state.clock.restart()
+    state.clock.scene = scene_name(text_span(state.document.name, Int(state.document.name_len)))
     skin_runtime_rewind(state.skin)
     scene_set_sim_running(state.ecs, 1)
     state.layout_dirty = 1
@@ -475,57 +476,33 @@ def scene_save_mscene_path(
         editor_set_status(state, "Save failed: snapshot overflow", LOG_ERR)
         return VFS_ERR_CORRUPT
 
-    # Build MsceneSchemaEntry table from registered ECS schemas & CompNameEntry
-    var schema_bytes: UInt64 = 65536  # 256 entries and 1024 field records of 48 bytes
-    var schema_mem = alloc_fn(schema_bytes, 64)
+    var schema_mem = alloc_fn(SCENE_SCHEMA_BYTES, 64)
     if not schema_mem:
         free_fn(snap.value(), snap_cap)
         editor_set_status(state, "Save failed: schema OOM", LOG_ERR)
         return VFS_ERR_ALLOC
     var s_arr = schema_mem.value().unsafe_bitcast[MsceneSchemaEntry]()
-    var descs = state.ecs.raw().comp_descs()
-    var names = state.ecs.raw().comp_names()
-    var f_arr = schema_mem.value().unsafe_bitcast[FieldDesc]().unsafe_offset(MAX_COMPONENTS); var f_cnt = 0
     var overrides = MsceneOverrideTable(editor_overrides_span(state), 0); _ = mscene_open_overrides_span(editor_overrides_span(state), overrides)
-    var named = CompMask256.zero()  # The snapshot also stores the archetypes that no object uses any more.
-    for a in range(state.ecs.archetype_count()): named = named.union(state.ecs.raw().archetypes()[unsafe_offset=a].mask256())
+    var named = CompMask256.zero()
     for i in range(overrides.count): named = named.with_bit(max(ecs_find_component_by_hash(state.ecs.raw(), overrides.at(i).value().schema_hash), 0))
-    var s_cnt: UInt32 = 0
-    var lim = min(Int(state.ecs.raw().comp_count), min(MAX_COMPONENTS, Int(MSCENE_MAX_SCHEMAS)))
-    var first = rhi_lookup_scene_comp_ids(state.ecs).light_cid
-    for cid in range(lim):
-        var cd = descs[unsafe_offset=cid]
-        # Beyond the core and the first scene components, a scene only lists what it uses.
-        if cid >= 8 and (cid < first or cid >= first + 8) and (not named.has(cid) or (cd.flags & COMP_FLAG_RETIRED) != 0) and ecs_component_rows(state.ecs.raw(), cid) == 0:
-            continue
-        if cd.name_hash != 0:
-            var ne = names[unsafe_offset=cid]
-            s_arr[unsafe_offset=Int(s_cnt)] = MsceneSchemaEntry(
-                UInt16(cid), cd.size_bytes, UInt32(cd.storage_kind), cd.name_hash,
-                ne.w0, ne.w1, ne.w2, ne.w3 & 0x00FFFFFFFFFFFFFF,
-            )
-            s_cnt += 1
-            var fields = state.ecs.raw().field_descs().unsafe_offset(Int(cd.field_desc_start))
-            var count = Int(cd.field_desc_count) if cid >= 8 and (cd.flags & COMP_FLAG_INCOMPLETE) == 0 else 0
-            if count != 0 and mscene_fields_valid(fields.unsafe_bitcast[UInt8]().as_imm(), count, Int(cd.size_bytes)):
-                for i in range(count): f_arr[unsafe_offset=f_cnt + i] = fields[unsafe_offset=i]
-                f_cnt += count
-            elif cid >= 8 and not recovery:
-                editor_log(state, LOG_INFO if cd.storage_kind == STORAGE_TAG_ZERO else LOG_WARN, component_note(state.ecs, cid, "saved without field names").view())
+    var table = scene_schema_table(state.ecs, named, s_arr)
+    for cid in range(0 if recovery else 8, 0 if recovery else MAX_COMPONENTS):
+        if table[2].has(cid):
+            var tag = state.ecs.raw().comp_descs()[unsafe_offset=cid].storage_kind == STORAGE_TAG_ZERO
+            editor_log(state, LOG_INFO if tag else LOG_WARN, component_note(state.ecs, cid, "saved without field names").view())
 
     state.document.guiding = frame.sirius_guiding_enabled
     var sirius_flags = state.document.flags()
 
-    var s_opt = Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]](s_arr.as_imm()) if s_cnt > 0 else None
     var p_opt = Optional[Pointer[UInt8, ImmAnyOrigin]](snap.value().unsafe_bitcast[UInt8]().as_imm())
     var rc = mscene_save_io(
         io.value().write_file_fn, alloc_fn, free_fn, path_cstr,
         build_mscene_camera(state), sirius_flags, MSCENE_ENV_SKY_ENABLED,
-        s_opt, s_cnt, p_opt, snap_len, create_only,
+        s_arr.as_imm().unsafe_origin_cast[ImmAnyOrigin](), table[0], p_opt, snap_len, create_only,
         overrides=editor_overrides_span(state),
-        fields=page_span(UInt64(Int(f_arr)), UInt64(f_cnt * MSCENE_FIELD_BYTES)),
+        fields=table[1],
     )
-    free_fn(schema_mem.value(), schema_bytes)
+    free_fn(schema_mem.value(), SCENE_SCHEMA_BYTES)
     free_fn(snap.value(), snap_cap)
     # A recovery copy saves nothing for the user: keep the open Undo step and the caller's status.
     if not recovery:
@@ -561,6 +538,10 @@ def scene_load_mscene_path(
     if rc != VFS_OK:
         editor_set_status(state, scene_note(rc, view, path_cstr).view(), LOG_ERR)
         return rc
+    if view.state_size != 0:  # A saved game. A save from here would drop its state.
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
+        editor_set_status(state, scene_note(VFS_ERR_MAGIC, view, path_cstr).view(), LOG_ERR)
+        return VFS_ERR_MAGIC
     # The scene container also holds the camera, component schemas, and optional prefab overrides.
     if view.payload_size > UNDO_MAX_SNAP_BYTES:
         free_pages(free_fn, alloc_ptr, alloc_bytes)

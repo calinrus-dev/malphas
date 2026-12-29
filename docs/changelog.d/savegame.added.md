@@ -1,0 +1,1 @@
+- Projects: `sim_save_game(world, "slot1")` writes the running game after the tick and `sim_load_game` reads it back, in Workbench Play and the Player. Resources with the `SavedState` trait go into the file. Bodies restart from their poses and linear velocities, and animations from 0. Rebuild project systems.

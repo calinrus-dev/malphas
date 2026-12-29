@@ -578,7 +578,7 @@ def check_refused(mut f: FrameState, dir: String) raises:
     var cases: List[Tuple[Int, UInt32, StaticString]] = [
         (0, UInt32(0), StaticString("open.mscene is not a scene")), (8, UInt32(0), StaticString("open.mscene is damaged")),
         (8, UInt32(2), StaticString("open.mscene needs a newer Malphas (format 2)")),
-        (12, UInt32(6), StaticString("open.mscene needs a newer Malphas (flags 0x0004)")),
+        (12, UInt32(10), StaticString("open.mscene needs a newer Malphas (flags 0x0008)")),
         (payload + 8, UInt32(3), StaticString("open.mscene needs a newer Malphas (snapshot 3)")),
         (payload + 32, word | UInt32(1) << 20, StaticString("open.mscene is damaged")),
         (12, UInt32(65538), StaticString("open.mscene has optional data 0x00010000 that a save drops")),

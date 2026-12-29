@@ -3,6 +3,7 @@ from std.reflection import reflect
 from std.sys import size_of, align_of
 from std.traits import is_trivially_copyable, is_trivially_deinitable
 from math.vec import TILE_WIDTH, TileF32
+from ecs.saved_state import SavedState
 from ecs.types import PlanarSchemaInfo
 from ecs.registry import (
     DTYPE_UNKNOWN,
@@ -403,8 +404,16 @@ def schema_hash_of[T: AnyType]() -> UInt64:
         return h | 1
 
 
+def saved_name_hash(name: Span[UInt8, _]) -> UInt64:
+    """Of a `STATE_NAME`, up to its end or a zero. No type name gives the same."""
+    var end = 0
+    while end < len(name) and name[end] != 0: end += 1
+    return _fnv_slice(_fnv_slice(14695981039346656037, "saved "), StringSpan(unsafe_from_utf8=name[:end])) | 1
+
+
 def resource_name_hash[T: AnyType]() -> UInt64:
-    """The part of `schema_hash_of` that stays when the fields of a type change."""
+    """The part of `schema_hash_of` that stays when the fields of a type change, or the `STATE_NAME` of a `SavedState`."""
+    comptime if conforms_to(T, SavedState): return saved_name_hash(downcast[T, SavedState].STATE_NAME.as_bytes())
     return _fnv_slice(14695981039346656037, reflect[T].name()) | 1
 
 

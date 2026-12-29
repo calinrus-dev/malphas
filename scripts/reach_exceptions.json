@@ -1,4 +1,15 @@
 {
+  "q2:v040-fps-integration-test": {
+    "until": "0.4.0",
+    "reason": "Calls for the systems of a project. The first-person sample of that task saves and loads its game with them.",
+    "symbols": [
+      "modules/sim_runtime/scene_request.mojo:sim_load_game",
+      "modules/sim_runtime/scene_request.mojo:sim_save_game",
+      "modules/sim_runtime/scene_request.mojo:sim_save_result",
+      "packages/ecs/saved_state.mojo:StateReader.read",
+      "packages/ecs/saved_state.mojo:StateReader.read_bytes"
+    ]
+  },
   "w8:anim-graph": {
     "until": "0.4.0",
     "reason": "SceneAnimator has no blend space, and only tests add a transition for its fsm_trigger.",

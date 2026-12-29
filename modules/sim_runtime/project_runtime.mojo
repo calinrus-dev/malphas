@@ -21,7 +21,7 @@ from ecs.world_memory import free_pages
 from ecs.world_migrate import ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
-from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
+from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash, ecs_restore_resources
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
@@ -62,12 +62,13 @@ from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.scene_ids import LogText, match_scene_components, migrate_scene, scene_note, sim_unbind_project_components
 from vfs.vfs import (
-    MSCENE_MAX_SCHEMAS, MSCENE_MAX_TABLE_BYTES, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
-    VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
+    MSCENE_MAX_SCHEMAS, MSCENE_MAX_TABLE_BYTES, MSCENE_STATE_HEADER_BYTES, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
+    VFS_ERR_MAGIC, VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
 )
 
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
+comptime SIM_MAX_STATE_BYTES: UInt64 = 1024 * 1024  # State of a project in a saved game
 comptime SNAP_EXACT_GROWTH: UInt64 = 64 * 1024  # Handles and generations of 4096 entities that a file can leave out
 
 
@@ -301,7 +302,8 @@ def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut i
     # One that hangs from another body goes on showing its yaw.
     if _sim_carried(world, eid):
         return
-    if ecs_turn_children(world.raw_mut(), alloc_fn, free_fn, eid, COMP_VELOCITY):
+    var turned = ecs_has_component(world.raw(), eid, ids.turn)  # Then it keeps its bits, as a loaded game has to
+    if ecs_turn_children(world.raw_mut(), alloc_fn, free_fn, eid, COMP_VELOCITY) and not turned:
         var up = ecs_parent_frame(world.raw(), eid).turn
         var b = body_handle_index(body)
         var q = body_quat(physics, b)
@@ -646,6 +648,15 @@ def sim_state_refused(mut ecs: World) -> Bool:
     return True
 
 
+def sim_misread_note(mut ecs: World) -> StaticString:
+    """What to log, once, after a value of the saved game did not fit its `SavedState` type. Empty if they all did."""
+    var count = UInt32(0)
+    for i in range(Int(ecs.raw().resource_count)):
+        ref misread = ecs.raw_mut().resources()[unsafe_offset=i].misread
+        count += misread; misread = 0
+    return "A value in the saved game does not fit its type, so that state starts anew" if count != 0 else ""
+
+
 def sim_world_destroy(mut ecs: World, free_fn: FreePagesFn):
     """Frees a world with its joint and level collider banks, which only its resources point to.
 
@@ -656,39 +667,31 @@ def sim_world_destroy(mut ecs: World, free_fn: FreePagesFn):
     ecs.destroy_in_place()
 
 
-def sim_load_mscene(
-    mut ecs: World,
-    io_addr: UInt64,
-    path_cstr: Pointer[UInt8, ImmAnyOrigin],
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    mut out_cam: MsceneCamera,
-    mut out_sirius_flags: UInt32,
-    mut out_snap_ptr: UInt64,
-    mut out_snap_cap: UInt64,
-    mut out_snap_len: UInt64,
-    mut out_note: LogText,
+def sim_read_mscene(
+    mut incoming: World, io: Optional[HostIoTable], path_cstr: Pointer[UInt8, ImmAnyOrigin], is_save: Bool, alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn, mut view: MsceneView, mut alloc_ptr: UInt64, mut alloc_bytes: UInt64, mut out_note: LogText,
 ) -> Int32:
-    """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart."""
-    var io = HostIoTable.at(io_addr)
+    """Loads a scene, or a saved game with the state that waits for its types, into a fresh World. Its .glb files are still
+    to load. After VFS_OK, `view` lies in the pages at `alloc_ptr`, which the caller frees."""
     guard io else:
         return VFS_ERR_NULL
-    var view = MsceneView.empty()
-    var alloc_ptr: UInt64 = 0
-    var alloc_bytes: UInt64 = 0
+    var state_cap = SIM_MAX_STATE_BYTES if is_save else UInt64(0)
     var rc = mscene_load_io(
         io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
-        mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES) + MSCENE_MAX_TABLE_BYTES, view, alloc_ptr, alloc_bytes,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES + state_cap) + MSCENE_MAX_TABLE_BYTES, view, alloc_ptr, alloc_bytes,
     )
     out_note = scene_note(rc, view, path_cstr)
     guard rc == VFS_OK else:
         return rc
-    if view.payload_size > SIM_MAX_SNAP_BYTES:  # An empty one is damaged, which the match below finds.
+    if (view.state_size != 0) != is_save:
+        free_pages(free_fn, alloc_ptr, alloc_bytes)
+        out_note = scene_note(VFS_ERR_MAGIC, view, path_cstr)
+        return VFS_ERR_MAGIC
+    if view.payload_size > SIM_MAX_SNAP_BYTES or view.state_size > state_cap:  # An empty one is damaged, which the match below finds.
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         out_note = scene_note(VFS_ERR_OVERFLOW, view, path_cstr)
         return VFS_ERR_OVERFLOW
 
-    var incoming = World.empty()
     if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         return VFS_ERR_ALLOC
@@ -701,7 +704,25 @@ def sim_load_mscene(
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         out_note = scene_note(VFS_ERR_CORRUPT, view, path_cstr)
         return VFS_ERR_CORRUPT
-    if not migrate_scene(incoming, alloc_fn, free_fn): free_pages(free_fn, alloc_ptr, alloc_bytes); return VFS_ERR_ALLOC
+    var ready = migrate_scene(incoming, alloc_fn, free_fn)
+    if ready and is_save:
+        var section = Pointer(to=view.state_ptr).unsafe_bitcast[Pointer[UInt8, MutUntrackedOrigin]]()[]
+        ready = ecs_restore_resources(incoming.raw_mut(), section.unsafe_offset(MSCENE_STATE_HEADER_BYTES), section.unsafe_bitcast[UInt32]()[unsafe_offset=3])
+    if ready: return VFS_OK
+    free_pages(free_fn, alloc_ptr, alloc_bytes)
+    return VFS_ERR_ALLOC
+
+
+def sim_load_mscene(
+    mut ecs: World, io_addr: UInt64, path_cstr: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    mut out_cam: MsceneCamera, mut out_sirius_flags: UInt32, mut out_snap_ptr: UInt64, mut out_snap_cap: UInt64,
+    mut out_snap_len: UInt64, mut out_note: LogText,
+) -> Int32:
+    """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart."""
+    var io = HostIoTable.at(io_addr); var incoming = World.empty()
+    var view = MsceneView.empty(); var alloc_ptr = UInt64(0); var alloc_bytes = UInt64(0)
+    var rc = sim_read_mscene(incoming, io, path_cstr, False, alloc_fn, free_fn, view, alloc_ptr, alloc_bytes, out_note)
+    if rc != VFS_OK: return rc
 
     # Retain exact authored snapshot copy for deterministic Stop/Restart. It has the mesh slots of this session, which
     # those of the file are not, so a restart reads no .glb again.
@@ -723,23 +744,29 @@ def sim_load_mscene(
     out_cam = view.header.camera
     out_sirius_flags = view.header.sirius_flags
 
-    var st = scene_state_get(incoming)
-    if incoming.raw().max_entities > 1 and incoming.raw().entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), incoming.raw().generation_of(1))
-    st.cam_yaw = out_cam.yaw
-    st.cam_pitch = out_cam.pitch
-    st.cam_dist = min(max(out_cam.dist, Float32(0.5)), CAM_DIST_MAX)
-    st.cam_target_x = out_cam.target_x
-    st.cam_target_y = out_cam.target_y
-    st.cam_target_z = out_cam.target_z
-    scene_state_set(incoming, st)
-    _ = ecs_propagate_waves(incoming.raw_mut(), True)
-    ecs_mark_all_sim_dirty(incoming.raw_mut())
+    sim_start_world(incoming, out_cam)
 
     sim_world_destroy(ecs, free_fn)
     ecs = incoming^
     free_pages(free_fn, alloc_ptr, alloc_bytes)
     return VFS_OK
+
+
+def sim_start_world(mut incoming: World, cam: MsceneCamera, capture_pointer: UInt32 = 0):
+    """Gives a world just read its root, its camera and the poses of its hierarchy."""
+    var st = scene_state_get(incoming)
+    st.capture_pointer = capture_pointer
+    if incoming.raw().max_entities > 1 and incoming.raw().entities()[unsafe_offset=1].is_alive():
+        st.root_entity_id = make_entity_id(UInt32(1), incoming.raw().generation_of(1))
+    st.cam_yaw = cam.yaw
+    st.cam_pitch = cam.pitch
+    st.cam_dist = min(max(cam.dist, Float32(0.5)), CAM_DIST_MAX)
+    st.cam_target_x = cam.target_x
+    st.cam_target_y = cam.target_y
+    st.cam_target_z = cam.target_z
+    scene_state_set(incoming, st)
+    _ = ecs_propagate_waves(incoming.raw_mut(), True)
+    ecs_mark_all_sim_dirty(incoming.raw_mut())
 
 
 def sim_restart_authored(
@@ -767,20 +794,7 @@ def sim_restart_authored(
     _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
     if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0 or not migrate_scene(fresh, alloc_fn, free_fn):
         return False
-    var st = scene_state_get(fresh)
-    if fresh.raw().max_entities > 1 and fresh.raw().entities()[unsafe_offset=1].is_alive():
-        st.root_entity_id = make_entity_id(UInt32(1), fresh.raw().generation_of(1))
-    st.cam_yaw = cam.yaw
-    st.cam_pitch = cam.pitch
-    st.cam_dist = min(max(cam.dist, Float32(0.5)), CAM_DIST_MAX)
-    st.cam_target_x = cam.target_x
-    st.cam_target_y = cam.target_y
-    st.cam_target_z = cam.target_z
-    st.capture_pointer = scene_state_get(ecs).capture_pointer  # The player does not have to click again.
-    st.sim_running = 1
-    scene_state_set(fresh, st)
-    _ = ecs_propagate_waves(fresh.raw_mut(), True)
-    ecs_mark_all_sim_dirty(fresh.raw_mut())
+    sim_start_world(fresh, cam, scene_state_get(ecs).capture_pointer)  # The player does not have to click again.
     var bodies = PhysicsWorld.empty()
     guard sim_build_physics(bodies, fresh, alloc_fn, free_fn, host) else:
         return False

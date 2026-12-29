@@ -135,6 +135,46 @@ The rest of that tick still runs. Then the host loads the file and replaces the 
 - Loading takes place inside the frame, so a large scene shows as a pause.
 - R in the Player restarts the scene that runs, without the `SessionState` resources. Stop in Workbench returns to the open scene. If the project comes back to that scene during Play, it loads the saved file, without unsaved edits.
 
+### Save and load a game
+
+A system saves the running game to a slot, and loads it later:
+
+```mojo
+if chosen == SAVE:
+    _ = sim_save_game(world, "slot1")
+if chosen == CONTINUE and sim_load_game(world, "slot1"):
+    return
+```
+
+A slot name follows the rules of a scene name. The host writes `slot1.msave` after the tick, in the folder `saves` of the project or the one in `MALPHAS_SAVE_DIR`. Workbench Play and the Player read the same files.
+
+A saved game holds every object with its components, the camera and the resources with the `SavedState` trait of `ecs`:
+
+```mojo
+struct Score(Movable, SavedState):
+    comptime STATE_NAME: StaticString = "game.score"
+    var points: UInt32
+
+    def __init__(out self, mut data: StateReader):
+        self.points = data.read[UInt32]()
+
+    def save(self, mut data: StateWriter):
+        data.write(self.points)
+
+    def __hash__(self, mut hasher: Some[Hasher]):
+        self.points.__hash__(hasher)
+```
+
+- `STATE_NAME` identifies the state in the file, so keep it when you rename the type. Names that start with `malphas.` belong to the engine. `write_bytes` and `read_bytes` take the elements of a list. An `Entity` stays valid in the loaded game: write its `raw()`.
+- After a load, `world.resource[Score]()` has the saved value as soon as a system asks for it. If the type reads more or fewer bytes than the file has, that state starts anew and the log says so.
+- A resource with both `SavedState` and `SessionState` takes the value of the file. One with only `SessionState` goes on as in a change of scene. The others start anew.
+- The bodies start from the saved poses and linear velocities. Contacts, spin, joint impulses and sleep are not saved, so a stack can settle a little differently. Animations start at 0, and voices stop.
+- Register the hulls and meshes of level colliders again after a load, in the same order. Their ids belong to the session.
+- `sim_save_result(world)` is `None` until the host has answered, and then tells whether it wrote the file. If it could not, the log says why and the earlier file of the slot stays as it was.
+- `sim_load_game` counts as a call of `sim_change_scene`, and the last one of the tick wins. A file that is missing, damaged or from a newer Malphas leaves the game as it was, and the log says why. A save comes before a load or a quit of the same tick.
+- R in the Player restarts the scene of the saved game, not the save. Stop in Workbench returns to the open scene. Workbench does not open an `.msave` as a scene.
+- The limits are 4 MiB of objects and 1 MiB of state. Android has no folder for saved games yet, so both calls fail there with a line in the log.
+
 ### Quit the game
 
 A system ends the game with `sim_request_quit(world)`. The rest of that tick still runs, and no other tick follows. The Player then closes its window. In Workbench, Play stops as with **Stop**: the open scene and its selection come back, and the editor stays open. A captured pointer is released in both. If the same tick also calls `sim_change_scene`, the game quits and no scene loads, in either order of the calls.
