@@ -1,20 +1,28 @@
 """Validate independent surface and coverage edits through the command bus."""
 
+from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from abi.host import FrameState, HostIoTable, HostRenderTable
 from workbench.play_session import scene_load_default
 from workbench.ai_bridge import ai_execute_tool_json
+from anim_runtime.skin_runtime import skin_runtime_release, skin_runtime_sync
 from ecs.archetype import entity_index
+from ecs.world import ecs_set_typed
 from scene.scene_components import (
     MaterialCoverage, SurfaceDraw, SURFACE_DRAW_OFFSET, PRIM_CUBE, PbrMaterial, SURFACE_BYTES, SURFACE_MASK_BYTES,
-    PRIM_POINT_LIGHT, PRIM_SPHERE, rhi_lookup_scene_comp_ids,
+    PRIM_POINT_LIGHT, PRIM_SPHERE, SceneAnimator, rhi_lookup_scene_comp_ids,
 )
-from renderer.planner import rhi_sync_frame_inputs
+from scene.scene_runtime import scene_step_simulation
+from sim_runtime import sim_sync_skins
+from renderer.planner import rhi_keep_poses, rhi_sync_frame_inputs
 from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages,
     _test_free_pages, _trk_begin, _trk_end,
 )
-from test_skin_runtime import mock_describe, mock_import_glb, mock_set_morph_weights, mock_set_palette, mock_set_instances
+from test_skin_runtime import (
+    OFF_TAKES, STATE_BYTES, _make_frame, _make_mock_state, _test_free, _u32p, mock_describe, mock_import_glb, mock_set_instances,
+    mock_set_morph_weights, mock_set_palette,
+)
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
     CMD_ATTACH_SCENE_COMP, CMD_SET_MATERIAL_PREVIEW, CMD_SET_SCENE_CHOICE, CMD_SAVE_SCENE, CMD_LOAD_SCENE,
@@ -57,6 +65,44 @@ def check_draw_slots(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmAnyOr
     rhi_sync_frame_inputs(s.ecs, frame)
     assert_equal(draws[unsafe_offset=68].slot, UInt32(65))
     editor_world_destroy(s, _test_free_pages)
+
+
+def check_posed_instance(mut frame: FrameState, draws: Pointer[SurfaceDraw, ImmAnyOrigin]) raises:
+    """The surface of an entity with its own pose names the mesh of the slot, whose indices the translucent pass needs."""
+    var mock = _make_mock_state()
+    _u32p(mock, OFF_TAKES)[] = 1
+    var tbl = 0
+    var io = 0
+    var skin_frame = _make_frame(mock, tbl, io)
+    var s = EditorWorldState()
+    assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
+    assert_equal(skin_runtime_sync(s.skin, skin_frame, _test_alloc_pages, _test_free_pages), 1)
+    assert_true(editor_dispatch_command(s, frame, EditorCommand.make(CMD_NEW_SCENE), _test_alloc_pages, _test_free_pages).ok)
+    var glass = MaterialCoverage(2, 1.0, 0.5, 0.0)
+    var bars = List[UInt64]()
+    for _ in range(2):
+        var spawn = EditorCommand.make(CMD_SPAWN_PRIMITIVE)
+        spawn.arg0 = PRIM_CUBE
+        assert_true(editor_dispatch_command(s, frame, spawn, _test_alloc_pages, _test_free_pages).ok)
+        bars.append(s.selected_entity_id)
+        var cids = rhi_lookup_scene_comp_ids(s.ecs)
+        assert_true(ecs_set_typed(
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, bars[len(bars) - 1], cids.animator_cid, SceneAnimator.default(0)))
+        assert_true(ecs_set_typed(
+            s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, bars[len(bars) - 1], cids.coverage_cid, glass))
+    sim_sync_skins(s.ecs, s.skin, s.clock.blend, take_triggers=False)
+    _ = scene_step_simulation(s.ecs, 0.0, 1, None, False)
+    rhi_keep_poses(s.ecs, s.clock.blend)
+    rhi_sync_frame_inputs(s.ecs, frame)
+    for i in range(2):
+        var index = Int(entity_index(bars[i]))
+        assert_equal(s.clock.blend.entries.value()[unsafe_offset=index].after.mesh_asset_id, UInt32(1984) if i == 0 else UInt32(0))
+        assert_equal((draws[unsafe_offset=index].mesh, draws[unsafe_offset=index].flags), (UInt32(0), glass.packed()))
+    skin_runtime_release(s.skin, skin_frame, _test_free_pages)
+    editor_world_destroy(s, _test_free_pages)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=io), 48)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
 
 
 def main() raises:
@@ -196,6 +242,7 @@ def main() raises:
     assert_equal(state.material_preview, UInt32(0))
     assert_equal(state.undo.serial, serial)
     check_draw_slots(frame, draws)
+    check_posed_instance(frame, draws)
     table.surface_ptr = 0
     mask[unsafe_offset=i // 32] = 0
     rhi_sync_frame_inputs(state.ecs, frame)

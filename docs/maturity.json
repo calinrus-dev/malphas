@@ -57,7 +57,7 @@
         { "label": "visual-ci.yml", "path": ".github/workflows/visual-ci.yml" },
         { "label": "SIRIUS_CALIBRATION", "path": "docs/SIRIUS_CALIBRATION.md" }
       ],
-      "known_limit": "Visual CI renders Tier 0 SDF on Lavapipe only (hardware ray query and skinning draws are not visually tested in CI). Tier 0 thin-occluder proxy fidelity lags hardware RT on narrow slits; VK_KHR_opacity_micromap remains open.",
+      "known_limit": "Visual CI renders on Lavapipe only, mostly Tier 0 SDF. Ray query has two smoke tests there, and no job runs on a hardware GPU. Tier 0 thin-occluder proxy fidelity lags hardware RT on narrow slits; VK_KHR_opacity_micromap remains open.",
       "checks": {
         "file_exists": [
           "pal/vk_graph.c",

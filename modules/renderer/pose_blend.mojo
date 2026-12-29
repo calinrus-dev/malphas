@@ -1,13 +1,14 @@
 """What a frame shows between two ticks: the packets of each entity before and after the last one."""
 
 from std.sys import size_of
-from ecs.archetype import DEFAULT_MAX_ENTITIES, entity_index
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, entity_index
 from ecs.slab import COL_GPU_SLOT, slab_col_u32, slab_has_col, slab_header
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world_core import EcsWorld, ecs_is_alive
 from math.vec import Vec3f, lerp_f32
 from math.xform import Quat
 
+comptime MAX_POSED_MESHES: Int = 64  # MALPHAS_SKIN_MAX_INSTANCES
 comptime MAX_BLEND_METERS: Float32 = 4.0  # In one tick. What moves farther was put elsewhere
 
 
@@ -86,9 +87,15 @@ struct PoseBlend(Movable):
     var entries: Optional[Pointer[PoseEntry, MutUntrackedOrigin]]  # Then the indices of the `moving` ones to upload
     var moving: Int
     var tick: UInt32  # 0 after `forget`, until poses are kept again
+    var posed: Array[UInt64, MAX_POSED_MESHES]  # Entity that shows mesh `posed_first` + i instead of its own, or INVALID_ENTITY
+    var kept: Array[UInt64, MAX_POSED_MESHES]  # `posed` and `posed_first` in the last tick
+    var posed_first: UInt32
+    var kept_first: UInt32
 
     def __init__(out self):
         self.entries = None; self.moving = 0; self.tick = 0
+        self.posed = Array[UInt64, MAX_POSED_MESHES](fill=INVALID_ENTITY); self.kept = self.posed.copy()
+        self.posed_first = 0; self.kept_first = 0
 
     def reserve(mut self, alloc_fn: AllocPagesFn) -> Bool:
         comptime assert size_of[DirtyXformPacket]() == 80, "DirtyXformPacket must be 80 bytes"
@@ -113,6 +120,7 @@ struct PoseBlend(Movable):
         for i in range(DEFAULT_MAX_ENTITIES):
             self._entry(i)[].entity = 0; self._entry(i)[].listed = 0
         self.moving = 0; self.tick = 0
+        self.posed = Array[UInt64, MAX_POSED_MESHES](fill=INVALID_ENTITY); self.kept = self.posed.copy()
 
     def keep(mut self, packet: DirtyXformPacket, entity: UInt64):
         """Takes a pose of tick `tick`. A handle that is new at its index starts without an earlier pose."""
@@ -126,6 +134,11 @@ struct PoseBlend(Movable):
             e.listed = 1
             self._list()[unsafe_offset=self.moving] = UInt32(index)
             self.moving += 1
+
+    def pose(mut self, entity: UInt64, mesh: UInt32):
+        """Shows the last pose of `entity` with another mesh."""
+        ref e = self._entry(Int(entity_index(entity)))[]
+        if e.entity == entity: e.after.mesh_asset_id = mesh
 
     def show[o: MutOrigin, //](mut self, world: EcsWorld, ring: Span[DirtyXformPacket, o], alpha: Float32) -> UInt32:
         """Writes the listed poses at `alpha` and returns how many. Those that rest there leave the list."""

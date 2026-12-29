@@ -1,5 +1,8 @@
 """Core-side skeletal & morph-target animation runtime over `MalphasHostRenderTable`.
 
+A pose has the index of the PAL: below `SKIN_RUNTIME_MAX_SLOTS` it is that of a slot, and from there on that of an instance, which
+shows the mesh of a slot for one more entity. The functions that take a `slot` take any pose.
+
 Supports multi-clip playback with inertialized transitions, per-slot `AnimStateMachine`,
 partial-body `BoneMask` / additive layers, analytic Two-Bone & LookAt IK, ECS `SceneAnimator`
 synchronization, live pose overrides (`skin_runtime_sample_pose` / `skin_runtime_submit_pose`),
@@ -10,10 +13,11 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import AllocPagesFn, AnimClipDesc, FreePagesFn, FrameState, HostIoTable, HostRenderTable, SkinDesc
 from ecs import Entity, World
-from ecs.slab import COMP_DISABLED, COMP_PREFAB
-from ecs.archetype import INVALID_ENTITY
+from ecs.slab import COL_PACKED_META, COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_col_u32, unpack_mesh_asset_id
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.planar_typed import ecs_get_typed
 from ecs.world import ecs_get_planar_leaf_ptr
+from ecs.world_core import ecs_is_alive
 from math import Mat3x4, TileF32, Vec3f
 from animation import (
     MAX_ANIM_BONES,
@@ -54,13 +58,16 @@ from anim_runtime.skin_anim_graph import (
 )
 
 comptime SKIN_RUNTIME_MAX_SLOTS: Int = 16
+comptime SKIN_RUNTIME_MAX_INSTANCES: Int = 64
+comptime SKIN_RUNTIME_POSES: Int = SKIN_RUNTIME_MAX_SLOTS + SKIN_RUNTIME_MAX_INSTANCES
+comptime SKIN_NO_SLOT: UInt32 = 0xFFFFFFFF
 comptime SKIN_RUNTIME_MAX_MORPHS: Int = 8
 
 
 @fieldwise_init
 struct SkinSlot(TrivialRegisterPassable):
-    """Per-slot runtime state (playing clip + morph target weights)."""
-    var skel: SkeletonAsset
+    """Runtime state of a pose (playing clip + morph target weights)."""
+    var skel: SkeletonAsset  # An instance shares that of its slot, which frees it
     var desc: SkinDesc
     var time_s: Float32
     var speed: Float32
@@ -74,7 +81,9 @@ struct SkinSlot(TrivialRegisterPassable):
     var tick_s: Float32  # Length of the last tick, or 0 if the slot did not play in it
     var morph: TileF32
     var morph_held: Bool  # The owner has `MorphWeights`. Without them the pack decides
-    var owner: UInt64  # The object that `skin_runtime_sync_ecs` found last
+    var owner: UInt64  # The entity with this pose. An instance without one is free
+    var slot: UInt32  # Whose mesh it poses
+    var shown_slot: UInt32  # What the PAL has in this row, or SKIN_NO_SLOT. It outlives the owner
 
     @staticmethod
     def empty() -> Self:
@@ -82,7 +91,7 @@ struct SkinSlot(TrivialRegisterPassable):
             SkeletonAsset.empty(), SkinDesc.zero(),
             0.0, 1.0, 1, 0, 0,
             0, 0, 0, 0.0, 0.0,
-            TileF32(0.0), False, INVALID_ENTITY,
+            TileF32(0.0), False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
         )
 
 
@@ -94,17 +103,18 @@ struct SkinRuntime(TrivialRegisterPassable):
     var generation: UInt64
     var slot_count: UInt32
     var attached: UInt32
-    var pad0: UInt64
-    var pad1: UInt64
+    var render_table_ptr: UInt64  # Of the last sync
+    var first_mesh: UInt32  # Mesh of instance 0
+    var resend: UInt32  # The PAL has not seen the list of instances
     var pad2: UInt64
     var pad3: UInt64
 
     @staticmethod
     def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
-comptime _SLOTS_BYTES: Int = ((SKIN_RUNTIME_MAX_SLOTS * size_of[SkinSlot]()) + 63) & ~63
+comptime _SLOTS_BYTES: Int = ((SKIN_RUNTIME_POSES * size_of[SkinSlot]()) + 63) & ~63
 comptime _MATS_BYTES: Int = MAX_ANIM_BONES * 48
 comptime _OFF_MODEL: Int = _SLOTS_BYTES
 comptime _OFF_SKIN: Int = _OFF_MODEL + _MATS_BYTES
@@ -112,7 +122,7 @@ comptime _OFF_ROWS: Int = _OFF_SKIN + _MATS_BYTES
 comptime _OFF_DESC: Int = _OFF_ROWS + _MATS_BYTES
 comptime _OFF_MORPH: Int = _OFF_DESC + 128
 comptime _OFF_GRAPH: Int = ((_OFF_MORPH + 64) + 63) & ~63
-comptime _GRAPH_BYTES: Int = ((SKIN_RUNTIME_MAX_SLOTS * size_of[SkinGraphSlot]()) + 63) & ~63
+comptime _GRAPH_BYTES: Int = ((SKIN_RUNTIME_POSES * size_of[SkinGraphSlot]()) + 63) & ~63
 comptime _BLOCK_BYTES: Int = ((_OFF_GRAPH + _GRAPH_BYTES) + 4095) & ~4095
 
 
@@ -124,12 +134,18 @@ def _block_span[T: AnyType, o: Origin](ref [o] rt: SkinRuntime, off: Int, count:
 
 @always_inline
 def _slots(ref rt: SkinRuntime) -> Span[SkinSlot, origin_of(rt)]:
-    return _block_span[SkinSlot](rt, 0, SKIN_RUNTIME_MAX_SLOTS)
+    return _block_span[SkinSlot](rt, 0, SKIN_RUNTIME_POSES)
 
 
 @always_inline
 def _graph_at(ref rt: SkinRuntime, slot: Int) -> Pointer[SkinGraphSlot, origin_of(rt)]:
-    return Pointer(to=_block_span[SkinGraphSlot](rt, _OFF_GRAPH, SKIN_RUNTIME_MAX_SLOTS)[slot])
+    return Pointer(to=_block_span[SkinGraphSlot](rt, _OFF_GRAPH, SKIN_RUNTIME_POSES)[slot])
+
+
+def _has_pose(rt: SkinRuntime, pose: Int) -> Bool:
+    if rt.block_ptr == 0 or pose < 0 or pose >= SKIN_RUNTIME_POSES:
+        return False
+    return pose < Int(rt.slot_count) if pose < SKIN_RUNTIME_MAX_SLOTS else _slots(rt)[pose].owner != INVALID_ENTITY
 
 
 def _render_table(frame: FrameState) -> Optional[HostRenderTable]:
@@ -155,9 +171,9 @@ def _free_slots(mut rt: SkinRuntime, free_fn: FreePagesFn):
     if rt.block_ptr == 0:
         return
     var slots = _slots(rt)
-    for i in range(SKIN_RUNTIME_MAX_SLOTS):
+    for i in range(SKIN_RUNTIME_POSES):
         var s = slots[i]
-        if s.skel.base_ptr != 0:
+        if i < SKIN_RUNTIME_MAX_SLOTS and s.skel.base_ptr != 0:
             skeleton_destroy(s.skel, free_fn)
         slots[i] = SkinSlot.empty()
         _graph_at(rt, i)[] = SkinGraphSlot.empty()
@@ -192,7 +208,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
     out = SkinSlot(
         skel, d, 0.0, 1.0, 1, 0, UInt32(1) if ok else UInt32(0),
         0, 0, 0, 0.0, 0.0,
-        TileF32(0.0), False, INVALID_ENTITY,
+        TileF32(0.0), False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
     )
     return ok
 
@@ -211,6 +227,7 @@ def skin_runtime_sync(
             rt.attached = 0
         return 0
     var tbl = host.value()
+    rt.render_table_ptr = frame.io_table().value().render_table_ptr
     if rt.attached != 0 and tbl.skin_generation == rt.generation:
         return Int(rt.slot_count)
 
@@ -221,7 +238,7 @@ def skin_runtime_sync(
         rt.block_ptr = UInt64(Int(mem.value()))
         rt.block_bytes = UInt64(_BLOCK_BYTES)
         var slots0 = _slots(rt)
-        for i in range(SKIN_RUNTIME_MAX_SLOTS):
+        for i in range(SKIN_RUNTIME_POSES):
             slots0[i] = SkinSlot.empty()
             _graph_at(rt, i)[] = SkinGraphSlot.empty()
 
@@ -236,6 +253,7 @@ def skin_runtime_sync(
         var d = desc[]
         var slot = SkinSlot.empty()
         _ = _build_slot(alloc_fn, d, slot)
+        slot.slot = UInt32(i); slot.shown_slot = UInt32(i)
         slots[i] = slot
         skin_graph_init_default_fsm(_graph_at(rt, i)[], d.clip_count)
     rt.slot_count = UInt32(n)
@@ -248,7 +266,7 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, a
     """Samples active clip/FSM plus its transition offset, applies BoneMask/additive layer & IK into `pose`.
 
     Below 1, `alpha` puts each clock that far into what the last tick added to it."""
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return False
     var s = _slots(rt)[slot]
     if s.valid == 0 or s.skel.bone_count == 0:
@@ -274,7 +292,7 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, a
 def skin_runtime_submit_pose(mut rt: SkinRuntime, frame: FrameState, slot: Int, pose: PoseBuffer) -> Bool:
     """Evaluates FK + inverse bind for `pose` and uploads the palette; the slot becomes core-driven."""
     var host = _render_table(frame)
-    if not host or rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not host or not _has_pose(rt, slot):
         return False
     var slots = _slots(rt)
     var s = slots[slot]
@@ -302,7 +320,7 @@ def skin_runtime_submit_pose(mut rt: SkinRuntime, frame: FrameState, slot: Int, 
 
 
 def skin_runtime_set_playback(mut rt: SkinRuntime, slot: Int, speed: Float32, playing: Bool, time_s: Float32 = -1.0):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     var slots = _slots(rt)
     var s = slots[slot]
@@ -319,7 +337,7 @@ def skin_runtime_crossfade_clip(
 ) -> Bool:
     """Switches `slot` to `target_clip`, decaying the pose offset over `blend_duration_s` seconds. Returns False
     for a bad slot or clip, and while the state machine owns the slot."""
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return False
     var slots = _slots(rt)
     var s = slots[slot]
@@ -363,7 +381,7 @@ def _start_fsm(mut rt: SkinRuntime, slot: Int):
 
 
 def skin_runtime_enable_fsm(mut rt: SkinRuntime, slot: Int, enabled: Bool):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     if enabled:
         _start_fsm(rt, slot)
@@ -383,21 +401,21 @@ def skin_runtime_fsm_add_transition(
     fade_duration_s: Float32 = 0.25,
     exit_time_norm: Float32 = -1.0,
 ) -> Int:
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return -1
     _start_fsm(rt, slot)
     return _graph_at(rt, slot)[].fsm.add_transition(from_state, to_state, trigger_id, fade_duration_s, exit_time_norm)
 
 
 def skin_runtime_fsm_trigger(mut rt: SkinRuntime, slot: Int, trigger_id: UInt32):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     _start_fsm(rt, slot)
     _graph_at(rt, slot)[].fsm.trigger(trigger_id)
 
 
 def skin_runtime_get_fsm_state(rt: SkinRuntime, slot: Int) -> Int:
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return -1
     return _graph_at(rt, slot)[].fsm.current_state
 
@@ -410,7 +428,7 @@ def skin_runtime_set_layer(
     weight: Float32,
     additive: Bool = False,
 ):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     var gp = _graph_at(rt, slot)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
@@ -432,7 +450,7 @@ def skin_runtime_set_look_at_ik(
     weight: Float32 = 1.0,
     max_angle_rad: Float32 = 1.2,
 ):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     var gp = _graph_at(rt, slot)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
@@ -453,7 +471,7 @@ def skin_runtime_set_two_bone_ik(
     pole: Vec3f = Vec3f(0.0, 0.0, 1.0),
     weight: Float32 = 1.0,
 ):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     var gp = _graph_at(rt, slot)
     var w = min(max(weight, Float32(0.0)), Float32(1.0))
@@ -467,55 +485,199 @@ def skin_runtime_set_two_bone_ik(
 
 
 def skin_runtime_clear_ik(mut rt: SkinRuntime, slot: Int):
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return
     _graph_at(rt, slot)[].ik = SkinIkConfig.empty()
 
 
 def skin_runtime_get_slot(rt: SkinRuntime, slot: Int) -> SkinSlot:
-    if rt.block_ptr == 0 or slot < 0 or slot >= Int(rt.slot_count):
+    if not _has_pose(rt, slot):
         return SkinSlot.empty()
     return _slots(rt)[slot]
 
 
-def _slot_owners(world: World, animator_cid: Int) -> Array[UInt64, SKIN_RUNTIME_MAX_SLOTS]:
-    """The last live entity whose `SceneAnimator` names each slot, or INVALID_ENTITY."""
-    var owners = Array[UInt64, SKIN_RUNTIME_MAX_SLOTS](fill=INVALID_ENTITY)
-    var animator = SceneAnimator.default(0)
+def _named_slot(world: World, animator_cid: Int, eid: UInt64) -> UInt32:
+    """The slot that the `SceneAnimator` of a live, enabled entity names, or SKIN_NO_SLOT."""
     ref raw = world.raw()
-    for idx in range(1, min(Int(raw.next_entity_index), Int(raw.max_entities))):
-        var rec = raw.entities()[unsafe_offset=idx]
-        if not rec.is_alive():
-            continue
-        ref arch = raw.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-        if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(animator_cid):
-            continue
-        var eid = UInt64(idx) | (UInt64(raw.generation_of(idx)) << 32)
-        if ecs_get_typed[SceneAnimator](raw, eid, animator_cid, animator) and Int(animator.skin_slot) < len(owners):
-            owners[Int(animator.skin_slot)] = eid
-    return owners^
+    if not ecs_is_alive(raw, eid):
+        return SKIN_NO_SLOT
+    ref arch = raw.archetypes()[unsafe_offset=Int(raw.entities()[unsafe_offset=Int(entity_index(eid))].archetype_idx)]
+    if (arch.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not arch.mask256().has(animator_cid):
+        return SKIN_NO_SLOT
+    var animator = SceneAnimator.default(0)
+    return animator.skin_slot if ecs_get_typed[SceneAnimator](raw, eid, animator_cid, animator) else SKIN_NO_SLOT
 
 
-def skin_runtime_owner(world: World, slot: Int) -> UInt64:
-    """Entity whose `SceneAnimator` drives `slot`, or INVALID_ENTITY. `skin_runtime_sync_ecs` copies it over the slot."""
+def _draws_slot(world: World, rt: SkinRuntime, eid: UInt64, slot: UInt32) -> Bool:
+    """Whether a live entity is drawn with the mesh of `slot`."""
+    ref raw = world.raw()
+    var rec = raw.entities()[unsafe_offset=Int(entity_index(eid))]
+    if (raw.archetypes()[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_RENDER) == 0:
+        return False
+    var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+    return unpack_mesh_asset_id(meta) == _slots(rt)[Int(slot)].desc.mesh_index
+
+
+def _keeps_pose(world: World, rt: SkinRuntime, animator_cid: Int, pose: Int) -> Bool:
+    var s = _slots(rt)[pose]
+    return s.owner != INVALID_ENTITY and _named_slot(world, animator_cid, s.owner) == s.slot and (
+        pose < SKIN_RUNTIME_MAX_SLOTS or _draws_slot(world, rt, s.owner, s.slot)
+    )
+
+
+def _heir(world: World, rt: SkinRuntime, animator_cid: Int, slot: Int) -> Int:
+    """The instance of `slot` whose owner has the highest index, or -1."""
+    var best = -1
+    var slots = _slots(rt)
+    for pose in range(SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES):
+        if slots[pose].slot != UInt32(slot) or not _keeps_pose(world, rt, animator_cid, pose):
+            continue
+        if best < 0 or entity_index(slots[pose].owner) > entity_index(slots[best].owner):
+            best = pose
+    return best
+
+
+def _inherit(mut rt: SkinRuntime, slot: Int, heir: Int):
+    """Moves an instance to its slot. The morph fields stay, as they tell what the PAL has there."""
+    var slots = _slots(rt)
+    var old = slots[slot]
+    var s = slots[heir]
+    s.shown_slot = old.shown_slot; s.driven = old.driven; s.pose_dirty = 1
+    s.morph = old.morph; s.morph_held = old.morph_held; s.morph_dirty = old.morph_dirty
+    slots[slot] = s
+    slots[heir].owner = INVALID_ENTITY
+    _graph_at(rt, slot)[] = _graph_at(rt, heir)[].copy()
+
+
+def _reset_pose(mut rt: SkinRuntime, pose: Int):
+    """Puts the clocks, the layer and the state machine as after loading."""
+    ref s = _slots(rt)[pose]
+    s.time_s = 0.0; s.speed = 1.0; s.playing = 1; s.active_clip = 0; s.pose_dirty = 1; s.moved_s = 0.0
+    _graph_at(rt, pose)[] = SkinGraphSlot.empty()
+    skin_graph_init_default_fsm(_graph_at(rt, pose)[], s.desc.clip_count)
+
+
+def _take_instance(mut rt: SkinRuntime, slot: UInt32, eid: UInt64):
+    """Gives `eid` a free instance of `slot`, if any is left. One that the PAL still has needs no call."""
+    var slots = _slots(rt)
+    var pose = -1
+    for i in range(SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES):
+        if slots[i].owner != INVALID_ENTITY:
+            continue
+        if slots[i].slot == slot and slots[i].shown_slot == slot:
+            pose = i
+            break
+        if pose < 0:
+            pose = i
+    if pose < 0:
+        return
+    if slots[pose].slot != slot or slots[pose].shown_slot != slot:
+        slots[pose] = slots[Int(slot)]
+        slots[pose].shown_slot = SKIN_NO_SLOT
+        rt.resend = 1
+    slots[pose].owner = eid
+    _reset_pose(rt, pose)
+
+
+def _assign_poses(world: World, mut rt: SkinRuntime, animator_cid: Int):
+    """Each entity keeps its pose while it names the slot. A free slot goes to its heir, or else to the entity with the highest
+    index. The others get instances in that order, and those without one show the pose of the slot."""
+    var slots = _slots(rt)
+    var posed = Array[UInt64, DEFAULT_MAX_ENTITIES // 64](fill=0)
+    for pose in range(SKIN_RUNTIME_POSES):
+        if not _keeps_pose(world, rt, animator_cid, pose):
+            slots[pose].owner = INVALID_ENTITY
+        var idx = Int(entity_index(slots[pose].owner))
+        posed[idx >> 6] |= UInt64(1) << UInt64(idx & 63)
+    for slot in range(Int(rt.slot_count)):
+        var heir = _heir(world, rt, animator_cid, slot) if slots[slot].owner == INVALID_ENTITY else -1
+        if heir >= 0:
+            _inherit(rt, slot, heir)
+    ref raw = world.raw()
+    for idx in reversed(range(1, min(Int(raw.next_entity_index), Int(raw.max_entities)))):
+        if (posed[idx >> 6] >> UInt64(idx & 63)) & 1 != 0:
+            continue
+        var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+        var slot = _named_slot(world, animator_cid, eid)
+        if slot >= rt.slot_count:
+            continue
+        if slots[Int(slot)].owner == INVALID_ENTITY:
+            slots[Int(slot)].owner = eid
+        elif _draws_slot(world, rt, eid, slot):
+            _take_instance(rt, slot, eid)
+
+
+def _send_instances(mut rt: SkinRuntime):
+    if rt.resend == 0:
+        return
+    rt.resend = 0  # A refused list waits for the next new instance.
+    var slots = _slots(rt)
+    var list = _block_span[UInt32](rt, _OFF_ROWS, SKIN_RUNTIME_MAX_INSTANCES + 1)
+    for i in range(SKIN_RUNTIME_MAX_INSTANCES):
+        ref s = slots[SKIN_RUNTIME_MAX_SLOTS + i]
+        list[i] = s.slot if s.owner != INVALID_ENTITY else SKIN_NO_SLOT
+    if _set_instances(rt, HostRenderTable.at(rt.render_table_ptr).value(), SKIN_RUNTIME_MAX_INSTANCES) != 0:
+        return
+    rt.first_mesh = list[SKIN_RUNTIME_MAX_INSTANCES]
+    for i in range(SKIN_RUNTIME_MAX_INSTANCES):
+        ref s = slots[SKIN_RUNTIME_MAX_SLOTS + i]
+        # The PAL gave a new row the weights that its slot has now, which can be later than those of the copy.
+        if s.shown_slot != list[i] and list[i] != SKIN_NO_SLOT and (s.morph_held or slots[Int(list[i])].morph_held):
+            s.morph_dirty = 1
+        s.shown_slot = list[i]
+
+
+def _set_instances(mut rt: SkinRuntime, tbl: HostRenderTable, count: Int) -> Int32:
+    """Sends the first `count` slots of the list at `_OFF_ROWS`. The mesh of entry 0 comes back behind the longest list."""
+    var list = _block_span[UInt32](rt, _OFF_ROWS, SKIN_RUNTIME_MAX_INSTANCES + 1)
+    return tbl.skin_set_instances(
+        tbl.ctx, list.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(count),
+        list.unsafe_ptr().unsafe_offset(SKIN_RUNTIME_MAX_INSTANCES).unsafe_origin_cast[MutUntrackedOrigin](),
+    )
+
+
+def skin_runtime_posed(rt: SkinRuntime) -> Array[UInt64, SKIN_RUNTIME_MAX_INSTANCES]:
+    """The entity that each instance shows, as mesh `first_mesh` + i, or INVALID_ENTITY."""
+    var posed = Array[UInt64, SKIN_RUNTIME_MAX_INSTANCES](fill=INVALID_ENTITY)
+    for i in range(SKIN_RUNTIME_MAX_INSTANCES if rt.block_ptr != 0 else 0):
+        var s = _slots(rt)[SKIN_RUNTIME_MAX_SLOTS + i]
+        if s.shown_slot == s.slot: posed[i] = s.owner
+    return posed^
+
+
+def skin_runtime_owner(world: World, rt: SkinRuntime, slot: Int) -> UInt64:
+    """The entity that drives `slot`, or the one that the next `skin_runtime_sync_ecs` gives it, or INVALID_ENTITY."""
     var cid = rhi_lookup_scene_comp_ids(world).animator_cid
-    return _slot_owners(world, cid)[slot] if cid >= 0 else INVALID_ENTITY
+    if cid < 0:
+        return INVALID_ENTITY
+    if rt.block_ptr != 0:
+        var pose = slot if _keeps_pose(world, rt, cid, slot) else _heir(world, rt, cid, slot)
+        if pose >= 0:
+            return _slots(rt)[pose].owner
+    ref raw = world.raw()
+    for idx in reversed(range(1, min(Int(raw.next_entity_index), Int(raw.max_entities)))):
+        var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
+        if _named_slot(world, cid, eid) == UInt32(slot):
+            return eid
+    return INVALID_ENTITY
 
 
 def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: Bool = True) -> Int:
-    """Copies the `MorphWeights` and `SceneAnimator` of the owner of each slot into it. Returns how many slots have an owner. Without
-    `take_triggers`, as in the preview of Edit, a saved `fsm_trigger` neither fires nor leaves its component."""
+    """Gives poses to the entities with a `SceneAnimator`, and copies that and their `MorphWeights` into them. Returns how
+    many have one. Without `take_triggers`, as in the preview of Edit, a saved `fsm_trigger` neither fires nor leaves its
+    component."""
     if rt.block_ptr == 0 or rt.slot_count == 0:
         return 0
     var cids = rhi_lookup_scene_comp_ids(world)
     if cids.animator_cid < 0:
         return 0
-    var owners = _slot_owners(world, cids.animator_cid)
+    _assign_poses(world, rt, cids.animator_cid)
     var synced = 0
     var a = SceneAnimator.default(0)
-    for slot in range(Int(rt.slot_count)):
-        var eid = owners[slot]
-        ref s = _slots(rt)[slot]; s.owner = eid
+    for slot in range(SKIN_RUNTIME_POSES):
+        if not _has_pose(rt, slot): continue
+        ref s = _slots(rt)[slot]
+        var eid = s.owner
         var held = world.get[MorphWeights](Entity.from_raw(eid))
         var weights = held.value().lanes() if held else TileF32(0.0)
         if weights.ne(s.morph).reduce_or() or (Bool(held) and not s.morph_held): s.morph_dirty = 1
@@ -545,6 +707,7 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: 
                     rt, slot, SKIN_BONE_AUTO, SKIN_BONE_AUTO, a.ik_bone, target, weight=a.ik_weight
                 )
         synced += 1
+    _send_instances(rt)
     return synced
 
 
@@ -583,7 +746,7 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
 
 def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1.0) -> Int:
     """Uploads the palettes at `alpha` of the last tick and the morph weights, if they changed since the last call.
-    Returns how many slots did. A slot stays marked until its palette is that of the end of the tick."""
+    Returns how many poses did. A pose stays marked until its palette is that of the end of the tick."""
     var host = _render_table(frame)
     if rt.attached == 0 or rt.block_ptr == 0 or not host:
         return 0
@@ -593,9 +756,9 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
     var slots = _slots(rt)
     var morph_buf = _block_span[Float32](rt, _OFF_MORPH, SKIN_RUNTIME_MAX_MORPHS)
 
-    for i in range(Int(rt.slot_count)):
+    for i in range(SKIN_RUNTIME_POSES):
         var s = slots[i]
-        if s.valid == 0:
+        if not _has_pose(rt, i) or s.valid == 0 or s.shown_slot != s.slot:
             continue
         var updated = False
         if s.morph_dirty != 0 and s.desc.morph_target_count > 0:
@@ -616,25 +779,21 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
 
 
 def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> Int:
-    """Moves the clocks of every slot by `dt` and shows them, as the preview of Edit does."""
-    for slot in range(Int(rt.slot_count)):
-        skin_runtime_advance(rt, slot, dt)
+    """Moves the clocks of every pose by `dt` and shows them, as the preview of Edit does."""
+    for pose in range(SKIN_RUNTIME_POSES):
+        if _has_pose(rt, pose): skin_runtime_advance(rt, pose, dt)
     return skin_runtime_show(rt, frame)
 
 
 def skin_runtime_rewind(mut rt: SkinRuntime):
-    """Puts the clocks, layers and state machine of every slot as after loading. The next sync copies the morph weights."""
-    for i in range(Int(rt.slot_count)):
-        var slots = _slots(rt)
-        var s = slots[i]
-        s.time_s = 0.0; s.speed = 1.0; s.playing = 1; s.active_clip = 0; s.pose_dirty = 1; s.moved_s = 0.0
-        slots[i] = s
-        _graph_at(rt, i)[] = SkinGraphSlot.empty()
-        skin_graph_init_default_fsm(_graph_at(rt, i)[], s.desc.clip_count)
+    """Puts every slot as after loading and takes the poses from their entities. The next sync copies the morph weights."""
+    for pose in range(SKIN_RUNTIME_POSES if rt.block_ptr != 0 else 0):
+        _slots(rt)[pose].owner = INVALID_ENTITY
+        if _has_pose(rt, pose): _reset_pose(rt, pose)
 
 
 def skin_runtime_state(rt: SkinRuntime, slot: Int) -> Array[Float32, 14]:
-    """What decides the next poses of a slot, for the hash of a game."""
+    """What decides the next frames of a pose, for the hash of a game."""
     var s = _slots(rt)[slot]
     var gp = _graph_at(rt, slot)
     ref fsm = gp[].fsm
@@ -646,11 +805,12 @@ def skin_runtime_state(rt: SkinRuntime, slot: Int) -> Array[Float32, 14]:
 
 
 def skin_runtime_release(mut rt: SkinRuntime, frame: FrameState, free_fn: FreePagesFn):
-    """Hands every core-driven slot back to the PAL clip and frees all runtime memory."""
+    """Drops the instances, hands every core-driven slot back to the PAL clip and frees all runtime memory."""
     var host = _render_table(frame)
     if rt.block_ptr != 0 and host and rt.attached != 0:
         var tbl = host.value()
         if tbl.skin_generation == rt.generation:
+            _ = _set_instances(rt, tbl, 0)
             var slots = _slots(rt)
             for i in range(Int(rt.slot_count)):
                 if slots[i].driven != 0:

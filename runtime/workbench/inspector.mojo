@@ -450,7 +450,7 @@ def draw_inspector_panel(
     if state.skin.slot_count > 0:
         var sl = skin_runtime_get_slot(state.skin, 0)
         var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
-        var owner = skin_runtime_owner(state.ecs, 0)  # Without one, no object can hold weights or cues.
+        var owner = skin_runtime_owner(state.ecs, state.skin, 0)  # Without one, no object can hold weights or cues.
         var driven = owner != INVALID_ENTITY
         var n_morphs = min(Int(sl.desc.morph_target_count), 4) if driven else 0
         var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))

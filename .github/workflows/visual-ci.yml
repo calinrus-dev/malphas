@@ -40,6 +40,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_text_latin1.py"
@@ -84,6 +85,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_text_latin1.py"
@@ -178,6 +180,9 @@ jobs:
 
       - name: Reopen a project with an imported .glb and play on it in Workbench and the Player
         run: python3 -m unittest -v tests/test_glb_persist.py
+
+      - name: Pose two objects that share a skinned mesh, also with ray query and as a translucent surface
+        run: python3 -m unittest -v tests/test_skin_instances.py
 
       - name: Stop Workbench with unsaved edits and read its recovery copies
         run: python3 -m unittest -v tests/test_editor_recovery.py

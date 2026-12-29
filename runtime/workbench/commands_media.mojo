@@ -15,7 +15,6 @@ from anim_runtime.skin_runtime import (
     skin_runtime_set_look_at_ik,
     skin_runtime_set_playback,
     skin_runtime_set_two_bone_ik,
-    skin_runtime_sync_ecs,
 )
 from audio import audio_bake_room_fdtd, audio_trigger_modal_impact
 from ecs import Entity
@@ -26,6 +25,7 @@ from math.vec import TileF32, Vec3f
 from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues, MorphWeights
 from scene.scene_components import ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
+from sim_runtime import sim_sync_skins
 from ui.ui import ui_set_theme
 from animation.cues import AnimCue
 from workbench.command_types import (
@@ -148,7 +148,7 @@ def _cmd_set_anim(
     else:
         return CommandResult.fail(CMD_ERR_FAILED)
     state.layout_dirty = 1
-    var owner = skin_runtime_owner(state.ecs, slot)
+    var owner = skin_runtime_owner(state.ecs, state.skin, slot)
     guard owner == INVALID_ENTITY or _write_animator(state, owner, cmd, alloc_fn, free_fn) else:
         return CommandResult.fail(CMD_ERR_HISTORY)
     return CommandResult.success(owner, cmd.arg0)
@@ -156,7 +156,7 @@ def _cmd_set_anim(
 
 def _slot_owner(mut state: EditorWorldState, slot: Int) -> UInt64:
     """The object that holds the cues and weights of a slot. Without one, the status says what to do."""
-    var owner = skin_runtime_owner(state.ecs, slot)
+    var owner = skin_runtime_owner(state.ecs, state.skin, slot)
     if owner == INVALID_ENTITY:
         editor_set_status(state, "Animation: No object drives this skin. Add Animation to one first", LOG_WARN)
     return owner
@@ -178,7 +178,7 @@ def _cmd_set_morph(
         return CommandResult.fail(CMD_ERR_FAILED)
     guard state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind) else:
         return CommandResult.fail(CMD_ERR_HISTORY)
-    _ = skin_runtime_sync_ecs(state.ecs, state.skin, take_triggers=False)  # Paused Play has no tick to do it.
+    sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)  # Paused Play has no tick to do it.
     state.layout_dirty = 1
     editor_set_status(state, "Animation: Morph weight updated")
     return CommandResult.success(owner, cmd.arg0)

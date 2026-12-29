@@ -3,7 +3,7 @@
 from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
 from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, skin_cues_advance
 from anim_runtime.skin_runtime import (
-    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_sync_ecs,
+    SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_posed, skin_runtime_sync_ecs,
 )
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
@@ -134,6 +134,13 @@ def _act_on_cue(
             pass  # Its tag is for the code of a project, which has no way to read it yet.
 
 
+def sim_sync_skins(mut world: World, mut skin: SkinRuntime, mut blend: PoseBlend, take_triggers: Bool = True):
+    """Gives the animated entities their poses, and `blend` the meshes that show them."""
+    _ = skin_runtime_sync_ecs(world, skin, take_triggers)
+    blend.posed = skin_runtime_posed(skin)
+    blend.posed_first = skin.first_mesh
+
+
 @no_inline
 def sim_tick(
     mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
@@ -162,8 +169,8 @@ def sim_tick(
     _ = scene_step_simulation(world, FIXED_DT, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
     scene_follow_camera(world)
 
-    _ = skin_runtime_sync_ecs(world, skin)
-    var crossed = Array[CrossedCue, SKIN_RUNTIME_MAX_SLOTS * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
+    sim_sync_skins(world, skin, clock.blend)
+    var crossed = Array[CrossedCue, SKIN_RUNTIME_POSES * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
     for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):
         _act_on_cue(crossed[i], world, skin, audio, clock.ticks, gpu_telemetry_ptr)
     clock.ticks += 1

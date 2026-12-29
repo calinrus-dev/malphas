@@ -467,7 +467,7 @@ static void gather_forward_instances(MalphasVkRenderer* r, struct MalphasVkSpecu
 
 static MeshDrawRange mesh_draw_range(const MalphasVkRenderer* r, struct MalphasVkSpecular* sp, uint32_t mesh) {
     MeshDrawRange* range = &sp->ranges[mesh];
-    if (range->index_count == 0u) {
+    if (range->index_count == 0u || mesh >= FIRST_POSED_MESH) { /* a list of skinned instances changes those rows */
         const GpuMeshAsset* m = &((const GpuMeshAsset*)r->buf_mesh_assets.mapped)[mesh];
         const uint64_t index_bda = m->index_bda;
         if (index_bda >= r->buf_indices.bda) {
@@ -647,7 +647,7 @@ void malphas_vk_spec_record_forward_alpha(
         const uint32_t id = items[k].inst_idx;
         const uint32_t mesh = surfaces ? sp->surfaces[id].mesh : r->pak_insts[id].mesh_id;
         const uint32_t slot = surfaces ? sp->surfaces[id].slot : id;
-        const MeshDrawRange range = mesh_draw_range(r, sp, mesh < r->mesh_count ? mesh : 0u);
+        const MeshDrawRange range = mesh_draw_range(r, sp, mesh < MAX_MESH_ASSETS ? mesh : 0u);
         if (range.index_count) r->cmd_draw_indexed(cb, range.index_count, 1u, range.first_index, 0, slot);
     }
     r->cmd_end_rendering(cb);

@@ -17,16 +17,19 @@
     } while (0)
 
 static uint64_t g_handle = 0x1000ULL;
-static int g_live_buffers, g_live_as, g_buffers_left = INT32_MAX, g_submits_left = INT32_MAX;
+static int g_live_buffers, g_live_as, g_buffers_left = INT32_MAX, g_submits_left = INT32_MAX, g_as_left = INT32_MAX;
+static VkFlags g_usages[8]; /* of the last buffers */
+static uint32_t g_usage_count;
 
 int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r, VkDeviceSize size, VkFlags usage,
     VkFlags pref, VkFlags req, uint32_t map_cpu, BdaBuffer* out
 ) {
-    (void)r; (void)usage; (void)pref; (void)req;
+    (void)r; (void)pref; (void)req;
     memset(out, 0, sizeof(*out));
     if (g_buffers_left-- <= 0) return -1;
     ++g_live_buffers;
+    g_usages[g_usage_count++ % 8u] = usage;
     out->buf  = ++g_handle;
     out->bda  = g_handle << 8u;
     out->size = size;
@@ -58,15 +61,24 @@ static void mock_cmd_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32
 static uint32_t g_barriers = 0u, g_build_calls = 0u, g_scratch_size = 256u;
 static uint32_t g_blas_fails = 0u, g_as_builds = 0u, g_as_updates = 0u, g_tlas_mesh_count = 0u, g_rows = 0u;
 static uint64_t g_max_scratch_end = 0ULL;
-static void mock_cmd_barrier2(VkCommandBuffer cb, const VkDependencyInfo* dep) { (void)cb; (void)dep; ++g_barriers; }
+static VkMemoryBarrier2 g_barrier; /* the last global one */
+static void mock_cmd_barrier2(VkCommandBuffer cb, const VkDependencyInfo* dep) {
+    (void)cb;
+    ++g_barriers;
+    if (dep->memoryBarrierCount) g_barrier = *(const VkMemoryBarrier2*)dep->pMemoryBarriers;
+}
 static VkResult mock_create_as(VkDevice d, const VkAccelerationStructureCreateInfoKHR* ci, const void* a, VkAccelerationStructureKHR* out) {
     (void)d; (void)a;
-    if (g_blas_fails && ci->type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR) return VK_NOT_READY;
+    if (ci->type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR && (g_blas_fails || g_as_left-- <= 0)) {
+        *out = 0xBADULL; /* undefined after an error */
+        return VK_NOT_READY;
+    }
     ++g_live_as;
     *out = ++g_handle;
     return VK_SUCCESS;
 }
-static void mock_destroy_as(VkDevice d, VkAccelerationStructureKHR as, const void* a) { (void)d; (void)as; (void)a; --g_live_as; }
+static int g_bad_destroys;
+static void mock_destroy_as(VkDevice d, VkAccelerationStructureKHR as, const void* a) { (void)d; (void)a; g_bad_destroys += as == 0xBADULL; --g_live_as; }
 static void mock_as_sizes(VkDevice d, uint32_t type, const VkAccelerationStructureBuildGeometryInfoKHR* bgi,
                           const uint32_t* count, VkAccelerationStructureBuildSizesInfoKHR* out) {
     (void)d; (void)type; (void)bgi; (void)count;
@@ -339,7 +351,11 @@ static int test_posed_instances(void) {
     uint32_t many[65] = { 0u }, first = 7u;
 
     r->rt_tlas_built = 4u;
+    g_barriers = 0u; g_usage_count = 0u;
     CHECK(table->skin_set_instances(r, pair, 3u, &first) == 0 && first == P, "two instances of a skin and one of another");
+    CHECK((g_usages[0] & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR) && (g_usages[0] & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT), "a BLAS reads the positions");
+    CHECK(g_barriers >= 1u && (g_barrier.srcAccessMask & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT)
+          && (g_barrier.dstStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR), "after the pass that writes them");
     CHECK(assets[P].vertex_pos_bda != assets[P + 1].vertex_pos_bda && assets[P].vertex_attr_bda != assets[P + 1].vertex_attr_bda
           && assets[P].vertex_pos_bda != assets[1].vertex_pos_bda, "vertices of their own");
     CHECK(assets[P].index_bda == assets[1].index_bda && assets[P + 2].volume_bda == assets[2].volume_bda && vcounts[P + 2] == 5u
@@ -383,6 +399,13 @@ static int test_posed_instances(void) {
     g_submits_left = 0;
     CHECK(table->skin_set_instances(r, many, 64u, &first) == -2 && !memcmp(before, assets, sizeof(before)) && g_live_as == live_as, "a lost device too");
     g_submits_left = INT32_MAX;
+    for (g_as_left = 0; g_as_left < 2; ++g_as_left) {
+        const int left = g_as_left;
+        CHECK(table->skin_set_instances(r, many, 64u, &first) != 0 && !memcmp(before, assets, sizeof(before))
+              && g_live_buffers == live && g_live_as == live_as && !g_bad_destroys, "a BLAS that was not created is not destroyed");
+        g_as_left = left;
+    }
+    g_as_left = INT32_MAX;
     r->mesh_count = FIRST_POSED_MESH + 1u;
     CHECK(table->skin_set_instances(r, hole, 3u, &first) == -2, "a pack in the last rows");
     r->mesh_count = 3u;
@@ -391,6 +414,14 @@ static int test_posed_instances(void) {
     CHECK(!table->skin_set_instances(r, hole, 3u, &first) && !memcmp(&before[P], &assets[P], sizeof(*assets))
           && !memcmp(&before[P + 2], &assets[P + 2], sizeof(*assets)) && !memcmp(&assets[P + 1], &assets[0], sizeof(*assets)), "a hole moves no sibling");
     CHECK(r->skin->meshes[16].ext_palette_bones == 2u && table->skin_set_palette(r, 17u, rows[0], 2u) == -1 && blas[P + 1] == blas[0], "nor its pose");
+
+    /* Without ray query there is no BLAS to build. */
+    CHECK(!table->skin_set_instances(r, NULL, 0u, &first) && g_live_buffers == slots_only && g_live_as == static_as, "an empty list");
+    const uint32_t blas_count = r->rt_blas_count;
+    r->rt_enabled = r->rt_blas_count = g_build_calls = g_usage_count = 0u;
+    CHECK(!table->skin_set_instances(r, pair, 3u, &first) && assets[P].vertex_pos_bda != assets[P + 1].vertex_pos_bda, "a list without RT");
+    CHECK(g_build_calls == 0u && g_live_as == static_as && g_usages[0] == VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "costs no BLAS");
+    r->rt_enabled = 1u; r->rt_blas_count = blas_count;
 
     const uint64_t generation = table->skin_generation;
     malphas_vk_rt_destroy_blas(r);

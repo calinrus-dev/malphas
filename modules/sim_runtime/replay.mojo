@@ -8,9 +8,9 @@ from std.memory import bitcast
 from std.reflection import reflect
 from std.sys import size_of
 from input import FNV64_OFFSET_BASIS, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
-from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_state
+from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, _has_pose, skin_runtime_get_slot, skin_runtime_state
 from ecs import World
-from ecs.archetype import make_entity_id
+from ecs.archetype import INVALID_ENTITY, make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import COMP_FLAG_INCOMPLETE, STORAGE_SPARSE_SET, STORAGE_TABLE_PLANAR_SOA
 from ecs.slab import (
@@ -256,16 +256,25 @@ def _sum_resources(raw: EcsWorld) -> UInt64:
     return total
 
 
+def _sum_poses(skin: SkinRuntime) -> UInt64:
+    """Adds up the poses by entity, as which instance one gets follows the session. A slot without an entity goes by number."""
+    var total = UInt64(0)
+    for pose in range(SKIN_RUNTIME_POSES):
+        if not _has_pose(skin, pose): continue
+        var owner = skin_runtime_get_slot(skin, pose).owner
+        var h = replay_fnv64_mix_u64(FNV64_OFFSET_BASIS, owner if owner != INVALID_ENTITY else UInt64(pose))
+        var state = skin_runtime_state(skin, pose)
+        for i in range(len(state)): h = replay_fnv64_mix_f32(h, state[i])
+        total += h
+    return total
+
+
 def sim_state_hash(world: World, physics: PhysicsWorld, skin: SkinRuntime, tick: UInt64) -> UInt64:
     """Hash of a game after `tick` ticks, to compare runs of one binary. It leaves out resources that are not `Hashable`, and
     state that only shows in a later tick: contacts, joint impulses, queued motions and pending triggers."""
     var h = replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(world), _sum_resources(world.raw()))
     h = _mix_bodies(replay_fnv64_mix_u64(h, tick), physics)
-    for slot in range(Int(skin.slot_count)):
-        var state = skin_runtime_state(skin, slot)
-        for i in range(len(state)):
-            h = replay_fnv64_mix_f32(h, state[i])
-    return h
+    return replay_fnv64_mix_u64(h, _sum_poses(skin))
 
 
 def ecs_world_state_hash_fnv64(world: World) -> UInt64:
