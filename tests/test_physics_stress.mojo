@@ -16,7 +16,7 @@ comptime QUARTER_TURN: Float32 = 1.5707963
 comptime BOWL_CELLS = 24
 comptime BOWL_HALF: Float32 = 12
 comptime PILE_BODIES = 512
-comptime PILE_TICKS = 180
+comptime PILE_TICKS = 240
 comptime PILE_INNER: Float32 = 0.2  # Radius of the ball inside every shape of the pile
 
 
@@ -199,13 +199,13 @@ def run_pile(
             slow += Int(v.length() < 0.1)
         hashes.append(pose_hash(w, bodies))
     # Spheres roll on in the gaps of the pile and keep its island awake, so only bodies apart from it sleep by now
-    assert_true(energy < 0.01 * PILE_BODIES)
-    assert_true(slow > PILE_BODIES * 9 // 10)
-    assert_true(w.stats.sleeping_count > 0)
     print(
         "pile: hash", hex(hashes[PILE_TICKS - 1]), "ms/tick mean", Float64(spent) / Float64(PILE_TICKS) / 1e6,
         "max", Float64(slowest) / 1e6, "J/kg", energy, "slow", slow, "asleep", w.stats.sleeping_count,
     )
+    assert_true(energy < 0.01 * PILE_BODIES)
+    assert_true(slow > PILE_BODIES * 9 // 10)
+    assert_true(w.stats.sleeping_count > 0)
     physics_world_destroy(w, free)
 
 

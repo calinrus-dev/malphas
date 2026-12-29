@@ -429,10 +429,11 @@ def _check_color_picker_and_materials(
             break
     assert_true(y > 0)
     # The built-in cube has both a packed base material and an independent PBR tint.
-    var gpu = GpuTelemetry.empty()
-    gpu.mesh_count = 4
-    gpu.reserved0 = MESH_POOL_BUILTIN
-    frame.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gpu)))
+    var gpu = _test_alloc_pages(128, 64).value().unsafe_bitcast[GpuTelemetry]()
+    gpu[] = GpuTelemetry.empty()
+    gpu[].mesh_count = 4
+    gpu[].reserved0 = MESH_POOL_BUILTIN
+    frame.gpu_telemetry_ptr = UInt64(Int(gpu))
     assert_true(_command(state, frame, CMD_SET_COLOR, Int(COLOR_ALBEDO), 0xF9A250FF))
     _send(state, frame, EVENT_POINTER_MOV, 0)
     _ = _label_y(state, frame, "Albedo tint")
@@ -463,6 +464,7 @@ def _check_color_picker_and_materials(
                 samples += 1
         assert_true(samples > 0)
     frame.gpu_telemetry_ptr = 0
+    _test_free_pages(gpu.unsafe_bitcast[NoneType](), 128)
     _send(state, frame, EVENT_POINTER_MOV, 0)
     _ = _label_y(state, frame, "Pietra limestone")
     assert_true(_command(state, frame, CMD_UNDO))

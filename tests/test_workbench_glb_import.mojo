@@ -2,6 +2,7 @@
 
 from std.os import mkdir
 from std.memory import OpaquePointer
+from std.sys import size_of
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import AiBridgeTable, FrameState, GlbImport, GlbInstance, HostRenderTable
@@ -76,16 +77,16 @@ def material_of(s: EditorWorldState, eid: UInt64) -> Int:
     return Int(unpack_material_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]))
 
 
-def drop(mut s: EditorWorldState, mut f: FrameState, mut host: Host, path: String) raises -> String:
+def drop(mut s: EditorWorldState, mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin], path: String) raises -> String:
     """Drops a file on the window and returns the path that its first object keeps."""
-    host.drop = path
+    host[].drop = path
     asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
-    assert_equal(host.drop, "")
+    assert_equal(host[].drop, "")
     var asset = ecs_get_mesh_asset(s.ecs, object_of(s, 0)).value()
     return String(StringSpan(unsafe_from_utf8=asset.file()))
 
 
-def check_project(mut f: FrameState, mut host: Host) raises:
+def check_project(mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin]) raises:
     """The project gets a copy of each file once, and a scene finds the meshes again in another session."""
     var dir = disk_temp_dir()
     for folder in ["/game", "/game/assets", "/game/assets/props"]:
@@ -107,7 +108,7 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     assert_equal(drop(s, f, host, dir + "/Old Chair.v2.glb"), "assets/Old_Chair_v2-2.glb")
     assert_equal(disk_read(dir + "/game/assets/Old_Chair_v2.glb")[3], 4)
     var before = UInt32(s.ecs.entity_count())
-    host.drop = dir + "/gone.glb"
+    host[].drop = dir + "/gone.glb"
     asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
     assert_equal(UInt32(s.ecs.entity_count()), before)
 
@@ -123,8 +124,8 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     var path = dir + "/game/level.mscene\0"
     assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
     editor_world_destroy(s, _test_free_pages)
-    host.file.first_mesh_id = 40
-    host.file.first_material_id = 50
+    host[].file.first_mesh_id = 40
+    host[].file.first_material_id = 50
     s = EditorWorldState()
     _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
     assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
@@ -145,7 +146,7 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     assert_equal(sim_load_mscene(
         w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
     ), 0)
-    host.file.instance_count = 0  # As a file that is gone
+    host[].file.instance_count = 0  # As a file that is gone
     assert_true(sim_restart_authored(w, physics, audio, snap, size, cam, _test_alloc_pages, _test_free_pages))
     assert_equal(object_mesh(w, kept), 41)
     physics_world_destroy(physics, _test_free_pages)
@@ -154,7 +155,7 @@ def check_project(mut f: FrameState, mut host: Host) raises:
     assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
     assert_equal(object_mesh(s.ecs, kept), 0)
     assert_true(StringSpan(unsafe_from_utf8=text_span(s.status_buf, Int(s.status_len))).startswith("Objects missing from assets/"))
-    host.file.instance_count = 2
+    host[].file.instance_count = 2
     editor_world_destroy(s, _test_free_pages)
     disk_remove_dir(dir + "/game/assets/props", ["chair 1.glb"])
     disk_remove_dir(dir + "/game/assets", ["Old_Chair_v2.glb", "Old_Chair_v2-2.glb"])
@@ -180,8 +181,9 @@ def main() raises:
     var items = _test_alloc_pages(ITEMS_BYTES, 64).value().unsafe_bitcast[GlbInstance]()
     for i in range(5000):
         items[unsafe_offset=i] = item
-    var host = Host(GlbImport(UInt64(Int(items)), 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0)))
-    var words = StaticTuple[UInt64, 8](fill=UInt64(Int(Pointer(to=host))))  # Only the context and one callback are used
+    var host = _test_alloc_pages(UInt64(size_of[Host]()), 64).value().unsafe_bitcast[Host]()
+    host.unsafe_write(Host(GlbImport(UInt64(Int(items)), 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0))))
+    var words = StaticTuple[UInt64, 8](fill=UInt64(Int(host)))  # Only the context and one callback are used
     var bridge = Pointer(to=words).unsafe_bitcast[AiBridgeTable]()[]
     bridge.take_drop = host_drop
     var render = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
@@ -209,14 +211,16 @@ def main() raises:
     s.mode = EDITOR_MODE_PLAY
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
     s.mode = EDITOR_MODE_EDIT
-    host.file.instance_count = 0
+    host[].file.instance_count = 0
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
-    host.file.instance_count = 5000  # More than the world holds: what did spawn is taken back
+    host[].file.instance_count = 5000  # More than the world holds: what did spawn is taken back
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
-    host.file.instance_count = 2
+    host[].file.instance_count = 2
     editor_world_destroy(s, _test_free_pages)
     check_project(f, host)
-    _ = (host.drop, words[0], bridge.ctx, render.ctx, io.audio_table_ptr)  # The core reads them by address
+    _ = (words[0], bridge.ctx, render.ctx, io.audio_table_ptr)  # The core reads them by address
+    host.unsafe_deinit_pointee()
+    _test_free_pages(host.unsafe_bitcast[NoneType](), UInt64(size_of[Host]()))
     _test_free_pages(items.unsafe_bitcast[NoneType](), ITEMS_BYTES)
     assert_true(track[] > 0 and track[] == track[unsafe_offset=1] and track[unsafe_offset=7] == 0)
     _trk_end(track)
