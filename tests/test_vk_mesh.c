@@ -457,10 +457,10 @@ static int check_import_batch(void) {
     CHECK(write_triangle(paths[0], 9.0f, 1u) && malphas_vk_renderer_import_glb(&r, paths[0], 1u, &again) == -1 && strstr(again.message, "2 GiB"));
     first->bytes = own;
     for (uint32_t extra = 0u; extra < 2u; ++extra) {
-        CHECK(write_triangle(paths[0], 9.0f, MAX_MESH_ASSETS - 14u + 1u - extra));
+        CHECK(write_triangle(paths[0], 9.0f, FIRST_POSED_MESH - 14u + 1u - extra));
         CHECK(malphas_vk_renderer_import_glb(&r, paths[0], 0u, &again) == (extra ? 0 : -1) && (extra || strstr(again.message, "mesh pool is full")));
     }
-    CHECK(r.mesh_count == MAX_MESH_ASSETS && again.first_mesh_id == 14u);
+    CHECK(r.mesh_count == FIRST_POSED_MESH && again.first_mesh_id == 14u);
 
     /* A reload of the pack that fails after the count changed leaves the ids of the live pool. */
     static TempMesh rows[MAX_MESH_ASSETS];

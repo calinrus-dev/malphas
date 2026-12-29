@@ -295,6 +295,9 @@
     "MALPHAS_FILE_ERR_PATH": {"c": "pal/malphas_abi.h", "value": -1, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_NULL"]},
     "MALPHAS_FILE_ERR_MISSING": {"c": "pal/malphas_abi.h", "value": -7, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_NOT_FOUND"]},
     "MALPHAS_FILE_ERR_EXISTS": {"c": "pal/malphas_abi.h", "value": -9, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_DUPLICATE"]},
-    "MALPHAS_FILE_ERR_IO": {"c": "pal/malphas_abi.h", "value": -11, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_IO"]}
+    "MALPHAS_FILE_ERR_IO": {"c": "pal/malphas_abi.h", "value": -11, "mojo": ["packages/vfs/archive.mojo:VFS_ERR_IO"]},
+    "MALPHAS_SKIN_MAX_SLOTS": {"c": "pal/malphas_abi.h", "value": 16, "mojo": []},
+    "MALPHAS_SKIN_MAX_INSTANCES": {"c": "pal/malphas_abi.h", "value": 64, "mojo": []},
+    "MALPHAS_SKIN_NO_SLOT": {"c": "pal/malphas_abi.h", "value": 4294967295, "mojo": []}
   }
 }

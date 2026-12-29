@@ -73,7 +73,7 @@ void malphas_vk_rt_destroy_pipeline(MalphasVkRenderer* r) {
 void malphas_vk_rt_destroy_blas(MalphasVkRenderer* r) {
     if (!r || !r->device) return;
     if (r->destroy_as && r->rt_blas && r->rt_blas_bda && r->buf_rt_blas) {
-        for (uint32_t i = 0u; i < r->rt_blas_count; ++i) {
+        for (uint32_t i = 0u; i < MALPHAS_RT_MAX_BLAS; ++i) { /* the posed rows lie past rt_blas_count */
             if (r->rt_blas[i]) {
                 r->destroy_as(r->device, r->rt_blas[i], NULL);
                 r->rt_blas[i] = 0;
@@ -106,6 +106,62 @@ void malphas_vk_rt_destroy(MalphasVkRenderer* r) {
 
 static uint32_t blas_geometry_flags(const MalphasVkRenderer* r, uint32_t mesh) {
     return (r->mesh_alpha_mask && r->mesh_alpha_mask[mesh]) ? 0u : VK_GEOMETRY_OPAQUE_BIT_KHR;
+}
+
+static void blas_describe(
+    const MalphasVkRenderer* r, const GpuMeshAsset* asset, uint32_t vertex_count, uint32_t mesh,
+    VkAccelerationStructureGeometryKHR* geo, VkAccelerationStructureBuildGeometryInfoKHR* bgi
+) {
+    memset(geo, 0, sizeof(*geo));
+    geo->sType                                       = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geo->geometryType                                = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    geo->flags                                       = blas_geometry_flags(r, mesh);
+    geo->geometry.triangles.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    geo->geometry.triangles.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;
+    geo->geometry.triangles.vertexData.deviceAddress = asset->vertex_pos_bda;
+    geo->geometry.triangles.vertexStride             = 12ULL;
+    geo->geometry.triangles.maxVertex                = vertex_count - 1u;
+    geo->geometry.triangles.indexType                = VK_INDEX_TYPE_UINT32;
+    geo->geometry.triangles.indexData.deviceAddress  = asset->index_bda;
+    memset(bgi, 0, sizeof(*bgi));
+    bgi->sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    bgi->type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    bgi->flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                         VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+    bgi->mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    bgi->geometryCount = 1u;
+    bgi->pGeometries   = geo;
+}
+
+/* Creates the structure that `bgi` builds, and adds its scratch bytes to `scratch`. */
+static int32_t blas_create(
+    MalphasVkRenderer* r, VkAccelerationStructureBuildGeometryInfoKHR* bgi, uint32_t triangles,
+    VkAccelerationStructureKHR* as, uint64_t* bda, BdaBuffer* buf, uint64_t* scratch
+) {
+    const VkFlags dev_loc = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    VkAccelerationStructureBuildSizesInfoKHR sz;
+    memset(&sz, 0, sizeof(sz));
+    sz.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+    r->get_as_sizes(r->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, bgi, &triangles, &sz);
+    const uint64_t bytes = align_up_u64(sz.accelerationStructureSize, 256ULL);
+    if (malphas_vk_create_bda_buffer_ex(r, bytes, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, dev_loc, dev_loc, 0u, buf) != 0) return -3;
+
+    VkAccelerationStructureCreateInfoKHR asci;
+    memset(&asci, 0, sizeof(asci));
+    asci.sType  = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+    asci.buffer = buf->buf;
+    asci.size   = bytes;
+    asci.type   = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    if (r->create_as(r->device, &asci, NULL, as) != VK_SUCCESS) return -4;
+
+    const VkAccelerationStructureDeviceAddressInfoKHR info = {
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = *as
+    };
+    *bda = r->get_as_bda(r->device, &info);
+    bgi->dstAccelerationStructure  = *as;
+    bgi->scratchData.deviceAddress = *scratch; /* an offset until the scratch buffer exists */
+    *scratch = align_up_u64(*scratch + sz.buildScratchSize, 256ULL);
+    return 0;
 }
 
 #define OMM_LEVELS (MALPHAS_OMM_MAX_LEVEL + 1u)
@@ -253,7 +309,6 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
      * leaves rt_blas_count at 0, so the next TLAS build replaces the stale one with inactive instances. */
     if (malphas_vk_rt_ensure_tlas(r, MALPHAS_RT_MAX_TLAS_INSTANCES) != 0) return -7;
 
-    const VkFlags as_store = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
     const VkFlags ssbo     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     const VkFlags dev_loc  = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -263,9 +318,8 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     VkAccelerationStructureBuildRangeInfoKHR*    ranges = (VkAccelerationStructureBuildRangeInfoKHR*)calloc(n, sizeof(*ranges));
     const VkAccelerationStructureBuildRangeInfoKHR** p_ranges =
         (const VkAccelerationStructureBuildRangeInfoKHR**)calloc(n, sizeof(*p_ranges));
-    uint64_t* scratch_offs = (uint64_t*)calloc(n, sizeof(uint64_t));
-    if (!geos || !bgi || !ranges || !p_ranges || !scratch_offs) {
-        free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
+    if (!geos || !bgi || !ranges || !p_ranges) {
+        free(geos); free(bgi); free(ranges); free(p_ranges);
         return -1;
     }
     OmmBuild omm;
@@ -279,58 +333,12 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
         const uint32_t v_cnt   = r->mesh_vcounts[i];
         if (tri_cnt == 0u || v_cnt == 0u) { err = -2; break; }
 
-        geos[i].sType                                = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-        geos[i].geometryType                         = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geos[i].flags                                = blas_geometry_flags(r, i);
-        geos[i].geometry.triangles.sType             = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-        geos[i].geometry.triangles.vertexFormat      = VK_FORMAT_R32G32B32_SFLOAT;
-        geos[i].geometry.triangles.vertexData.deviceAddress = assets[i].vertex_pos_bda;
-        geos[i].geometry.triangles.vertexStride      = 12ULL;
-        geos[i].geometry.triangles.maxVertex         = v_cnt - 1u;
-        geos[i].geometry.triangles.indexType         = VK_INDEX_TYPE_UINT32;
-        geos[i].geometry.triangles.indexData.deviceAddress = assets[i].index_bda;
+        blas_describe(r, &assets[i], v_cnt, i, &geos[i], &bgi[i]);
         if (use_omm && omm.geometry[i].micromap) geos[i].geometry.triangles.pNext = &omm.geometry[i];
-
-        bgi[i].sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        bgi[i].type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        bgi[i].flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
-                               VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-        bgi[i].mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        bgi[i].geometryCount = 1u;
-        bgi[i].pGeometries   = &geos[i];
-
-        VkAccelerationStructureBuildSizesInfoKHR sz;
-        memset(&sz, 0, sizeof(sz));
-        sz.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-        r->get_as_sizes(r->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bgi[i], &tri_cnt, &sz);
-
-        const uint64_t as_bytes = align_up_u64(sz.accelerationStructureSize, 256ULL);
-        if (malphas_vk_create_bda_buffer_ex(r, as_bytes, as_store, dev_loc, dev_loc, 0u, &r->buf_rt_blas[i]) != 0) {
-            err = -3; break;
-        }
-        r->rt_blas_count = i + 1u; /* destroy_blas frees this buffer if the structure below fails */
-        total_blas_bytes += as_bytes;
-
-        VkAccelerationStructureCreateInfoKHR asci;
-        memset(&asci, 0, sizeof(asci));
-        asci.sType  = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
-        asci.buffer = r->buf_rt_blas[i].buf;
-        asci.offset = 0ULL;
-        asci.size   = as_bytes;
-        asci.type   = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        if (r->create_as(r->device, &asci, NULL, &r->rt_blas[i]) != VK_SUCCESS) {
-            err = -4; break;
-        }
-
-        VkAccelerationStructureDeviceAddressInfoKHR bdai;
-        memset(&bdai, 0, sizeof(bdai));
-        bdai.sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-        bdai.accelerationStructure = r->rt_blas[i];
-        r->rt_blas_bda[i]          = r->get_as_bda(r->device, &bdai);
-
-        bgi[i].dstAccelerationStructure = r->rt_blas[i];
-        scratch_offs[i]                 = total_scratch;
-        total_scratch                   = align_up_u64(total_scratch + sz.buildScratchSize, 256ULL);
+        r->rt_blas_count = i + 1u;
+        err = blas_create(r, &bgi[i], tri_cnt, &r->rt_blas[i], &r->rt_blas_bda[i], &r->buf_rt_blas[i], &total_scratch);
+        if (err != 0) break;
+        total_blas_bytes += r->buf_rt_blas[i].size;
 
         ranges[i].primitiveCount  = tri_cnt;
         ranges[i].primitiveOffset = 0u;
@@ -341,7 +349,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
 
     if (err != 0) {
         omm_build_free(r, &omm);
-        free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
+        free(geos); free(bgi); free(ranges); free(p_ranges);
         malphas_vk_rt_destroy_blas(r);
         return err;
     }
@@ -351,12 +359,12 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     const uint64_t scratch_alloc = total_scratch > 256ULL ? total_scratch : 256ULL;
     if (malphas_vk_create_bda_buffer_ex(r, scratch_alloc, ssbo, dev_loc, dev_loc, 0u, &scratch) != 0) {
         omm_build_free(r, &omm);
-        free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
+        free(geos); free(bgi); free(ranges); free(p_ranges);
         malphas_vk_rt_destroy_blas(r);
         return -5;
     }
     for (uint32_t i = 0u; i < n; ++i) {
-        bgi[i].scratchData.deviceAddress = scratch.bda + scratch_offs[i];
+        bgi[i].scratchData.deviceAddress += scratch.bda;
     }
 
     /* One-shot synchronous GPU BLAS build for all loaded meshes */
@@ -379,7 +387,7 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     r->device_wait_idle(r->device);
     malphas_vk_destroy_bda_buffer(r, &scratch);
     omm_build_free(r, &omm);
-    free(geos); free(bgi); free(ranges); free(p_ranges); free(scratch_offs);
+    free(geos); free(bgi); free(ranges); free(p_ranges);
 
     /* Upload 64-entry BLAS BDA lookup table for GPU-driven TLAS instance assembly */
     if (malphas_vk_create_bda_buffer_ex(
@@ -396,6 +404,45 @@ int32_t malphas_vk_rt_rebuild_blas(MalphasVkRenderer* r) {
     fprintf(stderr, "VK_RT BLAS | built %u hardware BLASes (%.2f KiB TLSF VRAM) + TLAS cap=%u\n",
             n, (double)total_blas_bytes / 1024.0, r->rt_tlas_capacity);
     return 0;
+}
+
+/* Records the builds of new posed meshes. The caller owns what was created, and the scratch until the queue is idle. */
+int32_t malphas_vk_rt_build_posed(MalphasVkRenderer* r, VkCommandBuffer cb, PosedBlas* blas, uint32_t count, BdaBuffer* scratch) {
+    VkAccelerationStructureGeometryKHR              geos[MALPHAS_SKIN_MAX_INSTANCES];
+    VkAccelerationStructureBuildGeometryInfoKHR     builds[MALPHAS_SKIN_MAX_INSTANCES];
+    VkAccelerationStructureBuildRangeInfoKHR        ranges[MALPHAS_SKIN_MAX_INSTANCES];
+    const VkAccelerationStructureBuildRangeInfoKHR* p_ranges[MALPHAS_SKIN_MAX_INSTANCES];
+    const VkFlags dev_loc = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    uint64_t bytes = 0ULL;
+    for (uint32_t i = 0u; i < count; ++i) {
+        PosedBlas* b = &blas[i];
+        ranges[i]   = (VkAccelerationStructureBuildRangeInfoKHR){ b->asset.index_count / 3u, 0u, 0u, 0u };
+        p_ranges[i] = &ranges[i];
+        blas_describe(r, &b->asset, b->vertex_count, b->source_mesh, &geos[i], &builds[i]);
+        if (blas_create(r, &builds[i], ranges[i].primitiveCount, &b->as, &b->bda, &b->buf, &bytes) != 0) return -2;
+    }
+    if (malphas_vk_create_bda_buffer_ex(r, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, dev_loc, dev_loc, 0u, scratch) != 0) return -2;
+    for (uint32_t i = 0u; i < count; ++i) builds[i].scratchData.deviceAddress += scratch->bda;
+    r->cmd_build_as(cb, count, builds, p_ranges);
+    return 0;
+}
+
+/* Puts `blas` in the row of a posed mesh and hands back what was there. No frame may be in flight. */
+void malphas_vk_rt_swap_posed(MalphasVkRenderer* r, uint32_t mesh, PosedBlas* blas) {
+    const PosedBlas next = *blas;
+    blas->as  = r->rt_blas[mesh];
+    blas->bda = r->rt_blas_bda[mesh];
+    blas->buf = r->buf_rt_blas[mesh];
+    r->rt_blas[mesh]     = next.as;
+    r->rt_blas_bda[mesh] = next.bda;
+    r->buf_rt_blas[mesh] = next.buf;
+    ((uint64_t*)r->buf_rt_blas_table.mapped)[mesh] = next.bda ? next.bda : r->rt_blas_bda[0];
+    r->rt_tlas_built = 0u;
+}
+
+void malphas_vk_rt_destroy_posed(MalphasVkRenderer* r, PosedBlas* blas) {
+    if (blas->as) r->destroy_as(r->device, blas->as, NULL);
+    malphas_vk_destroy_bda_buffer(r, &blas->buf);
 }
 
 #define BLAS_REFIT_BATCH 16u
@@ -440,7 +487,7 @@ void malphas_vk_rt_refit_blases(MalphasVkRenderer* r, VkCommandBuffer cb, const 
     b.scratch = 0ULL;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t mesh = meshes[i];
-        if (mesh >= r->rt_blas_count || !r->rt_blas[mesh]) continue;
+        if (!r->rt_blas[mesh]) continue;
         const GpuMeshAsset asset = assets[mesh]; /* uncached in device-local memory */
         const uint32_t tri_cnt = asset.index_count / 3u;
         const uint32_t v_cnt   = (r->mesh_vcounts && r->mesh_vcounts[mesh] > 0u) ? r->mesh_vcounts[mesh] : 1u;
@@ -448,29 +495,11 @@ void malphas_vk_rt_refit_blases(MalphasVkRenderer* r, VkCommandBuffer cb, const 
         if (b.count == BLAS_REFIT_BATCH) blas_refits_flush(r, cb, &b);
 
         VkAccelerationStructureGeometryKHR* geo = &b.geos[b.count];
-        memset(geo, 0, sizeof(*geo));
-        geo->sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-        geo->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geo->flags        = blas_geometry_flags(r, mesh);
-        geo->geometry.triangles.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-        geo->geometry.triangles.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;
-        geo->geometry.triangles.vertexData.deviceAddress = asset.vertex_pos_bda;
-        geo->geometry.triangles.vertexStride             = 12ULL;
-        geo->geometry.triangles.maxVertex                = v_cnt - 1u;
-        geo->geometry.triangles.indexType                = VK_INDEX_TYPE_UINT32;
-        geo->geometry.triangles.indexData.deviceAddress  = asset.index_bda;
-
         VkAccelerationStructureBuildGeometryInfoKHR bgi;
-        memset(&bgi, 0, sizeof(bgi));
-        bgi.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        bgi.type                     = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        bgi.flags                    = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
-                                       VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        blas_describe(r, &asset, v_cnt, mesh, geo, &bgi);
         bgi.mode                     = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
         bgi.srcAccelerationStructure = r->rt_blas[mesh];
         bgi.dstAccelerationStructure = r->rt_blas[mesh];
-        bgi.geometryCount            = 1u;
-        bgi.pGeometries              = geo;
 
         VkAccelerationStructureBuildSizesInfoKHR sz;
         memset(&sz, 0, sizeof(sz));
@@ -628,7 +657,7 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
         pc.bda_blas_table     = r->buf_rt_blas_table.bda;
         pc.bda_tlas_instances = r->buf_rt_tlas_instances.bda;
         pc.instance_count     = cnt;
-        pc.mesh_count         = r->rt_blas_count;
+        pc.mesh_count         = r->rt_blas_count ? MALPHAS_RT_MAX_BLAS : 0u; /* every row of the table holds a BLAS */
         pc.pad0               = 0u;
         pc.pad1               = 0u;
 

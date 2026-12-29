@@ -425,9 +425,9 @@ static int test_scene(void) {
 
     MalphasVkRenderer* r = (MalphasVkRenderer*)calloc(1u, sizeof(*r));
     GpuMeshAsset assets[MESHES];
-    VkAccelerationStructureKHR blas[MESHES] = { 0 };
-    uint64_t blas_bda[MESHES] = { 0 };
-    BdaBuffer blas_buf[MESHES];
+    VkAccelerationStructureKHR blas[MALPHAS_RT_MAX_BLAS] = { 0 };
+    uint64_t blas_bda[MALPHAS_RT_MAX_BLAS] = { 0 };
+    BdaBuffer blas_buf[MALPHAS_RT_MAX_BLAS];
     uint32_t vcounts[MESHES];
     CHECK(r, "alloc");
     memset(assets, 0, sizeof(assets));

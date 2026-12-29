@@ -16,7 +16,6 @@ extern "C" {
 #endif
 
 #define MALPHAS_SKIN_MAX_BONES   256u
-#define MALPHAS_SKIN_MAX_MESHES  16u
 #define MALPHAS_SKIN_MAX_CLIPS   16u
 #define MALPHAS_SKIN_MAX_MORPHS  8u
 
@@ -83,13 +82,13 @@ void     malphas_vk_skin_destroy(struct MalphasVkRenderer* r);
 uint32_t malphas_vk_skin_active_count(const struct MalphasVkRenderer* r);
 int32_t  malphas_vk_skin_set_external_palette(
     struct MalphasVkRenderer* r,
-    uint32_t                  skin_slot,
+    uint32_t                  pose,
     const float*              mat3x4_12f,
     uint32_t                  bone_count
 );
 int32_t  malphas_vk_skin_set_morph_weights(
     struct MalphasVkRenderer* r,
-    uint32_t                  skin_slot,
+    uint32_t                  pose,
     const float*              weights,
     uint32_t                  target_count
 );

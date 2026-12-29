@@ -205,6 +205,16 @@ typedef struct BdaBuffer {
     VkDeviceSize     size;
 } BdaBuffer;
 
+/* The BLAS of a skinned instance, outside the rows until its list is accepted. */
+typedef struct PosedBlas {
+    GpuMeshAsset               asset;
+    uint32_t                   vertex_count;
+    uint32_t                   source_mesh; /* its coverage decides the geometry flags */
+    VkAccelerationStructureKHR as;
+    uint64_t                   bda;
+    BdaBuffer                  buf;
+} PosedBlas;
+
 typedef struct TempMesh {
     float*           pos;
     GpuVertexAttr32* attr;
@@ -261,6 +271,7 @@ typedef struct MeshImport {
 #define MALPHAS_VK_CAPTURE_DONE      3u
 #define MAX_SCENE_INSTANCES  65536u
 #define MAX_MESH_ASSETS      2048u
+#define FIRST_POSED_MESH     (MAX_MESH_ASSETS - MALPHAS_SKIN_MAX_INSTANCES) /* imports end here; a pack may not */
 #define MAX_IMPORT_BYTES     (2048ULL * 1024ULL * 1024ULL) /* sum of MeshImport.bytes */
 #define UPLOAD_RING_CAPACITY 4096u
 #define DIRTY_AABB_CAPACITY  (UPLOAD_RING_CAPACITY * 2u)
@@ -563,6 +574,9 @@ typedef struct MalphasVkRenderer {
 /* Internal cross-TU helpers (implemented in vk_bootstrap.c / vk_device.c) */
 PFN_vkGetInstanceProcAddr malphas_vk_load_gipa(void* loader_module);
 
+int32_t malphas_vk_rt_build_posed(MalphasVkRenderer* r, VkCommandBuffer cb, PosedBlas* blas, uint32_t count, BdaBuffer* scratch);
+void malphas_vk_rt_swap_posed(MalphasVkRenderer* r, uint32_t mesh, PosedBlas* blas);
+void malphas_vk_rt_destroy_posed(MalphasVkRenderer* r, PosedBlas* blas);
 int32_t malphas_vk_create_bda_buffer_ex(
     MalphasVkRenderer* r,
     VkDeviceSize       size,

@@ -2,7 +2,7 @@
 
 A core refuses a host with another `MALPHAS_ABI_VERSION`, so rebuild the host, the core and every project library together. C hosts and code that reads the tables directly also have to change:
 
-- `MalphasHostRenderTable.skin_slot_count` is gone, and `skin_set_instances` takes its place. This host accepts only an empty list and returns -2 for any other. Count slots by calling `skin_describe` until it returns -1.
+- `MalphasHostRenderTable.skin_slot_count` is gone, and `skin_set_instances` takes its place. It takes the whole list of skinned instances, up to 64, and poses 16 to 79 of `skin_set_palette` and `skin_set_morph_weights` are its entries. Send the list again when `skin_generation` changes. Count slots by calling `skin_describe` until it returns -1.
 - `MalphasSkinDesc` has 56 bytes and no copy of clip 0. Read `clips_ptr[0]`.
 - `MalphasHostIoTable` has 48 bytes, with `file_table_ptr` at the end. `MalphasGlbInstance` has 80 and `MalphasGlbImport` 136.
 - `MALPHAS_WRITE_EXISTS` is now `MALPHAS_FILE_ERR_EXISTS`, with the same value.

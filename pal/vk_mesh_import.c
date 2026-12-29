@@ -212,7 +212,7 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
         const uint64_t free_bytes = MAX_IMPORT_BYTES - import_bytes(r->imports) - import_bytes(r->staged);
         rec->result.first_mesh_id     = meshes;
         rec->result.first_material_id = mats + 1u;
-        problem = build_objects(s, MAX_MESH_ASSETS - meshes, free_bytes, rec, src, maps);
+        problem = build_objects(s, meshes < FIRST_POSED_MESH ? FIRST_POSED_MESH - meshes : 0u, free_bytes, rec, src, maps);
         if (!problem && mats + rec->material_count > MALPHAS_MAX_GPU_MATERIALS) problem = "The material table is full";
         if (!problem) problem = upload_maps(r, maps, rec, free_bytes);
         if (!problem) describe(maps, rec);
