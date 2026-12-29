@@ -115,7 +115,7 @@ draw_button(list, buttons[0], "RESUME", focus, canvas.px(6.0))
 - The focus starts at the first enabled button. The first tick of a list chooses nothing, and a tick without `choose` forgets the focus.
 - Gamepad A also jumps, so a project must not run its game in a tick with a menu, including the one that closes it. Do not pause with `scene_set_sim_running(world, 0)`: without ticks no button answers.
 
-[`menu.mojo`](../samples/playable_slice/systems/menu.mojo) of the playable slice is a pause menu with three buttons.
+[`menu.mojo`](../samples/playable_slice/systems/menu.mojo) of the playable slice is a pause menu with four buttons.
 
 ### Change the scene
 
@@ -134,6 +134,10 @@ The rest of that tick still runs. Then the host loads the file and replaces the 
 - `sim_change_scene` returns `False` for a name that the manifest cannot hold. If the scene is not in `scenes=`, its file is missing or damaged, or memory runs out, the game goes on in the running scene and the log says why. Only the last name that failed is remembered: calls with it return `False` until another scene loads or another name fails.
 - Loading takes place inside the frame, so a large scene shows as a pause.
 - R in the Player restarts the scene that runs, without the `SessionState` resources. Stop in Workbench returns to the open scene. If the project comes back to that scene during Play, it loads the saved file, without unsaved edits.
+
+### Quit the game
+
+A system ends the game with `sim_request_quit(world)`. The rest of that tick still runs, and no other tick follows. The Player then closes its window. In Workbench, Play stops as with **Stop**: the open scene and its selection come back, and the editor stays open. A captured pointer is released in both. If the same tick also calls `sim_change_scene`, the game quits and no scene loads, in either order of the calls.
 
 ### State of a project
 

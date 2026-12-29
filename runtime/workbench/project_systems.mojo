@@ -11,10 +11,10 @@ from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
     FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
-    sim_motions_overflowed, sim_scene_requested, sim_state_refused, sim_step_frame,
+    sim_motions_overflowed, sim_scene_requested, sim_state_refused, sim_step_frame, sim_take_quit_request,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
-from workbench.commands import CMD_OPEN_PROJECT, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
+from workbench.commands import CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import (
     EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine,
     ViewportDrag, append_log_line, editor_set_status,
@@ -208,8 +208,14 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         editor_set_status(state, "Too many body motions in one tick. The rest were dropped", LOG_ERR)
 
 
-def enter_requested_scene(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
-    if sim_scene_requested(state.ecs):  # Only a tick of the open project asks.
+def answer_project_requests(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    """After the ticks of a frame. A game that quits ends Play and leaves the editor open."""
+    if sim_take_quit_request(state.ecs):
+        _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
+        state.pointer_held = False
+        frame.frame_flags &= ~FRAME_FLAG_POINTER_CAPTURE
+        state.pending_pick_click = 0  # A click on a button of the game selects nothing in the open scene.
+    elif sim_scene_requested(state.ecs):  # Only a tick of the open project asks.
         pie_enter_scene(state, frame, _launched_root(current_project_io(state, frame).value()), alloc_fn, free_fn)
 
 

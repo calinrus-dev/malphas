@@ -1,4 +1,4 @@
-"""The scene that a project system asks for, as an ECS resource. The host loads it after the tick, see `sim_enter_scene`."""
+"""The scene or the end of the game that a project system asks for, as an ECS resource. The host acts after the tick."""
 
 from std.sys import size_of
 from ecs import World
@@ -15,6 +15,7 @@ struct SceneRequest(TrivialRegisterPassable):
 
     var name: SIMD[DType.uint8, 32]
     var refused: SIMD[DType.uint8, 32]  # The last one that the host could not load in this world
+    var quit: Bool
 
 
 def sim_change_scene(mut world: World, name: StringSpan) -> Bool:
@@ -38,6 +39,16 @@ def sim_change_scene(mut world: World, name: StringSpan) -> Bool:
     return True
 
 
+def sim_request_quit(mut world: World):
+    """Asks the host to end the game: the Player closes its window, and Workbench stops Play.
+
+    The tick goes on, and no other one runs. It wins over every `sim_change_scene` of the same tick.
+    """
+    if not _request(world) and ecs_register_resource(world.raw_mut(), RESOURCE_SCENE_REQUEST_HASH, size_of[SceneRequest]()) < 0:
+        return  # The host logs it, see `sim_state_refused`.
+    _request(world).value()[].quit = True
+
+
 def _request(ref world: World) -> Optional[Pointer[SceneRequest, origin_of(world)]]:
     return scene_resource[SceneRequest](world, RESOURCE_SCENE_REQUEST_HASH)
 
@@ -45,6 +56,21 @@ def _request(ref world: World) -> Optional[Pointer[SceneRequest, origin_of(world
 def sim_scene_requested(world: World) -> Bool:
     var request = _request(world)
     return Bool(request) and request.value()[].name[0] != 0
+
+
+def sim_quit_requested(world: World) -> Bool:
+    var request = _request(world)
+    return Bool(request) and request.value()[].quit
+
+
+def sim_take_quit_request(mut world: World) -> Bool:
+    """Whether the last tick asked to quit. The host calls it before it looks for a scene, which a quit cancels."""
+    if not sim_quit_requested(world):
+        return False
+    ref request = _request(world).value()[]
+    request.quit = False
+    request.name = SIMD[DType.uint8, 32](0)
+    return True
 
 
 def sim_take_scene_request(mut world: World) -> SIMD[DType.uint8, 32]:

@@ -1,12 +1,12 @@
-"""A project goes from one of its scenes to another, with the same result in Workbench Play and the Player."""
+"""A project goes from one of its scenes to another or quits, in Workbench Play and the Player."""
 
 from std.benchmark import keep
 from std.sys import argv
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
-    EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, FRAME_FLAG_POINTER_CAPTURE, MESH_POOL_BUILTIN, MOUSE_LEFT, GpuTelemetry,
-    HostIoTable,
+    EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_MOV, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_POINTER_CAPTURE,
+    KEY_ENTER, KEY_UP, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT, GpuTelemetry, HostIoTable,
 )
 from ecs import SessionState, World
 from ecs.archetype import INVALID_ENTITY
@@ -16,7 +16,7 @@ from ecs.world import ecs_spawn_archetype
 from input import INPUT_KEY_SPACE, InputActionMap
 from scene.gpu_slots import world_from_hook
 from scene.scene_state import scene_capture_pointer, scene_root, scene_sim_running
-from sim_runtime import FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_change_scene, sim_cues
+from sim_runtime import FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_change_scene, sim_cues, sim_request_quit
 from foley import FoleyKind
 from math.vec import Vec3f
 from std.memory import OpaquePointer
@@ -27,7 +27,8 @@ from test_project_play_player_parity import (
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, EditorCommand, editor_dispatch_command
 from workbench.play_session import scene_save_mscene_path
-from workbench.state import EditorWorldState
+from systems.menu import tick_menu
+from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 
 comptime ASK_TICK: UInt64 = 31  # Odd, so that a frame of 30 FPS still has a tick left
 
@@ -104,9 +105,11 @@ def _ask(mut w: World, ask: UInt64):
     elif ask == 4: names = ["broken"]
     elif ask == 5: names = ["lost"]
     elif ask == 6: names = ["Beta"]
-    elif ask == 7: names = ["alpha"]
+    elif ask == 10 or ask == 11: names = ["beta"]
+    if ask == 9 or ask == 10: sim_request_quit(w)
     for i in range(len(names)):
         answers |= UInt64(Int(sim_change_scene(w, names[i]))) << UInt64(i)
+    if ask == 11: sim_request_quit(w)
     _script()[].answers = answers
 
 
@@ -142,6 +145,13 @@ def _tour(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C")
         _ask(w, _script()[].ask)
     _ = w.insert_resource(trip^)
     _ = w.insert_resource(visit^)
+    return 0
+
+
+def _menu(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Only the pause menu of samples/playable_slice."""
+    ref w = world_from_hook(world)
+    _ = tick_menu(w, Pointer[InputActionMap, ImmAnyOrigin](unsafe_from_address=Int(keys))[])
     return 0
 
 
@@ -340,6 +350,76 @@ def check_workbench(mut pio: ProjectIo, stage: Stage, flow: String) raises:
     assert_equal(registry[0], registry[2])
 
 
+def _check_quit(mut rig: Rig, authored: UInt64, selected: UInt64) raises:
+    """After the frame that quits. The next one must not find the request again."""
+    ref f = rig.frame()[]
+    assert_equal(f.frame_flags & FRAME_FLAG_CLOSE_APPROVED != 0, rig.player)
+    assert_equal(f.frame_flags & FRAME_FLAG_POINTER_CAPTURE, UInt32(0))
+    if rig.player:
+        f.frame_flags &= ~FRAME_FLAG_CLOSE_APPROVED
+    else:
+        assert_equal(rig.wb.mode, EDITOR_MODE_EDIT)
+        assert_equal((rig.wb.ecs.raw().entities_ptr, rig.wb.selected_entity_id), (authored, selected))
+        assert_equal(f.sirius_guiding_enabled, UInt32(1))
+    rig.draw(FIXED_DT)
+    assert_equal(f.frame_flags & FRAME_FLAG_CLOSE_APPROVED, UInt32(0))
+
+
+def check_quit(mut pio: ProjectIo, stage: Stage, flow: String) raises:
+    """The rest of the frame has no tick, and a scene asked for before (11) or after (10) the quit does not load."""
+    for player in [False, True]:
+        for ask in [9, 10, 11]:
+            var rig = _open(pio, flow, stage, player, UInt64(ask), 3)
+            var authored = rig.wb.pie_authored.raw().entities_ptr
+            var selected = rig.wb.pie_saved_selected
+            rig.draw(FIXED_DT)
+            ref f = rig.frame()[]
+            rig.send(EVENT_POINTER_BTN, MOUSE_LEFT, Float32(f.vp_x) + 9.0, Float32(f.vp_y) + 9.0)
+            _reach(rig, 30, 60)
+            assert_true(f.frame_flags & FRAME_FLAG_POINTER_CAPTURE != 0)
+            var world = rig.world()[].raw().entities_ptr
+            rig.draw(4.0 * FIXED_DT)
+            assert_equal(_script()[].answers, UInt64(Int(ask != 9)))
+            if player:
+                assert_equal((rig.clock()[].ticks, rig.world()[].raw().entities_ptr), (ASK_TICK, world))
+            else:  # Stop has destroyed the world of the game. A tick more would have counted in `Trip`.
+                assert_equal((_script()[].ended, _script()[].ended_local), (UInt64(1), UInt64(1)))
+            _check_quit(rig, authored, selected)
+            rig.close()
+            assert_equal(_logged()[], UInt64(0))
+
+
+def check_slice_menu(mut pio: ProjectIo, stage: Stage, flow: String) raises:
+    """QUIT of the playable slice, with the keyboard and with a click."""
+    for player in [False, True]:
+        for click in [False, True]:
+            var rig = _open(pio, flow, stage, player, 0)
+            var authored = rig.wb.pie_authored.raw().entities_ptr
+            var selected = rig.wb.pie_saved_selected
+            rig.run(2, FIXED_DT)
+            rig.send(EVENT_KEY, UInt32(ord("P")))
+            rig.run(2, FIXED_DT)
+            rig.send(EVENT_KEY_UP, UInt32(ord("P")))
+            rig.run(2, FIXED_DT)
+            if click:
+                ref f = rig.frame()[]
+                var scale = min(Float32(f.vp_w) / 1920.0, Float32(f.vp_h) / 1080.0)
+                var x = Float32(f.vp_x) + Float32(f.vp_w) * 0.5
+                var y = Float32(f.vp_y) + Float32(f.vp_h) * 0.5 + 240.0 * scale  # Two buttons below RESPAWN
+                rig.send(EVENT_POINTER_MOV, 0, x, y)
+                rig.draw(FIXED_DT)
+                rig.send(EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+                rig.draw(FIXED_DT)
+                rig.send(EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x, y)
+            else:
+                rig.send(EVENT_KEY, KEY_UP)  # From the first button to the last one
+                rig.draw(FIXED_DT)
+                rig.send(EVENT_KEY, KEY_ENTER)
+            rig.draw(FIXED_DT)
+            _check_quit(rig, authored, selected)
+            rig.close()
+
+
 def main() raises:
     var tracker = _trk_begin()
     var flow = String(argv()[1]) + "\0"
@@ -365,10 +445,13 @@ def main() raises:
     if part == "all" or part == "refusals": check_refusals(pio, stage, flow)
     if part == "all" or part == "input": check_input(pio, stage, flow)
     if part == "all" or part == "workbench": check_workbench(pio, stage, flow)
+    if part == "all" or part == "quit": check_quit(pio, stage, flow)
+    _use(pio, _menu)
+    if part == "all" or part == "quit": check_slice_menu(pio, stage, flow)
     keep(pio); keep(gpu); keep(flow); keep(direct)
     _test_free_pages(ui, 16384 * 64)
     _test_free_pages(camera, 20480)
     _test_free_pages(ring, RING_BYTES)
     assert_equal(tracker[], tracker[unsafe_offset=1])
     _trk_end(tracker)
-    print("PASS SCENE FLOW | same scene from another one or from the start, refusals, input, Stop")
+    print("PASS SCENE FLOW | same scene from another one or from the start, refusals, input, Stop, quit")

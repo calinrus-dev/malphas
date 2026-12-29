@@ -24,7 +24,7 @@ from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
-from sim_runtime.scene_request import sim_scene_requested
+from sim_runtime.scene_request import sim_quit_requested, sim_scene_requested
 
 comptime FIXED_DT: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_SECONDS: Float32 = 0.25
@@ -196,7 +196,7 @@ def sim_step_frame(
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)
         ticks += 1
-        if sim_scene_requested(world):  # The rest of the frame belongs to the next scene.
+        if sim_scene_requested(world) or sim_quit_requested(world):  # The rest of the frame is not for this scene.
             break
     if scene_sim_running(world) == 0:  # The last tick stopped it
         clock.debt = 0.0
