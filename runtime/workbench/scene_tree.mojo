@@ -53,7 +53,7 @@ from scene.scene_state import scene_root
 from workbench.project_systems import project_has_keys
 from workbench.property_names import draw_tree_name
 from workbench.scene_color import COLOR_ALBEDO, COLOR_LIGHT, scene_color
-from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol, symbol_name
+from workbench.scene_icons import TREE_MESH, creation_item, draw_scene_symbol, scene_symbol
 from workbench.hierarchy import (
     TreeRow, build_scene_tree_dfs, editor_entity_icon_and_name, ensure_tree_rows,
     navigate_tree, reveal_tree_ancestors, select_tree_row, draw_selection_controls,
@@ -84,7 +84,6 @@ from workbench.state import (
     TREE_FILTER_MESH,
     EditorWorldState,
     editor_toggle_expanded,
-    prefab_display_name,
 )
 from workbench.state_fmt import LabelText, text_ptr, ui_label_span, ui_text_field
 
@@ -301,9 +300,10 @@ def draw_scene_tree_panel(
         state.tree_scroll.scroll_y = 0
     if not filtered and (filter_changed or state.tree_last_selection != state.selected_entity_id):
         reveal_tree_ancestors(state)
+    var host = frame.render_table()
     var total_rows = build_scene_tree_dfs(
         state.ecs, state.collapsed_bits, text_ptr(state.tree_search_buf), Int(state.tree_search_len), rows_ptr, capacity,
-        state.tree_filter_chip, state.meshes,
+        state.tree_filter_chip, state.meshes, host,
     )
     if state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT):
         state.tree_keyboard = ui_hit_test(state.ui_ctx, list_vp)
@@ -378,7 +378,7 @@ def draw_scene_tree_panel(
         var hidden = scene_is_hidden(state, tr.entity_id)
         var r_rect = ui_next_rect(state.ui_ctx, 0.0, row_h)
         var kind = scene_symbol(state.ecs, cids, tr.entity_id, state.meshes)
-        var name = prefab_display_name(tel.prefab_id) if tel.prefab_id != 0 else symbol_name(kind)
+        var name = editor_entity_icon_and_name(state.ecs, cids, tr.entity_id, tel.prefab_id, state.meshes, host)[1]
         # Leave room for a swatch, the ID and the eye even on deep branches.
         var indent_room = r_rect.w - th.scaled(142) - swatch_size - gap
         var depth = min(Int(tr.depth), max(Int(indent_room / th.tree_indent), 0))

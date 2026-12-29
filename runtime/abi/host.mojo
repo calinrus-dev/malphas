@@ -207,6 +207,12 @@ def _struct_at[T: TrivialRegisterPassable](addr: UInt64) -> Optional[T]:
     return Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(addr))[]
 
 
+def _span_at[T: TrivialRegisterPassable](addr: UInt64, count: UInt32) -> Span[T, ImmAnyOrigin]:
+    guard addr != 0 else:
+        return Span[T, ImmAnyOrigin]()
+    return Span[T, ImmAnyOrigin](unsafe_ptr=Pointer[T, ImmAnyOrigin](unsafe_from_address=Int(addr)), length=Int(count))
+
+
 @fieldwise_init
 struct StreamReadDesc(TrivialRegisterPassable):
     """40-byte async read request descriptor (mirrors MalphasStreamReadDesc)."""
@@ -659,12 +665,11 @@ struct GlbImport(TrivialRegisterPassable):
 
     def instances(self) -> Span[GlbInstance, ImmAnyOrigin]:
         """One entry per object of the file, in memory that the host keeps with its renderer."""
-        guard self.instances_ptr != 0 else:
-            return Span[GlbInstance, ImmAnyOrigin]()
-        return Span[GlbInstance, ImmAnyOrigin](
-            unsafe_ptr=Pointer[GlbInstance, ImmAnyOrigin](unsafe_from_address=Int(self.instances_ptr)),
-            length=Int(self.instance_count),
-        )
+        return _span_at[GlbInstance](self.instances_ptr, self.instance_count)
+
+    def name_of(self, item: GlbInstance) -> Span[UInt8, ImmAnyOrigin]:
+        """The UTF-8 name of the node of an object, in the same memory. Empty for a node without one."""
+        return _span_at[UInt8](self.names_ptr + UInt64(item.name_offset), item.name_length)
 
 
 @fieldwise_init

@@ -44,13 +44,15 @@ struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable, PersistedCompone
     var path: StaticTuple[UInt8, MESH_ASSET_PATH_BYTES]
     """From the folder of the scene, padded with zeros. Empty for a file that no project holds."""
     var object: UInt32
-    """Index among the objects of the file."""
+    """Index among the objects of the file. Loading the scene updates it when `node` has another place."""
     var material: UInt32
     """The material slot that the file gave. Another one in COL_PACKED_META is a later choice of the user."""
+    var node: UInt64
+    """Key of the object from `glb_object_keys`. Zero if its node has no name or an older scene stored it."""
 
     @staticmethod
     def empty() -> Self:
-        return Self(StaticTuple[UInt8, MESH_ASSET_PATH_BYTES](fill=0), 0, 0)
+        return Self(StaticTuple[UInt8, MESH_ASSET_PATH_BYTES](fill=0), 0, 0, 0)
 
     def file(ref self) -> Span[UInt8, origin_of(self)]:
         """The path without its padding."""
@@ -291,5 +293,5 @@ def ecs_resolve_role(world: World, role: UInt64) -> UInt64:
 
 def verify_scene_ref_layouts():
     comptime assert size_of[AuthoredMeshRef]() == 8
-    comptime assert size_of[MeshAssetRef]() == 72
+    comptime assert size_of[MeshAssetRef]() == 80
     comptime assert size_of[SceneRoleBindings]() == 128

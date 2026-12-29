@@ -120,7 +120,7 @@ from ecs.world_memory import _no_alloc
 from ecs.world_storage import ecs_claim_resource, ecs_find_resource_by_hash
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_refs import (
-    ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid,
+    ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid, ecs_get_mesh_asset,
     ecs_ensure_role_bindings_cid, ecs_set_authored_mesh,
 )
 from scene.scene_runtime import scene_world_init
@@ -2258,12 +2258,13 @@ def test_imported_meshes_collide_as_they_look() raises:
     keep(host.loads)
 
 
-def _asset(path: StaticString, object: UInt32, material: UInt32) -> MeshAssetRef:
+def _asset(path: StaticString, object: UInt32, material: UInt32, node: UInt64 = 0) -> MeshAssetRef:
     var asset = MeshAssetRef.empty()
     for i in range(path.byte_length()):
         asset.path[i] = path.as_bytes()[i]
     asset.object = object
     asset.material = material
+    asset.node = node
     return asset
 
 
@@ -2317,6 +2318,48 @@ def test_scene_finds_its_mesh_files() raises:
         host.file.first_mesh_id += 100
         host.file.first_material_id += 100
     w^.destroy()
+
+
+def test_scene_follows_the_names_of_its_nodes() raises:
+    comptime FIRST = UInt64(0xB2B32E2631780660)  # The first and the second `Cube` of a file
+    comptime SECOND = UInt64(0x52ADDA2E87ADC2F1)
+    var track = _tracker_begin()
+    var host = _MeshHost()
+    host.publish()
+    host.file.names_ptr = UInt64(Int(StaticString("Cube").unsafe_ptr()))
+    host.objects[0].name_length = 4
+    host.objects[2].name_length = 4  # Object 1 has no name.
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    # The saved object and key, then those after loading and the mesh. The last key is not in the file.
+    var cases = [
+        (0, UInt64(0), 0, FIRST, 5), (1, UInt64(0), 1, UInt64(0), 6), (1, SECOND, 2, SECOND, 7), (9, FIRST, 0, FIRST, 5),
+        (0, UInt64(77), 0, UInt64(77), 0),
+    ]
+    var objects = List[UInt64]()
+    for sample in cases:
+        objects.append(ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+        ))
+        var asset = _asset("assets/ramp.glb", UInt32(sample[0]), 40, sample[1])
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[len(objects) - 1], cid, asset))
+    var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+    assert_equal(result[0], 5)
+    assert_equal(result[1].value().node, 77)
+    for i in range(len(cases)):
+        var asset = ecs_get_mesh_asset(w, objects[i]).value()
+        var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
+        var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+        assert_equal(Int(asset.object), cases[i][2], String(i))
+        assert_equal(asset.node, cases[i][3], String(i))
+        assert_equal(Int(unpack_mesh_asset_id(meta)), cases[i][4], String(i))
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+    keep(host.loads)
 
 
 def test_scene_loads_its_mesh_files_together() raises:

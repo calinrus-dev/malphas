@@ -31,12 +31,12 @@ def parent_link(
 ) -> Bool:
     """Return true when navigation invalidates the current inspector contents."""
     var th = state.ui_ctx.theme
-    var label = LabelText[64]()
+    var label = LabelText[96]()
     var parent = tree_parent(state.ecs, eid)
     var link_color = th.text_secondary
     if parent != INVALID_ENTITY:
         var parent_tel = ecs_get_telemetry(state.ecs.raw(), parent)
-        var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes)
+        var parent_name = editor_entity_icon_and_name(state.ecs, cids, parent, parent_tel.prefab_id, state.meshes, frame.render_table())
         label.text("Parent  /  ")
         label.text(parent_name[1])
         label.text("  #")
@@ -175,7 +175,7 @@ def draw_joint_status(
         problem = "The other object has no body"
     elif not ecs_has_component(raw, eid, 1) and not (other and ecs_has_component(raw, holder, 1)):
         problem = "Neither object has Velocity"
-    var text = LabelText[80]()
+    var text = LabelText[96]()
     if problem.byte_length() > 0:
         text.text(problem)
     elif not other:
@@ -183,7 +183,7 @@ def draw_joint_status(
     else:
         var prefab = ecs_get_telemetry(raw, holder).prefab_id
         text.text("Holds on to ")
-        text.text(editor_entity_icon_and_name(state.ecs, ids, holder, prefab, state.meshes)[1])
+        text.text(editor_entity_icon_and_name(state.ecs, ids, holder, prefab, state.meshes, frame.render_table())[1])
         text.text(" #")
         text.u64(UInt64(entity_index(holder)))
     var row = ui_next_rect(state.ui_ctx, 0, th.scaled(22))

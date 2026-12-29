@@ -8,7 +8,9 @@ from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_c
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_get_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
+from input import fnv1a_64_mix_u32
 from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_get_authored_mesh
+from vfs.archive import vfs_fnv1a_64_span
 
 comptime HOST_PATH_BYTES: Int = 304  # The folder of a project, at most 240 bytes, a slash, a path in it and a zero
 comptime MESH_ASSET_PATH_MAX: Int = HOST_PATH_BYTES - 240 - 2
@@ -86,6 +88,41 @@ def _shown_before(world: World, idx: Int, asset: MeshAssetRef, cid: Int) -> Bool
     return False
 
 
+def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn) -> Optional[Span[UInt64, MutUntrackedOrigin]]:
+    """A key per object of a file that survives a new order of its nodes, in pages that the caller frees.
+
+    It is the FNV-1a 64 of the node name and of how many objects before it have that name, as a little-endian `uint32`.
+    An object without a name gets 0. None if there are no objects or no memory.
+    """
+    var objects = file.instances()
+    var pages = alloc_fn(UInt64(len(objects) * 8), 64) if len(objects) != 0 else None
+    if not pages:
+        return None
+    var keys = Span(unsafe_ptr=pages.value().unsafe_bitcast[UInt64](), length=len(objects))
+    for i in range(len(objects)):
+        var name = file.name_of(objects[i])
+        keys[i] = vfs_fnv1a_64_span(name) if len(name) != 0 else 0
+    for i in reversed(range(len(objects))):  # Those before it still hold the hash of their name alone.
+        if keys[i] == 0:
+            continue
+        var same = UInt32(0)
+        for k in range(i):
+            same += UInt32(keys[k] == keys[i])
+        keys[i] = max(fnv1a_64_mix_u32(keys[i], same), 1)
+    return keys
+
+
+def _object_place(asset: MeshAssetRef, keys: Span[UInt64, _]) -> Int:
+    """The index of an object in its file, or -1 if the file no longer has it."""
+    var place = Int(asset.object)
+    if place < len(keys) and (asset.node == 0 or keys[place] == asset.node):
+        return place
+    for i in range(len(keys) if asset.node != 0 else 0):
+        if keys[i] == asset.node:
+            return i
+    return -1
+
+
 def _bind_mesh_assets(
     mut world: World, host: HostRenderTable, scene: Pointer[UInt8, ImmAnyOrigin], cid: Int,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn, together: Bool,
@@ -110,6 +147,8 @@ def _bind_mesh_assets(
             file = taken[1]
             if taken[0] == 0:
                 last = file.first_mesh_id
+        var pages = glb_object_keys(file, alloc_fn)
+        var keys = pages.or_else(Span[UInt64, MutUntrackedOrigin]())
         for idx in range(first, limit):
             var other = _shown_asset(world, idx, cid)
             if not other or not _same_file(other.value(), asset):
@@ -117,8 +156,11 @@ def _bind_mesh_assets(
             var one = other.value()
             var mesh = UInt32(0)
             var material = UInt32(1)
-            if Int(one.object) < len(file.instances()):
-                var object = file.instances()[Int(one.object)]
+            var place = _object_place(one, keys)
+            if place >= 0:
+                var object = file.instances()[place]
+                one.object = UInt32(place)
+                one.node = keys[place]
                 mesh = file.first_mesh_id + object.mesh
                 material = file.first_material_id + object.material
             elif not lost:
@@ -130,6 +172,8 @@ def _bind_mesh_assets(
             var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
             _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, one)
             shown += 1
+        if pages:
+            free_fn(keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(keys) * 8))
     return (shown, lost, last)
 
 
@@ -139,8 +183,8 @@ def sim_load_mesh_assets(
 ) -> Tuple[Int, Optional[MeshAssetRef]]:
     """Gives the objects of a world just read from the file `scene` the meshes and materials of their .glb files.
 
-    Returns how many objects there are, and the first one whose file or place in it is missing. Such an object shows
-    a cube of its size, and finds its mesh again once the file is back.
+    Returns how many objects there are, and the first one whose file or node in it is missing. Such an object shows
+    a cube of its size, and finds its mesh again once the file has it.
     """
     var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
     guard host and cid >= 0 else:

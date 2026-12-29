@@ -227,13 +227,13 @@ def draw_inspector_panel(
         mask256 = arch.mask256()
 
         # Keep the tree identity visible while the component list scrolls.
-        var identity = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes)
+        var identity = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes, frame.render_table())
         var icon = th.scaled(16.0)
         _ = ui_emit_icon_ctx(state.ui_ctx, rect.x + pad, rect.y + (hdr_h - icon) * 0.5,
                              icon, identity[0], th.accent, state.ui_ctx.clip.current().intersect(hdr_r))
         var tx = rect.x + pad * 2.0 + icon
         var tw = max(filter_r.x - tx - pad, Float32(0.0))
-        var heading = LabelText[48]()
+        var heading = LabelText[80]()
         heading.text("#"); heading.u64(UInt64(entity_index(eid)))
         heading.text(" "); heading.text(identity[1])
         ui_label_span(state.ui_ctx, UiRect(tx, rect.y + gap, tw, th.scaled(21.0)), heading.span(), th.text_primary, th.font_lg)

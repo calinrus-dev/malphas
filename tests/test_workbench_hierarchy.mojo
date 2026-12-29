@@ -1,7 +1,9 @@
 """Exercise wide branches, filtering, selection reveal and keyboard navigation."""
 
 from std.testing import assert_almost_equal, assert_equal, assert_true
+from std.utils import StaticTuple
 from abi.host import (
+    GlbImport, GlbInstance, HostRenderTable,
     EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_DOWN, KEY_END, KEY_ESC, KEY_HOME,
     KEY_LEFT, KEY_RIGHT, KEY_UP, MOD_CTRL, MOD_SHIFT, MOUSE_LEFT, MOUSE_RIGHT, MOUSE_RELEASE_BIT, VK_CAP_REBAR,
     FrameState, InputEvent, VkCaps,
@@ -14,15 +16,17 @@ from scene.scene_components import (
 )
 from scene.scene_prefabs import PREFAB_AMBER, PREFAB_EMERALD, scene_spawn_from_prefab
 from scene.scene_state import scene_root
+from scene_fixtures import disk_io
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_workbench_glb_import import Host, host_import, object_of
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_NEW_SCENE, CMD_REDO, CMD_REPLACE_MESH, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
+    CMD_IMPORT_GLB, CMD_NEW_SCENE, CMD_REDO, CMD_REPLACE_MESH, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
     EditorCommand, editor_dispatch_command,
 )
 from workbench.scene_icons import TREE_AREA, TREE_MESH, TREE_ROOT, scene_symbol
-from workbench.hierarchy import ensure_tree_rows
+from workbench.hierarchy import editor_entity_icon_and_name, ensure_tree_rows
 from workbench.hierarchy_move import can_reparent, scene_reparent, tree_parent
 from workbench.scene_tree import TreeRow, build_scene_tree_dfs
 from workbench.state import EditorWorldState, editor_is_expanded, editor_set_expanded
@@ -44,12 +48,12 @@ def _check_symbols() raises:
     def symbol(s: EditorWorldState) -> UInt32:
         return scene_symbol(s.ecs, rhi_lookup_scene_comp_ids(s.ecs), s.selected_entity_id, s.meshes)
 
-    def matches(s: EditorWorldState, query: StaticString) -> Bool:
+    def matches(s: EditorWorldState, query: StaticString, host: Optional[HostRenderTable] = None) -> Bool:
         var bytes = query.as_bytes()
         var needle = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr()))
         var rows = Array[TreeRow, 32](fill=TreeRow.empty())
         var ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
-        var n = build_scene_tree_dfs(s.ecs, s.collapsed_bits, needle, len(bytes), ptr, 32, meshes=s.meshes)
+        var n = build_scene_tree_dfs(s.ecs, s.collapsed_bits, needle, len(bytes), ptr, 32, meshes=s.meshes, host=host)
         for i in range(n):
             if rows[i].entity_id == s.selected_entity_id:
                 return True
@@ -85,6 +89,38 @@ def _check_symbols() raises:
     assert_equal(symbol(state), PRIM_SPOT_LIGHT)
     send(state, frame, CMD_REDO)
     assert_equal(symbol(state), TREE_AREA)
+
+    # The objects of a .glb have the names of their nodes, until the user chooses another mesh.
+    var item = GlbInstance(
+        StaticTuple[Float32, 3](fill=0), 1, StaticTuple[Float32, 4](fill=1), StaticTuple[Float32, 3](fill=0), 1, 1, 0, 0, 0, 0, 0, 0, 4,
+    )
+    var items: Array[GlbInstance, 2] = [item, item]
+    items[1].name_offset = 4
+    items[1].name_length = 6
+    var names = StaticString("RampTrough")
+    var file = GlbImport(
+        UInt64(Int(items.unsafe_ptr())), 0, UInt64(Int(names.unsafe_ptr())), 2, 0, 20, 1, StaticTuple[UInt8, 96](fill=0))
+    var host = Host(file)
+    var words = StaticTuple[UInt64, 8](fill=UInt64(Int(Pointer(to=host))))  # Only the context and one callback are used
+    var render = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    render.import_glb = host_import
+    var io = disk_io()
+    io.render_table_ptr = UInt64(Int(Pointer(to=render)))
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    state.import_path[0] = 47
+    send(state, frame, CMD_IMPORT_GLB)
+    var objects = [object_of(state, 0), object_of(state, 1)]
+    for i in range(2):
+        state.selected_entity_id = objects[i]
+        assert_equal(matches(state, "ramp", render), i == 0)
+        assert_equal(matches(state, "TROUGH", render), i == 1)
+    for name in [StaticString("Trough"), StaticString("Sphere")]:
+        assert_equal(String(editor_entity_icon_and_name(state.ecs, ids, objects[1], 0, state.meshes, render)[1]), String(name))
+        if name == "Trough":
+            send(state, frame, CMD_REPLACE_MESH, PRIM_SPHERE)
+    assert_true(not matches(state, "trough", render))
+    frame.io_table_ptr = 0
+    _ = (items[0].size, host.file.instance_count, words[0], render.ctx, io.render_table_ptr)  # The core reads them by address
     editor_world_destroy(state, _test_free_pages)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)

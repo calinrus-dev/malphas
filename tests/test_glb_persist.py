@@ -42,6 +42,8 @@ SIZE = ("--width", "320", "--height", "180")
 TICKS = 240
 RADIUS = 0.5  # Of the sphere of Workbench
 RED, GREEN, BLUE = (230, 40, 30), (40, 200, 40), (30, 60, 220)
+COLORS = (RED, GREEN, BLUE, (230, 200, 40))
+NAMES = ("Trough", 'Tile "\u00f1"')
 Point = tuple[float, float, float]
 
 
@@ -57,8 +59,11 @@ def tile() -> list[list[Point]]:
     return [[corners[i] for i in face] for face in faces]
 
 
-def model(*colors: tuple[int, int, int], z: float = 0) -> bytes:
-    """The trough at a height of 1 m and the tile beside it, with a color per quarter of each quad."""
+def model(
+    *colors: tuple[int, int, int], z: float = 0, names: tuple[str, ...] = (), order: tuple[int, int] = (0, 1),
+) -> bytes:
+    """The trough at a height of 1 m and the tile beside it, with a color per quarter of each quad. `order` is that of
+    their nodes in the file, and `names` those of the trough and the tile."""
     parts: list[bytes] = []
     accessors, meshes = [], []
     for quads in (trough(), tile()):
@@ -83,9 +88,12 @@ def model(*colors: tuple[int, int, int], z: float = 0) -> bytes:
         attributes = {"POSITION": first, "NORMAL": first + 1, "TEXCOORD_0": first + 2}
         meshes.append({"primitives": [{"attributes": attributes, "indices": first + 3, "material": 0}]})
     parts.append(png(*colors))
+    nodes = [{"mesh": 0, "translation": [0, 1, z]}, {"mesh": 1, "translation": [3.5, 1, z]}]
+    for node, name in zip(nodes, names):
+        node["name"] = name
     return pack_glb({
         "scene": 0, "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"mesh": 0, "translation": [0, 1, z]}, {"mesh": 1, "translation": [3.5, 1, z]}],
+        "nodes": [nodes[i] for i in order],
         "meshes": meshes, "materials": [surface(baseColorTexture={"index": 0})], "accessors": accessors,
         "textures": [{"source": 0}], "images": [{"bufferView": len(parts) - 1, "mimeType": "image/png"}],
     }, parts)
@@ -106,7 +114,7 @@ class GlbPersistTests(unittest.TestCase):
         self.folder = Path(directory.name)
         self.game = self.folder / "game"
         create_project(self.game)
-        (self.folder / "My model.glb").write_bytes(model(RED, GREEN, BLUE, (230, 200, 40)))
+        (self.folder / "My model.glb").write_bytes(model(*COLORS))
 
     def command(self, core: Path, *options: str) -> list[str]:
         host = [str(HOST), "--core", str(core), "--shaders", str(SHADERS), "--pak", "@builtin"]
@@ -199,6 +207,36 @@ class GlbPersistTests(unittest.TestCase):
                     self.send(ask, "set_transform", entity_id=entity, x=x, y=y, z=0)
                 self.send(ask, "save_scene")
             self.assert_alike(played, self.render(PLAYER, TICKS))
+
+    def names(self, ask: Ask) -> dict[int, str]:
+        """The names of the two objects of the model, by id. They are the last that the starter scene got."""
+        return {entity["id"]: entity["name"] for entity in self.send(ask, "inspect_scene")["entities"][-2:]}
+
+    def reordered(self, names: tuple[str, ...]) -> tuple[dict[int, str], PpmImage]:
+        """Saves the model alone in the scene, then swaps the nodes of its file. Returns what the scene showed before."""
+        (self.folder / "My model.glb").write_bytes(model(*COLORS, names=names))
+        with self.workbench("--import", "My model.glb") as ask:
+            for entity in (2, 3, 4):  # The objects of the starter scene
+                self.send(ask, "delete_entity", entity_id=entity)
+            shown = self.names(ask)
+            self.send(ask, "save_scene")
+        reference = self.render(CORE, 8)
+        (self.game / "assets" / "My_model.glb").write_bytes(model(*COLORS, names=names, order=(1, 0)))
+        return shown, reference
+
+    def test_reordered_nodes_keep_their_objects(self) -> None:
+        shown, reference = self.reordered(NAMES)
+        self.assertEqual(tuple(shown.values()), NAMES)
+        for core in (CORE, PLAYER):
+            with self.subTest(core=core.parent.name):
+                self.assert_alike(self.render(core, 8), reference)
+        with self.workbench() as ask:
+            self.assertEqual(self.names(ask), shown)
+
+    def test_unnamed_nodes_follow_their_index(self) -> None:
+        shown, reference = self.reordered(())
+        self.assertEqual(tuple(shown.values()), ("Mesh", "Mesh"))
+        self.assertLess(compare_images(self.render(CORE, 8), reference).psnr, 40)
 
     def test_a_scene_loads_its_files_in_one_rebuild(self) -> None:
         names = ("red.glb", "blue.glb", "green.glb")
