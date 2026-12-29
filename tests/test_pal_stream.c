@@ -1,6 +1,9 @@
 #if defined(__linux__)
   #define _GNU_SOURCE
 #elif !defined(_POSIX_C_SOURCE) && !defined(_WIN32)
+  #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+    #define _DARWIN_C_SOURCE
+  #endif
   #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -110,9 +113,11 @@ static int check_file_paths(const char* root) {
     static const char* const refused[] = {
         "", "/a", "a/", "a//b", ".", "..", "a/../b", "a.", "a ", "CON", "con.txt", "x/nul", "COM1.a", "lpt9", ".git",
         ".GIT/config", "a\\b", "a:b", "a*", "a\nb", "a\177",
+        "CON.txt", "con .txt", "com1 .a", "CONIN$", "conout$.txt", "GIT~1", "git~1/config", "PROGRA~1.TXT", "a~12.b",
     };
     static const char* const missing[] = {
         "com0", "com", "cone", ".gitignore", ".gi", ".a", "\xc3\xa1.b", "+untitled.mscene.recovery", "a/b/c",
+        "notes.txt", "save_1.msave", "my~draft.txt", "file~backup", "chapter~1", "slot~1.msave", "conin", "conout$x",
     };
     for (size_t i = 0u; i < COUNT(refused); ++i)
         CHECK(malphas_remove_file(root, refused[i]) == MALPHAS_FILE_ERR_PATH, refused[i]);
@@ -144,7 +149,9 @@ static int check_file_table(const char* root) {
     CHECK(malphas_remove_file(root, "d") == MALPHAS_FILE_ERR_PATH, "keep a folder");
     CHECK(malphas_rename_file(root, "a", "b", 0u) == MALPHAS_FILE_ERR_EXISTS, "keep an existing target");
     CHECK(malphas_rename_file(root, "a", "d", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_PATH, "keep a target folder");
+    CHECK(malphas_rename_file(root, "a", "d", 0u) == MALPHAS_FILE_ERR_PATH, "refuse a target folder");
     CHECK(malphas_rename_file(root, "none", "b", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_MISSING, "missing source");
+    CHECK(malphas_rename_file(root, "none", "CON", 0u) == MALPHAS_FILE_ERR_PATH, "refused target of a missing source");
 #if !defined(_WIN32)
     CHECK(symlink("d", under(root, "dir_link")) == 0 && symlink("b", under(root, "file_link")) == 0, "create links");
     CHECK(malphas_list_files(root, "", e, 3u) == 4, "leave links out");
@@ -152,6 +159,7 @@ static int check_file_table(const char* root) {
     CHECK(malphas_remove_file(root, "file_link") == MALPHAS_FILE_ERR_PATH, "remove a link");
     CHECK(malphas_remove_file(root, "dir_link/x") == MALPHAS_FILE_ERR_PATH, "remove through a link");
     CHECK(malphas_rename_file(root, "a", "dir_link/z", 0u) == MALPHAS_FILE_ERR_PATH, "rename through a link");
+    CHECK(malphas_rename_file(root, "a", "file_link", 0u) == MALPHAS_FILE_ERR_PATH, "refuse a target link");
     CHECK(malphas_rename_file(root, "a", "file_link", MALPHAS_RENAME_REPLACE) == MALPHAS_FILE_ERR_PATH, "replace a link");
     CHECK(unlink(under(root, "dir_link")) == 0 && unlink(under(root, "file_link")) == 0, "remove links");
 #endif

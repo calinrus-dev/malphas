@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -199,7 +201,20 @@ def _decompress_mpak(src_zst: Path, codec: str) -> bytes:
     raise RuntimeError(f"Unsupported mpak codec: {codec}")
 
 
-def _write_win64_launcher(out_dir: Path, has_systems_lib: bool, fields: dict[str, str]) -> None:
+def _save_name(project_name: str) -> str:
+    """Names the folder for saved games, one per project, with ASCII that neither sh nor cmd.exe expands.
+
+    Also escapes the device names and the last dot or space that Windows does not keep. At most 64 characters, because
+    the host takes a save path of 240 bytes.
+    """
+    name = quote(project_name, safe=" ").replace("_", "_5F").replace("%", "_")
+    name = re.sub(r"^(?=(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:[. ]|$)).|[. ]$",
+                  lambda char: f"_{ord(char[0]):02X}", name, flags=re.IGNORECASE)
+    # No escape starts with "_x", so a shortened name never equals a whole one.
+    return name if len(name) <= 64 else f"{name[:46]}_x{hashlib.sha256(name.encode()).hexdigest()[:16]}"
+
+
+def _write_win64_launcher(out_dir: Path, has_systems_lib: bool, fields: dict[str, str], project_name: str) -> None:
     """Writes the Player launcher for Windows. It keeps the folder of the caller, like run-player.bat."""
     scene_pack = _scene_pack(fields)
     share = r"%~dp0..\share\malphas"
@@ -214,11 +229,22 @@ def _write_win64_launcher(out_dir: Path, has_systems_lib: bool, fields: dict[str
         f'--resource-dir "{share}"',
         f"--width {fields['width']} --height {fields['height']} %*",
     ]
-    lines = ("@echo off", "setlocal", " ".join(words), "exit /b %ERRORLEVEL%", "")
+    saves = rf"%LOCALAPPDATA%\malphas\{_save_name(project_name)}\saves"
+    lines = (
+        "@echo off",
+        "setlocal",
+        f'if not defined MALPHAS_SAVE_DIR mkdir "{saves}" 2>nul',
+        f'if not defined MALPHAS_SAVE_DIR set "MALPHAS_SAVE_DIR={saves}"',
+        " ".join(words),
+        "exit /b %ERRORLEVEL%",
+        "",
+    )
     (out_dir / "bin" / "malphas-project-player.bat").write_bytes("\r\n".join(lines).encode("ascii"))
 
 
-def _write_launcher(out_dir: Path, lib_ext: str, has_systems_lib: bool, fields: dict[str, str]) -> None:
+def _write_launcher(
+    out_dir: Path, lib_ext: str, has_systems_lib: bool, fields: dict[str, str], project_name: str
+) -> None:
     """Writes the Player launcher. The host keeps the last value of a repeated option, so the caller's own ones win."""
     launcher = out_dir / "bin" / "malphas-project-player"
     sys_line = (
@@ -228,8 +254,24 @@ def _write_launcher(out_dir: Path, lib_ext: str, has_systems_lib: bool, fields: 
     )
     scene_pack = _scene_pack(fields)
     pak = f'"$ROOT/share/malphas/project/{scene_pack}"' if scene_pack else "@builtin"
+    # The XDG specification ignores a relative XDG_DATA_HOME.
+    data_home = "    DATA_HOME=\"$HOME/Library/Application Support\"\n" if lib_ext == ".dylib" else (
+        '    case "${XDG_DATA_HOME:-}" in\n'
+        '      /*) DATA_HOME="$XDG_DATA_HOME" ;;\n'
+        '      *) DATA_HOME="$HOME/.local/share" ;;\n'
+        '    esac\n'
+    )
     launcher.write_text(
         LAUNCHER_PROLOGUE +
+        'case "${MALPHAS_SAVE_DIR:-}" in\n'
+        '  /*) ;;\n'
+        '  ?*) export MALPHAS_SAVE_DIR="$PWD/$MALPHAS_SAVE_DIR" ;;\n'
+        '  *) if [ -n "${HOME:-}" ]; then\n'
+        f'{data_home}'
+        f'    export MALPHAS_SAVE_DIR="$DATA_HOME/malphas/{_save_name(project_name)}/saves"\n'
+        '    mkdir -p "$MALPHAS_SAVE_DIR" || true\n'
+        '  fi ;;\n'
+        'esac\n'
         'cd "$ROOT/share/malphas"\n'
         'exec "$ROOT/libexec/malphas_pal" \\\n'
         f'  --core "$ROOT/lib/libmalphas_player{lib_ext}" \\\n'
@@ -424,9 +466,9 @@ def pack_project(
         asset_mode = "mpak" if mpak_meta else "loose"
 
     if win64:
-        _write_win64_launcher(out_dir, has_systems_lib, fields)
+        _write_win64_launcher(out_dir, has_systems_lib, fields, project_dir.name)
     else:
-        _write_launcher(out_dir, lib_ext, has_systems_lib, fields)
+        _write_launcher(out_dir, lib_ext, has_systems_lib, fields, project_dir.name)
 
     payload_files: list[dict[str, object]] = []
     agg = hashlib.sha256()

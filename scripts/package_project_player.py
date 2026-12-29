@@ -73,7 +73,7 @@ def build_project_player_bundle(project_dir: Path, out_dir: Path) -> Path:
     if assets_src.is_dir():
         shutil.copytree(assets_src, proj_dst / fields["assets"], dirs_exist_ok=True)
 
-    _write_launcher(out_dir, lib_ext, True, fields)
+    _write_launcher(out_dir, lib_ext, True, fields, project_dir.name)
 
     manifest = {
         "name": project_dir.name,

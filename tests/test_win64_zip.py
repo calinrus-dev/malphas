@@ -204,7 +204,16 @@ class Win64ProjectBundleTest(unittest.TestCase):
                     "", "--core", "--shaders", "--project", "--systems-lib", "--pak", "--resource-dir"])
                 for option, path in words:
                     self.assertTrue((self.out / path.replace("\\", "/")).exists(), (option, path))
+                saves = rb"%LOCALAPPDATA%\malphas\game\saves"
+                self.assertIn(b'if not defined MALPHAS_SAVE_DIR set "MALPHAS_SAVE_DIR=' + saves + b'"\r\n', raw)
                 self.assertIn(b"--width 1280 --height 720 %*\r\nexit /b %ERRORLEVEL%", raw)
+
+    def test_launcher_creates_a_save_folder_that_cmd_does_not_expand(self) -> None:
+        self.project = self.project.rename(self.tmp / "50%_ñ&co")
+        self._pack()
+        raw = (self.out / "bin" / "malphas-project-player.bat").read_bytes()
+        saves = rb"%LOCALAPPDATA%\malphas\50_25_5F_C3_B1_26co\saves"
+        self.assertIn(b'\r\nif not defined MALPHAS_SAVE_DIR mkdir "' + saves + b'" 2>nul\r\n', raw)
 
     def test_failures_keep_the_earlier_bundle(self) -> None:
         self._pack()

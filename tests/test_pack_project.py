@@ -98,7 +98,7 @@ class TestPackProject(unittest.TestCase):
         (base / "bin").symlink_to(links)
         (links / "game").symlink_to(os.path.relpath(launcher, links))
         (base / "tools").mkdir()
-        for tool in ("sh", "dirname", "readlink"):
+        for tool in ("sh", "dirname", "readlink", "mkdir"):
             (base / "tools" / tool).symlink_to(shutil.which(tool))
         env = {"PATH": path or str(base / "tools"), "HOME": str(base)}
         res = subprocess.run([str(base / "bin" / "game"), *args], env=env, capture_output=True, text=True, check=False)
@@ -235,6 +235,47 @@ class TestPackProject(unittest.TestCase):
                 options = self._launch(out_dir / "bin" / "malphas-project-player", "--height", "600")
                 self.assertEqual(options["--pak"], "@builtin")
                 self.assertEqual((options["--width"], options["--height"]), ("1920", "600"))
+
+    def test_launchers_choose_a_writable_save_folder_unless_the_caller_did(self) -> None:
+        project = self.tmp / "my $game ñ"
+        new_project.create_project(project)
+        out_dir = self.tmp / "out-saves"
+        (self.build_dir / "verify" / "pal_posix").write_text(
+            "#!/usr/bin/env sh\nprintf '%s' \"${MALPHAS_SAVE_DIR-unset}\"\n", encoding="utf-8")
+        pack_project.pack_project(project, "debug", out_dir, build_dir=self.build_dir, skip_systems_build=True)
+        home = self.tmp / "my home"
+        home.mkdir()
+        blocked = self.tmp / "file"
+        blocked.touch()
+        data = home / ("Library/Application Support" if sys.platform == "darwin" else ".local/share")
+        default = data / "malphas" / "my _24game _C3_B1" / "saves"
+        xdg = self.tmp / "my data"
+        in_xdg = default if sys.platform == "darwin" else xdg / default.relative_to(data)
+        for env, expected in (
+            ({"HOME": str(home)}, str(default)),
+            ({"HOME": str(home), "MALPHAS_SAVE_DIR": ""}, str(default)),
+            ({"HOME": str(home), "MALPHAS_SAVE_DIR": "/chosen"}, "/chosen"),
+            ({"HOME": str(home), "MALPHAS_SAVE_DIR": "my saves"}, str(self.tmp.resolve() / "my saves")),
+            ({"HOME": str(home), "XDG_DATA_HOME": str(xdg)}, str(in_xdg)),
+            ({"HOME": str(home), "XDG_DATA_HOME": "my data"}, str(default)),
+            ({"HOME": str(blocked), "XDG_DATA_HOME": ""}, str(blocked / default.relative_to(home))),
+            ({}, "unset"),
+        ):
+            with self.subTest(env=env):
+                res = subprocess.run([str(out_dir / "bin" / "malphas-project-player")],
+                                     cwd=self.tmp, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+                                     check=False)
+                self.assertEqual((res.returncode, res.stdout), (0, expected), res.stderr)
+        self.assertTrue(default.is_dir() and in_xdg.is_dir())
+
+    def test_save_folder_names_are_distinct_and_valid_on_windows(self) -> None:
+        for project, folder in (
+            ("a b", "a b"), ("a$b", "a_24b"), ("a_24b", "a_5F24b"), ("con", "_63on"), ("LPT1.x", "_4CPT1.x"),
+            ("console", "console"), ("com0", "com0"), ("game.", "game_2E"), ("n" * 64, "n" * 64),
+        ):
+            self.assertEqual(pack_project._save_name(project), folder)
+        long_names = {pack_project._save_name("ñ" * 100 + end) for end in "ab"}
+        self.assertEqual([len(name) for name in long_names], [64, 64])
 
     def _assert_engine_assets(self, bundle: Path) -> None:
         sums = self._assert_sha256sums_valid(bundle)
