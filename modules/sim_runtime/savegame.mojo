@@ -79,7 +79,7 @@ def _write(
         var temporary = leaf.copy(); temporary.append(".new")
         var path = project_file_path(folder, temporary.view().as_bytes()); var target = project_file_path(folder, leaf.view().as_bytes())
         var start = 1  # Of the file name in both paths
-        while folder[unsafe_offset=start - 1] != 0: start += 1
+        while start <= 240 and folder[unsafe_offset=start - 1] != 0: start += 1
         var io = frame.io_table().value(); var files = io.file_table().value()
         rc = mscene_save_io(
             io.write_file_fn, alloc_fn, free_fn, path.unsafe_ptr().as_imm(), cam,
