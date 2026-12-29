@@ -471,7 +471,11 @@ struct HostRenderTable(TrivialRegisterPassable):
 
     def _import(self, path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32) -> Tuple[Int32, GlbImport]:
         var imported = GlbImport.empty()
-        var rc = self.import_glb(
+        # NULL on Android. An Optional of a function takes 16 bytes, so the field cannot be one.
+        var import_fn = self.import_glb
+        guard Pointer(to=import_fn).unsafe_bitcast[UInt64]()[] != 0 else:
+            return (Int32(-1), imported)
+        var rc = import_fn(
             self.ctx, path, mesh, Pointer(to=imported).unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin](),
         )
         keep(imported)

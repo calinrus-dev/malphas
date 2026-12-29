@@ -2360,6 +2360,32 @@ def test_scene_loads_its_mesh_files_together() raises:
         w^.destroy()
 
 
+def test_scene_keeps_cubes_on_a_host_without_glb_import() raises:
+    var words = Array[UInt64, 8](fill=0)
+    words[0] = UInt64(Int(Pointer(to=words)))  # `ctx` is never null. The host leaves `import_glb` at zero.
+    var table = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    var path = StaticString("/home/me/game/assets/ramp.glb\0").unsafe_ptr()
+    assert_equal(table.load_glb(path)[0], -1)
+    assert_equal(table.stage_glb(path)[0], -1)
+    assert_true(table.glb_of(5) is None)
+
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    var eid = ecs_spawn_archetype(
+        w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+    )
+    assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, eid, cid, _asset("assets/ramp.glb", 1, 40)))
+    var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+    assert_equal(result[0], 1)
+    assert_equal(result[1].value().object, 1)
+    var rec = w.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+    assert_equal(Int(unpack_mesh_asset_id(meta)), 0)
+    w^.destroy()
+
+
 def bytes_equal(a: Span[UInt8, _], b: StaticString) -> Bool:
     for i in range(b.byte_length()):
         if a[i] != b.as_bytes()[i]:
