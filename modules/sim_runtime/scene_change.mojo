@@ -1,5 +1,6 @@
 """Replaces the running scene of a project with another one, the same for Workbench Play and the Player."""
 
+from std.benchmark import keep
 from abi.host import FrameState
 from anim_runtime.skin_runtime import SkinRuntime, skin_runtime_rewind, skin_runtime_sync
 from audio import MalphasAudioWorld, audio_reset_playback, audio_tick_host
@@ -10,12 +11,15 @@ from ecs.world_storage import ecs_move_session_resources
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_world_destroy
+from scene.scene_state import scene_state_get
 from sim_runtime.frame_step import SimClock
-from sim_runtime.project_manifest import ProjectManifest, project_scene_path, read_project_manifest
-from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_world_destroy
+from sim_runtime.mesh_assets import sim_load_mesh_assets
+from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
+from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_read_mscene, sim_start_world, sim_world_destroy
+from sim_runtime.savegame import name_text, sim_save_root
 from sim_runtime.scene_ids import LogText
 from sim_runtime.scene_request import sim_take_scene_request
-from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK
+from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, MsceneView, VFS_OK
 
 
 struct AuthoredScene(TrivialRegisterPassable):
@@ -38,41 +42,48 @@ def sim_enter_scene(
     mut keys: InputActionMap, mut clock: SimClock, mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
 ) -> Optional[AuthoredScene]:
-    """Loads the scene that the last tick asked for and starts it at tick 0. The host calls it when `sim_scene_requested`.
+    """Loads the scene or the saved game that the last tick asked for and starts it at tick 0. The host calls it when
+    `sim_scene_requested`.
 
     The new world and its bodies are complete before the old ones go. Without them it returns None, `note` tells why, and
     the game is as it was. Keys that are down stay down, but their presses belong to the old scene. The caller owns the
-    snapshot. `root` is the folder of the project as a C string.
+    snapshot, which is the scene of its file also for a saved game. `root` is the folder of the project as a C string.
     """
-    var name = sim_take_scene_request(world)
-    var size = 0
-    while name[size] != 0:
-        size += 1
-    var text = StringSpan(unsafe_from_utf8=Span(unsafe_ptr=Pointer(to=name).unsafe_bitcast[UInt8](), length=size))
-    var length = 0
-    while length <= 240 and root[unsafe_offset=length] != 0:
-        length += 1
-    var spec = ProjectManifest.empty()
-    var path = Optional[Array[UInt8, 304]](None)
-    if read_project_manifest(spec, frame.io_table_ptr, root, length):
-        path = project_scene_path(spec, text.as_bytes())
+    var request = sim_take_scene_request(world); var name = request[0]; var is_save = request[1]
+    var next = World.empty(); var authored = AuthoredScene(); var sirius_flags = UInt32(0)
+    var saved = World.empty(); var view = MsceneView.empty()
+    if is_save:
+        var folder = sim_save_root(frame, note); var pages = UInt64(0); var page_bytes = UInt64(0)
+        if not folder: return None
+        var file = project_file_path(folder.value(), name_text(name, ".msave").view().as_bytes())
+        var rc = sim_read_mscene(
+            saved, frame.io_table(), file.unsafe_ptr().as_imm(), True, alloc_fn, free_fn, view, pages, page_bytes, note)
+        keep(file)
+        if not note.view() and rc != VFS_OK: note = LogText("Out of memory for the saved game")
+        if rc != VFS_OK: return None
+        var section = Pointer(to=view.state_ptr).unsafe_bitcast[Pointer[UInt8, ImmAnyOrigin]]()[]
+        name = scene_name(Span(unsafe_ptr=section.unsafe_offset(16), length=32))  # The .glb files lie next to that scene.
+        free_pages(free_fn, pages, page_bytes)
+    var text = name_text(name)
+    var path = running_scene_path(frame.io_table_ptr, root, name)
     if not path:
-        note.append(text)
+        note.append(text.view())
         note.append(" is not one of the scenes of malphas.project")
         return None
 
-    var next = World.empty()
-    var authored = AuthoredScene()
-    var sirius_flags = UInt32(0)
     var rc = sim_load_mscene(
         next, frame.io_table_ptr, path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn, authored.cam, sirius_flags,
         authored.ptr, authored.cap, authored.len, note,
     )
+    if rc == VFS_OK and is_save:  # The scene is only for a restart.
+        next = saved^; sirius_flags = view.header.sirius_flags
+        _ = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
+        sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
     var bodies = PhysicsWorld.empty()
     if rc != VFS_OK or not sim_build_physics(bodies, next, alloc_fn, free_fn, frame.render_table()):
         if rc == VFS_OK or not note.view():
             note = LogText("Out of memory for ")
-            note.append(text)
+            note.append(text.view())
         free_pages(free_fn, authored.ptr, authored.cap)
         return None
 
@@ -83,7 +94,7 @@ def sim_enter_scene(
     sim_world_destroy(world, free_fn)
     world = next^
     physics = bodies^
-    clock.enter_scene(keys)
+    clock.enter_scene(keys, name)
     frame.sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     _ = skin_runtime_sync(skin, frame, alloc_fn, free_fn)  # A .glb of the scene can have rebuilt the pools.
     skin_runtime_rewind(skin)

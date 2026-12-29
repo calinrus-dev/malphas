@@ -52,6 +52,7 @@ test-contributions = "python3 -m unittest discover -s tests -p 'test_contributio
 test-mcp = "python3 -m unittest discover -s tests -p 'test_malphas_mcp.py'"
 test-project-systems = "python3 scripts/test_project_systems.py"
 test-project-parity = "python3 scripts/test_project_player_parity.py"
+test-savegame = "python3 -m unittest tests/test_savegame.py"
 test-project = "python3 -m unittest discover -s tests -p 'test_*project*.py'"
 test-slice = "python3 -m unittest -v tests/test_playable_slice.py"
 test-journey = "python3 -m unittest -v tests/test_user_journey.py"
@@ -99,7 +100,7 @@ test-sdk = "python3 scripts/build_sdk.py --test"
 test-wasm = "python3 -m unittest tests/test_wasm_target.py"
 test-samples = "mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/net_loopback/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/procgen_nav_terrain/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src examples/minimal_3d/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/anim_ragdoll/main.mojo"
 # CI runs the three shards of `test` on separate machines.
-test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-project", "test-project-systems", "test-project-parity", "test-bench", "test-abi", "test-workbench", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
+test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-project", "test-project-systems", "test-project-parity", "test-savegame", "test-bench", "test-abi", "test-workbench", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
 test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-mojo", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime", "test-samples"] }
 test = { depends-on = ["test-tools", "test-engine", "test-standalone"] }
 

@@ -4,7 +4,7 @@ from std.sys import size_of
 from ecs import World
 from ecs.world import ecs_register_resource
 from scene.gpu_slots import scene_resource
-from sim_runtime.project_manifest import _valid_ident
+from sim_runtime.project_manifest import _valid_ident, scene_name
 
 comptime RESOURCE_SCENE_REQUEST_HASH: UInt64 = 0x4D4C504853434E45  # "MLPHSCNE"
 
@@ -15,7 +15,11 @@ struct SceneRequest(TrivialRegisterPassable):
 
     var name: SIMD[DType.uint8, 32]
     var refused: SIMD[DType.uint8, 32]  # The last one that the host could not load in this world
+    var save: SIMD[DType.uint8, 32]  # Slot of a saved game to write
+    var refused_slot: SIMD[DType.uint8, 32]
     var quit: Bool
+    var load: Bool  # `name` is the slot of a saved game
+    var result: UInt8  # Of the last save: 0 none, 1 failed, 2 done
 
 
 def sim_change_scene(mut world: World, name: StringSpan) -> Bool:
@@ -24,19 +28,42 @@ def sim_change_scene(mut world: World, name: StringSpan) -> Bool:
     The tick goes on, and then the host replaces the world. Only resources with the `SessionState` trait go over. Returns
     False for a name with other characters than in the manifest, and for one that this world has already failed to load.
     """
-    var text = name.as_bytes()
-    guard _valid_ident(text) else:
-        return False
-    var wanted = SIMD[DType.uint8, 32](0)
-    for i in range(len(text)):
-        wanted[i] = text[i]
-    if not _request(world) and ecs_register_resource(world.raw_mut(), RESOURCE_SCENE_REQUEST_HASH, size_of[SceneRequest]()) < 0:
-        return False
-    ref request = _request(world).value()[]
-    if request.refused.eq(wanted).reduce_and():
+    return _ask_to_load(world, name, False)
+
+
+def sim_load_game(mut world: World, slot: StringSpan) -> Bool:
+    """Asks for the game that `sim_save_game` wrote to `slot`, as `sim_change_scene` does for a scene. The last call of
+    either counts. The values of the file replace the `SessionState` resources of the same name."""
+    return _ask_to_load(world, slot, True)
+
+
+def _ask_to_load(mut world: World, name: StringSpan, load: Bool) -> Bool:
+    if not _valid_ident(name.as_bytes()) or not _reserve(world): return False
+    var wanted = scene_name(name.as_bytes()); ref request = _request(world).value()[]
+    if (request.refused_slot if load else request.refused).eq(wanted).reduce_and():
         return False
     request.name = wanted
+    request.load = load
     return True
+
+
+def sim_save_game(mut world: World, slot: StringSpan) -> Bool:
+    """Asks the host to write the running game to `slot`, with the rules for the name of a scene. The game is as after this
+    tick. True only means that the host will try: `sim_save_result` tells from the next tick on whether it could."""
+    if not _valid_ident(slot.as_bytes()) or not _reserve(world): return False
+    ref request = _request(world).value()[]
+    request.save = scene_name(slot.as_bytes()); request.result = 0
+    return True
+
+
+def sim_save_result(world: World) -> Optional[Bool]:
+    """Whether the last `sim_save_game` in this world wrote its file. None before that, also in a game just loaded."""
+    var request = _request(world)
+    return request.value()[].result == 2 if request and request.value()[].result != 0 else None
+
+
+def _reserve(mut world: World) -> Bool:
+    return Bool(_request(world)) or ecs_register_resource(world.raw_mut(), RESOURCE_SCENE_REQUEST_HASH, size_of[SceneRequest]()) >= 0
 
 
 def sim_request_quit(mut world: World):
@@ -44,7 +71,7 @@ def sim_request_quit(mut world: World):
 
     The tick goes on, and no other one runs. It wins over every `sim_change_scene` of the same tick.
     """
-    if not _request(world) and ecs_register_resource(world.raw_mut(), RESOURCE_SCENE_REQUEST_HASH, size_of[SceneRequest]()) < 0:
+    if not _reserve(world):
         return  # The host logs it, see `sim_state_refused`.
     _request(world).value()[].quit = True
 
@@ -56,6 +83,19 @@ def _request(ref world: World) -> Optional[Pointer[SceneRequest, origin_of(world
 def sim_scene_requested(world: World) -> Bool:
     var request = _request(world)
     return Bool(request) and request.value()[].name[0] != 0
+
+
+def sim_save_requested(world: World) -> SIMD[DType.uint8, 32]:
+    """The slot to write, empty without a request."""
+    var request = _request(world)
+    return request.value()[].save if request else SIMD[DType.uint8, 32](0)
+
+
+def sim_answer_save(mut world: World, done: Bool):
+    """The host calls it once it has written the file, or has failed to. A slot with a new file can load again."""
+    ref request = _request(world).value()[]
+    if done and request.refused_slot.eq(request.save).reduce_and(): request.refused_slot = SIMD[DType.uint8, 32](0)
+    request.save = SIMD[DType.uint8, 32](0); request.result = 2 if done else 1
 
 
 def sim_quit_requested(world: World) -> Bool:
@@ -73,9 +113,12 @@ def sim_take_quit_request(mut world: World) -> Bool:
     return True
 
 
-def sim_take_scene_request(mut world: World) -> SIMD[DType.uint8, 32]:
-    """The name to load. It counts as refused from now on, and a scene that loads brings a world without requests."""
+def sim_take_scene_request(mut world: World) -> Tuple[SIMD[DType.uint8, 32], Bool]:
+    """The name to load, and whether it is a saved game. It counts as refused from now on, and a scene that loads brings a
+    world without requests."""
     ref request = _request(world).value()[]
-    request.refused = request.name
+    var name = request.name
+    if request.load: request.refused_slot = name
+    else: request.refused = name
     request.name = SIMD[DType.uint8, 32](0)
-    return request.refused
+    return (name, request.load)

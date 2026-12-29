@@ -54,6 +54,15 @@ def _valid_ident(text: Span[UInt8, _]) -> Bool:
     return True
 
 
+def scene_name(text: Span[UInt8, _]) -> SIMD[DType.uint8, 32]:
+    """At most 31 bytes, up to a zero or the comma of a list."""
+    var name = SIMD[DType.uint8, 32](0)
+    for i in range(min(len(text), 31)):
+        if text[i] == 0 or text[i] == 44: break
+        name[i] = text[i]
+    return name
+
+
 def _parse_dim(text: Span[UInt8, _]) -> UInt32:
     if len(text) < 1 or len(text) > 5:
         return 0
@@ -188,6 +197,16 @@ def project_scene_path(spec: ProjectManifest, name: Span[UInt8, _]) -> Optional[
     _append_bytes(out_buf, pos, Span(unsafe_ptr=scenes.unsafe_offset(start), length=end - start))
     _append_bytes(out_buf, pos, StaticString(".mscene").as_bytes())
     return out_buf^
+
+
+def running_scene_path(io_addr: UInt64, root: Pointer[UInt8, ImmAnyOrigin], name: SIMD[DType.uint8, 32]) -> Optional[Array[UInt8, 304]]:
+    """Path of a scene of the project in the folder `root`, or None for a name that its manifest does not list."""
+    var length = 0; var size = 0
+    while length <= 240 and root[unsafe_offset=length] != 0: length += 1
+    while name[size] != 0: size += 1
+    var spec = ProjectManifest.empty()
+    if size == 0 or not read_project_manifest(spec, io_addr, root, length): return None
+    return project_scene_path(spec, Span(unsafe_ptr=Pointer(to=name).unsafe_bitcast[UInt8](), length=size))
 
 
 def project_file_path(root: Pointer[UInt8, ImmAnyOrigin], file: Span[UInt8, _]) -> Array[UInt8, 304]:

@@ -11,12 +11,13 @@ from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
     FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
-    sim_motions_overflowed, sim_scene_requested, sim_state_refused, sim_step_frame, sim_take_quit_request,
+    LogText, sim_misread_note, sim_motions_overflowed, sim_save_requested, sim_scene_requested,
+    sim_state_refused, sim_step_frame, sim_take_quit_request, sim_write_save,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
 from workbench.state import (
-    EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LogLine,
+    EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LOG_WARN, LogLine,
     ViewportDrag, append_log_line, editor_set_status,
 )
 from workbench.play_session import log_kept, pie_enter_scene
@@ -193,6 +194,8 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
     if sim_state_refused(state.ecs):
         editor_set_status(state, "No room for a resource: out of memory, or over 64 types", LOG_ERR)
     if not game.service: return
+    var misread = sim_misread_note(state.ecs)
+    if misread: editor_set_status(state, misread, LOG_WARN)
     # It refuses every tick. One line per tick would push all others out of the console.
     if state.clock.refused and not refused:
         editor_set_status(state, "Incompatible project module", LOG_ERR)
@@ -209,13 +212,17 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
 
 
 def answer_project_requests(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
-    """After the ticks of a frame. A game that quits ends Play and leaves the editor open."""
+    """After the ticks of a frame. A game that quits ends Play and leaves the editor open, once it is saved."""
+    if sim_save_requested(state.ecs)[0] != 0:  # Only a tick of the open project asks for this or for another scene.
+        var root = _launched_root(current_project_io(state, frame).value()); var note = LogText()
+        if not sim_write_save(state.ecs, state.clock, frame, root, alloc_fn, free_fn, note):
+            editor_set_status(state, note.view(), LOG_ERR)
     if sim_take_quit_request(state.ecs):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.pointer_held = False
         frame.frame_flags &= ~FRAME_FLAG_POINTER_CAPTURE
         state.pending_pick_click = 0  # A click on a button of the game selects nothing in the open scene.
-    elif sim_scene_requested(state.ecs):  # Only a tick of the open project asks.
+    elif sim_scene_requested(state.ecs):
         pie_enter_scene(state, frame, _launched_root(current_project_io(state, frame).value()), alloc_fn, free_fn)
 
 

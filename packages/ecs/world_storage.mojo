@@ -1,3 +1,4 @@
+from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
@@ -8,7 +9,7 @@ from ecs.registry import (
     MAX_COMPONENTS,
     MAX_RESOURCES,
     RESOURCE_HASH,
-    RESOURCE_HELD,
+    RESOURCE_HELD, RESOURCE_PENDING, RESOURCE_SAVE,
     RESOURCE_SESSION,
     MAX_EVENT_CHANNELS,
     EVENT_CHANNEL_CAP,
@@ -19,6 +20,8 @@ from ecs.registry import (
     EventChannel,
     EventReader,
 )
+from ecs.planar_meta import saved_name_hash
+from ecs.saved_state import SavedRecord, StateWriter
 from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
     REL_FLAG_ON_DELETE_REMOVE,
@@ -274,7 +277,7 @@ def ecs_claim_resource(
     if rid < count: ecs_drop_resource(world, rid)
     if address != old.address and old.address != 0:
         free_pages(Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[], old.address, UInt64(old.size_bytes))
-    slots[unsafe_offset=rid] = ResourceSlot(type_hash, name_hash, address, 0, bytes, world.change_epoch, 0, 0)
+    slots[unsafe_offset=rid] = ResourceSlot(type_hash, name_hash, address, 0, bytes, world.change_epoch, 0, old.misread)
     world.resource_count = UInt32(max(count, rid + 1))
     return rid
 
@@ -331,14 +334,46 @@ def ecs_hash_resource(world: EcsWorld, res_id: Int) -> UInt64:
     return op(slot.block[NoneType, MutUntrackedOrigin](), RESOURCE_HASH, slot.type_hash)
 
 
+def ecs_save_resources(world: EcsWorld, mut data: StateWriter) -> UInt32:
+    """Writes a record for each `SavedState` and returns how many. One that no type has claimed since the last load goes
+    on as it is."""
+    var count = UInt32(0)
+    for i in range(Int(world.resource_count)):
+        var slot = world.resources()[unsafe_offset=i]
+        if (slot.flags & RESOURCE_PENDING) != 0:
+            data.write_bytes(Span(unsafe_ptr=slot.block[UInt8, MutUntrackedOrigin](), length=Int(slot.size_bytes)))
+            count += 1
+        elif (slot.flags & RESOURCE_HELD) != 0 and slot.op_fn != 0:
+            var op = Pointer(to=slot.op_fn).unsafe_bitcast[ResourceOpFn]()[]
+            count += UInt32(op(slot.block[NoneType, MutUntrackedOrigin](), RESOURCE_SAVE, UInt64(Int(Pointer(to=data)))))
+    return count
+
+
+def ecs_restore_resources(mut world: EcsWorld, var place: Pointer[UInt8, MutUntrackedOrigin], count: UInt32) -> Bool:
+    """Keeps the records of a saved game until the project asks for their types. False without memory or a free slot."""
+    for _ in range(count):
+        ref record = place.unsafe_bitcast[SavedRecord]()[]
+        var size = size_of[SavedRecord]() + (Int(record.size) + 7) // 8 * 8
+        if place.unsafe_bitcast[UInt64]()[] != 0x2E736168706C616D:  # "malphas.", which is optional for a reader
+            var rid = ecs_claim_resource(world, saved_name_hash(Span(unsafe_ptr=place, length=32)), 0, size)
+            if rid < 0: return False
+            ref slot = world.resources()[unsafe_offset=rid]
+            _copy_raw_bytes(slot.address, UInt64(Int(place)), size)
+            slot.flags = RESOURCE_PENDING | (RESOURCE_SESSION if record.session != 0 else 0)
+        place = place.unsafe_offset(size)
+    return True
+
+
 def ecs_move_session_resources(mut source: EcsWorld, mut target: EcsWorld):
     """Gives the `SessionState` values to a world without project resources and with the same allocator. Their blocks change
     owner and stay where they are. One that finds no slot ends with `source`."""
-    comptime KEPT = RESOURCE_HELD | RESOURCE_SESSION
     for i in range(Int(source.resource_count)):
         ref slot = source.resources()[unsafe_offset=i]
-        if (slot.flags & KEPT) != KEPT:
+        if (slot.flags & RESOURCE_SESSION) == 0 or (slot.flags & (RESOURCE_HELD | RESOURCE_PENDING)) == 0:
             continue
+        var other = 0
+        while other < Int(target.resource_count) and target.resources()[unsafe_offset=other].name_hash != slot.name_hash: other += 1
+        if other < Int(target.resource_count): continue  # A saved game has it too
         if target.resource_count == UInt32(MAX_RESOURCES):
             target.resource_refused = 1
             return

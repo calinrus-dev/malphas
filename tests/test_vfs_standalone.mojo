@@ -785,7 +785,7 @@ def test_mscene_field_table() raises:
     # (byte offset, u32 value, code). The checksums are right, so each row reaches its own check.
     var cases: List[Tuple[Int, UInt32, Int32]] = [
         (0, UInt32(0), VFS_ERR_MAGIC), (8, UInt32(0), VFS_ERR_CORRUPT), (8, UInt32(65536), VFS_ERR_CORRUPT), (8, UInt32(2), VFS_ERR_VERSION),
-        (8, UInt32(65535), VFS_ERR_VERSION), (12, UInt32(6), VFS_ERR_VERSION), (12, UInt32(0), VFS_ERR_CORRUPT), (12, UInt32(65538), VFS_OK),
+        (8, UInt32(65535), VFS_ERR_VERSION), (12, UInt32(10), VFS_ERR_VERSION), (12, UInt32(0), VFS_ERR_CORRUPT), (12, UInt32(65538), VFS_OK),
         (64, UInt32(257), VFS_ERR_CORRUPT), (68, UInt32(1025), VFS_ERR_CORRUPT), (68, UInt32(4), VFS_ERR_TRUNCATED), (68, UInt32(2), VFS_ERR_CORRUPT),
         (72, UInt32(100), VFS_ERR_CORRUPT), (72, UInt32(4096), VFS_ERR_TRUNCATED), (80, UInt32(4096), VFS_ERR_TRUNCATED),
         (payload_at + 8, UInt32(3), VFS_ERR_VERSION), (payload_at + 24, UInt32(64), VFS_ERR_VERSION), (payload_at + 37 - 1, UInt32(0x100), VFS_ERR_CORRUPT),
@@ -809,8 +809,8 @@ def test_mscene_field_table() raises:
     assert_equal(_load(_fields_scene(twice, _bytes("ECS!")), view), VFS_ERR_CORRUPT)
 
     # What a log line needs of a newer file.
-    assert_equal(_load(_sealed(good, 12, 6), view), VFS_ERR_VERSION)
-    assert_equal(view.header.flags, UInt32(6))
+    assert_equal(_load(_sealed(good, 12, 10), view), VFS_ERR_VERSION)
+    assert_equal(view.header.flags, UInt32(10))
     assert_equal(_load(_sealed(good, payload_at + 8, 3), view), VFS_ERR_VERSION)
     assert_equal(view.snapshot_version, UInt32(3))
 

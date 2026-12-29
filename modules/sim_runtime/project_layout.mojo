@@ -5,6 +5,7 @@ from std.sys import size_of
 from ecs import World
 from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.registry import ResourceSlot
+from ecs.saved_state import SavedRecord, StateWriter
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from ecs.world_layout import OFF_FIELD_DEFAULTS
 from hud import HudFocus, HudInput, HudQuad
@@ -39,6 +40,8 @@ def _shared_types() -> UInt64:
     hash = _fnv_u64(hash, PHYSICS_WORLD_SCHEMA_HASH)
     hash = _fold[World](hash)
     hash = _fold[ResourceSlot](hash)
+    hash = _fold[SavedRecord](hash)
+    hash = _fold[StateWriter](hash)
     hash = _fold[InputActionMap](hash)
     hash = _fold[CueQueue](hash)
     hash = _fold[ClipQueue](hash)

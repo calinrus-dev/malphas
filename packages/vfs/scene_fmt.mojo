@@ -23,7 +23,12 @@ comptime MSCENE_FLAG_NONE: UInt32 = 0
 comptime MSCENE_FLAG_PREFAB_OVERRIDES: UInt32 = 1
 # After the payload, at a multiple of 8: `ecs.registry.FieldDesc` records by ascending id, and the FNV-1a of header and records.
 comptime MSCENE_FLAG_FIELD_TABLE: UInt32 = 2
-comptime MSCENE_UNKNOWN_FLAGS: UInt32 = 0xFFFC  # No reader can open a file with one of these. Bits 16 to 31 are optional.
+# The payload starts with the state of a running game, up to the ECS snapshot. Header of 48 bytes: magic, size of the section
+# (u32, a multiple of 16), records (u32), name of the scene [32]. Records at multiples of 8: name [32], size, flags (u32), value.
+comptime MSCENE_FLAG_STATE: UInt32 = 4
+comptime MSCENE_STATE_MAGIC: UInt64 = 0x455641534E43534D  # "MSCNSAVE"
+comptime MSCENE_STATE_HEADER_BYTES: Int = 48
+comptime MSCENE_UNKNOWN_FLAGS: UInt32 = 0xFFF8  # No reader can open a file with one of these. Bits 16 to 31 are optional.
 comptime MSCENE_FIELD_BYTES: Int = 48
 comptime MSCENE_MAX_TABLE_BYTES: UInt64 = 7 + 1024 * 48 + 8  # Padding, records and checksum
 comptime MSCENE_SIRIUS_GUIDING: UInt32 = 1
@@ -164,11 +169,13 @@ struct MsceneView(TrivialRegisterPassable):
     var payload_size: UInt64
     var fields_ptr: UInt64
     var snapshot_version: UInt32
+    var state_ptr: UInt64  # Just before the snapshot, or 0 for a file that is not a saved game
+    var state_size: UInt64
 
     @staticmethod
     @always_inline
     def empty() -> Self:
-        return Self(MsceneHeader.empty(), 0, 0, 0, 0, 0, 0)
+        return Self(MsceneHeader.empty(), 0, 0, 0, 0, 0, 0, 0, 0)
 
     def payload_span[o: ImmOrigin](self, buf: Span[UInt8, o]) -> Span[UInt8, o]:
         """Bounds-checked, origin-tracked payload slice tied to `buf`'s lifetime."""
@@ -488,6 +495,18 @@ def mscene_save(
     return VFS_OK
 
 
+def _state_section_bytes(section: Pointer[UInt8, ImmAnyOrigin], limit: UInt64) -> UInt64:
+    """Size of the state section at the start of a payload of `limit` bytes, or 0 if it is damaged."""
+    if limit < UInt64(MSCENE_STATE_HEADER_BYTES) or vfs_rd_u64_le(section, 0) != MSCENE_STATE_MAGIC: return 0
+    var size = Int(vfs_rd_u32_le(section, 8)); var at = MSCENE_STATE_HEADER_BYTES
+    if size % 16 != 0 or size < at or UInt64(size) > limit or section[unsafe_offset=47] != 0: return 0
+    for _ in range(vfs_rd_u32_le(section, 12)):
+        if size - at < 40 or section[unsafe_offset=at] == 0 or section[unsafe_offset=at + 31] != 0: return 0
+        at += 40 + ((Int(vfs_rd_u32_le(section, at + 32)) + 7) & ~7)
+        if at > size: return 0
+    return UInt64(size) if size - at < 16 else 0
+
+
 def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_view: MsceneView) -> Int32:
     out_view = MsceneView.empty()
     var base_addr = UInt64(Int(buf_ptr))
@@ -540,13 +559,16 @@ def mscene_load(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_
     if has_table and not _field_table_is_valid(buf_ptr, Int(schema_count), Int(field_count), Int(table_at)): return VFS_ERR_CORRUPT
     if (flags & MSCENE_UNKNOWN_FLAGS) != 0: return VFS_ERR_VERSION
     var payload = buf_ptr.unsafe_offset(Int(payload_offset))
+    var state_size = _state_section_bytes(payload, payload_size) if (flags & MSCENE_FLAG_STATE) != 0 else UInt64(0)
+    if state_size == 0 and (flags & MSCENE_FLAG_STATE) != 0: return VFS_ERR_CORRUPT
+    payload = payload.unsafe_offset(Int(state_size)); payload_offset += state_size; payload_size -= state_size
     if payload_size >= 32 and vfs_rd_u64_le(payload, 0) == 0x4D414C50534E4150:  # An ECS snapshot, which has a version too
         out_view.snapshot_version = vfs_rd_u32_le(payload, 8)
         if out_view.snapshot_version > 2 or (vfs_rd_u32_le(payload, 24) & ~UInt32(0x3F)) != 0: return VFS_ERR_VERSION
     var hdr = MsceneHeader(MSCENE_MAGIC, MSCENE_VERSION, flags, cam, sirius_flags, env_flags, schema_count, field_count, payload_offset, payload_size, csum)
     var s_ptr = base_addr + MSCENE_HEADER_BYTES if schema_count > 0 else 0
     var p_ptr = base_addr + payload_offset if payload_size > 0 else 0
-    out_view = MsceneView(hdr, base_addr, s_ptr, p_ptr, payload_size, base_addr + table_at, out_view.snapshot_version)
+    out_view = MsceneView(hdr, base_addr, s_ptr, p_ptr, payload_size, base_addr + table_at, out_view.snapshot_version, base_addr + payload_offset - state_size if state_size > 0 else 0, state_size)
     return VFS_OK
 
 
@@ -572,7 +594,7 @@ def mscene_save_io(
     payload_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], payload_size: UInt64,
     create_only: Bool = False,
     overrides: Span[UInt8, ImmAnyOrigin] = Span[UInt8, ImmAnyOrigin](),
-    fields: Optional[Span[UInt8, ImmAnyOrigin]] = None,
+    fields: Optional[Span[UInt8, ImmAnyOrigin]] = None, flags: UInt32 = MSCENE_FLAG_NONE,
 ) -> Int32:
     if UInt64(Int(path_cstr)) == 0:
         return VFS_ERR_NULL
@@ -595,7 +617,7 @@ def mscene_save_io(
         return VFS_ERR_ALLOC
     var out_u8 = mem.value().unsafe_bitcast[UInt8]()
     var written: UInt64 = 0
-    var rc = mscene_save(camera, sirius_flags, env_flags, schemas_ptr, schema_count, payload_ptr, payload_size, out_u8, alloc_bytes, written, overrides=overrides)
+    var rc = mscene_save(camera, sirius_flags, env_flags, schemas_ptr, schema_count, payload_ptr, payload_size, out_u8, alloc_bytes, written, flags, overrides)
     if rc == VFS_OK and fields: mscene_append_fields(out_u8, fields.value(), written)
     if rc != VFS_OK:
         free_fn(mem.value(), alloc_bytes)
@@ -679,9 +701,10 @@ def mscene_load_overrides_span[o: ImmOrigin](
     if view.header.schema_count > MSCENE_MAX_SCHEMAS:
         return VfsStatus.corrupt
     var start = mscene_required_size(view.header.schema_count, 0)
-    if start > view.header.payload_offset:
+    var end = view.header.payload_offset - view.state_size
+    if start > end:
         return VfsStatus.corrupt
-    return mscene_open_overrides_span(buf[Int(start) : Int(view.header.payload_offset)], out_table)
+    return mscene_open_overrides_span(buf[Int(start) : Int(end)], out_table)
 
 
 def verify_mscene_layouts():

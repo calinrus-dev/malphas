@@ -14,10 +14,10 @@ from ecs.world_migrate import NAME_SEED, ecs_claim_component, ecs_claim_names, e
 from ecs.world_snapshot_val import SNAP_FLAG_HAS_SCHEMAS, _field, _read_u32, _read_u64_align4, _schema_entry_bytes
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash, ecs_register_component_at_id
 from hud import HudText
-from scene.scene_components import rhi_register_scene_components
+from scene.scene_components import rhi_lookup_scene_comp_ids, rhi_register_scene_components
 from vfs.vfs import (
-    MSCENE_FLAG_FIELD_TABLE, MSCENE_UNKNOWN_FLAGS, MSCENE_VERSION, VFS_ERR_ALLOC, VFS_ERR_IO,
-    VFS_ERR_MAGIC, VFS_ERR_OVERFLOW, VFS_ERR_VERSION, VFS_OK, MsceneView,
+    MSCENE_FIELD_BYTES, MSCENE_FLAG_FIELD_TABLE, MSCENE_UNKNOWN_FLAGS, MSCENE_VERSION, VFS_ERR_ALLOC, VFS_ERR_IO,
+    VFS_ERR_MAGIC, VFS_ERR_OVERFLOW, VFS_ERR_VERSION, VFS_OK, MsceneSchemaEntry, MsceneView, mscene_fields_valid,
 )
 
 comptime LogText = HudText[128]
@@ -170,6 +170,32 @@ def _describe_released(mut raw: EcsWorld, cid: Int, text: StaticString):
             layout.max_leaf_bytes = max(layout.max_leaf_bytes, UInt8(size)); raw.field_desc_count += 1; desc.field_desc_count += 1; offset += size
         start = end + 1
     raw.comp_planar_layouts()[unsafe_offset=cid] = layout
+
+
+comptime SCENE_SCHEMA_BYTES: UInt64 = 65536  # MAX_COMPONENTS entries, then MAX_FIELD_DESCS records of 48 bytes
+
+
+def scene_schema_table(world: World, var listed: CompMask256, entries: Pointer[MsceneSchemaEntry, MutUntrackedOrigin]) -> Tuple[UInt32, Span[UInt8, ImmAnyOrigin], CompMask256]:
+    """Describes the components of `world` for its file, in `SCENE_SCHEMA_BYTES` at `entries`: how many entries, the field
+    records, and the components without them. `listed` ones have an entry even if no object has them."""
+    ref raw = world.raw(); var unnamed = CompMask256.zero(); var count = 0; var field_count = 0
+    var records = entries.unsafe_bitcast[FieldDesc]().unsafe_offset(MAX_COMPONENTS); var first = rhi_lookup_scene_comp_ids(world).light_cid
+    # The snapshot also stores the archetypes that no object uses any more.
+    for a in range(world.archetype_count()): listed = listed.union(raw.archetypes()[unsafe_offset=a].mask256())
+    for cid in range(Int(raw.comp_count)):
+        var cd = raw.comp_descs()[unsafe_offset=cid]; var ne = raw.comp_names()[unsafe_offset=cid]
+        # Beyond the core and the first scene components, a scene only lists what it uses.
+        var used = cid < 8 or first <= cid < first + 8 or (listed.has(cid) and (cd.flags & COMP_FLAG_RETIRED) == 0) or ecs_component_rows(raw, cid) != 0
+        if not used or cd.name_hash == 0: continue
+        entries[unsafe_offset=count] = MsceneSchemaEntry(UInt16(cid), cd.size_bytes, UInt32(cd.storage_kind), cd.name_hash, ne.w0, ne.w1, ne.w2, ne.w3 & 0x00FFFFFFFFFFFFFF)
+        count += 1
+        var fields = raw.field_descs().unsafe_offset(Int(cd.field_desc_start)); var known = Int(cd.field_desc_count)
+        if cid < 8: continue
+        if known == 0 or (cd.flags & COMP_FLAG_INCOMPLETE) != 0 or not mscene_fields_valid(fields.unsafe_bitcast[UInt8]().as_imm(), known, Int(cd.size_bytes)):
+            unnamed = unnamed.with_bit(cid); continue
+        for i in range(known): records[unsafe_offset=field_count + i] = fields[unsafe_offset=i]
+        field_count += known
+    return (UInt32(count), Span[UInt8, ImmAnyOrigin](unsafe_ptr=records.unsafe_bitcast[UInt8]().as_imm(), length=field_count * MSCENE_FIELD_BYTES), unnamed)
 
 
 def match_scene_components(mut world: World, view: MsceneView, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:

@@ -21,7 +21,7 @@ from ecs.handle import (
     _system_trampoline, _world_get_by_cid, is_sparse_type,
 )
 from ecs.planar_meta import PlanarSchema, SessionState, resource_name_hash, schema_hash_of
-from ecs.planar_typed import _resource_op_of, ecs_get_inherited, ecs_set_typed
+from ecs.planar_typed import _resource_op_of, ecs_get_inherited, ecs_set_typed, ecs_wake_resource
 from ecs.query import query_dispatch_arch_slabs
 from ecs.query_cursor import (
     _Q_CACHE_ARCHS, _Q_MATCH_WORDS, _QueryCursor, _changed_tiles, _has_change_column, _has_sparse_filter,
@@ -676,8 +676,9 @@ struct World(Movable):
         """The slot that holds a `T`, or -1. A value that owns memory counts only in the build that wrote it, because the
         schema hash does not cover what its pointers lead to."""
         var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        if rid < 0: return ecs_wake_resource[T](self._raw)
         comptime if not is_trivially_deinitable[T]:
-            if rid >= 0 and self._raw.resources()[unsafe_offset=rid].op_fn != _resource_op_of[T]():
+            if self._raw.resources()[unsafe_offset=rid].op_fn != _resource_op_of[T]():
                 return -1
         return rid
 

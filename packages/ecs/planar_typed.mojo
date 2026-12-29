@@ -5,7 +5,7 @@ from std.builtin.rebind import downcast
 from std.hash import DefaultComptimeHasher, Hashable
 from std.memory import OpaquePointer
 from std.reflection import reflect
-from std.sys import size_of
+from std.sys import align_of, size_of
 from std.traits import is_trivially_deinitable
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
@@ -16,15 +16,17 @@ from ecs.registry import (
     MAX_COMPONENTS,
     MAX_FIELD_DESCS, COMP_FLAG_INCOMPLETE, COMP_FLAG_PENDING, COMP_FLAG_RENAMED, COMP_FLAG_UNBOUND, DTYPE_OPAQUE_POD,
     RESOURCE_DROP,
-    RESOURCE_HASH,
+    RESOURCE_HASH, RESOURCE_HELD, RESOURCE_PENDING, RESOURCE_SAVE, RESOURCE_SESSION,
     CompPlanarLayout,
     CompNameEntry,
     ResourceOpFn,
 )
+from ecs.saved_state import SavedRecord, SavedState, StateReader, StateWriter, state_name_valid
 from ecs.slab import align_up_64, slab_header, slab_blob_col_addr
 from ecs.archetype import INVALID_ENTITY, entity_generation, entity_index
 from ecs.planar_views import planar_gather_strided, planar_gather_uniform_4b, planar_is_all_4b, planar_slot_base_addr
 from ecs.world_core import EcsWorld, _copy_raw_bytes, ecs_is_alive
+from ecs.world_memory import _alloc_raw, free_pages
 from ecs.world_storage import (
     ecs_register_component,
     ecs_component_rows,
@@ -38,7 +40,8 @@ from ecs.planar_meta import (
     MAX_SCHEMA_LEAVES,
     MAX_PLANAR_SOA_LEAVES,
     STORAGE_AUTO,
-    PlanarSchema, PersistedComponent, RenamedComponent, StorageWrapper,
+    PlanarSchema, PersistedComponent, RenamedComponent, SessionState, StorageWrapper,
+    resource_name_hash, schema_hash_of,
     assert_pod_component,
 )
 
@@ -412,6 +415,20 @@ def _resource_op[T: Movable & Deinitable](value: OpaquePointer[MutUntrackedOrigi
             arg.__hash__(hasher)
             place[].__hash__(hasher)
             return hasher.finish()
+    elif op == RESOURCE_SAVE:
+        comptime if conforms_to(T, SavedState):
+            comptime NAME = downcast[T, SavedState].STATE_NAME
+            comptime assert state_name_valid(NAME), "STATE_NAME takes 1 to 31 bytes of printable ASCII and not malphas.*"
+            ref data = Pointer(to=arg).unsafe_bitcast[Pointer[StateWriter, MutUntrackedOrigin]]()[][]
+            var start = data.size
+            data.write_bytes(NAME.as_bytes())
+            while data.size < start + 36: data.write(UInt8(0))
+            data.write(UInt32(1 if conforms_to(T, SessionState) else 0))
+            place[].save(data)
+            var size = UInt32(data.size - start - size_of[SavedRecord]())
+            data.pad(8)
+            if data.size <= data.capacity: data.place.unsafe_offset(start).unsafe_bitcast[SavedRecord]()[].size = size
+            return 1
     return 0
 
 
@@ -422,3 +439,29 @@ def _resource_op_of[T: Movable & Deinitable]() -> UInt64:
     else:
         var op: ResourceOpFn = _resource_op[T]
         return Pointer(to=op).unsafe_bitcast[UInt64]()[]
+
+
+def ecs_wake_resource[T: Movable & Deinitable](world: EcsWorld) -> Int:
+    """Makes a value of the bytes that a saved game left for a `SavedState`, and returns its slot, or -1. Bytes that do not
+    fit the type are dropped."""
+    comptime if conforms_to(T, SavedState):
+        for rid in range(Int(world.resource_count)):
+            ref slot = world.resources()[unsafe_offset=rid]
+            if (slot.flags & RESOURCE_PENDING) == 0 or slot.name_hash != resource_name_hash[T](): continue
+            comptime ALIGN = max(align_of[T](), 64)
+            comptime BYTES = (max(size_of[T](), 1) + ALIGN - 1) & ~(ALIGN - 1)
+            var address = _alloc_raw(Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[], UInt64(BYTES), UInt32(ALIGN))
+            var old = slot; slot.misread = 1
+            if address == 0: return -1
+            slot.address = address; slot.flags = 0; slot.size_bytes = UInt32(BYTES)
+            ref record = old.block[SavedRecord, MutUntrackedOrigin]()[]
+            var data = StateReader(Pointer(to=record).unsafe_offset(1).unsafe_bitcast[UInt8](), Int(record.size), True)
+            var place = slot.block[T, MutUntrackedOrigin]()
+            place.unsafe_write(T(data))
+            var fits = data.ok and data.remaining == 0
+            free_pages(Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[], old.address, UInt64(old.size_bytes))
+            if not fits: place.unsafe_deinit_pointee(); return -1
+            slot.type_hash = schema_hash_of[T](); slot.op_fn = _resource_op_of[T](); slot.misread = old.misread
+            slot.flags = RESOURCE_HELD | (RESOURCE_SESSION if conforms_to(T, SessionState) else 0)
+            return rid
+    return -1
