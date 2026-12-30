@@ -212,8 +212,18 @@ class FpsIntegrationTest(unittest.TestCase):
                     self.assertTrue(reply.get("ok"), reply)
                 hashes.append(reply["state_hash"])
 
-            self.assertTrue(ask({"tool": "load_scene", "name": "yard"}).get("ok"))
-            self.assertTrue(ask({"tool": "play_toggle", "paused": True}).get("ok"))
+            def warm() -> None:
+                deadline = time.monotonic() + STARTUP
+                while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):
+                    self.assertLess(time.monotonic(), deadline, "Workbench did not answer play_state")
+                    time.sleep(0.1)
+
+            warm()  # Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout.
+            reply = ask({"tool": "load_scene", "name": "yard"})
+            self.assertTrue(reply.get("ok"), reply)
+            warm()
+            reply = ask({"tool": "play_toggle", "paused": True})
+            self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
                 step(2, *keys)
             step(60, "W")
