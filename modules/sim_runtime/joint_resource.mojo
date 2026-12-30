@@ -69,6 +69,11 @@ struct SceneJoints:
         var k = self.slots[unsafe_offset=Int(entity_index(entity))]
         return Int32(k) if self.owners[unsafe_offset=Int(k)] == entity else Int32(-1)
 
+    def give(self, k: Int, entity: UInt64):
+        """Makes joint `k` of the bank that of an entity."""
+        self.owners[unsafe_offset=k] = entity
+        self.slots[unsafe_offset=Int(entity_index(entity))] = UInt32(k)
+
 
 def _alloc_of(ecs: World) -> AllocPagesFn:
     var addr = ecs.raw().alloc_fn_addr
@@ -251,8 +256,7 @@ def sim_sync_joints(
             if k < 0:
                 refused = True
                 continue
-            joints.owners[unsafe_offset=Int(k)] = eid
-            joints.slots[unsafe_offset=idx] = UInt32(k)
+            joints.give(Int(k), eid)
         joints.bank.joints()[unsafe_offset=Int(k)].flags = UInt32(1) if (comp.flags & JOINT_COMP_FLAG_ENABLED) != 0 else UInt32(0)
         var taken = physics_joint_set_spring(joints.bank, k, comp.stiffness, comp.damping)
         if comp.kind >= JOINT_HINGE:

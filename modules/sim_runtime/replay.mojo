@@ -28,6 +28,7 @@ from ecs.world_storage import ecs_hash_resource
 from physics import (
     BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER, PhysicsWorld,
 )
+from scene.scene_components import LevelColliderRef
 from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 
 comptime REPLAY_MAGIC: UInt64 = 0x3130303050524C4D  # "MLRP0001"
@@ -203,9 +204,11 @@ def _sum_relations(raw: EcsWorld) -> UInt64:
 
 
 def _sum_components(raw: EcsWorld, entity: UInt64) -> UInt64:
-    """Adds up the components from id 8 on, as ids follow registration. Padding and session material slots do not enter."""
+    """Adds up the components from id 8 on, as ids follow registration. Padding and the ids of a session do not enter."""
     comptime MESH_ASSET_HASH = schema_hash_of[MeshAssetRef]()
     comptime MATERIAL_OFFSET = reflect[MeshAssetRef].field_offset[name="material"]()
+    comptime LEVEL_REF_HASH = schema_hash_of[LevelColliderRef]()
+    comptime SHAPE_OFFSET = reflect[LevelColliderRef].field_offset[name="shape_id"]()
     var total = UInt64(0)
     for cid in range(8, Int(raw.comp_count)):
         var desc = raw.comp_descs()[unsafe_offset=cid]
@@ -220,6 +223,7 @@ def _sum_components(raw: EcsWorld, entity: UInt64) -> UInt64:
         for k in range(fields):
             var field = raw.field_descs()[unsafe_offset=Int(desc.field_desc_start) + k]
             if desc.name_hash == MESH_ASSET_HASH and Int(field.byte_offset) == MATERIAL_OFFSET: continue
+            if desc.name_hash == LEVEL_REF_HASH and Int(field.byte_offset) == SHAPE_OFFSET: continue
             var at = value + UInt64(field.byte_offset) if value != 0 else UInt64(0)
             if desc.storage_kind == STORAGE_TABLE_PLANAR_SOA:
                 at = ecs_get_planar_leaf_ptr(raw, entity, cid, k)

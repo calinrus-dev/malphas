@@ -68,7 +68,8 @@ from vfs.vfs import (
 
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
 comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
-comptime SIM_MAX_STATE_BYTES: UInt64 = 1024 * 1024  # State of a project in a saved game
+comptime SIM_MAX_STATE_BYTES: UInt64 = 4 * 1024 * 1024  # State in a saved game: of the project, then of the engine
+comptime SIM_MAX_PROJECT_STATE_BYTES: UInt64 = 1024 * 1024  # The share of the project
 comptime SNAP_EXACT_GROWTH: UInt64 = 64 * 1024  # Handles and generations of 4096 entities that a file can leave out
 
 

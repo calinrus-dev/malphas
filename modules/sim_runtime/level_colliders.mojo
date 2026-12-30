@@ -267,6 +267,19 @@ def body_level_address(physics: PhysicsWorld, b: Int) -> UInt64:
     return physics.u64_col(physics.off_hull)[unsafe_offset=b] if kind == SHAPE_HULL or kind == SHAPE_MESH else UInt64(0)
 
 
+def sim_level_scale(ecs: World, address: UInt64) -> Vec3f:
+    """The scale of the shape at an address as `body_level_address` returns it, or zero if this world did not build it."""
+    var found = scene_resource[LevelColliderBank](ecs, RESOURCE_LEVEL_COLLIDERS_HASH)
+    for i in range(Int(found.value()[].count) if found else 0):
+        var first = found.value()[].table.value()[unsafe_offset=i].shapes
+        var shape = first
+        while shape:
+            if shape.value()[].address() == address: return shape.value()[].scale
+            var next = shape.value()[].next
+            shape = Optional(next) if next != first.value() else None
+    return Vec3f(0.0, 0.0, 0.0)
+
+
 def sim_drop_level_shape(mut ecs: World, physics: PhysicsWorld, address: UInt64):
     """Frees a shape that no body has any more, because the scale of its entity changed."""
     for b in range(physics.high_water):

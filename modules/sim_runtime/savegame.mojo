@@ -12,7 +12,7 @@ from scene.scene_state import scene_state_get
 from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.frame_step import SimClock
 from sim_runtime.project_manifest import project_file_path, running_scene_path
-from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES, SIM_MAX_STATE_BYTES
+from sim_runtime.project_runtime import SIM_MAX_PROJECT_STATE_BYTES, SIM_MAX_SNAP_BYTES, SIM_MAX_STATE_BYTES
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, LogText, scene_schema_table
 from sim_runtime.scene_request import sim_answer_save, sim_save_requested
 from vfs.vfs import (
@@ -49,7 +49,7 @@ def sim_write_save(
     if folder and not running_scene_path(frame.io_table_ptr, root, clock.scene):
         note = LogText("Cannot save: the running scene is not one of the scenes of malphas.project")
     elif folder:
-        rc = _write(world, skin, clock, frame, folder.value(), leaf, alloc_fn, free_fn)
+        rc = _write(world, physics, skin, clock, frame, folder.value(), leaf, alloc_fn, free_fn)
         note = LogText("" if rc == VFS_OK or rc == VFS_ERR_OVERFLOW else "Out of memory for " if rc == VFS_ERR_ALLOC else "Cannot write ")
         if rc != VFS_OK: note.append(leaf.view())
         if rc == VFS_ERR_OVERFLOW: note.append(" is too large")
@@ -58,8 +58,8 @@ def sim_write_save(
 
 
 def _write(
-    world: World, skin: SkinRuntime, clock: SimClock, frame: FrameState, folder: Pointer[UInt8, ImmAnyOrigin], leaf: LogText,
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    world: World, physics: PhysicsWorld, skin: SkinRuntime, clock: SimClock, frame: FrameState,
+    folder: Pointer[UInt8, ImmAnyOrigin], leaf: LogText, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Int32:
     comptime BYTES = SCENE_SCHEMA_BYTES + SIM_MAX_STATE_BYTES + SIM_MAX_SNAP_BYTES
     var pages = alloc_fn(BYTES, 64)
@@ -69,12 +69,13 @@ def _write(
     var state = StateWriter(payload, Int(SIM_MAX_STATE_BYTES), 0)
     state.write(MSCENE_STATE_MAGIC); state.write(UInt64(0)); state.write(clock.scene)
     var count = ecs_save_resources(world.raw(), state)
-    count += sim_save_engine_state(world, skin, clock, state)
+    var project_fits = state.size <= Int(SIM_MAX_PROJECT_STATE_BYTES)
+    count += sim_save_engine_state(world, physics, skin, clock, state)
     state.pad(16)
     var totals = payload.unsafe_bitcast[UInt32]()
     totals[unsafe_offset=2] = UInt32(state.size); totals[unsafe_offset=3] = count
     var snapshot = UInt64(0); var rc = VFS_ERR_OVERFLOW
-    if state.size <= state.capacity:
+    if project_fits and state.size <= state.capacity:
         snapshot = ecs_world_snapshot_save(world.raw(), UInt64(Int(payload) + state.size), SIM_MAX_SNAP_BYTES, True)
     if snapshot != 0:
         var table = scene_schema_table(world, CompMask256.zero(), entries); var st = scene_state_get(world)

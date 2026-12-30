@@ -410,7 +410,7 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
         (state, UInt32(0), StaticString(" is damaged")), (state + 8, UInt32(0), StaticString(" is damaged")),
         (state + 8, UInt32(section) + 8, StaticString(" is damaged")), (state + 8, UInt32(section) - 16, StaticString(" is damaged")),
         (state + 8, UInt32(0xFFFFFFF0), StaticString(" is damaged")),
-        (state + 12, UInt32(0), StaticString(" is damaged")), (state + 12, UInt32(4), StaticString(" is damaged")),
+        (state + 12, UInt32(0), StaticString(" is damaged")), (state + 12, vfs_rd_u32_span(Span(good), state + 12).value() + 1, StaticString(" is damaged")),
         (state + 12, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48, UInt32(0), StaticString(" is damaged")),
         (state + 48 + 32, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48 + 32, UInt32(section), StaticString(" is damaged")),
         (state + 44, UInt32(0x7A000000), StaticString(" is damaged")), (state + 76, UInt32(0x7A000000), StaticString(" is damaged")),
