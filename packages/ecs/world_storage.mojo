@@ -40,6 +40,7 @@ from ecs.sparse_rel import (
     relation_collect_sources,
 )
 from ecs.archetype import (
+    ENTITY_GEN_MASK,
     INVALID_ENTITY,
     REL_ISA,
     OBS_ON_ADD,
@@ -363,6 +364,22 @@ def ecs_restore_resources(mut world: EcsWorld, var place: Pointer[UInt8, MutUntr
             slot.flags = RESOURCE_PENDING | (RESOURCE_SESSION if record.session != 0 else 0)
         place = place.unsafe_offset(size)
     return True
+
+
+def ecs_restore_free_list(mut world: EcsWorld, order: Span[UInt32, _]) -> Bool:
+    """Sets the order in which spawns reuse the free entity slots, the last one first. False, without a change, unless `order`
+    has each of them once."""
+    comptime SEEN = ~ENTITY_GEN_MASK  # No generation has this bit
+    var generations = world.generations(); var valid = len(order) == Int(world.free_count)
+    for i in range(len(order) if valid else 0):
+        var slot = order[i]
+        valid = 0 < slot < world.next_entity_index and not world.entities()[unsafe_offset=Int(slot)].is_alive()
+        valid = valid and generations[unsafe_offset=Int(slot)] & SEEN == 0
+        if not valid: break
+        generations[unsafe_offset=Int(slot)] |= SEEN
+    for i in range(1, Int(world.next_entity_index)): generations[unsafe_offset=i] &= ENTITY_GEN_MASK
+    for i in range(len(order) if valid else 0): world.free_list()[unsafe_offset=i] = order[i]
+    return valid
 
 
 def ecs_move_session_resources(mut source: EcsWorld, mut target: EcsWorld):

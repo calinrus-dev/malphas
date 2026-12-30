@@ -310,7 +310,7 @@ def check_round_trip(bench: Bench, game: String, saves: String) raises:
         assert_true(ecs_world_state_hash_fnv64(rig.world()[]) != saved)
         _script()[].glb = StaticTuple[UInt8, 320](fill=0)
         _ask(rig, LOAD)
-        assert_equal(rig.clock()[].ticks, UInt64(0))
+        assert_equal(rig.clock()[].ticks, SAVE_TICK)
         assert_equal(ecs_world_state_hash_fnv64(rig.world()[]), saved)
         assert_equal(scene_state_get(rig.world()[]).capture_pointer, UInt32(1))
         assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))
@@ -320,7 +320,7 @@ def check_round_trip(bench: Bench, game: String, saves: String) raises:
         assert_equal(rig.world()[].get[Fuel](Entity.from_raw(tank)).value().pumps, UInt32(SAVE_TICK))
         var beside = (authored + "/tree.glb").as_bytes()
         for i in range(len(beside)): assert_equal(_script()[].glb[i], beside[i])
-        _reach(rig, 10)
+        _reach(rig, SAVE_TICK + 10)
         assert_equal(_state(rig), (SAVE_TICK + 10, SAVE_TICK + 10))
         assert_equal(_script()[].ended + 1, _script()[].made)
         for line in _lines(rig): raise Error(line)
@@ -329,7 +329,7 @@ def check_round_trip(bench: Bench, game: String, saves: String) raises:
             for fps in [30, 60, 144]:
                 rig = bench.open(game, reader)
                 _ask(rig, LOAD, fps=fps)
-                _reach(rig, 60, fps)
+                _reach(rig, SAVE_TICK + 60, fps)
                 expected.append(rig.hash())
                 assert_equal(expected[len(expected) - 1], expected[len(expected) // 7 * 6] if writer else expected[0], String("reader ", reader, " fps ", fps))
                 rig.close()
@@ -341,7 +341,7 @@ def check_fresh_process(bench: Bench, other: String, saves: String) raises:
         var rig = bench.open(other, player)
         _script()[].idle = True
         _ask(rig, LOAD)
-        assert_equal(rig.clock()[].ticks, UInt64(0))
+        assert_equal(rig.clock()[].ticks, SAVE_TICK)
         _ask(rig, SAVE, "again")
         assert_true(sim_save_result(rig.world()[]) == SaveResult.done)
         _ask(rig, LOAD, "again")
@@ -410,7 +410,7 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
         (state, UInt32(0), StaticString(" is damaged")), (state + 8, UInt32(0), StaticString(" is damaged")),
         (state + 8, UInt32(section) + 8, StaticString(" is damaged")), (state + 8, UInt32(section) - 16, StaticString(" is damaged")),
         (state + 8, UInt32(0xFFFFFFF0), StaticString(" is damaged")),
-        (state + 12, UInt32(0), StaticString(" is damaged")), (state + 12, UInt32(3), StaticString(" is damaged")),
+        (state + 12, UInt32(0), StaticString(" is damaged")), (state + 12, UInt32(4), StaticString(" is damaged")),
         (state + 12, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48, UInt32(0), StaticString(" is damaged")),
         (state + 48 + 32, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48 + 32, UInt32(section), StaticString(" is damaged")),
         (state + 44, UInt32(0x7A000000), StaticString(" is damaged")), (state + 76, UInt32(0x7A000000), StaticString(" is damaged")),
@@ -464,13 +464,13 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
         _ask(rig, SAVE, "none")  # A slot that could not load can, once there is a file.
         _ask(rig, LOAD, "none")
         assert_true(_script()[].accepted)
-        assert_equal(rig.clock()[].ticks, UInt64(0))
+        assert_equal(rig.clock()[].ticks, UInt64(101))
         # An unknown record of the engine is skipped, and the last of two records with one name counts.
         for name in [StaticString("malphas.unknown"), StaticString("test.tour")]:
             var quiet = len(_lines(rig))
             disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/even.msave", _with_records(good, state, name, 1, 8))
             _ask(rig, LOAD, "even")
-            assert_equal((rig.clock()[].ticks, len(_lines(rig))), (UInt64(0), quiet), name)
+            assert_equal((rig.clock()[].ticks, len(_lines(rig))), (SAVE_TICK, quiet), name)
             assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK), name)
         disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/even.msave", good)
         _script()[].greedy = True
@@ -563,7 +563,7 @@ def check_after_load(bench: Bench, game: String, saves: String) raises:
             _ask(rig, UInt64(ask), StaticString("slot1") if ask == LOAD | QUIT else StaticString("last"))
             assert_equal(len(_file(saves, "last.msave")) != 0, ask != LOAD | QUIT)
             if ask == SAVE | LOAD:
-                assert_equal((rig.clock()[].ticks, _state(rig)[0]), (UInt64(0), UInt64(8)))
+                assert_equal((rig.clock()[].ticks, _state(rig)[0]), (UInt64(8), UInt64(8)))
             elif player:
                 assert_true(rig.frame()[].frame_flags & FRAME_FLAG_CLOSE_APPROVED != 0)
                 assert_equal(rig.world()[].raw().entities_ptr, world)
