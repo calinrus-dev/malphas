@@ -250,7 +250,8 @@ def skeleton_compute_inv_bind_from_bind_pose(mut skel: SkeletonAsset):
     var model = Array[Mat3x4, MAX_ANIM_BONES](fill=Mat3x4.identity())
     var ibms = skel.inv_binds()
     for b in range(n):
-        var local_m = skel.bind_transform(b).to_mat3x4()
+        var bind = skel.bind_transform(b)
+        var local_m = bind.rot.to_mat3x4(bind.pos, bind.scale)
         var p = skel.parent_of(b)
         var m = model.unsafe_ptr()[unsafe_offset=p].mul(local_m) if (p >= 0 and p < b) else local_m
         model.unsafe_ptr()[unsafe_offset=b] = m

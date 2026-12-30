@@ -20,6 +20,7 @@ from workbench.commands import (
     EditorCommand, editor_dispatch_command,
 )
 from workbench.documents import document_dirty
+from workbench.editor_ids import EDITOR_ID_INVALID
 from workbench.inspector import inspector_read_field_f32
 from workbench.scene_color import COLOR_ALBEDO, scene_color
 from workbench.state import EditorWorldState
@@ -105,7 +106,6 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     var eid_a = sp_a.entity_id
     var ed_a = state.editor_ids.get(state.ecs, eid_a)
     assert_true(ed_a >= 1)
-    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), eid_a)
 
     var h_before = ecs_world_state_hash_fnv64(state.ecs)
     state.editor_ids.reconcile(state.ecs)
@@ -115,7 +115,7 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     var del_a = EditorCommand.make(CMD_DELETE, CMD_SRC_HUMAN)
     del_a.entity_id = eid_a
     assert_true(editor_dispatch_command(state, frame, del_a, _test_alloc_pages, _test_free_pages).ok)
-    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), INVALID_ENTITY)
+    assert_equal(state.editor_ids.get(state.ecs, eid_a), EDITOR_ID_INVALID)
 
     var sp_b = editor_dispatch_command(
         state, frame, EditorCommand.make(CMD_SPAWN, CMD_SRC_HUMAN), _test_alloc_pages, _test_free_pages
@@ -125,8 +125,7 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     var ed_b = state.editor_ids.get(state.ecs, eid_b)
     assert_true(ed_b > ed_a)
     assert_equal(entity_index(eid_b), entity_index(eid_a))
-    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_a), INVALID_ENTITY)
-    assert_equal(state.editor_ids.resolve_entity(state.ecs, ed_b), eid_b)
+    assert_equal(state.editor_ids.get(state.ecs, eid_a), EDITOR_ID_INVALID)
 
     var next_before_undo = state.editor_ids.next_id
     var h_before_undo = ecs_world_state_hash_fnv64(state.ecs)

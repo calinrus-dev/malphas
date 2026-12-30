@@ -1,7 +1,6 @@
 """Bounded samples and subsystem memory snapshots from editor redraws."""
 
 comptime PROFILER_SAMPLES: Int = 90
-comptime _BYTES_PER_KIB: Float32 = Float32(1024.0)
 comptime _BYTES_PER_MIB: Float32 = Float32(1048576.0)
 
 
@@ -63,24 +62,12 @@ struct SubsystemMemoryStats(TrivialRegisterPassable):
         return Float32(self.vram_reserved_bytes) / _BYTES_PER_MIB
 
     @always_inline
-    def ecs_slab_kib(self) -> Float32:
-        return Float32(self.ecs_slab_bytes) / _BYTES_PER_KIB
-
-    @always_inline
-    def ecs_total_mib(self) -> Float32:
-        return Float32(self.ecs_total_bytes) / _BYTES_PER_MIB
-
-    @always_inline
     def snapshot_total_bytes(self) -> UInt64:
         return self.undo_reserved_bytes + self.checkpoint_bytes + self.pie_snapshot_bytes
 
     @always_inline
     def physics_audio_bytes(self) -> UInt64:
         return self.physics_bytes + self.audio_bytes
-
-    @always_inline
-    def total_cpu_mib(self) -> Float32:
-        return Float32(self.total_cpu_bytes) / _BYTES_PER_MIB
 
 
 @fieldwise_init

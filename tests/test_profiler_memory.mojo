@@ -104,7 +104,7 @@ def main() raises:
         + live_mem.ui_tree_bytes
     )
     assert_equal(live_mem.total_cpu_bytes, expected_cpu)
-    assert_true(live_mem.total_cpu_mib() > Float32(1.0))
+    assert_true(live_mem.total_cpu_bytes > UInt64(1048576))
 
     # 3. Render Profiler overlay with populated telemetry & headless null telemetry
     var mem = _test_alloc_pages(4096 * 64, 64).value()

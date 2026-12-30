@@ -2,7 +2,6 @@
 
 from std.ffi import external_call
 from std.testing import assert_equal, assert_true
-from anim_runtime.skin_anim_graph import skin_graph_apply_ragdoll
 from animation import (
     AnimClipAsset,
     BlendSpace1D,
@@ -18,6 +17,7 @@ from animation import (
     anim_clip_set_keyframe,
     apply_additive_pose,
     blend_poses_weighted,
+    blend_ragdoll_poses,
     make_additive_pose,
     skeleton_build_branch_mask,
     skeleton_destroy,
@@ -141,9 +141,9 @@ def main() raises:
     var full_mask = BoneMask(4)
     for i in range(4):
         full_mask.set_weight(i, 1.0)
-    var rag_pose = animated.copy()
+    var rag_pose = PoseBuffer(0)
     var cfg = RagdollBlendConfig(0.75, BoneTransform(Vec3f(0.0, 0.0, 0.0), Quat.identity(), Vec3f(1.0, 1.0, 1.0)))
-    var driven = skin_graph_apply_ragdoll(skel, rag_pose, bone_map, Span(body_pos), Span(body_rot), full_mask, cfg)
+    var driven = blend_ragdoll_poses(skel, animated, bone_map, Span(body_pos), Span(body_rot), full_mask, cfg, rag_pose)
     assert_equal(driven, 4)
     assert_true(rag_pose.get_bone(0).pos.distance(animated.get_bone(0).pos) > 0.05)
 

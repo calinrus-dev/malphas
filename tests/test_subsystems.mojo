@@ -1283,8 +1283,10 @@ def test_milestone9_scene_components_lights_camera_primitives_and_roundtrip() ra
     assert_true(ecs_is_alive(w.raw(), e_pt) and ecs_is_alive(w.raw(), e_sp) and ecs_is_alive(w.raw(), e_dir))
     assert_true(ecs_is_alive(w.raw(), e_cam) and ecs_is_alive(w.raw(), e_grp))
 
-    # Attach Outdoor Daylight SceneEnvironment + custom metal PbrMaterial
-    var env = SceneEnvironment.outdoor_daylight()
+    # Attach an atmosphere SceneEnvironment + custom metal PbrMaterial
+    var env = SceneEnvironment.studio_default()
+    env.sky_mode = SKY_MODE_ATMOSPHERE
+    env.fog_density = 0.0012
     assert_true(ecs_set_typed[SceneEnvironment](w.raw_mut(), _tracked_alloc, _tracked_free, e_grp, cids.env_cid, env))
     assert_true(ecs_set_typed[PbrMaterial](w.raw_mut(), _tracked_alloc, _tracked_free, e_sph, cids.material_cid, PbrMaterial.metal()))
 
@@ -1504,7 +1506,8 @@ def test_scene_light_counts_and_gpu_capacity() raises:
             assert_true(ecs_is_alive(w.raw(), eid))
             if spawned == 257:
                 # The light cap must not hide a later environment.
-                var env = SceneEnvironment.outdoor_daylight()
+                var env = SceneEnvironment.studio_default()
+                env.sky_mode = SKY_MODE_ATMOSPHERE
                 env.sun_intensity = 0.0
                 assert_true(ecs_set_typed[SceneEnvironment](w.raw_mut(), _tracked_alloc, _tracked_free, eid, cids.env_cid, env))
         var packed = min(requested, 256)

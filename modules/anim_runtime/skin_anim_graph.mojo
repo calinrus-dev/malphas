@@ -16,15 +16,12 @@ from animation import (
     BoneMask,
     BoneTransform,
     PoseBuffer,
-    RagdollBlendConfig,
-    RagdollBoneMap,
     SkeletonAsset,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
     anim_velocity_sample,
     apply_additive_pose,
     blend_poses_weighted,
-    blend_ragdoll_poses,
     make_additive_pose,
     skeleton_build_branch_mask,
 )
@@ -467,20 +464,6 @@ def skin_graph_sample_base(
         return
     var param = blend.param_before + (blend.param - blend.param_before) * alpha
     _ = skin_graph_sample_blend_1d(skel, d, blend.space, Span(blend.clips), param, time_s / c.duration, pose)
-
-
-def skin_graph_apply_ragdoll[po: ImmOrigin, ro: ImmOrigin](
-    skel: SkeletonAsset,
-    mut pose: PoseBuffer,
-    bone_map: RagdollBoneMap,
-    body_pos: Span[Vec3f, po],
-    body_rot: Span[Quat, ro],
-    mask: BoneMask,
-    config: RagdollBlendConfig,
-) -> Int:
-    """Blends world-space physics rigid bodies onto `pose` through `RagdollBoneMap`."""
-    var animated = pose.copy()
-    return blend_ragdoll_poses(skel, animated, bone_map, body_pos, body_rot, mask, config, pose)
 
 
 def verify_skin_graph_layouts():

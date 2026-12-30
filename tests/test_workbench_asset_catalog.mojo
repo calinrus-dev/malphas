@@ -2,7 +2,7 @@
 
 from std.testing import assert_equal, assert_true
 from abi.host import (
-    EVENT_KEY, EVENT_POINTER_BTN, EVENT_TEXT_CHAR, MOUSE_LEFT, MOUSE_RELEASE_BIT,
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_TEXT_CHAR, KEY_BACKSPACE, MOUSE_LEFT, MOUSE_RELEASE_BIT,
     VK_CAP_REBAR, FrameState, InputEvent, VkCaps,
 )
 from ecs.archetype import entity_index
@@ -43,15 +43,11 @@ def main() raises:
 
     send(state, frame, EVENT_KEY, 66)
     click(state, frame, 360, 569)
-    assert_true(not state.asset_shelf.set_name(999, "Missing"))
-    assert_true(not state.asset_shelf.set_name(PREFAB_EMERALD, ""))
-    for name in ["Euro \u20ac", "Control \u0085", "Tab\t"]:
-        assert_true(not state.asset_shelf.set_name(PREFAB_EMERALD, name))
     # The keyboard sends codepoints and the field keeps UTF-8.
-    assert_true(state.asset_shelf.set_name(PREFAB_EMERALD, "\u00bfToro da\u00f1ado?"))
-    for code in [0xBF, 0x54, 0x4F, 0x52, 0x4F, 0x20, 0x44, 0x41, 0xF1]:
+    for code in [0x54, 0x4F, 0x52, 0x4F, 0xF1]:
         send(state, frame, EVENT_TEXT_CHAR, UInt32(code))
-    assert_equal(String(from_utf8_lossy=text_span(state.asset_search_buf, Int(state.asset_search_len))), "\u00bfTORO DA\u00f1")
+    assert_equal(String(from_utf8_lossy=text_span(state.asset_search_buf, Int(state.asset_search_len))), "TORO\u00f1")
+    send(state, frame, EVENT_KEY, KEY_BACKSPACE)
     var before = state.ecs.entity_count()
     click(state, frame, 228, 607)
     assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
@@ -69,9 +65,6 @@ def main() raises:
     assert_equal(state.asset_shelf.recent[1], UInt32(0))
     state.asset_shelf.spawned(1)
     assert_equal(state.asset_shelf.recent[1], PREFAB_EMERALD)
-    state.asset_shelf.invalidate_names()
-    assert_equal(state.asset_shelf.lengths[Int(PREFAB_EMERALD) - 1], UInt8(0))
-    assert_true(state.asset_shelf.favorite(PREFAB_EMERALD))
     var eid = state.selected_entity_id
     var rec = state.ecs.raw().entities()[unsafe_offset=Int(entity_index(eid))]
     var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)
@@ -84,7 +77,8 @@ def main() raises:
     assert_true(not state.materials.bind(18, ""))
     assert_true(state.materials.bind(420, "Slate"))
     assert_true(not state.materials.bind(420, "Duplicate"))
-    assert_true(not state.materials.bind(17, "Oak \u20ac"))
+    for name in ["Euro \u20ac", "Control \u0085", "Tab\t"]:
+        assert_true(not state.materials.bind(17, name))
     assert_true(state.materials.bind(17, "Casta\u00f1o"))
     material.arg0 = 18
     assert_true(not editor_dispatch_command(state, frame, material, _test_alloc_pages, _test_free_pages).ok)

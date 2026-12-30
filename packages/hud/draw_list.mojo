@@ -97,12 +97,6 @@ struct HudDrawList[origin: MutOrigin](Movable):
     def view(self) -> Span[HudQuad, Self.origin]:
         return self.storage[0:self.count]
 
-    def narrow_clip(mut self, rect: HudRect) -> HudRect:
-        """Limits drawing to `rect` within the current clip. Assign the result to `clip` to restore it."""
-        var previous = self.clip
-        self.clip = previous.intersect(rect)
-        return previous
-
     def push(
         mut self, rect: HudRect, color: UInt32, shape: UInt8 = HUD_SHAPE_RECT,
         glyph: UInt8 = 0, dir_x: Float32 = 0.0, dir_y: Float32 = 0.0,

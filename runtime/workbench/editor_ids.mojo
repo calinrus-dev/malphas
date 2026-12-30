@@ -77,29 +77,6 @@ struct EditorIdTable(Copyable, Movable):
             return cur.editor_id
         return EDITOR_ID_INVALID
 
-    def release_slot(mut self, eid: UInt64):
-        guard self.ptr != 0 and self.cap > 0 else:
-            return
-        var idx = Int(entity_index(eid))
-        guard idx > 0 and idx < self.cap else:
-            return
-        var slots = self._slots()
-        if slots[unsafe_offset=idx].entity_id == eid:
-            slots[unsafe_offset=idx] = EditorIdSlot.empty()
-
-    def resolve_entity(self, world: World, editor_id: UInt64) -> UInt64:
-        guard self.ptr != 0 and self.cap > 0 and editor_id != EDITOR_ID_INVALID and world.raw().entities_ptr != 0 else:
-            return INVALID_ENTITY
-        var slots = self._slots()
-        var lim = min(Int(world.raw().next_entity_index), min(self.high_water, self.cap))
-        for idx in range(1, lim):
-            var cur = slots[unsafe_offset=idx]
-            if cur.editor_id == editor_id:
-                if world.is_alive(Entity.from_raw(cur.entity_id)):
-                    return cur.entity_id
-                return INVALID_ENTITY
-        return INVALID_ENTITY
-
     def reconcile(mut self, world: World):
         ref raw = world.raw()
         guard self.ptr != 0 and self.cap > 0 and raw.entities_ptr != 0 else:
