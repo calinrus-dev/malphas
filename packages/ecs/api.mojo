@@ -675,7 +675,7 @@ struct World(Movable):
     def _resource_id[T: Movable & Deinitable](self) -> Int:
         """The slot that holds a `T`, or -1. A value that owns memory counts only in the build that wrote it, because the
         schema hash does not cover what its pointers lead to."""
-        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T]())
+        var rid = ecs_find_resource_by_hash(self._raw, schema_hash_of[T](), resource_name_hash[T]())
         if rid < 0: return ecs_wake_resource[T](self._raw)
         comptime if not is_trivially_deinitable[T]:
             if self._raw.resources()[unsafe_offset=rid].op_fn != _resource_op_of[T]():
