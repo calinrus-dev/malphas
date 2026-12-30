@@ -8,7 +8,8 @@ from std.sys import argv, size_of
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import (
-    EVENT_KEY, FRAME_FLAG_CLOSE_APPROVED, MESH_POOL_BUILTIN, FileTable, GpuTelemetry, HostIoTable, HostRenderTable, HostTable,
+    EVENT_KEY, EVENT_POINTER_BTN, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_POINTER_CAPTURE, MESH_POOL_BUILTIN, MOUSE_LEFT,
+    FileTable, GpuTelemetry, HostIoTable, HostRenderTable, HostTable,
 )
 from ecs import Entity, MutRes, ReadRes, SavedState, SessionState, StateReader, StateWriter, SystemCtx, World
 from ecs.planar_meta import schema_hash_of
@@ -573,6 +574,32 @@ def check_after_load(bench: Bench, game: String, saves: String) raises:
             _ = external_call["unlink", Int32](_c_str(String(saves[byte=0 : saves.byte_length() - 1]) + "/last.msave\0"))
 
 
+def check_pointer(bench: Bench, game: String) raises:
+    """The pointer stays held when a new scene loads a game in its first tick, before the project asks for it again."""
+    for player in [False, True]:
+        var rig = bench.open(game, player)
+        _script()[].idle = True
+        _reach(rig, 2)
+        _ask(rig, SAVE, "idle")
+        _script()[].idle = False  # The next tick asks for the pointer.
+        rig.draw(FIXED_DT)
+        ref f = rig.frame()[]
+        rig.send(EVENT_POINTER_BTN, MOUSE_LEFT, Float32(f.vp_x) + 9.0, Float32(f.vp_y) + 9.0)
+        rig.draw(FIXED_DT)
+        assert_true(f.frame_flags & FRAME_FLAG_POINTER_CAPTURE != 0)
+        _script()[].idle = True
+        _ask(rig, BETA)
+        assert_equal(rig.clock()[].ticks, UInt64(0))
+        _ask(rig, LOAD, "idle")
+        assert_equal((rig.clock()[].ticks, scene_state_get(rig.world()[]).capture_pointer), (UInt64(3), UInt32(0)))
+        assert_true(f.frame_flags & FRAME_FLAG_POINTER_CAPTURE != 0, String("load, player ", player))
+        _script()[].idle = False
+        for _ in range(2):
+            rig.draw(FIXED_DT)
+            assert_true(f.frame_flags & FRAME_FLAG_POINTER_CAPTURE != 0, String("after the load, player ", player))
+        rig.close()
+
+
 def _world() raises -> World:
     try:
         return World.create(_test_alloc_pages, _test_free_pages, max_entities=64)
@@ -658,6 +685,7 @@ def main() raises:
     elif part == "refused": check_refused(bench, game, saves)
     elif part == "failed": check_failed_save(bench, game, saves)
     elif part == "after": check_after_load(bench, game, saves)
+    elif part == "pointer": check_pointer(bench, game)
     else: raise Error("No such part")
     assert_equal(_script()[].made, _script()[].ended)
     keep(pio); keep(files); keep(gpu); keep(game); keep(other); keep(saves)

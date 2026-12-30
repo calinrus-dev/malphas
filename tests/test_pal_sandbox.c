@@ -198,6 +198,18 @@ int main(int argc, char** argv) {
     host_free_pages(kept_page, 8192u);
     CHECK(host_check_page_leaks("1") == 0, "balanced pages report no leak");
 
+    /* A log line reaches a piped stdout while the host still runs. */
+    int log_pipe[2];
+    const int terminal = dup(STDOUT_FILENO);
+    if (terminal < 0 || pipe(log_pipe) != 0 || fcntl(log_pipe[0], F_SETFL, O_NONBLOCK) != 0) return 2;
+    if (dup2(log_pipe[1], STDOUT_FILENO) < 0) return 2;
+    host_log_msg(1u, "ready", 5u);
+    char line[16];
+    const ssize_t got = read(log_pipe[0], line, sizeof(line));
+    if (dup2(terminal, STDOUT_FILENO) < 0) return 2;
+    close(terminal); close(log_pipe[0]); close(log_pipe[1]);
+    CHECK(got == 6 && memcmp(line, "ready\n", 6u) == 0, "a log line reaches the pipe at once");
+
     unlink(rel); unlink("core"); unlink("victim"); unlink("hk"); unlink("meta"); unlink("ctl.txt"); unlink(".git/config");
     rmdir(".git/hooks"); rmdir(".git");
     if (chdir("/") != 0 || rmdir(ws) != 0) return 2;

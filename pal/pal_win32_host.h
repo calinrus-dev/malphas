@@ -77,6 +77,7 @@ static inline void host_log_msg(uint32_t level, const char* utf8_ptr, uint32_t b
     if (utf8_ptr && byte_len > 0u) {
         fwrite(utf8_ptr, 1u, (size_t)byte_len, stdout);
         fputc('\n', stdout);
+        fflush(stdout);
     }
 }
 

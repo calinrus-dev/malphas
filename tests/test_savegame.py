@@ -13,7 +13,7 @@ MANIFEST = "schema=1\nscenes={}\nassets=assets\nsystems=systems\nwidth=1280\nhei
 
 class SaveGameTest(unittest.TestCase):
     def test_play_player_and_other_processes(self) -> None:
-        self.run_suite("tests/test_savegame.mojo", "round", ("fresh", "refused", "failed", "after"))
+        self.run_suite("tests/test_savegame.mojo", "round", ("fresh", "refused", "failed", "after", "pointer"))
 
     def test_goes_on_as_the_saved_game(self) -> None:
         self.run_suite("tests/test_savegame_exact.mojo", "save", ("load", "stacks", "orphan", "damaged", "damaged-physics"))

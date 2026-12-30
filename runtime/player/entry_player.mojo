@@ -48,7 +48,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xC842C5623D092442
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x5F3009695BAC00B5
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -251,11 +251,11 @@ def _orbit_player_camera(mut ecs: World, dx: Float32, dy: Float32):
     scene_state_set(ecs, st)
 
 
-def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: Bool, ticks: UInt64) -> Bool:
+def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: Bool, awaiting_first_tick: Bool) -> Bool:
     """Whether the game has the pointer. A click takes it if the project asked, and Escape or a lost focus give it back.
-    A scene without ticks has not asked yet, so what the last one held stays."""
+    A scene that awaits its first tick has not asked yet, so what the last one held stays."""
     var asked = scene_state_get(world).capture_pointer != 0
-    if not asked and ticks != 0:
+    if not asked and not awaiting_first_tick:
         return False
     var holds = held
     for ev in events[: min(len(events), 64)]:
@@ -476,7 +476,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     else:
         fp[].frame_flags &= ~FRAME_FLAG_SHOW_GUIDES_OVERLAY
     var quits = (fp[].frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0
-    wp[].pointer_held = not quits and _holds_pointer(wp[].ecs, events, wp[].pointer_held, wp[].clock.ticks)
+    wp[].pointer_held = not quits and _holds_pointer(wp[].ecs, events, wp[].pointer_held, wp[].clock.awaiting_first_tick)
     if wp[].pointer_held:
         fp[].frame_flags |= FRAME_FLAG_POINTER_CAPTURE
     else:

@@ -36,7 +36,8 @@ struct SimClock(Movable):
     """The ticks of a game, the poses of the last two, and what they leave for the input map and the log of the host."""
 
     var scene: SIMD[DType.uint8, 32]  # Name of the running scene, for a saved game. Empty without a project
-    var ticks: UInt64  # Since the world was loaded
+    var ticks: UInt64  # Since the scene started. A saved game brings its own
+    var awaiting_first_tick: Bool  # No tick has run in this world yet, also when a saved game brought `ticks`
     var debt: Float64  # Frame time minus tick time: from -FIXED_DT to 0 after a frame, give or take DISPLAY_SLACK
     var blend: PoseBlend  # The host calls `reserve` before the first tick
     var keys_read: Bool  # A tick has read the input map since the last `open_input`
@@ -48,6 +49,7 @@ struct SimClock(Movable):
     def __init__(out self):
         self.scene = SIMD[DType.uint8, 32](0)
         self.ticks = 0
+        self.awaiting_first_tick = True
         self.debt = 0.0
         self.blend = PoseBlend()
         self.keys_read = False
@@ -73,6 +75,7 @@ struct SimClock(Movable):
         keys.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
         self.scene = scene
         self.ticks = 0
+        self.awaiting_first_tick = True
         self.debt = 0.0
         self.blend.forget()
 
@@ -178,6 +181,7 @@ def sim_tick(
     for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):
         _act_on_cue(crossed[i], world, skin, audio, clock.ticks, gpu_telemetry_ptr)
     clock.ticks += 1
+    clock.awaiting_first_tick = False
     rhi_keep_poses(world, clock.blend)
 
 
