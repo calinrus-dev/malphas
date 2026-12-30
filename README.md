@@ -58,15 +58,15 @@
 Prebuilt Linux x86-64 release archive ([releases](https://github.com/calinrus-dev/malphas/releases), [Getting Started](docs/GETTING_STARTED.md), Windows [`scripts/install.ps1`](scripts/install.ps1)). The engine cores need an `x86-64-v3` CPU, with AVX2, FMA and BMI2:
 
 ```bash
-curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.2.1/malphas-0.2.1-linux-x86_64.tar.gz
-mkdir malphas-0.2.1 && tar -xzf malphas-0.2.1-linux-x86_64.tar.gz -C malphas-0.2.1 --strip-components=1 && cd malphas-0.2.1
+curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.3.0/malphas-0.3.0-linux-x86_64.tar.gz
+mkdir malphas-0.3.0 && tar -xzf malphas-0.3.0-linux-x86_64.tar.gz -C malphas-0.3.0 --strip-components=1 && cd malphas-0.3.0
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL and cores
 malphas new ~/games/my-game --template third-person    # blank | third-person
 malphas dev ~/games/my-game                            # open in Malphas Workbench
 ```
 
-From the release after `v0.2.1`, `malphas dev`, `play`, `build`, `check`, `playtest` (Linux) and `pack` compile the systems of a project from the extracted archive, with the Mojo version that built it (`mojo_version` in `manifest.json`), taken from `PATH` or through [Pixi](https://pixi.sh/). To work on the engine itself, use a source checkout (`Git`, `Python 3.11+`, [Pixi](https://pixi.sh/), pinned Mojo `1.3.0` in [`pixi.lock`](pixi.lock)):
+From `v0.3.0`, `malphas dev`, `play`, `build`, `check`, `playtest` (Linux) and `pack` compile the systems of a project from the extracted archive, with the Mojo version that built it (`mojo_version` in `manifest.json`), taken from `PATH` or through [Pixi](https://pixi.sh/). To work on the engine itself, use a source checkout (`Git`, `Python 3.11+`, [Pixi](https://pixi.sh/), pinned Mojo `1.3.0` in [`pixi.lock`](pixi.lock)):
 
 ```bash
 git clone --recurse-submodules https://github.com/calinrus-dev/malphas.git

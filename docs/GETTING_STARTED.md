@@ -8,12 +8,12 @@ Every x86-64 build of the engine cores, prebuilt or from source, targets `x86-64
 
 ### Linux x86-64
 
-Download `malphas-0.2.1-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
+Download `malphas-0.3.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-mkdir malphas-0.2.1
-tar -xzf malphas-0.2.1-linux-x86_64.tar.gz -C malphas-0.2.1 --strip-components=1
-cd malphas-0.2.1
+mkdir malphas-0.3.0
+tar -xzf malphas-0.3.0-linux-x86_64.tar.gz -C malphas-0.3.0 --strip-components=1
+cd malphas-0.3.0
 ./install.sh
 ```
 
@@ -117,7 +117,7 @@ malphas playtest walk.json    # builds, then runs a scripted playtest without a 
 
 Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
 
-The systems compile against the engine sources, which release archives ship after v0.2.1. There, all these commands and `malphas pack` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` still opens the scene then, and shows the error in the Console. From a release it keeps the layout of Workbench in the `.malphas` folder of the project, lists recent projects per project in `.malphas-recent`, and has no [Update panel](WORKBENCH_UPDATE.md). `malphas playtest` needs Linux. To use a [source checkout](SETUP.md) instead, build its PAL, shaders and cores and set `MALPHAS_HOME` to it.
+The systems compile against the engine sources, which release archives ship from `v0.3.0`. There, all these commands and `malphas pack` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` still opens the scene then, and shows the error in the Console. From a release it keeps the layout of Workbench in the `.malphas` folder of the project, lists recent projects per project in `.malphas-recent`, and has no [Update panel](WORKBENCH_UPDATE.md). `malphas playtest` needs Linux. To use a [source checkout](SETUP.md) instead, build its PAL, shaders and cores and set `MALPHAS_HOME` to it.
 
 A build error names the file and line in the project, in the terminal and in the Console of Workbench. `malphas play`, `build` and `check` keep the last four libraries in `.malphas/systems`, one for each version of the project, the engine and the compiler. `build --json` and `check --json` print the result for tools:
 
