@@ -24,9 +24,6 @@ struct TriggerContacts(Copyable, Movable, TrivialRegisterPassable):
     def none() -> Self:
         return Self(0, 0, 0)
 
-    def stayed(self) -> UInt64:
-        return self.inside & ~self.entered
-
 
 struct TriggerSystem(Copyable, Movable):
     """Fixed set of up to `MAX_TRIGGERS` volumes. Each one is a box grown by a radius, and a sphere has an empty box."""

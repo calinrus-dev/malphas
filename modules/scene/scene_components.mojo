@@ -282,9 +282,6 @@ struct Joint(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
     @staticmethod
     def fixed(target: UInt64, a: Vec3f, b: Vec3f) -> Self:
         return Self(JOINT_COMP_FIXED, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, 0.0, 0.0, 1.0, 0.0, 1.0, 0.25, 1.0, -1.0, 0.0, 0.0)
-    @staticmethod
-    def slider(target: UInt64, a: Vec3f, b: Vec3f, axis: Vec3f, low: Float32 = 1.0, high: Float32 = -1.0, speed: Float32 = 0.0, force: Float32 = 0.0) -> Self:
-        return Self(JOINT_COMP_SLIDER, JOINT_COMP_FLAG_ENABLED, target, a.x, a.y, a.z, b.x, b.y, b.z, axis.x, axis.y, axis.z, 0.0, 1.0, 0.25, low, high, speed, force)
 
 
 @fieldwise_init
@@ -373,11 +370,6 @@ struct SceneEnvironment(Copyable, Movable, TrivialRegisterPassable, PersistedCom
     @always_inline
     def studio_default() -> Self:
         return Self(SKY_MODE_STUDIO, -55.56, 31.49, 1.0, 0.0, 1.0, 1.15, 0.12, TONEMAP_AGX, 0.0, 0.0, 0)
-
-    @staticmethod
-    @always_inline
-    def outdoor_daylight() -> Self:
-        return Self(SKY_MODE_ATMOSPHERE, -24.0, 54.0, 1.15, 0.0, 1.0, 1.25, 0.10, TONEMAP_AGX, 0.0012, 0.0, 0)
 
 
 @fieldwise_init

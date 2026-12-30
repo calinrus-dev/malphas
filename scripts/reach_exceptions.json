@@ -438,13 +438,6 @@
       "packages/ecs/world_storage.mojo:ecs_register_event_channel"
     ]
   },
-  "methods:gameplay": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under gameplay on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "modules/gameplay/triggers.mojo:TriggerContacts.stayed"
-    ]
-  },
   "methods:hud": {
     "until": "0.4.0",
     "reason": "Public methods and helpers under hud on product-live structs that no product calls yet. Wire to a product or retire.",
@@ -518,14 +511,6 @@
       "packages/physics/world.mojo:PhysicsWorld.pos_z_span"
     ]
   },
-  "methods:scene": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under scene on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "modules/scene/scene_components.mojo:Joint.slider",
-      "modules/scene/scene_components.mojo:SceneEnvironment.outdoor_daylight"
-    ]
-  },
   "methods:sirius": {
     "until": "0.5.0",
     "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire.",
@@ -564,18 +549,6 @@
       "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.from_name",
       "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.name_equals",
       "packages/vfs/scene_fmt.mojo:MsceneView.payload_span"
-    ]
-  },
-  "methods:workbench": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under workbench on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "runtime/workbench/asset_catalog.mojo:AssetShelf.set_name",
-      "runtime/workbench/editor_ids.mojo:EditorIdTable.release_slot",
-      "runtime/workbench/editor_ids.mojo:EditorIdTable.resolve_entity",
-      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_slab_kib",
-      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.ecs_total_mib",
-      "runtime/workbench/profiler_history.mojo:SubsystemMemoryStats.total_cpu_mib"
     ]
   }
 }

@@ -183,7 +183,6 @@ def asset_browser_scan_pak(
     free_fn: FreePagesFn,
 ):
     """Inspects local MPAK0001 archives through malphas_vfs + HostIoTable (0 resident memory kept)."""
-    state.asset_shelf.invalidate_names()
     state.pak_scanned = 1
     state.pak_ok = 0
     state.pak_entry_count = 0
@@ -348,11 +347,9 @@ def draw_asset_browser_body(
         elif not recent and state.asset_filter != ASSET_FILTER_ALL and sp.category != state.asset_filter:
             continue
         if state.asset_search_len > 0:
-            var name = state.asset_shelf.name(sp.prefab_id)
             var own = sp.name.as_bytes()
             if not ascii_contains_ci(
-                name.unsafe_ptr() if len(name) > 0 else own.unsafe_ptr(), len(name) if len(name) > 0 else len(own),
-                text_ptr(state.asset_search_buf), Int(state.asset_search_len),
+                own.unsafe_ptr().as_imm(), len(own), text_ptr(state.asset_search_buf), Int(state.asset_search_len),
             ):
                 continue
         vis_idx[vis_cnt] = i
@@ -474,12 +471,8 @@ def draw_asset_browser_body(
                 var tw = max(cr.x1() - tx - pad, Float32(20.0))
                 var title_h = cr.h * Float32(0.52)
                 var title = UiRect(tx, cr.y + th.scaled(4), max(pin.x - tx - th.pad_xs, Float32(0)), title_h)
-                var pack_name = state.asset_shelf.name(spec.prefab_id)
-                if len(pack_name) > 0:
-                    ui_label_span(state.ui_ctx, title, pack_name, th.text_primary, th.font_sm)
-                else:
-                    ui_label(state.ui_ctx, title, spec.name, th.text_primary, th.font_sm)
-                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), String("Pack prefab") if len(pack_name) > 0 else spec.detail, th.text_muted, th.font_sm)
+                ui_label(state.ui_ctx, title, spec.name, th.text_primary, th.font_sm)
+                ui_label(state.ui_ctx, UiRect(tx, cr.y + title_h, tw, cr.h - title_h - th.scaled(4.0)), spec.detail, th.text_muted, th.font_sm)
                 if ui_toggle_pill(state.ui_ctx, ui_id_u64(cid, 1), pin, String("Pin"), state.asset_shelf.favorite(spec.prefab_id)):
                     state.asset_shelf.toggle(spec.prefab_id)
                     state.layout_dirty = 1

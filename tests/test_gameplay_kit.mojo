@@ -191,7 +191,7 @@ def test_triggers_enter_stay_and_exit() raises:
     for step in steps:
         triggers.update(a, Vec3f(step[0], 0.0, 0.0))
         assert_equal(a.entered, step[1])
-        assert_equal(a.stayed(), step[2])
+        assert_equal(a.inside & ~a.entered, step[2])
         assert_equal(a.exited, step[3])
     assert_equal(b.inside, 0)
 
