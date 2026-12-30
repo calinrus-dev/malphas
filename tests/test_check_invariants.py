@@ -238,6 +238,9 @@ class InvariantTest(unittest.TestCase):
         buffer, quads, button = "modules/sim_runtime/hud_resource.mojo", "packages/hud/draw_list.mojo", "packages/hud/button.mojo"
         blend, archetype = "modules/renderer/pose_blend.mojo", "packages/ecs/archetype.mojo"
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
+        scene, slots = (f"modules/scene/{name}.mojo" for name in ("scene_state", "gpu_slots"))
+        motions, cues, plays = (f"modules/sim_runtime/{name}_resource.mojo" for name in ("motion", "cue", "clip"))
+        request = "modules/sim_runtime/scene_request.mojo"
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -267,6 +270,12 @@ class InvariantTest(unittest.TestCase):
             ("pose blend pages", blend, "(size_of[PoseEntry]() + 4)", "(size_of[PoseEntry]() + 8)"),
             ("entity capacity", archetype, "DEFAULT_MAX_ENTITIES: Int = 4096", "DEFAULT_MAX_ENTITIES: Int = 8192"),
             ("TreeRow type", tree, "    var depth: UInt16", "    var depth: UInt32"),
+            ("SceneState type", scene, "    var orbit_leads: UInt32", "    var orbit_leads: Float32"),
+            ("GpuSlotTable type", slots, "    var pad0: UInt64", "    var pad0: Int64"),
+            ("MotionQueue field", motions, "    var reported: Bool", "    var added: UInt32\n    var reported: Bool"),
+            ("CueQueue type", cues, "    var count: Int\n", "    var count: UInt32\n"),
+            ("ClipQueue type", plays, "    var music_path: UInt64", "    var music_path: UInt32"),
+            ("SceneRequest field order", request, "    var quit: Bool\n    var load: Bool", "    var load: Bool\n    var quit: Bool"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
@@ -277,7 +286,8 @@ class InvariantTest(unittest.TestCase):
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
                 if path in (ids, tree):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
-                self.assertEqual([error.split()[1].rstrip(":") for error in errors], covered, errors)
+                stale = [f"ABI-001 {guard}: {gate.SCHEMA_GUARDS[guard]} is" for guard in covered]
+                self.assertEqual([error.split(" 0x")[0] for error in errors], stale, errors)
 
     @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
     def test_union_cases_change_the_hash(self):
