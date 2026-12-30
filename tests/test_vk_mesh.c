@@ -552,6 +552,44 @@ static int check_full_pack_import(void) {
     return remove(glb) | remove(pack);
 }
 
+/* An import that a larger pack leaves without rows is an error, not the ids of meshes of the pack. A smaller pack brings it back. */
+static int check_import_left_out(void) {
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    const char *pack = "build/test_left_out.mpak", *two = "build/left_out2.glb", *one = "build/left_out1.glb";
+    MalphasGlbImport got;
+
+    MeshImport last = { .mesh_count = 1u }, row = { .next = &last, .mesh_count = 1u };
+    r.imports = &row;
+    number_imports(&r, FIRST_POSED_MESH - 2u, 0u);
+    CHECK(row.result.first_mesh_id == FIRST_POSED_MESH - 2u && last.result.first_mesh_id == FIRST_POSED_MESH - 1u);
+    number_imports(&r, FIRST_POSED_MESH - 1u, 0u);
+    CHECK(row.result.first_mesh_id == FIRST_POSED_MESH - 1u && last.result.first_mesh_id == MAX_MESH_ASSETS);
+    r.imports = NULL;
+
+    CHECK(write_triangle(two, 0.0f, 2u) && write_triangle(one, 1.0f, 1u));
+    g_backed = 1;
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, two, 0u, &got) == 0 && got.first_mesh_id == FIRST_POSED_MESH - 2u);
+
+    CHECK(write_full_pack(pack, MAX_MESH_ASSETS) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == MAX_MESH_ASSETS);
+    for (uint32_t wait = 0u; wait < 2u; ++wait)
+        CHECK(malphas_vk_renderer_import_glb(&r, two, wait, &got) == -1 && strstr(got.message, "mesh pool is full") && !got.instances_ptr);
+    CHECK(malphas_vk_renderer_import_glb(&r, NULL, FIRST_POSED_MESH - 1u, &got) == -1);
+
+    /* One row is free, but imports keep their order. */
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 1u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, one, 0u, &got) == -1 && strstr(got.message, "mesh pool is full") && r.mesh_count == FIRST_POSED_MESH - 1u);
+
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(malphas_vk_renderer_import_glb(&r, two, 0u, &got) == 0 && got.first_mesh_id == FIRST_POSED_MESH - 2u && r.mesh_count == FIRST_POSED_MESH);
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    g_backed = 0;
+    return remove(two) | remove(one) | remove(pack);
+}
+
 /* An import leaves the textures of the live pack alone, and brings the pack back after a reload that lost it. */
 static int check_pack_import(void) {
     static const char* const paths[3] = { "build/pack0.glb", "build/pack1.glb", "build/pack2.glb" };
@@ -596,6 +634,7 @@ int main(void) {
     CHECK(check_import_batch() == 0);
     CHECK(check_pack_import() == 0);
     CHECK(check_full_pack_import() == 0);
+    CHECK(check_import_left_out() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];

@@ -376,6 +376,7 @@ static int check_failed_mesh_blas(MalphasVkRenderer* r, MalphasHostRenderTable* 
     for (int step = 0; step < 8; ++step) { /* each structure, then each buffer: three of BLASes, the scratch and the table */
         if (step < 3) g_as_left = step;
         else g_buffers_left = step - 3;
+        r->rt_tlas_built = 4u;
         CHECK(replace_mesh_blas(r, NULL, NULL, NULL) != 0, "the failure is reported");
         g_as_left = g_buffers_left = INT32_MAX;
         CHECK(g_live_buffers == live && g_live_as == live_as && !g_bad_destroys, "the partial set is gone");

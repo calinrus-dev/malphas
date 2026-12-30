@@ -275,6 +275,7 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_
     free(data);
     const MeshImport* it = problem ? NULL : *link;
     if (it && mesh_id == 0u && commit_imports(r) != 0) problem = "The mesh pool could not be rebuilt";
+    else if (it && it->result.first_mesh_id == MAX_MESH_ASSETS) problem = "The mesh pool is full";
     if (problem && problem != out->message) snprintf(out->message, sizeof(out->message), "%s", problem);
     if (problem) {
         fprintf(stderr, "error: cannot import '%s': %s\n", path, out->message);

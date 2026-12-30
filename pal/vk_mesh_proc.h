@@ -65,13 +65,16 @@ static uint32_t append_import_materials(
     return count;
 }
 
-/* The ids change only once the pool that they lead to is live. */
+/* The ids change only once the pool that they lead to is live. Imports that append_imports left out get MAX_MESH_ASSETS,
+ * which is past every row. */
 static void number_imports(const MalphasVkRenderer* r, uint32_t meshes, uint32_t mats) {
-    for (MeshImport* it = r->imports; it && meshes + it->mesh_count <= FIRST_POSED_MESH; it = it->next) {
+    MeshImport* it = r->imports;
+    for (; it && meshes + it->mesh_count <= FIRST_POSED_MESH; it = it->next) {
         it->result.first_mesh_id = meshes;
         meshes += it->mesh_count;
     }
-    for (MeshImport* it = r->imports; it && mats + it->material_count <= MALPHAS_MAX_GPU_MATERIALS; it = it->next) {
+    for (; it; it = it->next) it->result.first_mesh_id = MAX_MESH_ASSETS;
+    for (it = r->imports; it && mats + it->material_count <= MALPHAS_MAX_GPU_MATERIALS; it = it->next) {
         it->result.first_material_id = mats + 1u;
         mats += it->material_count;
     }
