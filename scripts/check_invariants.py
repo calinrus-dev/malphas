@@ -47,6 +47,8 @@ BLOCK_LAYOUTS = {
     ),
     "MalphasAudioWorld": ("FDTD_IR_MAX_LEN", "TILE_WIDTH"),
     "ClipVoices": ("AUDIO_CLIP_BYTES", "AUDIO_CLIP_VOICES"),  # The size to free, and the voices that a reset lays out again
+    "EditorIdTable": ("EditorIdSlot", "EDITOR_ID_SLOTS"),  # A reload keeps the table, and its capacity, of the old library
+    "HudBuffer": ("HudQuad", "_BUFFER_BYTES"),
 }
 
 CORE_PACKAGES = frozenset({
