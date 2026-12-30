@@ -596,3 +596,4 @@ def skin_runtime_release(mut rt: SkinRuntime, frame: FrameState, free_fn: FreePa
 def verify_skin_runtime_layouts():
     verify_skin_graph_layouts()
     comptime assert size_of[SkinRuntime]() == 64
+    comptime assert size_of[SkinSlot]() == 224

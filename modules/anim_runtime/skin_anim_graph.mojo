@@ -470,3 +470,4 @@ def verify_skin_graph_layouts():
     comptime assert size_of[SkinChannel]() == 16
     comptime assert size_of[SkinLayerConfig]() == 32
     comptime assert size_of[SkinIkConfig]() == 64
+    comptime assert size_of[SkinGraphSlot]() == 19904

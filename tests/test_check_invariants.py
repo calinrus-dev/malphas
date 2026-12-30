@@ -225,6 +225,28 @@ class InvariantTest(unittest.TestCase):
         constants = {"WORKBENCH_SCHEMA_HASH", "PLAYER_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"}
         self.assertEqual({e.split(": ")[1].split()[0] for e in errors}, constants)
 
+    def test_skin_block_layout_changes_both_hosts(self):
+        """SkinRuntime holds the address of its slots as a UInt64, so the hashes must follow the block and not only the fields."""
+        files = gate._schema_files(ROOT)
+        hosts = ("EditorWorldState", "PlayerWorldState")
+        base = gate.derived_schema_hashes(ROOT)
+        runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
+        cases = [
+            ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
+            ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
+            ("SkinBlend field", graph, "    var param_before: Float32", "    var added: UInt32\n    var param_before: Float32"),
+            ("SkinLayerConfig type", graph, "    var additive: UInt32", "    var additive: Float32"),
+            ("SkinIkConfig type", graph, "    var mid_bone: UInt32", "    var mid_bone: Int32"),
+            ("instance count", runtime, "SKIN_RUNTIME_MAX_INSTANCES: Int = 64", "SKIN_RUNTIME_MAX_INSTANCES: Int = 32"),
+        ]
+        for name, path, old, new in cases:
+            with self.subTest(name):
+                self.assertEqual(files[path].count(old), 1)
+                edited = files | {path: files[path].replace(old, new)}
+                with mock.patch.object(gate, "_schema_files", return_value=edited):
+                    after = gate.derived_schema_hashes(ROOT)
+                self.assertEqual([host for host in hosts if after[host][2] != base[host][2]], list(hosts))
+
     def check_reach(self, cases: list[tuple[str, dict[str, str], list[str]]]) -> None:
         """Compares the start of each REACH-001 error for REACH and these edits with the expected ones."""
         for name, edits, expected in cases:
