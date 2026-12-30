@@ -14,12 +14,13 @@ from workbench.documents import (
 from workbench.play_session import pie_enter, scene_load_default
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import (
-    CloseChoice, recovery_due, recovery_open, recovery_retire, recovery_save_if_due, recovery_save_on_shutdown,
-    recovery_tick, resolve_close,
+    RETIRE_FAILED, CloseChoice, draw_recovery_banner, recovery_due, recovery_open, recovery_retire, recovery_save_if_due,
+    recovery_save_on_shutdown, recovery_tick, resolve_close,
 )
 from workbench.state import EditorWorldState, RecoverySession, editor_set_custom_accent
 from workbench.state_fmt import text_ptr
 from workbench.undo import undo_push
+from ui.ui import UIPrimitive, UiRect, ui_begin_frame, ui_end_frame
 from scene_fixtures import (
     WRITE_FAILS, disk_counter, disk_exists, disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, move_x, name_scene, run,
     use_project,
@@ -29,6 +30,8 @@ from workbench.workspace_io import (
     workbench_layout_flush,
     workbench_layout_load,
 )
+
+comptime LOGGED_BYTES: Int = 6  # The word after FILE_TABLE.
 
 
 def check_native_close(mut state: EditorWorldState, mut frame: FrameState) raises:
@@ -200,16 +203,66 @@ def check_retire_without_delete() raises:
     """A host that cannot delete the copy empties it, and a copy that stays is reported."""
     var dir = disk_temp_dir()
     var copy = dir + "/hall.mscene.recovery"
-    disk_write(copy, [1, 2, 3])
-    var io = disk_io()
-    io.file_table_ptr = 0
     var session = RecoverySession()
     var bytes = copy.as_bytes()
     for i in range(len(bytes)): session.path[i] = bytes[i]
+    for locked in [False, True]:
+        var io = disk_io(locked)
+        if not locked: io.file_table_ptr = 0
+        disk_write(copy, [1, 2, 3])
+        for fails in [True, False]:
+            disk_counter(WRITE_FAILS)[] = UInt64(fails)
+            assert_equal(recovery_retire(session, UInt64(Int(Pointer(to=io)))), not fails)
+            assert_equal(len(disk_read(copy)), 3 if fails else 0)
+        _ = io.audio_table_ptr
+    disk_remove_dir(dir, ["hall.mscene.recovery"])
+
+
+def _count_log(level: UInt32, text: Pointer[UInt8, ImmAnyOrigin], length: UInt32) abi("C"):
+    disk_counter(LOGGED_BYTES)[] += UInt64(length)
+
+
+def check_locked_copy_is_reported() raises:
+    """Discard copy keeps its offer while the copy stays, and a close writes the warning to the host log."""
+    var dir = disk_temp_dir()
+    var copy = dir + "/hall.mscene.recovery"
+    disk_write(copy, [1, 2, 3])
+    var io = disk_io(locked=True)
+    var frame = _make_empty_frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    use_project(state, dir)
+    name_scene(state, "hall")
+    _ = recovery_tick(state, frame, _test_alloc_pages, _test_free_pages)
+    assert_true(state.recovery.pending)
+
+    comptime PRIM_BYTES: UInt64 = 1 << 20
+    var pages = _test_alloc_pages(PRIM_BYTES, 64).value()
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(pages))
     for fails in [True, False]:
         disk_counter(WRITE_FAILS)[] = UInt64(fails)
-        assert_equal(recovery_retire(session, UInt64(Int(Pointer(to=io)))), not fails)
+        for pressed in [True, False]:
+            ui_begin_frame(state.ui_ctx, 1280, 720, 1, prims, 1024, None, 0, 1)
+            state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y = 618, 668  # Discard copy
+            state.ui_ctx.input.mouse_pressed_mask = 2 if pressed else 0
+            state.ui_ctx.input.mouse_down_mask = 2 if pressed else 0
+            state.ui_ctx.input.mouse_released_mask = 0 if pressed else 2
+            draw_recovery_banner(state, frame, UiRect(0, 0, 1280, 720), _test_alloc_pages, _test_free_pages)
+            _ = ui_end_frame(state.ui_ctx)
+        assert_equal(state.recovery.pending, fails)
         assert_equal(len(disk_read(copy)), 3 if fails else 0)
+    _test_free_pages(pages, PRIM_BYTES)
+
+    for fails in [True, False]:
+        disk_counter(WRITE_FAILS)[] = UInt64(fails)
+        disk_counter(LOGGED_BYTES)[] = 0
+        state.recovery.owns = True
+        frame.frame_flags = FRAME_FLAG_CLOSE_REQUEST
+        handle_close(state, frame, CloseChoice.wait, _test_alloc_pages, _test_free_pages, _count_log)
+        assert_true((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0)
+        assert_equal(Int(disk_counter(LOGGED_BYTES)[]), RETIRE_FAILED.byte_length() if fails else 0)
+    editor_world_destroy(state, _test_free_pages)
     _ = io.audio_table_ptr
     disk_remove_dir(dir, ["hall.mscene.recovery"])
 
@@ -286,6 +339,7 @@ def main() raises:
     check_crash_copy()
     check_copy_after_play()
     check_retire_without_delete()
+    check_locked_copy_is_reported()
 
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]

@@ -1,7 +1,7 @@
 """Negotiate native window close after processing the current frame's edits."""
 
 from abi.host import (
-    AllocPagesFn, FrameState, FreePagesFn, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST,
+    AllocPagesFn, FrameState, FreePagesFn, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_CLOSE_REQUEST, LogMsgFn,
 )
 from ui.input import UI_KEY_ESC
 from ui.ui import UiRect, ui_id, ui_label, ui_overlay_begin, ui_overlay_end, ui_panel, ui_toggle_pill
@@ -92,10 +92,12 @@ def _negotiate_close(
 
 def handle_close(
     mut state: EditorWorldState, mut frame: FrameState, choice: CloseChoice,
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, log_fn: Optional[LogMsgFn] = None,
 ):
     _negotiate_close(state, frame, choice, alloc_fn, free_fn)
     # No further tick runs after approval. A copy of saved work must not be offered next time.
     if (frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0 and state.recovery.owns and not content_dirty(state):
         if not recovery_retire(state.recovery, frame.io_table_ptr):
             editor_set_status(state, RETIRE_FAILED, LOG_WARN)
+            if log_fn:  # The status bar closes with the window.
+                log_fn.value()(UInt32(LOG_WARN), RETIRE_FAILED.unsafe_ptr(), UInt32(RETIRE_FAILED.byte_length()))

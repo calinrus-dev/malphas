@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from malphas_ctl import advance_play  # noqa: E402
 from package_project_player import build_project_player_bundle  # noqa: E402
-from playtest_runner import _editor  # noqa: E402
+from playtest_runner import _editor, warm_up  # noqa: E402
 from project_build import _with_systems  # noqa: E402
 from run_host import build_host_command  # noqa: E402
 from test_playable_slice import (  # noqa: E402
@@ -212,16 +213,10 @@ class FpsIntegrationTest(unittest.TestCase):
                     self.assertTrue(reply.get("ok"), reply)
                 hashes.append(reply["state_hash"])
 
-            def warm() -> None:
-                deadline = time.monotonic() + STARTUP
-                while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):
-                    self.assertLess(time.monotonic(), deadline, "Workbench did not answer play_state")
-                    time.sleep(0.1)
-
-            warm()  # Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout.
+            warm_up(ask)
             reply = ask({"tool": "load_scene", "name": "yard"})
             self.assertTrue(reply.get("ok"), reply)
-            warm()
+            warm_up(ask)
             reply = ask({"tool": "play_toggle", "paused": True})
             self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
@@ -242,13 +237,19 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertIn("SHOT foe_0 0 3 0 1", log)  # A death, which despawns the foe
         self.assertEqual(self.play_ticks("second", 31, shots=3)[0], first)
         other = self.play_ticks("other", 30, shots=3)[0]
-        self.assertEqual(other[0], first[0])
+        self.assertEqual(other[:7], first[:7])  # Three shots of two steps each and the walk, up to the turn
         self.assertNotEqual(other[-1], first[-1])  # The same number of ticks, one of them without the turn
         self.assertNotIn("DEAD", log)
 
     def test_scenes_match_their_script(self) -> None:
-        run = subprocess.run([sys.executable, SAMPLE / "build_scenes.py", "--check"], capture_output=True, text=True, timeout=120)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        with subprocess.Popen([sys.executable, SAMPLE / "build_scenes.py", "--check"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, start_new_session=True) as run:
+            try:
+                output = run.communicate(timeout=120)[0]
+            except BaseException:
+                os.killpg(run.pid, signal.SIGKILL)  # The script and its editor
+                raise
+        self.assertEqual(run.returncode, 0, output)
 
     def test_foes_kill_an_idle_player(self) -> None:
         log = self.play_ticks("idle", 31, idle=700)[1].splitlines()

@@ -5,6 +5,7 @@ from abi.host import (
     DispatchJobsFn,
     FrameState,
     FreePagesFn,
+    LogMsgFn,
     VkCaps,
     EVENT_FOCUS_LOST,
     EVENT_KEY,
@@ -449,6 +450,7 @@ def step_workbench_world(
     free_fn: FreePagesFn,
     dispatch_fn: Optional[DispatchJobsFn],
     has_dispatch: Bool,
+    log_fn: Optional[LogMsgFn] = None,
 ) -> UInt32:
     """
     Godot-Class Modular Workbench Orchestrator:
@@ -720,7 +722,7 @@ def step_workbench_world(
         or _theme_key(state) != theme_key or _console_h(state) != console_before
     ) else 0
     ecs_clear_dirty_channel(state.ecs.raw_mut(), 3)
-    handle_close(state, frame, close_choice, alloc_fn, free_fn)
+    handle_close(state, frame, close_choice, alloc_fn, free_fn, log_fn)
     var count = ui_end_frame(state.ui_ctx)
     state.ui_counts[slice] = count if frame.request_idle_wait != 0 else 0
     if frame.request_idle_wait == 0:

@@ -196,6 +196,15 @@ def _editor(command: list[str], env: dict[str, str], folder: Path) -> Iterator[A
             host.kill()
 
 
+def warm_up(ask: Ask) -> None:
+    """Waits for three answers in a row. Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout."""
+    deadline = time.monotonic() + START_S
+    while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):
+        if time.monotonic() > deadline:
+            raise ValueError("the editor did not answer play_state")
+        time.sleep(0.1)
+
+
 def _play(script: dict[str, Any], ask: Ask, result: dict[str, Any]) -> None:
     """Runs the script and records its progress in `result`, with the newest Console lines after a failure."""
     test = Playtest(script["steps"], ask)

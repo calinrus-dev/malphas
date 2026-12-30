@@ -125,6 +125,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             h[].free_pages_fn,
             h[].dispatch_jobs_fn,
             True,
+            h[].log_msg_fn,
         )
     return 0
 
