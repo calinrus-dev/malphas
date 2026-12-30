@@ -17,7 +17,7 @@ from .types import (
 )
 
 # Bump it whenever the fields below or the meaning of a column change. The systems module of a project reads this world.
-comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0xF58130626C02E47F
+comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0x81303A065D9EF914
 comptime MAX_PLANE_BODIES: Int = 32
 # Largest over smallest moment of inertia: a 1 m rod keeps its own down to 0.8 mm of half thickness.
 comptime MAX_INERTIA_RATIO: Float32 = 2e5

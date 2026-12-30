@@ -39,7 +39,8 @@ SCHEMA_GUARDS = {
 # block out. The expression of a constant leads to the others that it uses.
 BLOCK_LAYOUTS = {
     "SkinRuntime": ("_BLOCK_BYTES",),
-    "PhysicsWorld": ("ContactManifold", "CONTACTS_PER_BODY", "MAX_PLANE_BODIES"),
+    "PhysicsWorld": ("ContactManifold", "CONTACTS_PER_BODY", "MAX_PLANE_BODIES", "PhysicsHull", "PhysicsMesh"),
+    "PhysicsMesh": ("MeshTriangle", "MeshNode"),
     "SolverArrays": (
         "ContactPatch", "PAIRS_PER_BODY", "PATCHES_PER_BODY", "CONTACT_COLORS", "CONTACT_TILE_ROWS", "SWEEP_COLUMNS",
         "STATE_FLOATS", "STATE_DQW", "STATE_QW", "TILE_WIDTH",
@@ -83,7 +84,7 @@ OUT_PARAM_ALLOWED = {
 RAW_WORLD_RE = re.compile(r"\.raw(?:_mut)?\s*\(")
 
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
-STRUCT_RE = re.compile(r"(?:struct|enum)\s+(\w+)")
+STRUCT_RE = re.compile(r"(?:struct|enum|union)\s+(\w+)")
 COMPTIME_RE = re.compile(r"comptime\s+(\w+)[^=]*=\s*(.+)")
 DEF_RE = re.compile(r"(?:def|fn)\s+(\w+)")
 LOCAL_ADDRESS_RE = re.compile(r"\(\s*to=(\w+)\s*\)|\b(\w+)\.unsafe_ptr\(\)")
@@ -123,7 +124,7 @@ C_VALUE_RE = re.compile(r"^[ \t]*(?:#[ \t]*define|static const uint)[ \t]+(\w+)[
 
 
 def layout_definitions(files: dict[str, str]) -> dict[str, set[str]]:
-    """Maps each struct to its fields and each enum to its cases, in order, and each constant to its value."""
+    """Maps each struct to its fields and each enum or union to its cases, in order, and each constant to its value."""
     found: dict[str, set[str]] = {}
     for path, text in files.items():
         if path.endswith(".h"):

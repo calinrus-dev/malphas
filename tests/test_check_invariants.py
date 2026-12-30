@@ -234,6 +234,7 @@ class InvariantTest(unittest.TestCase):
         base = gate.derived_schema_hashes(ROOT)
         runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
         contact, storage, world = (f"packages/physics/{name}.mojo" for name in ("contact", "storage", "world"))
+        hull, mesh = (f"packages/physics/{name}.mojo" for name in ("hull", "mesh"))
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
@@ -247,6 +248,10 @@ class InvariantTest(unittest.TestCase):
             ("solver body size", storage, "STATE_FLOATS: Int = 32", "STATE_FLOATS: Int = 40"),
             ("sweep columns", storage, "SWEEP_COLUMNS: Int = 15", "SWEEP_COLUMNS: Int = 16"),
             ("plane capacity", world, "MAX_PLANE_BODIES: Int = 32", "MAX_PLANE_BODIES: Int = 64"),
+            ("PhysicsHull field", hull, "    var inner: Float32", "    var added: UInt32\n    var inner: Float32"),
+            ("PhysicsMesh type", mesh, "    var bytes: UInt64", "    var bytes: Int64"),
+            ("MeshTriangle field order", mesh, "    var a: Vec3f\n    var b: Vec3f\n", "    var b: Vec3f\n    var a: Vec3f\n"),
+            ("MeshNode type", mesh, "    var child: TileU32", "    var child: TileF32"),
             ("impulse response length", audio, "FDTD_IR_MAX_LEN: Int = 2048", "FDTD_IR_MAX_LEN: Int = 4096"),
             ("clip voices", clips, "AUDIO_CLIP_VOICES: Int = 32", "AUDIO_CLIP_VOICES: Int = 64"),
             ("clip pages", clips, "AUDIO_CLIP_BYTES: Int = 32 *", "AUDIO_CLIP_BYTES: Int = 64 *"),
@@ -259,6 +264,24 @@ class InvariantTest(unittest.TestCase):
                     after = gate.derived_schema_hashes(ROOT)
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
                 self.assertEqual([guard for guard in base if after[guard][2] != base[guard][2]], covered)
+
+    @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
+    def test_union_cases_change_the_hash(self):
+        types = "runtime/workbench/state_types.mojo"
+        union = "union LogKind(Copyable):\n    case text(Int32)\n    case value(Float32)\n"
+        files = FILES | {types: TYPES.replace("kind: Int32", "kind: LogKind") + union}
+        cases = [
+            ("payload type", "value(Float32)", "value(Float64)"),
+            ("case order", "    case text(Int32)\n    case value(Float32)\n", "    case value(Float32)\n    case text(Int32)\n"),
+        ]
+        with mock.patch.object(gate, "_schema_files", return_value=files):
+            base = gate.derived_schema_hashes(ROOT)
+        for name, old, new in cases:
+            with self.subTest(name):
+                edited = files | {types: files[types].replace(old, new)}
+                with mock.patch.object(gate, "_schema_files", return_value=edited):
+                    after = gate.derived_schema_hashes(ROOT)
+                self.assertEqual([guard for guard in base if after[guard][2] != base[guard][2]], ["EditorWorldState"])
 
     def test_missing_block_symbol_is_named(self):
         """--fix-schema must not accept a hash that leaves the block out."""
