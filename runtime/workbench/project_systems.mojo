@@ -1,8 +1,7 @@
 """Run an explicitly selected project's module on the disposable Play world."""
 
-from std.sys import size_of
 from abi.host import (
-    FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn,
+    FRAME_FLAG_POINTER_CAPTURE, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn,
 )
 from input import RawInputEvent
 from hud_overlay import hud_draw_viewport
@@ -21,19 +20,7 @@ from workbench.state import (
     ViewportDrag, append_log_line, editor_set_status,
 )
 from workbench.play_session import log_kept, pie_enter_scene
-
-
-def _project_service(frame: FrameState) -> Optional[ProjectIo]:
-    """The table of the project launcher, which extends the I/O table of the frame."""
-    comptime assert size_of[ProjectIo]() == 152
-    if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
-        return None
-    return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
-
-
-def _launched_root(service: ProjectIo) -> Pointer[UInt8, ImmAnyOrigin]:
-    """The folder of the launched project as a C string. Only while `root` is not 0."""
-    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+from workbench.project import _launched_root, _project_service, launched_project_io
 
 
 def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
@@ -74,18 +61,7 @@ def sync_project(mut state: EditorWorldState, mut frame: FrameState, alloc_fn: A
 
 def current_project_io(state: EditorWorldState, frame: FrameState) -> Optional[ProjectIo]:
     """The module belongs only to the project selected when launching Workbench."""
-    var launched = _project_service(frame)
-    if not launched:
-        return None
-    var service = launched.value()
-    var n = Int(state.document.project.length)
-    if service.root == 0 or n == 0:
-        return None
-    var root = _launched_root(service)
-    for i in range(n):
-        if state.document.project.root[i] != root[unsafe_offset=i]: return None
-    if root[unsafe_offset=n] != 0: return None
-    return service
+    return launched_project_io(state.document.project, frame)
 
 
 def systems_status(state: EditorWorldState, frame: FrameState) -> Tuple[StaticString, Int]:

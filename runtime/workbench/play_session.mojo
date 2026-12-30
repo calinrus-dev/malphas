@@ -57,7 +57,7 @@ from vfs.vfs import (
 )
 from workbench.command_types import CMD_LOAD_SCENE
 from workbench.mesh_sources import rebind_scene_meshes
-from workbench.project import ProjectSpec, read_project
+from workbench.project import ProjectSpec, launched_project_io, read_project
 from workbench.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PAUSED,
@@ -663,8 +663,12 @@ def open_project(
     if not read_project(project, frame.io_table_ptr, text_ptr(state.project_request), length):
         editor_set_status(state, "Cannot read malphas.project or unsupported schema", LOG_WARN)
         return False
-    if frame.gpu_telemetry_ptr != 0 and not state.meshes.builtin_pool:
-        editor_set_status(state, "Requires built-in meshes. Launch the project editor", LOG_WARN)
+    # The host loads the scene pack of the project it starts with. Another folder would get the wrong meshes.
+    var own_pack = project.has_pack and Bool(launched_project_io(project, frame))
+    if frame.gpu_telemetry_ptr != 0 and not state.meshes.builtin_pool and not own_pack:
+        editor_set_status(
+            state, "Launch the project editor with this project to load its pack" if project.has_pack
+            else "Requires built-in meshes. Launch the project editor", LOG_WARN)
         return False
     var previous = state.document
     state.document = SceneDocument.empty()

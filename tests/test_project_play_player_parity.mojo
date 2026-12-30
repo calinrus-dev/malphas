@@ -480,7 +480,7 @@ def check_same_tick(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt6
     ]
     var gpu = GpuTelemetry.empty()
     gpu.swarm_table_ptr = UInt64(Int(tables.unsafe_ptr()))
-    gpu.reserved0 = MESH_POOL_BUILTIN  # With a GPU, Workbench opens a project only on the built-in meshes.
+    gpu.reserved0 = MESH_POOL_BUILTIN  # With a GPU, Workbench opens a project without `pak=` only on the built-in meshes.
     gpu.mesh_count = 3
     var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
 

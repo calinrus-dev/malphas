@@ -26,7 +26,7 @@ from scene.scene_animation import SCENE_CUE_CAPACITY
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
 from anim_runtime.skin_cues import skin_cue_track
-from anim_runtime.skin_instances import skin_runtime_owner
+from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from animation.cues import AnimCue
 from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
@@ -449,9 +449,12 @@ def draw_inspector_panel(
 
     # Skeletal Animation & Morph Targets Card (bilingual CMD_SET_ANIM)
     if state.skin.slot_count > 0:
-        var sl = skin_runtime_get_slot(state.skin, 0)
+        # The selected object if it has a pose, or else the driver of slot 0.
+        var pose = skin_runtime_pose(state.skin, eid) if eid != INVALID_ENTITY else -1
+        var object = eid if pose >= 0 else INVALID_ENTITY
+        var sl = skin_runtime_get_slot(state.skin, max(pose, 0))
         var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
-        var owner = skin_runtime_owner(state.ecs, state.skin, 0)  # Without one, no object can hold weights or cues.
+        var owner = eid if pose >= 0 else skin_runtime_owner(state.ecs, state.skin, 0)  # Without one, no object can hold weights or cues.
         var driven = owner != INVALID_ENTITY
         var n_morphs = min(Int(sl.desc.morph_target_count), 4) if driven else 0
         var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
@@ -467,13 +470,13 @@ def draw_inspector_panel(
         var play_w = state.ui_ctx.theme.scaled(58.0)
         if ui_button(state.ui_ctx, ui_id("anim_play"), UiRect(ar.x + pad, ay, play_w, row_h), String("Pause") if sl.playing != 0 else String("Play")):
             var ac = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
-            ac.arg0 = 0; ac.arg1 = 0; ac.f0 = Float32(0.0) if sl.playing != 0 else Float32(1.0)
+            ac.entity_id = object; ac.arg1 = 0; ac.f0 = Float32(0.0) if sl.playing != 0 else Float32(1.0)
             _ = editor_dispatch_command(state, frame, ac, alloc_fn, free_fn)
         var sp_v = sl.speed
         var sp_r = UiRect(ar.x + pad + play_w + gap, ay, max(aw - play_w - gap, Float32(44.0)), row_h)
         if ui_float_scrubber(state.ui_ctx, ui_id("anim_spd"), sp_r, String("x"), sp_v, 0.02, 0.0, 3.0, 0, 2).changed:
             var sc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
-            sc.arg0 = 0; sc.arg1 = 2; sc.f0 = sp_v; sc.merge_key = ui_id("anim_spd")
+            sc.entity_id = object; sc.arg1 = 2; sc.f0 = sp_v; sc.merge_key = ui_id_u64(ui_id("anim_spd"), object)
             _ = editor_dispatch_command(state, frame, sc, alloc_fn, free_fn)
         ay += row_h + gap
         if n_clips > 1:
@@ -482,7 +485,7 @@ def draw_inspector_panel(
                 var lbl = String("C0") if ci == 0 else (String("C1") if ci == 1 else (String("C2") if ci == 2 else String("C3")))
                 if ui_button(state.ui_ctx, ui_id_u64(ui_id("anim_c"), UInt64(ci)), UiRect(ar.x + pad + Float32(ci) * (cw + gap), ay, cw, row_h), lbl, sl.active_clip == UInt32(ci)):
                     var cc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
-                    cc.arg0 = 0; cc.arg1 = 1; cc.f0 = Float32(ci); cc.f1 = Float32(0.25)
+                    cc.entity_id = object; cc.arg1 = 1; cc.f0 = Float32(ci); cc.f1 = Float32(0.25)
                     _ = editor_dispatch_command(state, frame, cc, alloc_fn, free_fn)
             ay += row_h + gap
         for mi in range(n_morphs):
@@ -490,13 +493,14 @@ def draw_inspector_panel(
             var ml = String("M0") if mi == 0 else (String("M1") if mi == 1 else (String("M2") if mi == 2 else String("M3")))
             if ui_float_scrubber(state.ui_ctx, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, 0.02, -2.0, 2.0, 0, 2).changed:
                 var mc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
-                mc.arg0 = 0; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
-                mc.merge_key = ui_id_u64(ui_id("anim_m"), UInt64(mi))
+                mc.entity_id = object; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
+                mc.merge_key = ui_id_u64(ui_id_u64(ui_id("anim_m"), UInt64(mi)), object)
                 _ = editor_dispatch_command(state, frame, mc, alloc_fn, free_fn)
             ay += row_h + gap
         if driven:
             var cue_cmd = anim_cues_draw_section(track, state.ui_ctx, 0, sl.time_s, UiRect(ar.x + pad, ay, aw, row_h), gap)
             if cue_cmd:
+                cue_cmd.value().entity_id = object
                 _ = editor_dispatch_command(state, frame, cue_cmd.value(), alloc_fn, free_fn)
 
     if state.profiler_open == 0:

@@ -3,7 +3,7 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
 from anim_runtime.skin_cues import skin_cue_track
-from anim_runtime.skin_instances import skin_runtime_owner
+from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_MAX_MORPHS,
     SKIN_RUNTIME_MAX_SLOTS,
@@ -73,7 +73,7 @@ from workbench.undo import record_edit
 def _write_animator(
     mut state: EditorWorldState, owner: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Bool:
-    """Repeats a slot change on the entity that drives the slot. The next sync would undo it otherwise."""
+    """Repeats the change of a pose on the entity that has it. The next sync would undo it otherwise."""
     var cid = rhi_lookup_scene_comp_ids(state.ecs).animator_cid
     var a = SceneAnimator.default(0)
     _ = ecs_get_typed[SceneAnimator](state.ecs.raw(), owner, cid, a)
@@ -108,8 +108,8 @@ def _cmd_set_anim(
 ) -> CommandResult:
     guard finite_value(cmd.f0) and finite_value(cmd.f1) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
-    var slot = Int(cmd.arg0)
-    guard slot >= 0 and slot < Int(state.skin.slot_count) else:
+    var slot = _edited_pose(state, cmd)
+    guard slot >= 0 else:
         return CommandResult.fail(CMD_ERR_FAILED)
     var sl = skin_runtime_get_slot(state.skin, slot)
     if cmd.arg1 == 0:
@@ -152,15 +152,32 @@ def _cmd_set_anim(
     else:
         return CommandResult.fail(CMD_ERR_FAILED)
     state.layout_dirty = 1
-    var owner = skin_runtime_owner(state.ecs, state.skin, slot)
+    var owner = _edited_object(state, cmd)
     guard owner == INVALID_ENTITY or _write_animator(state, owner, cmd, alloc_fn, free_fn) else:
         return CommandResult.fail(CMD_ERR_HISTORY)
     return CommandResult.success(owner, cmd.arg0)
 
 
-def _slot_owner(mut state: EditorWorldState, slot: Int) -> UInt64:
-    """The object that holds the cues and weights of a slot. Without one, the status says what to do."""
-    var owner = skin_runtime_owner(state.ecs, state.skin, slot)
+def _edited_pose(mut state: EditorWorldState, cmd: EditorCommand) -> Int:
+    """The pose of the object of an animation command, or without one its slot `arg0`. -1 if there is none."""
+    if cmd.entity_id == INVALID_ENTITY:
+        return Int(cmd.arg0) if cmd.arg0 < state.skin.slot_count else -1
+    # The object can be new in this frame.
+    sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
+    var pose = skin_runtime_pose(state.skin, cmd.entity_id)
+    if pose < 0:
+        editor_set_status(state, "Animation: This object has no pose of its own", LOG_WARN)
+    return pose
+
+
+def _edited_object(state: EditorWorldState, cmd: EditorCommand) -> UInt64:
+    """The object of an animation command, or without one the driver of its slot `arg0`."""
+    return cmd.entity_id if cmd.entity_id != INVALID_ENTITY else skin_runtime_owner(state.ecs, state.skin, Int(cmd.arg0))
+
+
+def _cue_owner(mut state: EditorWorldState, cmd: EditorCommand) -> UInt64:
+    """The object that holds the cues and weights. Without one, the status says what to do."""
+    var owner = _edited_object(state, cmd)
     if owner == INVALID_ENTITY:
         editor_set_status(state, "Animation: No object drives this skin. Add Animation to one first", LOG_WARN)
     return owner
@@ -172,7 +189,7 @@ def _cmd_set_morph(
     var targets = min(Int(skin_runtime_get_slot(state.skin, slot).desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
     guard cmd.f0 >= Float32(0.0) and cmd.f0 < Float32(targets) else:
         return CommandResult.fail(CMD_ERR_FAILED)
-    var owner = _slot_owner(state, slot)
+    var owner = _cue_owner(state, cmd)
     guard owner != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
     var held = state.ecs.get[MorphWeights](Entity.from_raw(owner))
@@ -193,7 +210,7 @@ def _cmd_anim_cue(
 ) -> CommandResult:
     guard cmd.arg0 < UInt32(SKIN_RUNTIME_MAX_SLOTS) and cmd.arg1 <= 2 else:
         return CommandResult.fail(CMD_ERR_FAILED)
-    var owner = _slot_owner(state, Int(cmd.arg0))
+    var owner = _cue_owner(state, cmd)
     guard owner != INVALID_ENTITY else:
         return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
     var object = Entity.from_raw(owner)

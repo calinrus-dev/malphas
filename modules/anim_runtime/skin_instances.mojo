@@ -155,6 +155,13 @@ def skin_runtime_posed(rt: SkinRuntime) -> Array[UInt64, SKIN_RUNTIME_MAX_INSTAN
     return posed^
 
 
+def skin_runtime_pose(rt: SkinRuntime, eid: UInt64) -> Int:
+    """The pose that the last sync gave to an entity, of a slot or of an instance, or -1."""
+    for pose in range(SKIN_RUNTIME_POSES if rt.block_ptr != 0 else 0):
+        if _has_pose(rt, pose) and _slots(rt)[pose].owner == eid: return pose
+    return -1
+
+
 def skin_runtime_owner(world: World, rt: SkinRuntime, slot: Int) -> UInt64:
     """The entity that drives `slot`, or the one that the next `skin_runtime_sync_ecs` gives it, or INVALID_ENTITY."""
     var cid = rhi_lookup_scene_comp_ids(world).animator_cid

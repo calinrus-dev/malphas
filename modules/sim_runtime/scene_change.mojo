@@ -13,7 +13,7 @@ from math.vec import Vec3f
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_state import scene_state_get
 from sim_runtime.engine_state import sim_restore_clocks, sim_restore_world
-from sim_runtime.frame_step import SimClock
+from sim_runtime.frame_step import SimClock, sim_sync_skins
 from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
 from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_read_mscene, sim_start_world, sim_world_destroy
@@ -112,4 +112,6 @@ def sim_enter_scene(
             note.append(" has records that do not fit and start anew:")
             note.append(refused.view())
         free_pages(free_fn, pages, page_bytes)
+    # The host draws this frame without another tick.
+    sim_sync_skins(world, skin, clock.blend, take_triggers=False)
     return authored

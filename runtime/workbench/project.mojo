@@ -1,6 +1,8 @@
 """Project paths are relative to the manifest. The editor never changes the process directory."""
+from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import HostIoTable
+from abi.host import FRAME_FLAG_PROJECT, FrameState, HostIoTable
+from sim_runtime import ProjectIo
 from workbench.state_fmt import LabelText, bytes_eq, text_span
 
 
@@ -33,11 +35,12 @@ struct ProjectSpec(TrivialRegisterPassable):
     var systems: StaticTuple[UInt8, 32]
     var width: UInt32
     var height: UInt32
+    var has_pack: Bool  # `pak=` names a scene pack
 
     @staticmethod
     def empty() -> Self:
         return Self(StaticTuple[UInt8, 256](fill=0), 0, StaticTuple[UInt8, 256](fill=0),
-                    StaticTuple[UInt8, 32](fill=0), StaticTuple[UInt8, 32](fill=0), 0, 0)
+                    StaticTuple[UInt8, 32](fill=0), StaticTuple[UInt8, 32](fill=0), 0, 0, False)
 
     def path(self, file: Pointer[UInt8, ImmAnyOrigin], n: Int) -> Array[UInt8, 304]:
         var full = LabelText[304]()
@@ -96,6 +99,7 @@ def parse_project(mut spec: ProjectSpec, data: Pointer[UInt8, ImmAnyOrigin], siz
                 else: spec.systems[j] = value[unsafe_offset=j]
         elif bytes_eq(key, name_len, "pak"):
             if not valid_scene_name(value, n): return False
+            spec.has_pack = True
             flag = 64
         elif bytes_eq(key, name_len, "width"):
             spec.width = project_dimension(value, n)
@@ -122,3 +126,32 @@ def read_project(mut spec: ProjectSpec, io_addr: UInt64, folder: Pointer[UInt8, 
     var length = UInt64(0)
     var rc = io.value().read_file(path.unsafe_ptr().as_imm(), Span(bytes), length)
     return rc == 0 and length <= 4096 and parse_project(spec, bytes.unsafe_ptr().as_imm(), Int(length))
+
+
+def _project_service(frame: FrameState) -> Optional[ProjectIo]:
+    """The table of the project launcher, which extends the I/O table of the frame."""
+    comptime assert size_of[ProjectIo]() == 152
+    if (frame.frame_flags & FRAME_FLAG_PROJECT) == 0 or frame.io_table_ptr == 0:
+        return None
+    return Pointer[ProjectIo, ImmAnyOrigin](unsafe_from_address=Int(frame.io_table_ptr))[]
+
+
+def _launched_root(service: ProjectIo) -> Pointer[UInt8, ImmAnyOrigin]:
+    """The folder of the launched project as a C string. Only while `root` is not 0."""
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(service.root))
+
+
+def launched_project_io(project: ProjectSpec, frame: FrameState) -> Optional[ProjectIo]:
+    """The table of the launcher if it started Workbench with `project`."""
+    var launched = _project_service(frame)
+    if not launched:
+        return None
+    var service = launched.value()
+    var n = Int(project.length)
+    if service.root == 0 or n == 0:
+        return None
+    var root = _launched_root(service)
+    for i in range(n):
+        if project.root[i] != root[unsafe_offset=i]: return None
+    if root[unsafe_offset=n] != 0: return None
+    return service
