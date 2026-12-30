@@ -77,6 +77,15 @@ def _ipc_call(sock_path: Path, payload: dict[str, Any], timeout_s: float = 10.0)
     return json.loads(b"".join(chunks).decode("utf-8").strip())
 
 
+def _stop(proc: subprocess.Popen[str]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _wait_ipc(sock_path: Path, proc: subprocess.Popen[str], timeout_s: float = 60.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -85,8 +94,7 @@ def _wait_ipc(sock_path: Path, proc: subprocess.Popen[str], timeout_s: float = 6
             raise AssertionError(f"Editor exited early (rc={proc.returncode})\nstdout={out}\nstderr={err}")
         if sock_path.exists():
             try:
-                reply = _ipc_call(sock_path, {"tool": "inspect_scene"}, timeout_s=2.0)
-                if reply.get("ok"):
+                if all(_ipc_call(sock_path, {"tool": "play_state"}).get("ok") for _ in range(3)):  # Shader warmup
                     return
             except OSError:
                 pass
@@ -251,8 +259,7 @@ def _run_document_roundtrip(editor_bin: Path, work_dir: Path, env: dict[str, str
         r_save = _ipc_call(sock1, {"tool": "save_scene", "name": doc_name})
         assert r_save.get("ok"), f"save_scene failed: {r_save}"
     finally:
-        p1.terminate()
-        p1.wait(timeout=10)
+        _stop(p1)
 
     saved_file = work_dir / f"{doc_name}.mscene"
     assert saved_file.is_file(), f"Expected saved document at {saved_file}"
@@ -278,8 +285,7 @@ def _run_document_roundtrip(editor_bin: Path, work_dir: Path, env: dict[str, str
             f"Transform did not persist across separate process: {match[0]}"
         )
     finally:
-        p2.terminate()
-        p2.wait(timeout=10)
+        _stop(p2)
 
 
 def test_224_relocatable_editor_and_spaces(engine_tar: Path, sdk_tar: Path | None) -> bool:
@@ -366,8 +372,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
             r_save = _ipc_call(sock, {"tool": "save_scene", "name": "user_scene"})
             assert r_save.get("ok"), f"Save failed with read-only install dir: {r_save}"
         finally:
-            p1.terminate()
-            p1.wait(timeout=10)
+            _stop(p1)
 
         doc_path = work / "user_scene.mscene"
         assert doc_path.is_file(), f"Document not saved outside installation at {doc_path}"
@@ -396,8 +401,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
             r_save2 = _ipc_call(sock2, {"tool": "save_scene"})
             assert r_save2.get("ok"), f"Second save failed: {r_save2}"
         finally:
-            p2.terminate()
-            p2.wait(timeout=10)
+            _stop(p2)
 
         saved_second = doc_path.read_bytes()
         assert saved_second == saved_first, f"Second save differed ({len(saved_first)} vs {len(saved_second)} bytes)"
@@ -426,8 +430,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
             r_ps = _ipc_call(sock3, {"tool": "save_scene", "name": "proj_doc"})
             assert r_ps.get("ok"), f"project save_scene failed: {r_ps}"
         finally:
-            p3.terminate()
-            p3.wait(timeout=10)
+            _stop(p3)
 
         assert (proj_dir / "proj_doc.mscene").is_file()
         assert not (work / "proj_doc.mscene").exists()
@@ -450,8 +453,7 @@ def test_230_readonly_install_and_document_saves(engine_tar: Path) -> bool:
             r_fail = _ipc_call(sock4, {"tool": "save_scene", "name": "blocked"})
             assert not r_fail.get("ok"), f"Expected save to fail in unwritable directory: {r_fail}"
         finally:
-            p4.terminate()
-            p4.wait(timeout=10)
+            _stop(p4)
             ro_dest.chmod(stat.S_IRWXU)
             _chmod_tree_rw(install_next)
 
