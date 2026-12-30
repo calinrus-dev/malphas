@@ -122,7 +122,8 @@ def game_takes_pointer(mut state: EditorWorldState, mut frame: FrameState, vp: U
     for a project that asked, and a menu, Pause and Stop release it.
     """
     var asked = scene_state_get(state.ecs).capture_pointer != 0
-    if modal or state.mode != EDITOR_MODE_PLAY or (not asked and state.clock.ticks != 0):  # A new scene asks in its first tick.
+    # A new scene asks in its first tick.
+    if modal or state.mode != EDITOR_MODE_PLAY or (not asked and not state.clock.awaiting_first_tick):
         state.pointer_held = False
     elif (
         asked and not state.pointer_held and state.ui_ctx.input.mouse_pressed(UI_BTN_LEFT) and not state.ui_ctx.input.hover_consumed
