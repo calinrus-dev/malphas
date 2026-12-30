@@ -208,7 +208,8 @@ def _run_shard(
     lines = [f"from {mod} import main as {fn}" for mod, fn in shard_suites]
     lines.append("")
     lines.append("def main() raises:")
-    for _, fn in shard_suites:
+    for mod, fn in shard_suites:
+        lines.append(f'    print("START {mod}", flush=True)')
         lines.append(f"    {fn}()")
     runner.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -277,6 +278,8 @@ def main() -> int:
                 print(f"  [shard {idx}/{len(shards)}] {status} ({dt:.1f}s): {names}", flush=True)
                 if rc != 0:
                     failed += 1
+                    started = re.findall(r"^START (\S+)$", out, re.M)
+                    print(f"  last suite started: {started[-1] if started else 'none, the shard did not run'}", flush=True)
                     if out:
                         print(out, file=sys.stderr, flush=True)
 
