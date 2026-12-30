@@ -325,6 +325,18 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
     vfs_wr_u32_le(cp_mut, 16, UInt32(0x7FFFFFFF))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_OVERFLOW)
 
+    # 8. Forged checksum with a misaligned entry data_offset; 8 bytes keep the payload clear of the TOC
+    copy = buf.copy()
+    cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    var entry = MpakTocEntry.empty()
+    assert_equal(mpak_entry_at(valid_r, 0, entry), VFS_OK)
+    vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 8, entry.data_offset + 4)
+    vfs_wr_u64_le(cp_mut, Int(valid_r.toc_offset) + 16, 8)
+    toc_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+    vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
+
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
     assert_true(vfs_status_from_i32(VFS_OK) == VfsStatus.ok)

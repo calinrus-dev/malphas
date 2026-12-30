@@ -504,6 +504,8 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_re
         prev_hash = e.path_hash
         if e.data_offset < data_offset or e.data_offset > total_size:
             return VFS_ERR_OVERFLOW
+        if (e.data_offset & 7) != 0:  # parsers cast payloads, and both writers align them
+            return VFS_ERR_CORRUPT
         if e.data_size > total_size - e.data_offset:
             return VFS_ERR_TRUNCATED
         if e.data_size > 0 and toc_bytes > 0 and e.data_offset < toc_end and (e.data_offset + e.data_size) > toc_offset:
