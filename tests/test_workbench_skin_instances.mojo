@@ -5,7 +5,7 @@ from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
-from abi.host import EVENT_POINTER_MOV, FRAME_FLAG_PROJECT, FrameState, GpuTelemetry, MESH_POOL_BUILTIN
+from abi.host import EVENT_KEY, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE, FRAME_FLAG_PROJECT, FrameState, GpuTelemetry, MESH_POOL_BUILTIN
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed
 from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_release, skin_runtime_state
 from ecs.archetype import entity_index
@@ -90,6 +90,74 @@ def check_edits(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, dr
     assert_equal((animator(s, driver).clip_index, animator(s, instance).clip_index), (UInt32(0), UInt32(1)))
 
 
+def tree_row(mut s: EditorWorldState, mut f: FrameState, eid: UInt64) raises -> Float32:
+    for y in range(150, 400, 14):
+        _click(s, f, 95, Float32(y))
+        if s.selected_entity_id == eid: return Float32(y)
+    raise Error("Missing tree row")
+
+
+def card_values(s: EditorWorldState, pose: Int) -> Tuple[Float32, Float32]:
+    """Speed and first weight."""
+    var slot = skin_runtime_get_slot(s.skin, pose)
+    return (slot.speed, slot.morph[0])
+
+
+def check_card_text(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """A click on another tree row accepts typed text for the object it was typed on, and drops untouched text."""
+    var row = tree_row(s, f, instance)
+    var other_row = tree_row(s, f, driver)
+    var other = card_values(s, 0)
+    for field in range(2):
+        var before = card_values(s, FIRST_INSTANCE)
+        var typed = (Float32(2), before[1]) if field == 0 else (before[0], Float32(2))
+        var cursor = s.undo.cursor
+        for typing in [True, False]:
+            _click(s, f, 95, row)
+            draw(s, f)
+            var left = Float32(f.fb_width) - s.right_w
+            var title = _label_at(s, f, "Animation & Morphs", left)
+            assert_true(title)
+            var at = _label_at(s, f, "x" if field == 0 else "M0", left, title.value()[1])
+            assert_true(at)
+            _click(s, f, at.value()[0], at.value()[1])
+            assert_true(s.ui_ctx.input.text_edit.active)
+            if typing:
+                for _ in range(6): _send(s, f, EVENT_KEY, KEY_BACKSPACE)
+                _send(s, f, EVENT_TEXT_CHAR, 50)
+            _click(s, f, 95, other_row)
+            draw(s, f)
+            assert_equal(s.selected_entity_id, driver)
+            assert_true(not s.ui_ctx.input.text_edit.active)
+            assert_equal((card_values(s, FIRST_INSTANCE), card_values(s, 0)), (typed, other))
+            assert_equal(s.undo.cursor, cursor + 1)
+        assert_true(run(s, f, CMD_UNDO))
+        draw(s, f)
+        assert_equal(card_values(s, FIRST_INSTANCE), before)
+
+
+def check_no_pose(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """An object that names a missing slot has no pose, and its card does not edit the driver of slot 0."""
+    _ = tree_row(s, f, instance)
+    draw(s, f)
+    var left = Float32(f.fb_width) - s.right_w
+    var button = _label_at(s, f, "C1", left)
+    assert_true(button)
+    var cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
+    var a = animator(s, instance)
+    a.skin_slot = 7
+    assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, a))
+    draw(s, f)
+    draw(s, f)
+    assert_true(_label_at(s, f, "This object has no pose of its own", left))
+    assert_true(not _label_at(s, f, "C1", left))
+    _click(s, f, button.value()[0], button.value()[1])
+    assert_equal((animator(s, driver).clip_index, clips(s)[0]), (UInt32(0), UInt32(0)))
+    a.skin_slot = 0
+    assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, a))
+    draw(s, f)
+
+
 def check_first_frames(mut s: EditorWorldState, mut f: FrameState, instance: UInt64) raises:
     f.dt_seconds = 0.004  # Less than a tick
     assert_true(run(s, f, CMD_PLAY_TOGGLE))
@@ -127,7 +195,7 @@ def main() raises:
     var f = _make_empty_frame()
     f.io_table_ptr = UInt64(Int(Pointer(to=io)))
     f.gpu_telemetry_ptr = UInt64(Int(Pointer(to=gpu)))
-    f.fb_width = 1440; f.fb_height = 1600
+    f.fb_width = 1440; f.fb_height = 2400
     f.dt_seconds = 1.0 / 60.0
     var cells = _test_alloc_pages(16384 * 64, 64).value()
     f.ui_primitives_ptr = UInt64(Int(cells))
@@ -161,6 +229,8 @@ def main() raises:
     check_open(s, f, dir, other)
     draw(s, f)
     check_edits(s, f, ids[0], ids[1])
+    check_card_text(s, f, ids[0], ids[1])
+    check_no_pose(s, f, ids[0], ids[1])
     assert_true(run(s, f, CMD_SAVE_SCENE))
     check_first_frames(s, f, ids[0])
 

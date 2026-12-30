@@ -169,6 +169,25 @@ def _draw_comp_header(
     return toggled
 
 
+def _anim_scrubber(
+    mut state: EditorWorldState, id: UInt64, rect: UiRect, label: String, mut value: Float32, low: Float32, high: Float32,
+) -> Bool:
+    """Whether to write `value`. As in the numeric fields, typed text stays with its object and untouched text writes nothing."""
+    var editing = state.ui_ctx.input.focused_id == id and state.ui_ctx.input.text_edit.active
+    var result = ui_float_scrubber(state.ui_ctx, id, rect, label, value, 0.02, low, high, 0, 2)
+    if not editing:
+        if result.editing:
+            state.inspector_input.text_owner = id
+            state.inspector_input.modified = False
+        return result.changed
+    state.inspector_input.modified |= state.ui_ctx.input.text_edit.changed
+    var typed = state.inspector_input.modified
+    if not result.editing:
+        state.inspector_input.text_owner = 0
+        state.inspector_input.modified = False
+    return result.changed and typed
+
+
 def draw_inspector_panel(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -448,9 +467,11 @@ def draw_inspector_panel(
         ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0.0, 24.0), String("No entity selected"), state.ui_ctx.theme.text_muted)
 
     # Skeletal Animation & Morph Targets Card (bilingual CMD_SET_ANIM)
-    if state.skin.slot_count > 0:
+    var pose = skin_runtime_pose(state.skin, eid) if eid != INVALID_ENTITY else -1
+    if state.skin.slot_count > 0 and pose < 0 and mask256.has(cids.animator_cid):
+        ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0.0, th.scaled(24.0)), String("This object has no pose of its own"), th.text_muted)
+    elif state.skin.slot_count > 0:
         # The selected object if it has a pose, or else the driver of slot 0.
-        var pose = skin_runtime_pose(state.skin, eid) if eid != INVALID_ENTITY else -1
         var object = eid if pose >= 0 else INVALID_ENTITY
         var sl = skin_runtime_get_slot(state.skin, max(pose, 0))
         var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
@@ -474,7 +495,7 @@ def draw_inspector_panel(
             _ = editor_dispatch_command(state, frame, ac, alloc_fn, free_fn)
         var sp_v = sl.speed
         var sp_r = UiRect(ar.x + pad + play_w + gap, ay, max(aw - play_w - gap, Float32(44.0)), row_h)
-        if ui_float_scrubber(state.ui_ctx, ui_id("anim_spd"), sp_r, String("x"), sp_v, 0.02, 0.0, 3.0, 0, 2).changed:
+        if _anim_scrubber(state, ui_id("anim_spd"), sp_r, String("x"), sp_v, 0.0, 3.0):
             var sc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
             sc.entity_id = object; sc.arg1 = 2; sc.f0 = sp_v; sc.merge_key = ui_id_u64(ui_id("anim_spd"), object)
             _ = editor_dispatch_command(state, frame, sc, alloc_fn, free_fn)
@@ -491,7 +512,7 @@ def draw_inspector_panel(
         for mi in range(n_morphs):
             var mw = sl.morph[mi]
             var ml = String("M0") if mi == 0 else (String("M1") if mi == 1 else (String("M2") if mi == 2 else String("M3")))
-            if ui_float_scrubber(state.ui_ctx, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, 0.02, -2.0, 2.0, 0, 2).changed:
+            if _anim_scrubber(state, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, -2.0, 2.0):
                 var mc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
                 mc.entity_id = object; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
                 mc.merge_key = ui_id_u64(ui_id_u64(ui_id("anim_m"), UInt64(mi)), object)
