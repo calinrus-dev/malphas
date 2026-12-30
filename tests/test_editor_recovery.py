@@ -24,10 +24,12 @@ from test_glb_textures import CORE, HOST, MISSING, SHADERS  # noqa: E402
 
 # A core that runs the real one. After the tick of STOP_FRAME it raises STOP_SIGNAL, or fails the tick if that is 0.
 # With CLOSE_X it asks to close the window in CLOSE_FRAME and clicks the prompt there in the next one.
+# It fails the tick of CLOSE_FRAME if the file NEEDS_COPY is missing.
 STOPPING_CORE = r"""
 #include <dlfcn.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include "malphas_abi.h"
 
 static void* symbol(const char* name) {
@@ -52,6 +54,8 @@ int32_t malphas_tick(MalphasHostTable* host) {
     MalphasFrameState* frame = host->frame_state;
     const char* close_x = getenv("CLOSE_X");
     const uint64_t close_frame = strtoull(getenv("CLOSE_FRAME"), NULL, 10);
+    const char* copy = getenv("NEEDS_COPY");
+    if (copy && frame->frame_index == close_frame && access(copy, F_OK) != 0) return -7;
     if (close_x && frame->frame_index == close_frame) frame->frame_flags |= MALPHAS_FRAME_FLAG_CLOSE_REQUEST;
     if (close_x && frame->frame_index == close_frame + 1u) {
         MalphasInputEvent* events = (MalphasInputEvent*)(uintptr_t)frame->input_events_ptr;
@@ -133,7 +137,8 @@ class EditorRecoveryTests(unittest.TestCase):
         self.assertEqual((discarded / "main.mscene").read_bytes(), (starter / "main.mscene").read_bytes())
         saved = self.stop("saved", 4, EDIT, CLOSE_X=SAVE_X)
         # By frame 20 the periodic copy exists, and saving deletes it.
-        retired = self.stop("retired", 4, EDIT, CLOSE_X=SAVE_X, CLOSE_FRAME=20)
+        copy = self.folder / "retired" / "main.mscene.recovery"
+        retired = self.stop("retired", 4, EDIT, CLOSE_X=SAVE_X, CLOSE_FRAME=20, NEEDS_COPY=copy)
         for game in (discarded, saved, retired):
             self.assertFalse((game / "main.mscene.recovery").exists(), game.name)
         shutil.copy(saved / "main.mscene", starter / "saved.mscene")

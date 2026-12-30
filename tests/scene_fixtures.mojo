@@ -64,6 +64,10 @@ def _remove(root: Pointer[UInt8, ImmAnyOrigin], path: Pointer[UInt8, ImmAnyOrigi
     return 0 if rc == 0 else -7
 
 
+def _remove_locked(root: Pointer[UInt8, ImmAnyOrigin], path: Pointer[UInt8, ImmAnyOrigin]) abi("C") -> Int32:
+    return -11
+
+
 def _rename(
     root: Pointer[UInt8, ImmAnyOrigin], source: Pointer[UInt8, ImmAnyOrigin], target: Pointer[UInt8, ImmAnyOrigin], flags: UInt32
 ) abi("C") -> Int32:
@@ -77,12 +81,15 @@ def _list(
     return -11
 
 
-def disk_io() -> HostIoTable:
+def disk_io(locked: Bool = False) -> HostIoTable:
+    """`locked` refuses every delete, as Windows does for a file that another process holds."""
     # The counters share the tracker block with the one-file mock, so clear its bytes.
     disk_counter(WRITE_ATTEMPTS)[] = 0
     disk_counter(WRITE_FAILS)[] = 0
     var files = Int(disk_counter(FILE_TABLE))
     Pointer[FileTable, MutUntrackedOrigin](unsafe_from_address=files)[] = FileTable(_remove, _rename, _list, 0)
+    if locked:
+        Pointer[FileTable, MutUntrackedOrigin](unsafe_from_address=files)[].remove_file_fn = _remove_locked
     return HostIoTable(_read, _write, 0, 0, 0, UInt64(files))
 
 
@@ -111,6 +118,13 @@ def disk_read(path: String) -> List[UInt8]:
     _ = c.as_bytes()[0]
     _test_free_pages(buf, 1 << 22)
     return out^
+
+
+def disk_exists(path: String) -> Bool:
+    var c = path + "\0"
+    var found = external_call["access", Int32](_ptr(c), Int32(0)) == 0
+    _ = c.as_bytes()[0]
+    return found
 
 
 def disk_write(path: String, data: List[UInt8]) raises:

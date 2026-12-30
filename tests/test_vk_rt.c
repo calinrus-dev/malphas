@@ -1,5 +1,6 @@
 /* The TLAS never holds a destroyed structure, and a frame reuses it only while its inputs are unchanged. */
 #include "../pal/vk_skin.c"
+#include "../pal/vk_specular.c"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,31 @@ int32_t malphas_vram_alloc(MalphasVramAllocator* a, uint32_t type, uint32_t cls,
     return -1;
 }
 int32_t malphas_mpak_find_path(const MalphasMpakView* mpak, const char* path, MalphasMpakSlice* out) { (void)mpak; (void)path; (void)out; return -1; }
+void malphas_vram_free(MalphasVramAllocator* a, MalphasVramAlloc* m) { (void)a; (void)m; }
+int32_t malphas_vk_create_image_2d(MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
+                                   VkImage* img, MalphasVramAlloc* mem, VkImageView* view) {
+    (void)r; (void)w; (void)h; (void)fmt; (void)usage; (void)aspect; (void)img; (void)mem; (void)view; return -1;
+}
+int32_t malphas_vk_build_gfx_pipeline(MalphasVkRenderer* r, VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, int32_t color,
+                                      int32_t depth, uint32_t depth_enable, uint32_t blend, VkPipeline* out) {
+    (void)r; (void)vs; (void)fs; (void)layout; (void)color; (void)depth; (void)depth_enable; (void)blend; (void)out; return -1;
+}
+void malphas_vk_fill_image_barrier2(VkImageMemoryBarrier2* out, VkImage image, VkFlags aspect, VkFlags64 src_stage, VkFlags64 src_access,
+                                    VkFlags64 dst_stage, VkFlags64 dst_access, uint32_t old_layout, uint32_t new_layout) {
+    (void)image; (void)aspect; (void)src_stage; (void)src_access; (void)dst_stage; (void)dst_access; (void)old_layout; (void)new_layout;
+    memset(out, 0, sizeof(*out));
+}
+uint32_t malphas_vk_bindless_register_texture(MalphasVkRenderer* r, VkImageView v, uint32_t l) { (void)r; (void)v; (void)l; return 0u; }
+uint32_t malphas_vk_bindless_register_storage_image(MalphasVkRenderer* r, VkImageView v) { (void)r; (void)v; return 0u; }
+void malphas_vk_bindless_free_texture(MalphasVkRenderer* r, uint32_t s) { (void)r; (void)s; }
+void malphas_vk_bindless_free_storage_image(MalphasVkRenderer* r, uint32_t s) { (void)r; (void)s; }
+int32_t malphas_vk_post_hdr_format(const MalphasVkRenderer* r) { (void)r; return 0; }
+uint32_t malphas_vk_post_is_ready(const MalphasVkRenderer* r) { (void)r; return 1u; }
+VkImage malphas_vk_post_hdr_image(const MalphasVkRenderer* r) { (void)r; return 1u; }
+VkImageView malphas_vk_post_hdr_view(const MalphasVkRenderer* r) { (void)r; return 1u; }
+uint64_t malphas_vk_sirius_sdf_bda(const MalphasVkRenderer* r) { (void)r; return 0u; }
+uint64_t malphas_vk_sirius_light_tiles_bda(const MalphasVkRenderer* r) { (void)r; return 0u; }
+uint32_t malphas_vk_taa_history_slot(const MalphasVkRenderer* r, uint64_t f) { (void)r; (void)f; return 0u; }
 static VkResult mock_reset_cmd_buf(VkCommandBuffer cb, VkFlags f) { (void)cb; (void)f; return VK_SUCCESS; }
 static VkResult mock_begin_cmd_buf(VkCommandBuffer cb, const VkCommandBufferBeginInfo* bi) { (void)cb; (void)bi; return VK_SUCCESS; }
 static VkResult mock_end_cmd_buf(VkCommandBuffer cb) { (void)cb; return VK_SUCCESS; }
@@ -436,6 +462,61 @@ static int test_posed_instances(void) {
     return 0;
 }
 
+static uint32_t g_draws, g_draw[3]; /* index count, first index and slot of the last draw */
+static void mock_begin_rendering(VkCommandBuffer cb, const VkRenderingInfo* info) { (void)cb; (void)info; }
+static void mock_end_rendering(VkCommandBuffer cb) { (void)cb; }
+static void mock_set_viewport(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v) { (void)cb; (void)first; (void)n; (void)v; }
+static void mock_set_scissor(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D* s) { (void)cb; (void)first; (void)n; (void)s; }
+static void mock_bind_desc(VkCommandBuffer cb, uint32_t bp, VkPipelineLayout l, uint32_t first, uint32_t n, const VkDescriptorSet* s, uint32_t nd, const uint32_t* d) {
+    (void)cb; (void)bp; (void)l; (void)first; (void)n; (void)s; (void)nd; (void)d;
+}
+static void mock_push_nothing(VkCommandBuffer cb, VkPipelineLayout l, VkFlags st, uint32_t off, uint32_t sz, const void* v) {
+    (void)cb; (void)l; (void)st; (void)off; (void)sz; (void)v;
+}
+static void mock_bind_index_buf(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, uint32_t type) { (void)cb; (void)b; (void)off; (void)type; }
+static void mock_draw_indexed(VkCommandBuffer cb, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex, uint32_t slot) {
+    (void)cb; (void)instances; (void)vertex;
+    ++g_draws;
+    g_draw[0] = count; g_draw[1] = first; g_draw[2] = slot;
+}
+
+static int draws(MalphasVkRenderer* r, uint32_t count, uint32_t first) {
+    const FramePushConstants128GPU pc = { .frame_index = 0u };
+    g_draws = 0u;
+    malphas_vk_spec_record_forward_alpha(r, (VkCommandBuffer)0x2, &pc, 0u, 0u, 8u, 8u);
+    return g_draws == 1u && g_draw[0] == count && g_draw[1] == first && g_draw[2] == 9u;
+}
+
+static int test_translucent_posed_mesh(void) {
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static struct { SiriusGlobalsGPU scene; InstanceSurfaces surfaces; } upload;
+    static struct MalphasVkSpecular specular;
+    static MalphasVkRenderer renderer;
+    MalphasVkRenderer* r = &renderer;
+    r->specular = &specular; specular.alpha_pipe = 1u;
+    r->depth_view = r->depth_image = r->buf_indices.buf = 1u;
+    r->mesh_count = 1u; r->buf_indices.bda = 0x1000u;
+    r->buf_mesh_assets.mapped = assets; r->buf_materials.mapped = assets; /* only packed instances read the materials */
+    r->buf_sirius_globals[0].mapped = &upload;
+    r->cmd_barrier2 = mock_cmd_barrier2; r->cmd_bind_pipe = mock_cmd_bind_pipe; r->cmd_push_constants = mock_push_nothing;
+    r->cmd_begin_rendering = mock_begin_rendering; r->cmd_end_rendering = mock_end_rendering;
+    r->cmd_set_viewport = mock_set_viewport; r->cmd_set_scissor = mock_set_scissor; r->cmd_bind_desc = mock_bind_desc;
+    r->cmd_bind_index_buf = mock_bind_index_buf; r->cmd_draw_indexed = mock_draw_indexed;
+    upload.scene.flags = SCENE_HAS_SURFACES; upload.scene.pad[3] = 16u;
+    upload.surfaces.mask[0] = 1u;
+    assets[0] = (GpuMeshAsset){ .index_bda = 0x1000u, .index_count = 3u };
+    const uint32_t posed[2] = { FIRST_POSED_MESH, MAX_MESH_ASSETS - 1u };
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        upload.surfaces.draws[0] = (SurfaceDraw){ .flags = MALPHAS_MAT_FLAG_ALPHA_BLEND, .slot = 9u, .mesh = posed[i] };
+        assets[posed[i]] = (GpuMeshAsset){ .index_bda = 0x1000u + 4u * 30u, .index_count = 6u };
+        CHECK(draws(r, 6u, 30u), "a posed mesh past mesh_count draws its own triangles");
+        assets[posed[i]] = (GpuMeshAsset){ .index_bda = 0x1000u + 4u * 60u, .index_count = 12u };
+        CHECK(draws(r, 12u, 60u), "and those of another skin once the list changes");
+    }
+    printf("PASS VK_SPECULAR POSED MESH | translucent draws follow the list of instances\n");
+    return 0;
+}
+
 int main(void) {
-    return test_posed_instances() || test_failed_blas_rebuild() || test_tlas_reuse() || test_refit_batches_visibility_toggle_and_tlas_reset();
+    return test_translucent_posed_mesh() || test_posed_instances() || test_failed_blas_rebuild() || test_tlas_reuse() || test_refit_batches_visibility_toggle_and_tlas_reset();
 }

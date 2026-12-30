@@ -12,6 +12,9 @@ from workbench.state_fmt import LabelText, text_ptr
 from workbench.undo import current_revision
 
 
+comptime RETIRE_FAILED: StaticString = "Cannot delete the recovery copy"
+
+
 enum CloseChoice(TrivialRegisterPassable, Equatable):
     """Answer to the native close prompt. `wait` means the prompt has no answer yet."""
 
@@ -88,9 +91,10 @@ def _capture(mut session: RecoverySession, state: EditorWorldState):
     session.owns = True
 
 
-def recovery_retire(mut session: RecoverySession, io_addr: UInt64):
-    """Delete the copy."""
+def recovery_retire(mut session: RecoverySession, io_addr: UInt64) -> Bool:
+    """Delete the copy, or empty it if the host cannot. False means that the next session will offer it."""
     var io = HostIoTable.at(io_addr)
+    var gone = False
     var files = io.value().file_table() if io else None
     if files:
         # `_recovery_path` joins the folder of the project and the file with the last slash.
@@ -103,12 +107,17 @@ def recovery_retire(mut session: RecoverySession, io_addr: UInt64):
             folder[leaf - 1] = 0
         else:
             folder[0], folder[1] = 46, 0
-        _ = files.value().remove_file_fn(text_ptr(folder), text_ptr(session.path).unsafe_offset(leaf))
+        var rc = files.value().remove_file_fn(text_ptr(folder), text_ptr(session.path).unsafe_offset(leaf))
+        comptime MISSING: Int32 = -7  # MALPHAS_FILE_ERR_MISSING
+        gone = rc == 0 or rc == MISSING
+    if io and not gone:
+        gone = io.value().write_file(text_ptr(session.path), StaticString("\0").as_bytes()[:0]) == 0
     session.owns = False
     session.pending = False
     session.captured = 0
     session.captured_flags = 0xFFFFFFFF
     session.next_attempt_s = 0
+    return gone
 
 
 def _track(
@@ -122,8 +131,8 @@ def _track(
         same &= path[i] == session.path[i]
     if not same:
         # Documents only change from a clean state, so an owned copy of the previous one is spent.
-        if session.owns:
-            recovery_retire(session, io_addr)
+        if session.owns and not recovery_retire(session, io_addr):
+            editor_set_status(state, RETIRE_FAILED, LOG_WARN)
         session = RecoverySession()
         for i in range(304):
             session.path[i] = path[i]
@@ -131,8 +140,8 @@ def _track(
         if session.pending:
             editor_set_status(state, "Unsaved edits from an earlier session found for this scene", LOG_WARN)
             state.layout_dirty = 1
-    elif session.owns and not content_dirty(state):
-        recovery_retire(session, io_addr)
+    elif session.owns and not content_dirty(state) and not recovery_retire(session, io_addr):
+        editor_set_status(state, RETIRE_FAILED, LOG_WARN)
 
 
 def _recovery_path(state: EditorWorldState) -> Array[UInt8, 304]:
@@ -208,9 +217,11 @@ def draw_recovery_banner(
         state.recovery = session^
         state.layout_dirty = 1
     elif ui_toggle_pill(state.ui_ctx, ui_id("recovery_discard"), UiRect(x + bw + th.pad_sm, y, bw, row), String("Discard copy"), False):
-        recovery_retire(session, frame.io_table_ptr)
-        state.recovery = session^
-        editor_set_status(state, "Recovery copy discarded")
+        if recovery_retire(session, frame.io_table_ptr):
+            state.recovery = session^
+            editor_set_status(state, "Recovery copy discarded")
+        else:  # The offer stays, to try again.
+            editor_set_status(state, RETIRE_FAILED, LOG_WARN)
         state.layout_dirty = 1
     if card.contains(state.ui_ctx.input.mouse_x, state.ui_ctx.input.mouse_y):
         state.ui_ctx.input.hover_consumed = True

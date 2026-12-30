@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from malphas_ctl import advance_play  # noqa: E402
 from package_project_player import build_project_player_bundle  # noqa: E402
-from playtest_runner import _editor  # noqa: E402
+from playtest_runner import _editor, wait_for_play_state  # noqa: E402
 from project_build import _with_systems  # noqa: E402
 from run_host import build_host_command  # noqa: E402
 from test_playable_slice import (  # noqa: E402
@@ -132,7 +133,7 @@ class FpsIntegrationTest(unittest.TestCase):
         saves = self.folder / "saves"
         saves.mkdir()
         game = self.game()
-        game.tap(KEY_ENTER)  # CONTINUE without a file leaves the title as it was.
+        game.tap(KEY_ENTER, "MENU LOAD FAILED")  # CONTINUE without a file
         game.tap(KEY_DOWN, "MENU focus 2")
         start = game.tap(KEY_ENTER, "STATE").split()
         self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
@@ -191,7 +192,7 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertEqual(code, 0, "\n".join(log[-30:]))
         return log
 
-    def play_ticks(self, name: str, turn: int, idle: int = 0) -> tuple[list[str], str]:
+    def play_ticks(self, name: str, turn: int, idle: int = 0, shots: int = 0) -> tuple[list[str], str]:
         """Plays a script in a new Workbench. Returns the state hashes and what the game printed."""
         folder = self.folder / name
         project = folder / "game"
@@ -212,20 +213,17 @@ class FpsIntegrationTest(unittest.TestCase):
                     self.assertTrue(reply.get("ok"), reply)
                 hashes.append(reply["state_hash"])
 
-            def warm() -> None:
-                deadline = time.monotonic() + STARTUP
-                while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):
-                    self.assertLess(time.monotonic(), deadline, "Workbench did not answer play_state")
-                    time.sleep(0.1)
-
-            warm()  # Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout.
+            wait_for_play_state(ask)
             reply = ask({"tool": "load_scene", "name": "yard"})
             self.assertTrue(reply.get("ok"), reply)
-            warm()
+            wait_for_play_state(ask)
             reply = ask({"tool": "play_toggle", "paused": True})
             self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
                 step(2, *keys)
+            for _ in range(shots):  # At foe_0, straight ahead
+                step(2, "F")
+                step(2)
             step(60, "W")
             step(turn, "LEFT")
             step(2, "F")
@@ -235,12 +233,23 @@ class FpsIntegrationTest(unittest.TestCase):
         return hashes[4:], (folder / "host.log").read_text(encoding="utf-8", errors="replace")
 
     def test_same_ticks_give_the_same_game(self) -> None:
-        first, log = self.play_ticks("first", 31)
-        self.assertEqual(self.play_ticks("second", 31)[0], first)
-        other = self.play_ticks("other", 30)[0]
-        self.assertEqual(other[0], first[0])
+        first, log = self.play_ticks("first", 31, shots=3)
+        self.assertIn("SHOT foe_0 0 3 0 1", log)  # A death, which despawns the foe
+        self.assertEqual(self.play_ticks("second", 31, shots=3)[0], first)
+        other = self.play_ticks("other", 30, shots=3)[0]
+        self.assertEqual(other[:7], first[:7])  # Three shots of two steps each and the walk, up to the turn
         self.assertNotEqual(other[-1], first[-1])  # The same number of ticks, one of them without the turn
         self.assertNotIn("DEAD", log)
+
+    def test_scenes_match_their_script(self) -> None:
+        with subprocess.Popen([sys.executable, SAMPLE / "build_scenes.py", "--check"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, start_new_session=True) as run:
+            try:
+                output = run.communicate(timeout=120)[0]
+            except BaseException:
+                os.killpg(run.pid, signal.SIGKILL)  # The script and its editor
+                raise
+        self.assertEqual(run.returncode, 0, output)
 
     def test_foes_kill_an_idle_player(self) -> None:
         log = self.play_ticks("idle", 31, idle=700)[1].splitlines()
