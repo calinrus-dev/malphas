@@ -26,6 +26,7 @@ struct Menu(Movable):
     var toggle_held: Bool
     var saving: Bool
     var heading: StaticString
+    var focused: UInt32
 
 
 def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
@@ -33,7 +34,7 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
     if not sim_hud(world):
         return False
     var kept = world.take_resource[Menu]()
-    var menu = kept.take() if kept else Menu(BOOT, False, False, "FPS INTEGRATION")
+    var menu = kept.take() if kept else Menu(BOOT, False, False, "FPS INTEGRATION", 0)
     var toggle = keys.is_key_down(UInt32(ord("P")))
     var was = menu.screen
     if not world.resource[Run]():
@@ -77,7 +78,7 @@ def end_run(mut world: World, heading: StaticString):
     print(heading, flush=True)
 
 
-def _show(mut world: World, menu: Menu) -> UInt32:
+def _show(mut world: World, mut menu: Menu) -> UInt32:
     """Draws the buttons and returns the one chosen in this tick, or 0."""
     ref overlay = sim_hud(world).value()[]
     var canvas = HudCanvas.fit(overlay.width, overlay.height)
@@ -87,6 +88,9 @@ def _show(mut world: World, menu: Menu) -> UInt32:
         HudButton(QUIT, canvas.place(HudAnchor.CENTER, 560.0, 110.0, 0.0, 140.0), True),
     ]
     var chosen = overlay.choose(Span(buttons))
+    if overlay.focus.focused != menu.focused:
+        menu.focused = overlay.focus.focused
+        print("MENU focus", menu.focused, flush=True)
     var list = HudDrawList(overlay.storage(), canvas.area)
     var pixel = canvas.px(6.0)
     draw_text_ascii(list, menu.heading, buttons[0].rect.x, canvas.px(230.0), pixel, rgba8(255, 200, 100))

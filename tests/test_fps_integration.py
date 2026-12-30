@@ -3,6 +3,7 @@
 Needs Xvfb, a Vulkan driver that presents to it (Lavapipe does), build-pal, build-shaders, build-player and build-editor.
 """
 
+import math
 import os
 from pathlib import Path
 import queue
@@ -22,7 +23,8 @@ from playtest_runner import _editor  # noqa: E402
 from project_build import _with_systems  # noqa: E402
 from run_host import build_host_command  # noqa: E402
 from test_playable_slice import (  # noqa: E402
-    BUTTON_PRESS, BUTTON_RELEASE, FRAMES, HEIGHT, KEY_DOWN, KEY_ENTER, KEY_P, KEY_PRESS, KEY_RELEASE, KEY_W, WIDTH, X11, pixels,
+    BUTTON_PRESS, BUTTON_RELEASE, FRAMES, HEIGHT, KEY_DOWN, KEY_ENTER, KEY_P, KEY_PRESS, KEY_RELEASE, KEY_W, WIDTH, X11, amber,
+    pixels,
 )
 from visual_diff import write_png  # noqa: E402
 
@@ -30,6 +32,7 @@ SAMPLE = ROOT / "samples" / "fps_integration"
 KEY_R = 27
 EIGHTH = 196  # Pixels of mouse motion that turn 45 degrees, at 0.004 rad each
 TIMEOUT = 15.0  # For one answer of the Player
+STARTUP = 60.0  # For its first frame, which waits for the pipelines
 
 
 def red(image) -> int:
@@ -54,15 +57,19 @@ class Game:
         test.addCleanup(self.process.stdout.close)
         test.addCleanup(self.process.wait)
         test.addCleanup(self.process.kill)
-        self.until("MENU title")
+        deadline = time.monotonic() + STARTUP
+        self.until("MENU title", STARTUP)
         self.x11 = X11(display)
         test.addCleanup(self.x11.sock.close)
         self.window = self.x11.window()
         self.x11.focus(self.window)
+        while not amber(self.x11.screenshot(self.window)):  # The title is printed before its first frame is drawn.
+            test.assertLess(time.monotonic(), deadline, "the Player never drew the title")
+            time.sleep(0.1)
 
-    def until(self, start: str) -> str:
+    def until(self, start: str, timeout: float = TIMEOUT) -> str:
         """The next line that begins with `start`."""
-        deadline = time.monotonic() + TIMEOUT
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 line = self.lines.get(timeout=max(deadline - time.monotonic(), 0.0)).strip()
@@ -89,9 +96,9 @@ class Game:
             self.x11.key(BUTTON_RELEASE, 1)
             time.sleep(0.2)
 
-    def turn(self, eighths: int) -> None:
+    def turn(self, eighths: float) -> None:
         for _ in range(28):
-            self.x11.push_mouse(-eighths * EIGHTH // 28, 0)
+            self.x11.push_mouse(-round(eighths * EIGHTH / 28), 0)
         time.sleep(0.4)
 
     def capture(self, name: str):
@@ -126,8 +133,9 @@ class FpsIntegrationTest(unittest.TestCase):
         saves.mkdir()
         game = self.game()
         game.tap(KEY_ENTER)  # CONTINUE without a file leaves the title as it was.
-        game.tap(KEY_DOWN)
-        self.assertEqual(game.tap(KEY_ENTER, "STATE").split()[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
+        game.tap(KEY_DOWN, "MENU focus 2")
+        start = game.tap(KEY_ENTER, "STATE").split()
+        self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
         before = red(game.capture("foes"))
         self.assertEqual([game.shoot() for _ in range(3)], ["foe_0 2 3 0 0", "foe_0 1 3 0 0", "foe_0 0 3 0 1"])
         after = red(game.capture("one_down"))
@@ -138,12 +146,14 @@ class FpsIntegrationTest(unittest.TestCase):
         game.turn(1)
         self.assertEqual(game.shoot(), "foe_1 0 2 0 1")
 
+        game.tap(KEY_W)  # Toward foe_1, which stays in the crosshair.
         game.tap(KEY_P, "MENU pause")
-        game.tap(KEY_DOWN)
+        game.tap(KEY_DOWN, "MENU focus 2")
         saved = game.tap(KEY_ENTER, "STATE")
         game.until("MENU SAVED")
         self.assertEqual([file.name for file in saves.iterdir()], ["slot1.msave"])
         self.assertEqual(saved.split()[7:], "100 1 0 2 0".split())
+        self.assertNotEqual(saved.split()[2:5], start[2:5])
         game.tap(KEY_P, "MENU play")
         self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
         game.tap(KEY_R, "MENU title")
@@ -153,9 +163,11 @@ class FpsIntegrationTest(unittest.TestCase):
         game = self.game()
         self.assertEqual(game.tap(KEY_ENTER, "STATE"), saved)
         self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
-        game.turn(-1)
-        vault = game.tap(KEY_W, "STATE").split()  # Eight meters ahead lies the exit.
+        x, _, z, yaw = map(float, saved.split()[2:6])
+        game.turn((math.atan2(x, z) - yaw) / (EIGHTH * 0.004))  # Face the exit, at the origin.
+        vault = game.tap(KEY_W, "STATE").split()
         self.assertEqual((vault[1:7], vault[8:]), ("2 0.0 0.915 8.0 0.0 0.0".split(), "2 3 3 3".split()))
+        time.sleep(3.0)  # The foes come closer, so a late release of W no longer spoils the shots at 45 degrees.
         for turn, foe in ((0, 0), (1, 1), (-2, 2)):
             game.turn(turn)
             for _ in range(3):
@@ -164,8 +176,8 @@ class FpsIntegrationTest(unittest.TestCase):
         game.until("WIN")
         game.until("MENU title")
         game.capture("win")
-        game.tap(KEY_DOWN)
-        game.tap(KEY_DOWN)
+        game.tap(KEY_DOWN, "MENU focus 2")
+        game.tap(KEY_DOWN, "MENU focus 3")
         game.tap(KEY_ENTER)
         self.finish(game)
 

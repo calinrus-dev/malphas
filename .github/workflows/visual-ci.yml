@@ -172,7 +172,7 @@ jobs:
         run: python3 -m unittest -v tests/test_playable_slice.py
 
       - name: Win the first-person sample across a save, a second process and two scenes
-        timeout-minutes: 6
+        timeout-minutes: 9
         run: python3 -m unittest -v tests/test_fps_integration.py
 
       - name: Capture the live Workbench through the MCP server
