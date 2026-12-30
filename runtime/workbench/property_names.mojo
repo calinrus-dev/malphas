@@ -67,7 +67,7 @@ def scene_choice(fd: FieldDesc, value: UInt32, joint: Bool = False) -> String:
 
 
 def draw_tree_name(
-    mut ctx: UiContext, row: UiRect, depth: Int, badge_x: Float32, name: StaticString, color: UInt32,
+    mut ctx: UiContext, row: UiRect, depth: Int, badge_x: Float32, name: StringSpan, color: UInt32,
 ):
     # Match the leading caret, icon and padding of the pinned Stolas tree row.
     var th = ctx.theme
@@ -78,7 +78,9 @@ def draw_tree_name(
     if ui_measure_bytes_ctx(ctx, src, len(bytes), th.font_sm) <= area.w:
         ui_label_span(ctx, area, bytes, color, th.font_sm)
         return
-    ui_tooltip(ctx, row, name)
+    # A copy would need the String allocator, which the Win64 core does not link. The tooltip only reads the text here.
+    var text = Span(unsafe_ptr=src.as_imm().unsafe_origin_cast[ImmStaticOrigin](), length=len(bytes))
+    ui_tooltip(ctx, row, String(StaticString(unsafe_from_utf8=text)))
     var room = area.w - ui_measure_text_ctx(ctx, String("..."), th.font_sm)
     if room < 0:
         return

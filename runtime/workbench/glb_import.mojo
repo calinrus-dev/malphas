@@ -9,7 +9,7 @@ from ecs.world import ecs_propagate_waves, ecs_spawn_archetype
 from scene.scene_components import MaterialCoverage, PbrMaterial, SceneCompIds, rhi_register_scene_components
 from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_ensure_mesh_asset_cid
 from scene.scene_state import scene_root
-from sim_runtime import mesh_asset_path_valid
+from sim_runtime import glb_object_keys, mesh_asset_path_valid
 from vfs.vfs import VFS_ERR_DUPLICATE
 from workbench.command_types import CMD_ERR_HISTORY, CMD_IMPORT_GLB, CommandResult
 from workbench.project import ProjectSpec, valid_scene_name
@@ -208,10 +208,15 @@ def import_glb(mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPa
     var asset = MeshAssetRef.empty()
     for i in range(file.length):
         asset.path[i] = file.bytes[i]
+    var keys = glb_object_keys(res, alloc_fn)
+    ok = ok and Bool(keys)
     for item in res.instances():
         asset.material = res.first_material_id + item.material
+        asset.node = keys.value()[Int(asset.object)] if keys else 0
         ok = ok and _spawn_object(state, cids, group, item, res, asset, alloc_fn, free_fn)
         asset.object += 1
+    if keys:
+        free_fn(keys.value().unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(keys.value()) * 8))
     if not ok:
         _ = state.ecs.despawn_recursive(Entity.from_raw(group))
         editor_set_status(state, "Import failed: the scene has no room for its objects", LOG_ERR)

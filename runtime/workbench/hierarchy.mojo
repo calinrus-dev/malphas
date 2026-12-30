@@ -2,14 +2,15 @@
 
 from std.sys import size_of
 from std.utils import StaticTuple
-from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostRenderTable
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
 from ecs.slab import COMP_PREFAB, COMP_RENDER, COMP_VELOCITY
 from ecs.world_memory import free_pages
-from workbench.mesh_sources import MeshSources
+from workbench.mesh_sources import MeshSources, object_mesh
 from workbench.scene_icons import scene_symbol, symbol_glyph, symbol_name
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
+from scene.scene_refs import ecs_get_authored_mesh, ecs_get_mesh_asset
 from ui.ui import (
     UI_MOD_CTRL, UI_MOD_SHIFT, UiRect, ui_button, ui_id,
     UI_KEY_DOWN, UI_KEY_END, UI_KEY_ENTER, UI_KEY_HOME, UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP,
@@ -58,13 +59,31 @@ def _entity_matches_comp_chip(world: World, cids: SceneCompIds, eid: UInt64, chi
     return True
 
 
-def editor_entity_icon_and_name(world: World, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources) -> Tuple[UInt32, StaticString]:
+def _node_name(world: World, eid: UInt64, host: Optional[HostRenderTable]) -> Span[UInt8, ImmAnyOrigin]:
+    """The name in its .glb of the object that an entity shows. Empty for a mesh that the user chose instead."""
+    var asset = ecs_get_mesh_asset(world, eid)
+    var mesh = object_mesh(world, eid)
+    if host and asset and mesh >= 0 and ecs_get_authored_mesh(world, eid) == 0:
+        var file = host.value().glb_of(UInt32(mesh))
+        # Without a path the mesh may be a slot of another session.
+        if file and Int(asset.value().object) < len(file.value().instances()):
+            return file.value().name_of(file.value().instances()[Int(asset.value().object)])
+    return Span[UInt8, ImmAnyOrigin]()
+
+
+def editor_entity_icon_and_name(
+    world: World, cids: SceneCompIds, eid: UInt64, prefab_id: UInt32, meshes: MeshSources, host: Optional[HostRenderTable],
+) -> Tuple[UInt32, StringSpan[ImmAnyOrigin]]:
+    """The name is that of the prefab, else that of the node in its .glb, else that of the symbol."""
     var kind = scene_symbol(world, cids, eid, meshes)
-    return (symbol_glyph(kind), prefab_display_name(prefab_id) if prefab_id != 0 else symbol_name(kind))
+    var name = _node_name(world, eid, host) if prefab_id == 0 else Span[UInt8, ImmAnyOrigin]()
+    if len(name) == 0:
+        name = (prefab_display_name(prefab_id) if prefab_id != 0 else symbol_name(kind)).as_bytes()
+    return (symbol_glyph(kind), StringSpan(unsafe_from_utf8=name))
 
 
 struct _NameFilter:
-    """Matches a query against `#id prefab symbol`, composing each distinct name once per walk."""
+    """Matches a query against `#id prefab symbol`, composing each distinct name once per walk, and against the node name."""
     comptime SLOTS = 16
     comptime LEAD = 12  # "#4294967295 "
     comptime CAP = 72
@@ -82,7 +101,7 @@ struct _NameFilter:
 
     def matches(
         mut self, world: World, cids: SceneCompIds, eid: UInt64,
-        needle: Pointer[UInt8, ImmAnyOrigin], needle_len: Int, meshes: MeshSources,
+        needle: Pointer[UInt8, ImmAnyOrigin], needle_len: Int, meshes: MeshSources, host: Optional[HostRenderTable],
     ) -> Bool:
         if needle_len <= 0:
             return True
@@ -118,7 +137,11 @@ struct _NameFilter:
         at -= 1
         line[unsafe_offset=at] = 35
         var end = min(Self.LEAD + needle_len - 1, self.ends[slot])
-        return ascii_contains_ci(chars.unsafe_offset(at), end - at, needle, needle_len)
+        if ascii_contains_ci(chars.unsafe_offset(at), end - at, needle, needle_len):
+            return True
+        # Each entity has its own, so the slots cannot keep it.
+        var node = _node_name(world, eid, host)
+        return ascii_contains_ci(node.unsafe_ptr(), len(node), needle, needle_len)
 
 
 def reveal_tree_ancestors(mut state: EditorWorldState):
@@ -139,6 +162,7 @@ def build_scene_tree_dfs(
     max_rows: Int,
     chip: UInt32 = TREE_FILTER_ALL,
     meshes: MeshSources = MeshSources(),
+    host: Optional[HostRenderTable] = None,
 ) -> Int:
     """Emit ordered pre-order rows without fixed branch widths or a depth stack."""
     ref raw = world.raw()
@@ -159,7 +183,7 @@ def build_scene_tree_dfs(
             if not rec.is_alive() or (archs[unsafe_offset=Int(rec.archetype_idx)].comp_mask & COMP_PREFAB) != 0:
                 continue
             var eid = make_entity_id(UInt32(i), raw.generation_of(i))
-            if _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes):
+            if _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes, host):
                 out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, 1)
                 out_n += 1
                 if out_n == max_rows:
@@ -195,7 +219,7 @@ def build_scene_tree_dfs(
         if not filtering:
             out_rows[unsafe_offset=out_n] = TreeRow(eid, UInt16(depth), UInt8(child != 0), UInt8(expanded))
             out_n += 1
-        elif _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes):
+        elif _entity_matches_comp_chip(world, cids, eid, chip) and names.matches(world, cids, eid, search_ptr, search_len, meshes, host):
             out_rows[unsafe_offset=out_n] = TreeRow(eid, 0, 0, UInt8(expanded))
             out_n += 1
         if child != 0 and (expanded or filtering):

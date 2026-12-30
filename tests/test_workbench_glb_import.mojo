@@ -107,12 +107,14 @@ def check_project(mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin]) ra
     disk_write(dir + "/Old Chair.v2.glb", [1, 2, 3, 5])
     assert_equal(drop(s, f, host, dir + "/Old Chair.v2.glb"), "assets/Old_Chair_v2-2.glb")
     assert_equal(disk_read(dir + "/game/assets/Old_Chair_v2.glb")[3], 4)
+    assert_equal(ecs_get_mesh_asset(s.ecs, object_of(s, 0)).value().node, 0xF3397EFC951FB619)
     var before = UInt32(s.ecs.entity_count())
     host[].drop = dir + "/gone.glb"
     asset_import_tick(s, f, _test_alloc_pages, _test_free_pages)
     assert_equal(UInt32(s.ecs.entity_count()), before)
 
-    # The user gives the second object another mesh, and saves. The next session has other slots.
+    # The user gives the second object another mesh, and saves. The next session has other slots, and the
+    # nodes of the file have another order.
     s.meshes.begin_pack()
     assert_true(s.meshes.bind(PRIM_SPHERE, 1, 3, -0.5))
     var replace = EditorCommand.make(CMD_REPLACE_MESH)
@@ -126,6 +128,10 @@ def check_project(mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin]) ra
     editor_world_destroy(s, _test_free_pages)
     host[].file.first_mesh_id = 40
     host[].file.first_material_id = 50
+    var items = Pointer[GlbInstance, MutUntrackedOrigin](unsafe_from_address=Int(host[].file.instances_ptr))
+    var ramp = items[]
+    items[] = items[unsafe_offset=1]
+    items[unsafe_offset=1] = ramp
     s = EditorWorldState()
     _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
     assert_equal(scene_load_mscene_path(s, f, _test_alloc_pages, _test_free_pages, path.as_bytes().unsafe_ptr().as_imm()), 0)
@@ -217,6 +223,12 @@ def main() raises:
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
     host[].file.instance_count = 2
     editor_world_destroy(s, _test_free_pages)
+    var names = StaticString("RampTrough")
+    host[].file.names_ptr = UInt64(Int(names.unsafe_ptr()))
+    items[].name_length = 4
+    items[unsafe_offset=1].name_offset = 4
+    items[unsafe_offset=1].name_length = 6
+    items[unsafe_offset=1].mesh = 2
     check_project(f, host)
     _ = (words[0], bridge.ctx, render.ctx, io.audio_table_ptr)  # The core reads them by address
     host.unsafe_deinit_pointee()

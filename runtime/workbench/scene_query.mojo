@@ -87,6 +87,7 @@ def ai_serialize_scene_json(
         first_kind = False
     fmt_str(out_buf, pos, cap, "],\"entities\":[")
     var cids = rhi_lookup_scene_comp_ids(state.ecs)
+    var host = frame.render_table()
     ref raw = state.ecs.raw()
     var ents = raw.entities()
     var archs = raw.archetypes()
@@ -114,7 +115,8 @@ def ai_serialize_scene_json(
         fmt_str(out_buf, pos, cap, ',"parent_id":')
         fmt_u64(out_buf, pos, cap, UInt64(entity_index(tree_parent(state.ecs, eid))))
         fmt_str(out_buf, pos, cap, ',"name":"')
-        fmt_str(out_buf, pos, cap, editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes)[1])
+        var name = editor_entity_icon_and_name(state.ecs, cids, eid, tel.prefab_id, state.meshes, host)[1].as_bytes()
+        fmt_json_text(out_buf, pos, cap, name.unsafe_ptr(), len(name))
         fmt_str(out_buf, pos, cap, "\",\"pos\":[")
         _number(out_buf, pos, cap, tel.local_x); fmt_str(out_buf, pos, cap, ",")
         _number(out_buf, pos, cap, tel.local_y); fmt_str(out_buf, pos, cap, ",")
