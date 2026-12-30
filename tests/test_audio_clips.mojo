@@ -2,9 +2,10 @@
 
 from std.benchmark import keep
 from std.ffi import external_call
-from std.math import log10, sin
-from std.memory import OpaquePointer
+from std.math import isfinite, log10, sin
+from std.memory import OpaquePointer, bitcast
 from std.os import remove
+from std.sys import CompilationTarget
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from abi.host import HostIoTable
 from audio import (
@@ -14,7 +15,7 @@ from audio import (
 )
 from ecs import World
 from math.vec import Vec3f
-from phx_audio.wav_mem import encode_wav_f32_to_memory, wav_encoded_size
+from phx_audio.wav_mem import decode_wav_memory_to_f32, encode_wav_f32_to_memory, parse_wav_memory, wav_encoded_size
 from scene.scene_runtime import scene_world_init
 from sim_runtime import (
     CLIP_CAPACITY, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip, sim_play_music,
@@ -248,6 +249,155 @@ def test_a_project_plays_its_files_and_the_entries_of_its_packs() raises:
     remove("build/clip_pack.mpak")
     audio_world_destroy(audio, _free)
     sim_world_destroy(world, _free)
+
+
+comptime GUARD_BYTES: Int = 16384  # A whole number of pages on every host.
+comptime MAP_PRIVATE_ANON: Int32 = 0x1002 if CompilationTarget.is_macos() else 0x22
+
+
+def _guarded() raises -> Int:
+    """End of writable memory. The byte at this address and the ones after it fault."""
+    var base = external_call["mmap", Int](Int(0), 2 * GUARD_BYTES, Int32(3), MAP_PRIVATE_ANON, Int32(-1), Int(0))
+    assert_true(base != -1)
+    assert_equal(external_call["mprotect", Int32](base + GUARD_BYTES, GUARD_BYTES, Int32(0)), Int32(0))
+    return base + GUARD_BYTES
+
+
+def _put(mut wav: List[UInt8], at: Int, value: UInt32, bytes: Int):
+    for i in range(bytes):
+        wav[at + i] = UInt8((value >> UInt32(8 * i)) & 0xFF)
+
+
+def _get(wav: List[UInt8], at: Int, bytes: Int) -> UInt32:
+    var value = UInt32(0)
+    for i in range(bytes):
+        value |= UInt32(wav[at + i]) << UInt32(8 * i)
+    return value
+
+
+def _small_wav(channels: Int, bits: Int, extra: Int = 0) raises -> List[UInt8]:
+    """Sixty bytes of samples. With `extra`, a chunk of that many bytes comes before them."""
+    var samples = 480 // bits
+    var pcm = List[Float32](length=samples, fill=0.0)
+    for i in range(samples):
+        pcm[i] = Float32(i - samples // 2) / Float32(samples)
+    var size = wav_encoded_size(samples // channels, channels, bits)
+    var plain = List[UInt8](length=size, fill=0)
+    assert_equal(
+        encode_wav_f32_to_memory(Int(pcm.unsafe_ptr()), samples // channels, channels, 48000, bits, Int(plain.unsafe_ptr()), size), size
+    )
+    keep(pcm)
+    if bits == 32:
+        _put(plain, 48, 0x7FC00000, 4)  # NaN
+        _put(plain, 52, 0xFF800000, 4)  # -Inf
+    if extra == 0:
+        return plain^
+    var wav = List[UInt8]()
+    wav.extend(Span(plain)[:36])
+    wav.extend("LIST".as_bytes())
+    wav.resize(44 + extra + (extra & 1), 0)
+    _put(wav, 40, UInt32(extra), 4)
+    wav.extend(Span(plain)[36:])
+    return wav^
+
+
+def _decoded_frames(wav: List[UInt8], src_end: Int, dst_end: Int) raises -> Int:
+    """Frames of an accepted file, or -1. The file and the samples both end where memory does."""
+    var size = len(wav)
+    var src = src_end - size
+    _ = external_call["memcpy", Int](src, Int(wav.unsafe_ptr()), size)
+    keep(wav)
+    var hdr = parse_wav_memory(src, size)
+    if not hdr.is_ok():
+        assert_false(decode_wav_memory_to_f32(src, size, dst_end - GUARD_BYTES, GUARD_BYTES // 4).is_ok())
+        return -1
+    var bytes = hdr.bits_per_sample // 8
+    var samples = hdr.num_frames * hdr.channels
+    assert_true(hdr.sample_rate > 0 and hdr.channels > 0 and hdr.num_frames >= 0)
+    assert_true(hdr.data_offset >= 44 and hdr.data_offset + samples * bytes <= size)
+    var dst = dst_end - samples * 4
+    if samples > 0:
+        assert_false(decode_wav_memory_to_f32(src, size, dst, samples - 1).is_ok())
+    assert_true(decode_wav_memory_to_f32(src, size, dst, samples).is_ok())
+    var out = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=dst)
+    for i in range(samples):
+        var stored = _get(wav, hdr.data_offset + i * bytes, bytes)
+        if hdr.is_float32():  # Bit for bit: the clip bank is what clears NaN and infinity.
+            assert_equal(bitcast[DType.uint32](out[unsafe_offset=i]), stored)
+        else:
+            assert_equal(out[unsafe_offset=i], Float32(bitcast[DType.int16](UInt16(stored))) / 32768.0)
+    return hdr.num_frames
+
+
+@fieldwise_init
+struct WavEdit(Copyable, Movable):
+    var at: Int
+    var bytes: Int
+    var value: UInt32
+    var frames: Int  # -1 for a refused file.
+
+
+def test_damaged_wav_fields_keep_reads_inside_the_file() raises:
+    var src_end = _guarded()
+    var dst_end = _guarded()
+    var edits: List[WavEdit] = [
+        WavEdit(0, 4, 0, -1), WavEdit(8, 4, 0, -1), WavEdit(12, 4, 0, -1), WavEdit(36, 4, 0, -1),  # Tags.
+        WavEdit(4, 4, 0xFFFFFFFF, 15),
+        WavEdit(16, 4, 0, -1), WavEdit(16, 4, 15, -1), WavEdit(16, 4, 0x7FFFFFFF, -1), WavEdit(16, 4, 0xFFFFFFFF, -1),
+        WavEdit(20, 2, 0, -1), WavEdit(20, 2, 3, -1), WavEdit(20, 2, 0xFFFE, -1),
+        WavEdit(22, 2, 0, -1), WavEdit(22, 2, 0xFFFF, 0),
+        WavEdit(24, 4, 0, -1), WavEdit(24, 4, 0xFFFFFFFF, 15),
+        WavEdit(32, 2, 0, 15), WavEdit(32, 2, 0xFFFF, 15),  # Frames follow from the channels and the format.
+        WavEdit(34, 2, 0, -1), WavEdit(34, 2, 24, -1), WavEdit(34, 2, 0xFFFF, -1),
+        WavEdit(40, 4, 0, 0), WavEdit(40, 4, 3, 0), WavEdit(40, 4, 7, 1),
+        WavEdit(40, 4, 61, 15), WavEdit(40, 4, 0x80000000, 15), WavEdit(40, 4, 0xFFFFFFFF, 15),
+    ]
+    for edit in edits:
+        var wav = _small_wav(2, 16)
+        _put(wav, edit.at, edit.value, edit.bytes)
+        assert_equal(_decoded_frames(wav, src_end, dst_end), edit.frames, String("offset ", edit.at, ", value ", edit.value))
+
+
+def _random_below(mut state: UInt32, bound: Int) -> Int:
+    state ^= state << 13
+    state ^= state >> 17
+    state ^= state << 5
+    return Int(state % UInt32(bound))
+
+
+def test_mutated_wav_files_decode_inside_their_buffers() raises:
+    """Every prefix, then the whole file with one to four random bytes, most of them in the header."""
+    comptime ROUNDS = 4000
+    var src_end = _guarded()
+    var dst_end = _guarded()
+    var world = _dry_world()
+    var state = UInt32(0x9E3779B9)
+    # A chunk of one byte and its padding leaves the Float32 samples two bytes off their alignment.
+    for seed in [_small_wav(2, 16), _small_wav(1, 32), _small_wav(2, 16, 3), _small_wav(1, 32, 1)]:
+        var size = len(seed)
+        var accepted = 0
+        for i in range(size + ROUNDS):
+            var wav = seed.copy()
+            if i < size:
+                wav.shrink(i)
+            else:
+                for _ in range(1 + _random_below(state, 4)):
+                    var at = _random_below(state, size - 60 if _random_below(state, 4) > 0 else size)
+                    wav[at] = UInt8(_random_below(state, 256)) if _random_below(state, 4) > 0 else 0xFF
+            try:
+                var frames = _decoded_frames(wav, src_end, dst_end)
+                accepted += Int(frames >= 0)
+                var clip = audio_load_wav_clip(world, 1, Span(wav), _alloc)
+                assert_true(frames > 0 or not clip.is_ok())
+                if clip.is_ok():
+                    _ = audio_play_clip(world, clip, AudioBus.sfx, looping=True)
+                    assert_true(isfinite(_energy(world, 1)))
+                audio_reset_playback(world)
+            except e:
+                raise Error("seed of ", size, " bytes, round ", i, ": ", e)
+        assert_true(accepted > 0 and accepted < size + ROUNDS)
+        print("WAV seed of", size, "bytes:", size + ROUNDS, "inputs,", accepted, "accepted")
+    audio_world_destroy(world, _free)
 
 
 def main() raises:
