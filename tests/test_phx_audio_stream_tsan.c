@@ -85,6 +85,11 @@ static uint32_t consume(const PhxAudioStreamer* s, PhxAudioSpscView* ring, uint3
     return total;
 }
 
+static char g_path[] = "/tmp/malphas_stream_tsan_XXXXXX";
+
+/* Runs at exit, so that a failed CHECK leaves no file behind. */
+static void remove_wav(void) { (void)remove(g_path); }
+
 int main(void) {
     static _Alignas(64) uint8_t memory[PHX_AUDIO_SPSC_HDR_BYTES + RING_FRAMES * 2u * sizeof(float)];
     static const struct { const char* name; uint32_t loop, promised, consumed, fails; } CASES[] = {
@@ -94,9 +99,9 @@ int main(void) {
         {"close at the start",   1u, FRAMES,      1u,          0u},
         {"worker out of memory", 0u, FRAMES,      0u,          1u},
     };
-    char path[] = "/tmp/malphas_stream_tsan_XXXXXX";
-    const int fd = mkstemp(path);
-    CHECK(fd >= 0 && close(fd) == 0, "create the WAV file");
+    const char* const path = g_path;
+    const int fd = mkstemp(g_path);
+    CHECK(fd >= 0 && atexit(remove_wav) == 0 && close(fd) == 0, "create the WAV file");
 
     PhxAudioSpscView ring;
     PhxAudioStreamer* s = NULL;
