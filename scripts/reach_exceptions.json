@@ -162,7 +162,7 @@
     ]
   },
   "demo:anim-ragdoll": {
-    "until": "1.0.0",
+    "until": "0.6.0",
     "reason": "Exported by the animation package and used only by samples/anim_ragdoll. Give it a product consumer or retire it before docs/API_POLICY.md makes it stable.",
     "symbols": [
       "packages/animation/blend_tree.mojo:BlendWeights.sync_phase",

@@ -45,7 +45,7 @@ var previous = list.narrow_clip(rect)
 After:
 
 ```mojo
-var alpha = min(fsm.blend_elapsed_s / fsm.blend_duration_s, 1.0) if fsm.is_blending() else Float32(1.0)
+var alpha = max(min(fsm.blend_elapsed_s / fsm.blend_duration_s, 1.0), 0.0) if fsm.is_blending() else Float32(1.0)
 var weight = mask.get_weight(bone)
 var matrix = transform.rot.to_mat3x4(transform.pos, transform.scale)
 var local = pose.get_bone(bone)
