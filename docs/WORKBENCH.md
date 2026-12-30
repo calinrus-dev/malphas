@@ -146,7 +146,7 @@ if chosen == CONTINUE and sim_load_game(world, "slot1"):
     return
 ```
 
-A slot name follows the rules of a scene name. The host writes `slot1.msave` after the tick, in the folder `saves` of the project or the one in `MALPHAS_SAVE_DIR`. Workbench Play and the Player read the same files.
+A slot name follows the rules of a scene name, and cannot be a Windows device name such as `con` or `com1`. The host writes `slot1.msave` after the tick, in the folder `saves` of the project or the one in `MALPHAS_SAVE_DIR`. Workbench Play and the Player read the same files.
 
 A saved game holds every object with its components, the camera and the resources with the `SavedState` trait of `ecs`:
 
@@ -170,8 +170,8 @@ struct Score(Movable, SavedState):
 - A resource with both `SavedState` and `SessionState` takes the value of the file. One with only `SessionState` goes on as in a change of scene. The others start anew.
 - The bodies start from the saved poses and linear velocities. Contacts, spin, joint impulses and sleep are not saved, so a stack can settle a little differently. Animations start at 0, and voices stop.
 - Register the hulls and meshes of level colliders again after a load, in the same order. Their ids belong to the session.
-- `sim_save_result(world)` is `None` until the host has answered, and then tells whether it wrote the file. If it could not, the log says why and the earlier file of the slot stays as it was.
-- `sim_load_game` counts as a call of `sim_change_scene`, and the last one of the tick wins. A file that is missing, damaged or from a newer Malphas leaves the game as it was, and the log says why. A save comes before a load or a quit of the same tick.
+- `sim_save_result(world)` is `SaveResult.none` until the host has answered, and then `SaveResult.done` or `SaveResult.failed`. After a failure the log says why and the earlier file of the slot stays as it was.
+- `sim_load_game` counts as a call of `sim_change_scene`, and the last one of the tick wins. A file that is missing, damaged or from a newer Malphas leaves the game as it was, and the log says why. A save comes before a load or a quit of the same tick, and cancels them if it fails. The game can then ask again without the save.
 - R in the Player restarts the scene of the saved game, not the save. Stop in Workbench returns to the open scene. Workbench does not open an `.msave` as a scene.
 - The limits are 4 MiB of objects and 1 MiB of state. Android has no folder for saved games yet, so both calls fail there with a line in the log.
 

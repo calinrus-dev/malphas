@@ -84,6 +84,6 @@ from .savegame import sim_write_save
 from .scene_change import AuthoredScene, sim_enter_scene
 from .scene_ids import LogText, component_note, match_scene_components, scene_note, sim_next_kept, sim_unbind_project_components
 from .scene_request import (
-    sim_change_scene, sim_load_game, sim_request_quit, sim_save_game, sim_save_requested, sim_save_result,
+    SaveResult, sim_change_scene, sim_load_game, sim_request_quit, sim_save_game, sim_save_requested, sim_save_result,
     sim_scene_requested, sim_take_quit_request,
 )

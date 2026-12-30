@@ -313,14 +313,15 @@ def ecs_get_resource(world: EcsWorld, res_id: Int) -> UInt64:
     return slot.address if (slot.flags & RESOURCE_HELD) != 0 else UInt64(0)
 
 
-def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64) -> Int:
-    """Returns registered resource slot index matching type_hash, or -1."""
+def ecs_find_resource_by_hash(world: EcsWorld, type_hash: UInt64, name_hash: UInt64 = 0) -> Int:
+    """Returns registered resource slot index matching type_hash, or -1. A type that changed its `STATE_NAME` in a reload
+    leaves a slot with the same type_hash, which `name_hash` tells apart."""
     if type_hash == 0:
         return -1
     var slots = world.resources()
     for i in range(Int(world.resource_count)):
         var s = slots[unsafe_offset=i]
-        if (s.flags & RESOURCE_HELD) != 0 and s.type_hash == type_hash:
+        if (s.flags & RESOURCE_HELD) != 0 and s.type_hash == type_hash and (name_hash == 0 or s.name_hash == name_hash):
             return i
     return -1
 

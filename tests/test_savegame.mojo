@@ -10,15 +10,19 @@ from std.utils import StaticTuple
 from abi.host import (
     EVENT_KEY, FRAME_FLAG_CLOSE_APPROVED, MESH_POOL_BUILTIN, FileTable, GpuTelemetry, HostIoTable, HostRenderTable, HostTable,
 )
-from ecs import Entity, SavedState, SessionState, StateReader, StateWriter, World
+from ecs import Entity, MutRes, ReadRes, SavedState, SessionState, StateReader, StateWriter, SystemCtx, World
+from ecs.planar_meta import schema_hash_of
+from ecs.registry import MAX_RESOURCES, RESOURCE_HELD
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_get_telemetry, ecs_set_typed, ecs_spawn_archetype
+from ecs.world_storage import ecs_claim_resource, ecs_restore_resources, ecs_save_resources
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import MeshAssetRef, ecs_ensure_mesh_asset_cid
 from scene.scene_state import scene_capture_pointer, scene_root, scene_state_get
 from sim_runtime import (
-    FIXED_DT, ProjectIo, sim_change_scene, sim_load_game, sim_request_quit, sim_save_game, sim_save_result,
+    FIXED_DT, ProjectIo, SaveResult, sim_change_scene, sim_load_game, sim_request_quit, sim_save_game, sim_save_result,
 )
+from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES, SIM_MAX_STATE_BYTES
 from sim_runtime.replay import ecs_world_state_hash_fnv64
 from scene_fixtures import _list, _remove, disk_read, disk_write
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
@@ -122,6 +126,11 @@ struct Loose(TrivialRegisterPassable):
 struct Fuel(TrivialRegisterPassable):
     var left: Float32
     var pumps: UInt32
+
+
+@fieldwise_init
+struct Cargo(TrivialRegisterPassable):
+    var words: StaticTuple[UInt64, 256]
 
 
 def _play(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
@@ -294,7 +303,7 @@ def check_round_trip(bench: Bench, game: String, saves: String) raises:
         _ask(rig, SAVE, fps=30)
         assert_equal(rig.clock()[].ticks, SAVE_TICK)
         assert_true(rig.clock()[].debt > debt)  # The other tick of this frame is still to come.
-        assert_true(_script()[].accepted and sim_save_result(rig.world()[]).value())
+        assert_true(_script()[].accepted and sim_save_result(rig.world()[]) == SaveResult.done)
         var saved = ecs_world_state_hash_fnv64(rig.world()[])
         assert_equal(len(_file(saves, "slot1.msave.new")), 0)
         _reach(rig, SAVE_TICK + 30)
@@ -306,7 +315,7 @@ def check_round_trip(bench: Bench, game: String, saves: String) raises:
         assert_equal(scene_state_get(rig.world()[]).capture_pointer, UInt32(1))
         assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))
         assert_true(not rig.world()[].resource[Loose]())
-        assert_true(not sim_save_result(rig.world()[]))
+        assert_true(sim_save_result(rig.world()[]) == SaveResult.none)
         var tank = rig.world()[].resource[Pack]().value().get().page.unsafe_bitcast[UInt64]()[]
         assert_equal(rig.world()[].get[Fuel](Entity.from_raw(tank)).value().pumps, UInt32(SAVE_TICK))
         var beside = (authored + "/tree.glb").as_bytes()
@@ -334,7 +343,7 @@ def check_fresh_process(bench: Bench, other: String, saves: String) raises:
         _ask(rig, LOAD)
         assert_equal(rig.clock()[].ticks, UInt64(0))
         _ask(rig, SAVE, "again")
-        assert_true(sim_save_result(rig.world()[]).value())
+        assert_true(sim_save_result(rig.world()[]) == SaveResult.done)
         _ask(rig, LOAD, "again")
         _script()[].idle = False
         assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))
@@ -363,6 +372,22 @@ def _sealed(good: List[UInt8], at: Int, value: UInt32) raises -> List[UInt8]:
     return bad^
 
 
+def _with_records(good: List[UInt8], state: Int, name: StaticString, count: Int, size: Int) raises -> List[UInt8]:
+    """A file with `count` more records of `size` bytes each, 8 more than a multiple of 16, before the others."""
+    var records = List[UInt8](length=count * (40 + size), fill=0)
+    for i in range(count):
+        var at = i * (40 + size)
+        for k in range(name.byte_length()): records[at + k] = name.as_bytes()[k]
+        if count > 1: records[at + name.byte_length()] = UInt8(33 + i)
+        _ = vfs_wr_u32_span(Span(records), at + 32, UInt32(size))
+    var file = List[UInt8](Span(good)[: state + 48])
+    file.extend(Span(records))
+    file.extend(Span(good)[state + 48 :])
+    for at in [80, state + 8]:
+        _ = vfs_wr_u32_span(Span(file), at, vfs_rd_u32_span(Span(good), at).value() + UInt32(len(records)))
+    return _sealed(file, state + 12, vfs_rd_u32_span(Span(good), state + 12).value() + UInt32(count))
+
+
 def check_refused(bench: Bench, game: String, saves: String) raises:
     """A file that does not load says why once, and the game goes on as if nobody had asked."""
     comptime NAMES: Array[StaticString, 2] = ["odd", "even"]
@@ -388,6 +413,7 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
         (state + 12, UInt32(0), StaticString(" is damaged")), (state + 12, UInt32(3), StaticString(" is damaged")),
         (state + 12, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48, UInt32(0), StaticString(" is damaged")),
         (state + 48 + 32, UInt32(0xFFFFFFFF), StaticString(" is damaged")), (state + 48 + 32, UInt32(section), StaticString(" is damaged")),
+        (state + 44, UInt32(0x7A000000), StaticString(" is damaged")), (state + 76, UInt32(0x7A000000), StaticString(" is damaged")),
         (12, UInt32(2), StaticString(" is not a scene")),
         (8, UInt32(2), StaticString(" needs a newer Malphas (format 2)")),
         (12, UInt32(14), StaticString(" needs a newer Malphas (flags 0x0008)")),
@@ -400,6 +426,10 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
     why.append(" is not a scene")
     files.append(_sealed(good, state + 16, 0x7A7A7A7A))
     why.append("zzzza is not one of the scenes of malphas.project")
+    files.append(_with_records(good, state, "malphas.unknown", 1, Int(SIM_MAX_STATE_BYTES) - 40))
+    why.append(" is too large")
+    files.append(_with_records(good, state, "test.many", MAX_RESOURCES + 1, 8))
+    why.append("Out of memory for the saved game")
     for player in [False, True]:
         var rig = bench.open(game, player)
         _reach(rig, 100)
@@ -415,8 +445,14 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
             assert_true(_script()[].accepted)
             var lines = _lines(rig)
             assert_equal(len(lines), before + 1)
-            assert_equal(lines[before], why[i] if why[i].endswith("project") else String(slot) + ".msave" + why[i], String("case ", i))
+            assert_equal(lines[before], why[i] if not why[i].startswith(" ") else String(slot) + ".msave" + why[i], String("case ", i))
             assert_equal((rig.world()[].raw().entities_ptr, rig.physics()[].storage_ptr), (world, bodies))
+        disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/full.msave", good)
+        var track = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
+        track[unsafe_offset=5] = 1 << 20
+        _ask(rig, LOAD, "full")
+        track[unsafe_offset=5] = 0
+        assert_equal(_lines(rig)[len(_lines(rig)) - 1], "Cannot read full.msave")
         _ask(rig, LOAD, "none")
         assert_equal(_lines(rig)[len(_lines(rig)) - 1], "Cannot read none.msave")
         _ask(rig, LOAD, "none")
@@ -429,6 +465,13 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
         _ask(rig, LOAD, "none")
         assert_true(_script()[].accepted)
         assert_equal(rig.clock()[].ticks, UInt64(0))
+        # An unknown record of the engine is skipped, and the last of two records with one name counts.
+        for name in [StaticString("malphas.unknown"), StaticString("test.tour")]:
+            var quiet = len(_lines(rig))
+            disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/even.msave", _with_records(good, state, name, 1, 8))
+            _ask(rig, LOAD, "even")
+            assert_equal((rig.clock()[].ticks, len(_lines(rig))), (UInt64(0), quiet), name)
+            assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK), name)
         disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/even.msave", good)
         _script()[].greedy = True
         _ask(rig, LOAD, "even")
@@ -457,24 +500,30 @@ def check_released_reader(saves: String) raises:
 
 
 def check_failed_save(bench: Bench, game: String, saves: String) raises:
-    """The file that was there stays, and no other one."""
+    """The file that was there stays, and no other one. The game goes on, even if the same tick asks to quit or to load."""
     var track = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
     var before = _file(saves, "slot1.msave")
     for player in [False, True]:
         var rig = bench.open(game, player)
-        for case_ in range(6):
+        for case_ in range(7):
             var why = StaticString("Cannot write slot1.msave")
             if case_ == 0: _script()[].fail = FAIL_WRITE
             if case_ == 1: _script()[].fail = FAIL_RENAME
             if case_ == 2: track[unsafe_offset=5] = 1 << 20; why = "Out of memory for slot1.msave"
             if case_ == 3: bench.files[].save_root = 0; why = "This host has no folder for saved games"
             if case_ == 4: _script()[].extra = 1 << 20; why = "slot1.msave is too large"
-            if case_ == 5: rig.clock()[].scene[0] = 0; why = "Cannot save: the running scene is not one of the scenes of malphas.project"
+            if case_ == 5:
+                for _ in range(Int(SIM_MAX_SNAP_BYTES) // size_of[Cargo]()): _ = rig.world()[].spawn(Cargo(StaticTuple[UInt64, 256](fill=7)))
+                why = "slot1.msave is too large"
+            if case_ == 6: rig.clock()[].scene[0] = 0; why = "Cannot save: the running scene is not one of the scenes of malphas.project"
             var count = len(_lines(rig))
-            _ask(rig, SAVE)
+            var world = rig.world()[].raw().entities_ptr
+            _ask(rig, UInt64(SAVE | (QUIT if case_ % 2 == 0 else LOAD)))
             var lines = _lines(rig)
             assert_equal((len(lines), lines[len(lines) - 1]), (count + 1, String(why)))
-            assert_true(not sim_save_result(rig.world()[]).value())
+            assert_true(sim_save_result(rig.world()[]) == SaveResult.failed)
+            assert_equal(rig.world()[].raw().entities_ptr, world)
+            assert_true(rig.frame()[].frame_flags & FRAME_FLAG_CLOSE_APPROVED == 0 if player else rig.wb.mode != EDITOR_MODE_EDIT)
             if case_ == 3:
                 _ask(rig, LOAD)
                 assert_equal(_lines(rig)[count + 1], String(why))
@@ -524,6 +573,52 @@ def check_after_load(bench: Bench, game: String, saves: String) raises:
             _ = external_call["unlink", Int32](_c_str(String(saves[byte=0 : saves.byte_length() - 1]) + "/last.msave\0"))
 
 
+def _world() raises -> World:
+    try:
+        return World.create(_test_alloc_pages, _test_free_pages, max_entities=64)
+    except e:
+        raise Error("no memory")
+
+
+def check_requests() raises:
+    var w = _world()
+    for name in ["con", "AUX", "Nul", "prn", "com1", "COM9", "lpt1", "Lpt9"]:
+        assert_true(not sim_save_game(w, name) and not sim_load_game(w, name), name)
+    for name in ["co", "cons", "com", "com0", "com10", "lpt", "c-n1", "aux1", "slot"]:
+        assert_true(sim_save_game(w, name) and sim_load_game(w, name), name)
+    w^.destroy()
+
+
+def check_state_lookup() raises:
+    """Finds a state by its name: beside the slot of an older `STATE_NAME`, and in a schedule before anyone reads it."""
+    var w = _world()
+    assert_equal(ecs_claim_resource(w.raw_mut(), 1, schema_hash_of[Tour](), size_of[Tour]()), 0)
+    ref older = w.raw_mut().resources()[unsafe_offset=0]
+    older.flags = RESOURCE_HELD
+    older.block[Tour, MutUntrackedOrigin]()[] = Tour(3, False)
+    assert_true(not w.resource[Tour]())
+    assert_true(w.insert_resource(Tour(5, True)))
+    assert_equal(w.resource[Tour]().value().get().ticks, UInt64(5))
+    var page = _test_alloc_pages(4096, 64).value()
+    var data = StateWriter(page.unsafe_bitcast[UInt8](), 4096, 0)
+    assert_equal(ecs_save_resources(w.raw(), data), UInt32(1))
+    var fresh = _world()
+    assert_true(fresh.insert_resource(Loose(1)))
+    var schedule = fresh.schedule()
+    assert_equal(schedule.add_system[_no_system, ReadRes[Tour]](fresh), -1)
+    assert_true(ecs_restore_resources(fresh.raw_mut(), page.unsafe_bitcast[UInt8](), 1))
+    assert_equal(schedule.add_system[_no_system, ReadRes[Tour], MutRes[Loose]](fresh), 0)
+    assert_equal((schedule._raw.systems[0].read_res, schedule._raw.systems[0].write_res), (UInt64(2), UInt64(1)))
+    assert_equal(fresh.resource[Tour]().value().get().ticks, UInt64(5))
+    _test_free_pages(page, 4096)
+    fresh^.destroy()
+    w^.destroy()
+
+
+def _no_system(mut ctx: SystemCtx):
+    pass
+
+
 def main() raises:
     var tracker = _trk_begin()
     for i in range(size_of[Script]()): _script().unsafe_bitcast[UInt8]()[unsafe_offset=i] = 0
@@ -553,6 +648,8 @@ def main() raises:
     )
     _use(pio, _play)
     if part == "round":
+        check_requests()
+        check_state_lookup()
         _author(bench, String(argv()[1]) + "/alpha.mscene\0", 3)
         _author(bench, String(argv()[1]) + "/beta.mscene\0", 5)
         check_round_trip(bench, game, saves)

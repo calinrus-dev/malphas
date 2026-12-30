@@ -1,5 +1,6 @@
 """Compile-time AccessSpec aliasing checker and auto-DAG schedule registration."""
 
+from std.builtin.rebind import downcast
 from std.reflection import reflect
 from ecs.registry import (
     CompMask256,
@@ -10,7 +11,9 @@ from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.archetype import QueryCache
 from ecs.world_core import EcsWorld, ecs_make_query_cache_256
 from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
-from ecs.planar_meta import _BuiltinMarker, schema_hash_of
+from ecs.planar_meta import _BuiltinMarker, resource_name_hash, schema_hash_of
+from ecs.planar_typed import ecs_wake_resource
+from ecs.saved_state import SavedState
 
 comptime ACCESS_READ: UInt8 = 1
 comptime ACCESS_MUT: UInt8 = 2
@@ -245,7 +248,9 @@ def ecs_schedule_add_typed[*Ts: AccessMarker](
                 else:
                     r_mask = r_mask.with_bit(cid)
         elif k == ACCESS_READ_RES or k == ACCESS_MUT_RES:
-            var rid = ecs_find_resource_by_hash(world, Ts[i].TARGET_HASH)
+            var rid = ecs_find_resource_by_hash(world, Ts[i].TARGET_HASH, resource_name_hash[Ts[i].Target]())
+            comptime if conforms_to(Ts[i].Target, SavedState & Deinitable):
+                if rid < 0: rid = ecs_wake_resource[downcast[Ts[i].Target, SavedState & Deinitable]](world)
             if rid < 0:
                 return -1
             var rbit = UInt64(1) << UInt64(rid & 63)
