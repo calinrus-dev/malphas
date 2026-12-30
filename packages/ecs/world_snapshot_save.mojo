@@ -6,6 +6,8 @@ from ecs.slab import align_up_64, slab_header, slab_col_entity_ids, slab_blob_co
 from ecs.archetype import entity_index
 from ecs.world_core import SNAPSHOT_MAGIC, EcsWorld, _copy_raw_bytes, _zero_raw_bytes
 from ecs.snapshot_ids import _snapshot_write_schemas, ecs_snapshot_keeps
+from ecs.types import AllocPagesFn, FreePagesFn
+from ecs.world_memory import _round_page_4k, free_pages
 from ecs.world_snapshot_val import (
     SNAPSHOT_VERSION, SNAP_FLAG_HAS_BLOBS, SNAP_FLAG_HAS_SPARSE, SNAP_FLAG_HAS_RELATIONS,
     SNAP_FLAG_EXACT_HANDLES, SNAP_FLAG_HAS_GENERATIONS,
@@ -24,6 +26,51 @@ def _planar_layout_packed(lay: CompPlanarLayout, eb: Int) -> Bool:
     for lk in range(n):
         total += Int(lay.leaf_sizes[lk])
     return total == eb
+
+
+def _write_relation_edges(world: EcsWorld, out_addr: UInt64, edge_cnt: UInt32) -> Bool:
+    """Writes each edge after the older ones of its source and target lists.
+
+    Loading links every edge at the head of both lists, so this order rebuilds them. Slot order does not:
+    a reparent reuses freed slots. Links always lead to older edges, so the walk cannot cycle.
+    """
+    comptime NO_PARENT: Int32 = -1
+    comptime WRITTEN: Int32 = -2
+    var used = Int(world.relations.edge_used)
+    var walk_bytes = _round_page_4k(UInt64(used * 4))
+    var walk_mem = Pointer(to=world.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[](walk_bytes, 64)
+    if not walk_mem:
+        return False
+    # Edge to return to once this one is written
+    var walk = walk_mem.value().unsafe_bitcast[Int32]()
+    for i in range(used):
+        walk[unsafe_offset=i] = NO_PARENT
+    var edges = world.relations.edges()
+    var off = out_addr
+    var end = out_addr + UInt64(edge_cnt) * 16
+    for slot in range(used):
+        if edges[unsafe_offset=slot].alive == 0 or walk[unsafe_offset=slot] == WRITTEN:
+            continue
+        var cur = Int32(slot)
+        while cur >= 0 and off < end:
+            var ed = edges[unsafe_offset=Int(cur)]
+            var older = ed.next_src_edge
+            if older < 0 or walk[unsafe_offset=Int(older)] == WRITTEN:
+                older = ed.next_tgt_edge
+            if older >= 0 and walk[unsafe_offset=Int(older)] != WRITTEN:
+                walk[unsafe_offset=Int(older)] = cur
+                cur = older
+                continue
+            _write_u32(off, entity_index(ed.source_entity))
+            _write_u32(off + 4, entity_index(ed.target_entity))
+            _write_u32(off + 8, ed.rel_id)
+            _write_u32(off + 12, ed.payload_u32)
+            off += 16
+            var parent = walk[unsafe_offset=Int(cur)]
+            walk[unsafe_offset=Int(cur)] = WRITTEN
+            cur = parent
+    free_pages(Pointer(to=world.free_fn_addr).unsafe_bitcast[FreePagesFn]()[], UInt64(Int(walk)), walk_bytes)
+    return off == end
 
 
 def ecs_world_snapshot_save(
@@ -286,21 +333,9 @@ def ecs_world_snapshot_save(
             _write_u32(out_buf_addr + off + 8, rt.flags)
             _write_u32(out_buf_addr + off + 12, rt.rel_id)
             off += 16
-        var edges = world.relations.edges()
-        var written_edges: UInt32 = 0
-        for e_i in range(Int(world.relations.edge_used)):
-            var ed = edges[unsafe_offset=e_i]
-            if ed.alive != 0:
-                if written_edges >= rel_edge_cnt:
-                    return 0
-                _write_u32(out_buf_addr + off, entity_index(ed.source_entity))
-                _write_u32(out_buf_addr + off + 4, entity_index(ed.target_entity))
-                _write_u32(out_buf_addr + off + 8, ed.rel_id)
-                _write_u32(out_buf_addr + off + 12, ed.payload_u32)
-                off += 16
-                written_edges += 1
-        if written_edges != rel_edge_cnt:
+        if rel_edge_cnt > 0 and not _write_relation_edges(world, out_buf_addr + off, rel_edge_cnt):
             return 0
+        off += UInt64(rel_edge_cnt) * 16
 
     # Section 4: Full 31-bit entity generation table (preserves dead-slot generations against resurrection)
     if (section_flags & SNAP_FLAG_HAS_GENERATIONS) != 0:
