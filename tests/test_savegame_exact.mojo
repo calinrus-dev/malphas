@@ -48,6 +48,8 @@ comptime STACK_TICK: UInt64 = 45  # The column sleeps and the other stack does n
 comptime ROLE_SLAB: UInt64 = 7
 comptime SPINNER: Float32 = 12  # Where these stand along X
 comptime MOTOR: Float32 = 18
+comptime LARGE: Float32 = 54
+comptime SMALL: Float32 = 57
 comptime SOLID: UInt64 = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | COMP_HIERARCHY
 comptime MOVING: UInt64 = SOLID | COMP_VELOCITY
 comptime TETRA_MESH: UInt32 = 5
@@ -93,7 +95,7 @@ def _new_scene(bench: Bench, mut s: EditorWorldState) raises -> FrameState:
 
 def _author_stacks(bench: Bench, paths: List[String]) raises:
     """A column on a slab, a stack that still has to land, a box in the air, a motor, four boxes for `_stir`, and a tetrahedron
-    from a file, once at rest under a box and once in motion."""
+    from a file: at rest under a box, and in motion at three scales. `_stir` removes the first to register its hull."""
     var s = EditorWorldState()
     var f = _new_scene(bench, s)
     assert_true(ecs_bind_role(s.ecs, _test_alloc_pages, _test_free_pages, ROLE_SLAB, _box(s.ecs, SOLID, 0, 0.5)))
@@ -110,7 +112,8 @@ def _author_stacks(bench: Bench, paths: List[String]) raises:
     var name = StaticString("tetra.glb").as_bytes()
     for k in range(len(name)): tetra.path[k] = name[k]
     var cid = ecs_ensure_mesh_asset_cid(s.ecs, _test_alloc_pages, _test_free_pages)
-    for shown in [_box(s.ecs, SOLID, 42, 0.5, Vec3f(4, 1, 4)), _box(s.ecs, MOVING, 50, 0.9)]:
+    var large = _box(s.ecs, MOVING, LARGE, 3, Vec3f(1.3, 1.3, 1.3)); var small = _box(s.ecs, MOVING, SMALL, 0.6, Vec3f(0.7, 0.7, 0.7))
+    for shown in [large, small, _box(s.ecs, SOLID, 42, 0.5, Vec3f(4, 1, 4)), _box(s.ecs, MOVING, 50, 0.9)]:
         assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, shown, cid, tetra))
     for path in paths: assert_equal(scene_save_mscene_path(s, f, _test_alloc_pages, _test_free_pages, _c_str(path)), Int32(0))
     editor_world_destroy(s, _test_free_pages)
@@ -126,7 +129,7 @@ def _body_at(mut rig: Rig, x: Float32) raises -> Int:
 
 
 def _stir(mut rig: Rig) raises:
-    """Settings that no host changes, a spin, and four boxes that go while two come, which get their slots the other way round."""
+    """Settings that no host changes, a spin, and five bodies that go while two come, which get their slots the other way round."""
     ref physics = rig.physics()[]
     physics.gravity_x = 0.1; physics.gravity_y = -7; physics.gravity_z = 0.2
     physics.solver_substeps = 6
@@ -134,7 +137,8 @@ def _stir(mut rig: Rig) raises:
     physics_set_angular_velocity(
         physics, body_handle_make(UInt32(b), physics.u32_col(physics.off_gen)[unsafe_offset=b]), Vec3f(3, 1, 0.5))
     _reach(rig, 3)
-    for x in [24, 28, 32, 36]:
+    assert_true(_body_at(rig, LARGE) < _body_at(rig, SMALL))  # So the hull of the file was registered at its scale
+    for x in [24, 28, 32, 36, Int(LARGE)]:
         var entity = physics.u64_col(physics.off_entity)[unsafe_offset=_body_at(rig, Float32(x))]
         assert_true(rig.world()[].despawn(Entity.from_raw(entity)))
     for x in [66, 70]: _ = _box(rig.world()[], MOVING, Float32(x), 100)
@@ -175,6 +179,16 @@ def _author_fall(bench: Bench, path: String) raises:
     editor_world_destroy(s, _test_free_pages)
 
 
+def _contact_ids(mut rig: Rig) -> UInt64:
+    """The corners that the contacts of the awake bodies name."""
+    ref physics = rig.physics()[]
+    var total = UInt64(physics.arrays.patch_count)
+    for i in range(physics.arrays.patch_count):
+        ref p = patches_at(physics, physics.arrays.cache_a)[unsafe_offset=i]
+        for k in range(Int(p.count)): total = total * 1099511628211 + UInt64(p.id[k])
+    return total
+
+
 def _go_on(mut rig: Rig, fps: Int, walker: Bool = False, saved: UInt64 = SAVE_TICK) raises -> List[UInt64]:
     """What the 61 ticks after the save lead to: hashes, voices and the handles of two new entities, or of a new walker."""
     assert_equal(_state(rig), (saved, saved))  # A state that no type has claimed yet does not enter the hash.
@@ -183,6 +197,7 @@ def _go_on(mut rig: Rig, fps: Int, walker: Bool = False, saved: UInt64 = SAVE_TI
     notes.append(rig.hash())
     # Voices stop with a load, and the stacks had some.
     notes.append(UInt64(rig.voices()) if saved == SAVE_TICK else UInt64(rig.physics()[].stats.contact_count))
+    notes.append(_contact_ids(rig))
     _reach(rig, saved + 5, fps)
     notes.append(rig.hash())
     if walker:
@@ -250,7 +265,7 @@ def check_save_stacks(bench: Bench, game: String, saves: String) raises:
         assert_equal(rig.clock()[].ticks, STACK_TICK)
         ref physics = rig.physics()[]
         assert_true(physics.stats.sleeping_count >= 4 and physics.arrays.frozen_count >= 4)
-        assert_equal((physics.free_count, sim_motions(rig.world()[]).value()[].count), (2, 1))
+        assert_equal((physics.free_count, sim_motions(rig.world()[]).value()[].count), (3, 1))
         var pressed = Float32(0)
         for i in range(physics.arrays.patch_count):
             pressed = max(pressed, patches_at(physics, physics.arrays.cache_a)[unsafe_offset=i].jn.reduce_max())
@@ -260,7 +275,13 @@ def check_save_stacks(bench: Bench, game: String, saves: String) raises:
         assert_equal(stand & BODY_FLAG_SLEEPING, UInt32(0))
         var arm = physics.u64_col(physics.off_entity)[unsafe_offset=_body_at(rig, MOTOR)]
         assert_true(sim_joint_travel(rig.world()[], arm) > 0.5)
-        assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_at(rig, 50)], SHAPE_HULL)
+        for x in [Float32(50), SMALL]:
+            assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_at(rig, x)], SHAPE_HULL)
+        var landed = False
+        for i in range(physics.arrays.patch_count):
+            ref p = patches_at(physics, physics.arrays.cache_a)[unsafe_offset=i]
+            landed |= UInt32(_body_at(rig, SMALL)) in [p.body_a, p.body_b]
+        assert_true(landed)
         assert_equal(physics.mesh_count, 1)
         var file = _file(saves, String(slot) + ".msave"); var at = _record(file, "malphas.physics")
         records.append(List[UInt8](Span(file)[at : at + 40 + Int(_word(file, at + 32))]))
@@ -410,10 +431,18 @@ def check_damaged_physics(bench: Bench, game: String, saves: String) raises:
         (joint + 136, UInt32(6)), (joint + 140, NAN_BITS), (patch, UInt32(rows)), (patch + 4, UInt32(rows)),
         (patch + 8, UInt32(5)), (patch + 16, NAN_BITS), (patch + 52, UInt32(0x7F800000)), (patch + 108, NAN_BITS),
         (owner, UInt32(4096)), (shape, UInt32(rows)), (shape + 4, NAN_BITS),
+        (columns + 4 * hull, UInt32(0x7E967699)), (columns + 4 * (6 * rows + hull), UInt32(0x7149F2CA)),  # 1e38 and 1e30
+        (columns + 4 * (13 * rows + hull), UInt32(0xBF800000)), (columns + 4 * (16 * rows + hull), UInt32(0xBF800000)),
+        (columns + 4 * (17 * rows + hull), UInt32(0xBF800000)),
     ]
     var files = List[List[UInt8]]()
     for case_ in cases: files.append(_sealed(good, case_[0], case_[1]))
     files.append(_sealed(_sealed(good, bodies + 8 * hull, 0), bodies + 8 * hull + 4, 0))
+    # A free slot whose island is far outside, and a body whose island is that slot.
+    var gone = Int(_word(good, stack)); var linked = gone + 1; var islands = columns + 4 * 37 * rows
+    while _word(good, flags + 4 * linked) == 0: linked += 1
+    assert_true(linked < rows)
+    files.append(_sealed(_sealed(good, islands + 4 * gone, UInt32(0xFFFFFFF0)), islands + 4 * linked, UInt32(gone)))
     var why = List[String](length=len(files), fill=" physics")
     _check_refused(bench, game, saves, good, files, why, [record], STACK_TICK)
 

@@ -14,7 +14,8 @@ from .snapshot import BytesPtr, _link_entities, _Tape
 from .solver import _count_bodies
 from .storage import PATCHES_PER_BODY
 from .types import (
-    BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, PhysicsAllocFn,
+    BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, BodyDesc,
+    PhysicsAllocFn, _quat_valid, physics_body_desc_valid,
 )
 from .world import (
     MAX_PLANE_BODIES, PHYSICS_WORLD_SCHEMA_HASH, PhysicsWorld, _clear_state_row, _column_bytes, _round_tile, physics_world_init,
@@ -24,6 +25,9 @@ comptime WordsPtr = Pointer[UInt32, MutUntrackedOrigin]
 comptime MAX_SUBSTEPS: UInt32 = 256
 comptime _FLAG_BITS: UInt32 = 0xFF
 # Places among the columns from `off_px` to `off_gen`, which the island of each body follows
+comptime _TURN: Int = 3
+comptime _HALF: Int = 13
+comptime _INV_MASS: Int = 16  # And the three of the inertia
 comptime _BOUNDS: Int = 26
 comptime _FLAGS: Int = 32  # The columns before it are floats
 comptime _SHAPE: Int = 35
@@ -145,6 +149,21 @@ def _finite(words: WordsPtr, count: Int) -> Bool:
     return True
 
 
+def _spawnable(floats: Pointer[Float32, MutUntrackedOrigin], rows: Int, i: Int, shape: UInt32) -> Bool:
+    """Whether the finite floats of a body are within what a spawn and `physics_set_orientation` let in."""
+    var at = floats.unsafe_offset(i)
+    var half = at.unsafe_offset(_HALF * rows); var turn = at.unsafe_offset(_TURN * rows)
+    var desc = BodyDesc.static_box(
+        Vec3f(at[], at[unsafe_offset=rows], at[unsafe_offset=2 * rows]),
+        Vec3f(half[], half[unsafe_offset=rows], half[unsafe_offset=2 * rows]),
+    )
+    desc.shape_kind = SHAPE_BOX if shape >= SHAPE_HULL else shape  # Those two spawn as the box around them
+    for c in range(_INV_MASS, _INV_MASS + 4):
+        if at[unsafe_offset=c * rows] < 0: return False
+    return physics_body_desc_valid(desc) and _quat_valid(
+        turn[], turn[unsafe_offset=rows], turn[unsafe_offset=2 * rows], turn[unsafe_offset=3 * rows])
+
+
 def physics_state_check(buffer: BytesPtr, bytes: Int, max_bodies: Int, max_joints: Int) -> Int:
     """Size of the state that `buffer` starts with, or 0 if a step could not go on from it. The entities are for the caller to
     check."""
@@ -170,18 +189,20 @@ def physics_state_check(buffer: BytesPtr, bytes: Int, max_bodies: Int, max_joint
     var flags = words.unsafe_offset(_FLAGS * rows)
     var dead = 0; var planes = 0
     for i in range(rows):
+        # The root of an island is its first body. A search for it also goes through the free slots.
+        if words[unsafe_offset=_ISLAND * rows + i] > UInt32(i): return 0
         if flags[unsafe_offset=i] == 0:
             dead += 1
             continue
         var shape = words[unsafe_offset=_SHAPE * rows + i]
         if (
             flags[unsafe_offset=i] > _FLAG_BITS or flags[unsafe_offset=i] & BODY_FLAG_ALIVE == 0 or shape > SHAPE_MESH
-            or words[unsafe_offset=_ISLAND * rows + i] > UInt32(i)  # The root of an island is its first body
             or (shape >= SHAPE_HULL and physics_state_entities(buffer)[i] == 0)  # Nobody could give it a geometry
             or (shape == SHAPE_PLANE and flags[unsafe_offset=i] & BODY_FLAG_DYNAMIC != 0)  # A pair never starts with a plane
         ): return 0
         for c in range(_FLAGS):
             if not _finite(words.unsafe_offset(c * rows + i), 1): return 0
+        if not _spawnable(words.unsafe_bitcast[Float32](), rows, i, shape): return 0
         planes += Int(shape == SHAPE_PLANE)
     if planes > MAX_PLANE_BODIES or dead != Int(head.free): return 0
 
