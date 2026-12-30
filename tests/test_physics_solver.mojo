@@ -385,6 +385,7 @@ def test_faces_that_slide_past_each_other_conserve_momentum() raises:
     physics_set_velocity(w, b, Vec3f(0, 0.3, 0))
     var linear, angular = lost_momentum(w, 120)
     assert_true(linear < Float32(1e-4) and angular < Float32(1e-4))
+    assert_true(physics_get_velocity(w, b).x > Float32(0.2))  # Else the faces never met
     physics_world_destroy(w, free)
 
 
