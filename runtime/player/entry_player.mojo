@@ -433,7 +433,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())
         var root = _project_root(game.service.value()); var problem = LogText()
-        if not sim_write_save(wp[].ecs, wp[].clock, fp[], root, h[].alloc_pages_fn, h[].free_pages_fn, problem):
+        if not sim_write_save(
+            wp[].ecs, wp[].physics, wp[].skin, wp[].clock, fp[], root, h[].alloc_pages_fn, h[].free_pages_fn, problem,
+        ):
             _log_error(h, problem.view())
         if sim_take_quit_request(wp[].ecs):
             fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED

@@ -2,11 +2,14 @@
 
 from std.benchmark import keep
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
+from anim_runtime.skin_runtime import SkinRuntime
 from ecs import StateWriter, World
 from ecs.registry import CompMask256
 from ecs.world import ecs_world_snapshot_save
 from ecs.world_storage import ecs_save_resources
+from physics import PhysicsWorld
 from scene.scene_state import scene_state_get
+from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.frame_step import SimClock
 from sim_runtime.project_manifest import project_file_path, running_scene_path
 from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES, SIM_MAX_STATE_BYTES
@@ -35,8 +38,8 @@ def sim_save_root(frame: FrameState, mut note: LogText) -> Optional[Pointer[UInt
 
 
 def sim_write_save(
-    mut world: World, clock: SimClock, frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn, mut note: LogText,
+    mut world: World, physics: PhysicsWorld, skin: SkinRuntime, clock: SimClock, frame: FrameState,
+    root: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
 ) -> Bool:
     """Writes the game that the last tick asked to save, before the host looks for a quit or another scene. False if it
     cannot, and `note` tells why: the file that was there stays as it was."""
@@ -46,7 +49,7 @@ def sim_write_save(
     if folder and not running_scene_path(frame.io_table_ptr, root, clock.scene):
         note = LogText("Cannot save: the running scene is not one of the scenes of malphas.project")
     elif folder:
-        rc = _write(world, clock, frame, folder.value(), leaf, alloc_fn, free_fn)
+        rc = _write(world, skin, clock, frame, folder.value(), leaf, alloc_fn, free_fn)
         note = LogText("" if rc == VFS_OK or rc == VFS_ERR_OVERFLOW else "Out of memory for " if rc == VFS_ERR_ALLOC else "Cannot write ")
         if rc != VFS_OK: note.append(leaf.view())
         if rc == VFS_ERR_OVERFLOW: note.append(" is too large")
@@ -55,7 +58,7 @@ def sim_write_save(
 
 
 def _write(
-    world: World, clock: SimClock, frame: FrameState, folder: Pointer[UInt8, ImmAnyOrigin], leaf: LogText,
+    world: World, skin: SkinRuntime, clock: SimClock, frame: FrameState, folder: Pointer[UInt8, ImmAnyOrigin], leaf: LogText,
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> Int32:
     comptime BYTES = SCENE_SCHEMA_BYTES + SIM_MAX_STATE_BYTES + SIM_MAX_SNAP_BYTES
@@ -66,6 +69,7 @@ def _write(
     var state = StateWriter(payload, Int(SIM_MAX_STATE_BYTES), 0)
     state.write(MSCENE_STATE_MAGIC); state.write(UInt64(0)); state.write(clock.scene)
     var count = ecs_save_resources(world.raw(), state)
+    count += sim_save_engine_state(world, skin, clock, state)
     state.pad(16)
     var totals = payload.unsafe_bitcast[UInt32]()
     totals[unsafe_offset=2] = UInt32(state.size); totals[unsafe_offset=3] = count

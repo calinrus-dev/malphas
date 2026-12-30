@@ -12,6 +12,7 @@ from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_state import scene_state_get
+from sim_runtime.engine_state import sim_restore_engine_state
 from sim_runtime.frame_step import SimClock
 from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
@@ -42,8 +43,8 @@ def sim_enter_scene(
     mut keys: InputActionMap, mut clock: SimClock, mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
 ) -> Optional[AuthoredScene]:
-    """Loads the scene or the saved game that the last tick asked for and starts it at tick 0. The host calls it when
-    `sim_scene_requested`.
+    """Loads the scene or the saved game that the last tick asked for and starts it at tick 0, or at the tick of the
+    save. The host calls it when `sim_scene_requested`.
 
     The new world and its bodies are complete before the old ones go. Without them it returns None, `note` tells why, and
     the game is as it was. Keys that are down stay down, but their presses belong to the old scene. The caller owns the
@@ -51,9 +52,10 @@ def sim_enter_scene(
     """
     var request = sim_take_scene_request(world); var name = request[0]; var is_save = request[1]
     var next = World.empty(); var authored = AuthoredScene(); var sirius_flags = UInt32(0)
-    var saved = World.empty(); var view = MsceneView.empty()
+    var saved = World.empty(); var view = MsceneView.empty(); var pages = UInt64(0); var page_bytes = UInt64(0)
+    var section: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None  # In `pages`
     if is_save:
-        var folder = sim_save_root(frame, note); var pages = UInt64(0); var page_bytes = UInt64(0)
+        var folder = sim_save_root(frame, note)
         if not folder: return None
         var file = project_file_path(folder.value(), name_text(name, ".msave").view().as_bytes())
         var rc = sim_read_mscene(
@@ -61,14 +63,14 @@ def sim_enter_scene(
         keep(file)
         if not note.view() and rc != VFS_OK: note = LogText("Out of memory for the saved game")
         if rc != VFS_OK: return None
-        var section = Pointer(to=view.state_ptr).unsafe_bitcast[Pointer[UInt8, ImmAnyOrigin]]()[]
-        name = scene_name(Span(unsafe_ptr=section.unsafe_offset(16), length=32))  # The .glb files lie next to that scene.
-        free_pages(free_fn, pages, page_bytes)
+        section = Pointer(to=view.state_ptr).unsafe_bitcast[Pointer[UInt8, MutUntrackedOrigin]]()[]
+        name = scene_name(Span(unsafe_ptr=section.value().unsafe_offset(16), length=32))  # The .glb files lie next to that scene.
     var text = name_text(name)
     var path = running_scene_path(frame.io_table_ptr, root, name)
     if not path:
         note.append(text.view())
         note.append(" is not one of the scenes of malphas.project")
+        free_pages(free_fn, pages, page_bytes)
         return None
 
     var rc = sim_load_mscene(
@@ -85,6 +87,7 @@ def sim_enter_scene(
             note = LogText("Out of memory for ")
             note.append(text.view())
         free_pages(free_fn, authored.ptr, authored.cap)
+        free_pages(free_fn, pages, page_bytes)
         return None
 
     ecs_move_session_resources(world.raw_mut(), next.raw_mut())
@@ -98,4 +101,12 @@ def sim_enter_scene(
     frame.sirius_guiding_enabled = 1 if (sirius_flags & MSCENE_SIRIUS_GUIDING) != 0 else 0
     _ = skin_runtime_sync(skin, frame, alloc_fn, free_fn)  # A .glb of the scene can have rebuilt the pools.
     skin_runtime_rewind(skin)
+    if section:
+        var refused = sim_restore_engine_state(section.value(), world, skin, clock)
+        if refused.view():
+            if note.view(): note.append("; ")
+            note.append(name_text(request[0], ".msave").view())
+            note.append(" has records that do not fit and start anew:")
+            note.append(refused.view())
+        free_pages(free_fn, pages, page_bytes)
     return authored

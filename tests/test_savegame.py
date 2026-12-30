@@ -13,12 +13,18 @@ MANIFEST = "schema=1\nscenes={}\nassets=assets\nsystems=systems\nwidth=1280\nhei
 
 class SaveGameTest(unittest.TestCase):
     def test_play_player_and_other_processes(self) -> None:
+        self.run_suite("tests/test_savegame.mojo", "round", ("fresh", "refused", "failed", "after"))
+
+    def test_goes_on_as_the_saved_game(self) -> None:
+        self.run_suite("tests/test_savegame_exact.mojo", "save", ("load", "orphan", "damaged"))
+
+    def run_suite(self, source: str, writer: str, parts: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="malphas_save_") as directory:
-            suite, first = Path(directory) / "suite", Path(directory) / "round"
+            suite, first = Path(directory) / "suite", Path(directory) / writer
             job = subprocess.run(
                 ["mojo", "build", "-O0", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "tests",
                  "-I", "deps/stolas/src", "-I", "deps/phoenix/src", "-Xlinker", "--allow-shlib-undefined",
-                 "tests/test_savegame.mojo", "-o", str(suite)],
+                 source, "-o", str(suite)],
                 cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(job.returncode, 0, job.stdout)
             (first / "Save Game").mkdir(parents=True)
@@ -28,7 +34,7 @@ class SaveGameTest(unittest.TestCase):
             def play(part: str) -> subprocess.CompletedProcess:
                 """Each part has its own copy of the project and of the game that the first part saved."""
                 folder = Path(directory) / part
-                if part != "round":
+                if part != writer:
                     shutil.copytree(first, folder)
                 other = folder / "Other Scene"  # The same project, which opens its other scene
                 shutil.copytree(folder / "Save Game", other)
@@ -37,9 +43,8 @@ class SaveGameTest(unittest.TestCase):
                     [str(suite), str(folder / "Save Game"), str(other), str(folder / "saves"), part],
                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-            self.check("round", play("round"))
+            self.check(writer, play(writer))
             shutil.rmtree(first / "Other Scene")
-            parts = ("fresh", "refused", "failed", "after")
             with ThreadPoolExecutor(len(parts)) as pool:
                 for part, job in zip(parts, pool.map(play, parts)):
                     self.check(part, job)

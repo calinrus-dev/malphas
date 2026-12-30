@@ -215,7 +215,7 @@ def answer_project_requests(mut state: EditorWorldState, mut frame: FrameState, 
     """After the ticks of a frame. A game that quits ends Play and leaves the editor open, once it is saved."""
     if sim_save_requested(state.ecs)[0] != 0:  # Only a tick of the open project asks for this or for another scene.
         var root = _launched_root(current_project_io(state, frame).value()); var note = LogText()
-        if not sim_write_save(state.ecs, state.clock, frame, root, alloc_fn, free_fn, note):
+        if not sim_write_save(state.ecs, state.physics, state.skin, state.clock, frame, root, alloc_fn, free_fn, note):
             editor_set_status(state, note.view(), LOG_ERR)
     if sim_take_quit_request(state.ecs):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_STOP, CMD_SRC_HUMAN), alloc_fn, free_fn)
