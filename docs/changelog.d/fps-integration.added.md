@@ -1,0 +1,1 @@
+- Samples: `pixi run play-fps` plays a small first-person game without asset files, with a title, a pause menu, a saved game and two scenes. Visual CI plays it from the title to the win.

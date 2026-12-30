@@ -40,6 +40,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_fps_integration.py"
       - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -85,6 +86,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_fps_integration.py"
       - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
@@ -168,6 +170,10 @@ jobs:
 
       - name: Play the vertical slice in an Xvfb window with real key events
         run: python3 -m unittest -v tests/test_playable_slice.py
+
+      - name: Win the first-person sample across a save, a second process and two scenes
+        timeout-minutes: 6
+        run: python3 -m unittest -v tests/test_fps_integration.py
 
       - name: Capture the live Workbench through the MCP server
         run: python3 -m unittest -v tests/test_viewport_capture.py
