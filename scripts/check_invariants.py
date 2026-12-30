@@ -35,6 +35,9 @@ SCHEMA_GUARDS = {
     "HierarchyNode": "HIERARCHY_SCHEMA_HASH",
     "PhysicsWorld": "PHYSICS_WORLD_SCHEMA_HASH",
 }
+# Handles that keep the address of a page block in an integer, with the constant whose expression sizes the block. Its
+# offsets and size_of[] terms lead to the structs in the block, which no field type names.
+BLOCK_LAYOUTS = {"SkinRuntime": "_BLOCK_BYTES"}
 
 CORE_PACKAGES = frozenset({
     "math", "ecs", "physics", "animation", "input", "sirius", "vfs",
@@ -139,7 +142,7 @@ def layout_definitions(files: dict[str, str]) -> dict[str, set[str]]:
 
 
 def layout_of(name: str, defs: dict[str, set[str]], stop: frozenset[str]) -> dict[str, set[str]]:
-    """Collects `name` and every struct or constant its fields refer to, except types with their own guard."""
+    """Collects `name` and every struct or constant its fields or its block refer to, except types with their own guard."""
     layout: dict[str, set[str]] = {}
     pending = [name]
     while pending:
@@ -147,6 +150,8 @@ def layout_of(name: str, defs: dict[str, set[str]], stop: frozenset[str]) -> dic
         if item in defs and item not in layout and (item == name or item not in stop):
             layout[item] = defs[item]
             pending += (ref for body in defs[item] for ref in IDENT_RE.findall(body))
+            if item in BLOCK_LAYOUTS:
+                pending.append(BLOCK_LAYOUTS[item])
     return layout
 
 
