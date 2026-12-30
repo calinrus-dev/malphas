@@ -6,19 +6,28 @@ from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import EVENT_KEY, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE, FRAME_FLAG_PROJECT, FrameState, GpuTelemetry, MESH_POOL_BUILTIN
-from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed
-from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_release, skin_runtime_state
-from ecs.archetype import entity_index
+from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose, skin_runtime_posed
+from anim_runtime.skin_runtime import (
+    SKIN_RUNTIME_MAX_INSTANCES, _graph_at, skin_runtime_get_slot, skin_runtime_release, skin_runtime_state,
+)
+from animation.cues import CueKind
+from ecs import Entity
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from renderer.planner import DirtyXformPacket
-from scene.scene_components import SceneAnimator, rhi_lookup_scene_comp_ids
+from scene.scene_animation import AnimCues
+from scene.scene_components import ANIM_COMP_FLAG_FSM, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, disk_write, run
 from sim_runtime import ProjectIo, sim_change_scene
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_skin_runtime import OFF_TAKES, STATE_BYTES, _make_frame, _make_mock_state, _test_free, _u32p
 from test_workbench_inspector import _click, _label_at, _send, _tool
 from workbench.app import editor_world_destroy, editor_world_init
-from workbench.commands import CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE, CMD_UNDO
+from workbench.ai_bridge import ai_execute_tool_json
+from workbench.commands import (
+    CMD_ANIM_CUE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_SAVE_SCENE, CMD_UNDO, EditorCommand, editor_dispatch_command,
+)
+from workbench.state_fmt import text_span
 from workbench.state import EditorWorldState
 
 comptime RING_PACKETS = 256
@@ -158,6 +167,130 @@ def check_no_pose(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, 
     draw(s, f)
 
 
+def reply(mut s: EditorWorldState, mut f: FrameState, args: String) -> String:
+    """The answer to `set_animation` with these arguments."""
+    var request = String('{"tool":"set_animation",') + args + "}"
+    var bytes = request.as_bytes()
+    var out = Array[UInt8, 256](fill=0)
+    _ = ai_execute_tool_json(
+        s, f, Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(bytes.unsafe_ptr())), len(bytes),
+        out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 255, _test_alloc_pages, _test_free_pages,
+    )
+    keep(request)
+    var n = 0
+    while out[n] != 0: n += 1
+    return String(StringSpan(unsafe_from_utf8=Span(out)[:n]))
+
+
+def refused(reason: String) -> String:
+    return String('{"ok":false,"tool":"set_animation","error":"command_failed","detail":"Animation: ') + reason + '"}'
+
+
+def object_arg(eid: UInt64) -> String:
+    return String('"entity_id":') + String(entity_index(eid))
+
+
+def cue_count(s: EditorWorldState, eid: UInt64) -> UInt32:
+    var cues = s.ecs.get[AnimCues](Entity.from_raw(eid))
+    return cues.value().count if cues else 0
+
+
+def check_object_edits(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """Speed, weight and cue of each object, with undo and redo. The other object keeps its own."""
+    var objects: Array[UInt64, 2] = [instance, driver]
+    for i in range(2):
+        var eid = objects[i]; var other = objects[1 - i]
+        var pose = skin_runtime_pose(s.skin, eid); var other_pose = skin_runtime_pose(s.skin, other)
+        var before = card_values(s, pose); var kept = card_values(s, other_pose)
+        for step in range(3):
+            var want = before
+            if step == 0:
+                want[0] = 2.5
+                assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(eid) + ',"action":2,"value":2.5}'))
+            elif step == 1:
+                want[1] = 0.75
+                assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(eid) + ',"action":3,"value":0,"weight":0.75}'))
+            else:
+                var cue = EditorCommand.make(CMD_ANIM_CUE)
+                cue.entity_id = eid; cue.f0 = 0.5; cue.f1 = Float32(CueKind.audio.to_u32())
+                assert_true(editor_dispatch_command(s, f, cue, _test_alloc_pages, _test_free_pages).ok)
+            for command in [CMD_REDO, CMD_UNDO, CMD_REDO, CMD_UNDO]:  # The first one has nothing to redo.
+                _ = run(s, f, command)
+                draw(s, f)
+                var edited = command == CMD_REDO
+                assert_equal(card_values(s, pose), want if edited else before)
+                assert_equal(cue_count(s, eid), UInt32(Int(edited and step == 2)))
+                assert_equal((card_values(s, other_pose), cue_count(s, other)), (kept, UInt32(0)))
+
+
+def check_refusals(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """The reply and the status line give the reason, and nothing changes."""
+    var before = (clips(s), s.undo.cursor)
+    var no_pose = refused("This object has no pose of its own")
+    var conflict = refused("entity_id and slot name different skins")
+    assert_equal(reply(s, f, '"entity_id":1,"action":1,"value":1'), no_pose)
+    assert_equal(StringSpan(unsafe_from_utf8=text_span(s.status_buf, Int(s.status_len))), "Animation: This object has no pose of its own")
+    for eid in [instance, driver]:
+        assert_equal(reply(s, f, object_arg(eid) + ',"slot":1,"action":1,"value":1'), conflict)
+        assert_equal(
+            reply(s, f, object_arg(eid) + ',"action":1,"value":9'), refused("Clip rejected (unknown clip, or FSM in control)"))
+    assert_equal(reply(s, f, '"slot":5,"action":1,"value":1'), refused("No such slot"))
+    assert_equal(reply(s, f, '"slot":0,"action":3,"value":9'), refused("Unknown morph target"))
+    assert_equal((clips(s), s.undo.cursor), before)
+
+    assert_true(_tool(s, f, '{"tool":"spawn_primitive","kind":"first"}'))
+    var dead = s.selected_entity_id
+    assert_true(_tool(s, f, '{"tool":"delete_entity"}'))
+    for id in [object_arg(dead), String('"entity_id":4000')]:
+        assert_equal(reply(s, f, id + ',"slot":0,"action":1,"value":1'), '{"ok":false,"error":"invalid_entity"}')
+    draw(s, f)
+    assert_equal(clips(s), before[0])
+
+
+def check_full_pool(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """The object that finds no free instance has no pose until another one gives its own back."""
+    var last = instance
+    for _ in range(SKIN_RUNTIME_MAX_INSTANCES):
+        assert_true(_tool(s, f, String('{"tool":"duplicate_entity",') + object_arg(instance) + "}"))
+        last = s.selected_entity_id
+        draw(s, f)
+    var posed = skin_runtime_posed(s.skin)
+    for i in range(SKIN_RUNTIME_MAX_INSTANCES): assert_true(posed[i] != INVALID_ENTITY and posed[i] != last)
+    assert_equal(skin_runtime_owner(s.ecs, s.skin, 0), driver)
+    var edit = object_arg(last) + ',"slot":0,"action":1,"value":1'
+    assert_equal(reply(s, f, edit), refused("This object has no pose of its own"))
+    assert_true(_tool(s, f, String('{"tool":"delete_entity",') + object_arg(instance) + "}"))
+    assert_true(_tool(s, f, String('{"tool":"set_animation",') + edit + "}"))
+    draw(s, f)
+    assert_equal(skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, last)).active_clip, UInt32(1))
+
+
+def check_paused_trigger(mut s: EditorWorldState, mut f: FrameState, driver: UInt64) raises:
+    """A trigger that an agent fires before the first tick of Play or of another scene acts in that tick."""
+    f.dt_seconds = 1.0 / 60.0
+    for run_index in range(4):
+        assert_true(run(s, f, CMD_PLAY_TOGGLE))
+        if run_index >= 2:
+            draw(s, f)
+            assert_true(sim_change_scene(s.ecs, "main"))
+            draw(s, f)
+        assert_true(run(s, f, CMD_PLAY_TOGGLE))
+        assert_equal(s.clock.ticks, UInt64(0))
+        var a = animator(s, driver)
+        a.flags = ANIM_COMP_FLAG_FSM
+        var cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
+        assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, driver, cid, a))
+        var target = object_arg(driver) if run_index % 2 == 0 else String('"slot":0')
+        assert_true(_tool(s, f, String('{"tool":"set_animation",') + target + ',"action":4,"value":1}'))
+        draw(s, f)
+        assert_true(_tool(s, f, '{"tool":"play_step"}'))
+        draw(s, f)
+        assert_equal(s.clock.ticks, UInt64(1))
+        assert_equal(_graph_at(s.skin, 0)[].fsm.current_state, 1, String("run ", run_index))
+        assert_true(run(s, f, CMD_PLAY_STOP))
+        draw(s, f)
+
+
 def check_first_frames(mut s: EditorWorldState, mut f: FrameState, instance: UInt64) raises:
     f.dt_seconds = 0.004  # Less than a tick
     assert_true(run(s, f, CMD_PLAY_TOGGLE))
@@ -172,6 +305,7 @@ def check_first_frames(mut s: EditorWorldState, mut f: FrameState, instance: UIn
     # A system that picks the clip in the first tick starts it at once, as in a scene that no frame has shown.
     var a = animator(s, instance)
     a.clip_index = 0
+    a.blend_duration = 0.5
     var cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, a))
     draw(s, f)
@@ -231,8 +365,12 @@ def main() raises:
     check_edits(s, f, ids[0], ids[1])
     check_card_text(s, f, ids[0], ids[1])
     check_no_pose(s, f, ids[0], ids[1])
+    check_object_edits(s, f, ids[0], ids[1])
+    check_refusals(s, f, ids[0], ids[1])
     assert_true(run(s, f, CMD_SAVE_SCENE))
     check_first_frames(s, f, ids[0])
+    check_paused_trigger(s, f, ids[1])
+    check_full_pool(s, f, ids[0], ids[1])
 
     skin_runtime_release(s.skin, f, _test_free_pages)
     editor_world_destroy(s, _test_free_pages)

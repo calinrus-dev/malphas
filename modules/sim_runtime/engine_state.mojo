@@ -242,4 +242,5 @@ def sim_restore_clocks(
         ref data = found.value()
         var fits = data.read[UInt32]() == _LAYOUT
         if fits: fits = _load_clock(data, clock) if name == _CLOCK else _load_skins(data, world, skin)
+        if fits and name == _SKINS: clock.rewind_poses = False
         if not fits: refused.append(" "); refused.append(name[byte=8:])

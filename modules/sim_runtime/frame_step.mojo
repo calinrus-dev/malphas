@@ -37,6 +37,7 @@ struct SimClock(Movable):
     var scene: SIMD[DType.uint8, 32]  # Name of the running scene, for a saved game. Empty without a project
     var ticks: UInt64  # Since the scene started. A saved game brings its own
     var awaiting_first_tick: Bool  # No tick has run in this world yet, also when a saved game brought `ticks`
+    var rewind_poses: Bool  # The next tick starts the poses anew: a frame drawn before it must not start a crossfade
     var debt: Float64  # Frame time minus tick time: from -FIXED_DT to 0 after a frame, give or take DISPLAY_SLACK
     var blend: PoseBlend  # The host calls `reserve` before the first tick
     var keys_read: Bool  # A tick has read the input map since the last `open_input`
@@ -49,6 +50,7 @@ struct SimClock(Movable):
         self.scene = SIMD[DType.uint8, 32](0)
         self.ticks = 0
         self.awaiting_first_tick = True
+        self.rewind_poses = True
         self.debt = 0.0
         self.blend = PoseBlend()
         self.keys_read = False
@@ -75,6 +77,7 @@ struct SimClock(Movable):
         self.scene = scene
         self.ticks = 0
         self.awaiting_first_tick = True
+        self.rewind_poses = True
         self.debt = 0.0
         self.blend.forget()
 
@@ -175,7 +178,8 @@ def sim_tick(
     _ = scene_step_simulation(world, FIXED_DT, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
     scene_follow_camera(world)
 
-    if clock.ticks == 0: skin_runtime_rewind(skin)  # A frame drawn before must not start a crossfade.
+    if clock.rewind_poses: skin_runtime_rewind(skin)
+    clock.rewind_poses = False
     sim_sync_skins(world, skin, clock.blend)
     var crossed = Array[CrossedCue, SKIN_RUNTIME_POSES * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
     for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):

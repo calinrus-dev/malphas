@@ -33,7 +33,7 @@ from workbench.play_query import LOG_NEWEST, LOG_PAGE_LINES, ai_serialize_log_js
 from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_entity_json, ai_serialize_scene_json
 from workbench.scene_tools import component_command, component_named, field_command, scene_attachment_command, scene_choice_command
 from workbench.scene_color import COLOR_ALBEDO, COLOR_EMISSION, COLOR_LIGHT
-from workbench.command_types import MAX_STEP_TICKS
+from workbench.command_types import CMD_FLAG_HAS_SLOT, MAX_STEP_TICKS
 from workbench.commands import (
     CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
     CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE,
@@ -575,6 +575,7 @@ def ai_execute_tool_json(
         # Without an `entity_id` the slot counts, and not the selection.
         if _json_find_val_start(req_ptr, req_len, "entity_id", True) != -1: cmd.entity_id = target
         known = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0, True)
+        if _json_find_val_start(req_ptr, req_len, "slot", True) != -1: cmd.flags = CMD_FLAG_HAS_SLOT
         known &= _json_get_u32(req_ptr, req_len, "action", cmd.arg1, True)
         _ = _json_get_f32(req_ptr, req_len, "value", cmd.f0)
         cmd.f1 = Float32(0.25) if cmd.arg1 == 1 else Float32(0.0)
@@ -609,6 +610,8 @@ def ai_execute_tool_json(
     else:
         fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"tool\":\""); fmt_bytes(out_res, pos, out_cap, tool.ptr(), tool.length)
         fmt_str(out_res, pos, out_cap, "\",\"error\":\""); fmt_str(out_res, pos, out_cap, _err_str(res.err_code))
+        if res.reason:
+            fmt_str(out_res, pos, out_cap, "\",\"detail\":\""); fmt_str(out_res, pos, out_cap, res.reason)
         fmt_str(out_res, pos, out_cap, "\"}")
     if pos < out_cap:
         out_res[unsafe_offset=pos] = 0
@@ -620,7 +623,7 @@ def ai_execute_tool_json(
         entry.text(_err_str(res.err_code))
     ai_chat_append_bytes(state, AI_ROLE_TOOL, entry.ptr(), entry.length)
     if not res.ok:
-        editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
+        if not res.reason: editor_set_status(state, "Agent tool blocked/failed", LOG_WARN)
     elif (
         cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION
         and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP and cmd.kind != CMD_PLAY_STEP

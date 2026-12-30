@@ -63,6 +63,7 @@ comptime CMD_UNBIND_ROLE: UInt16 = 61  # arg0, arg1: the role, as in CMD_BIND_RO
 comptime MAX_STEP_TICKS: UInt32 = 600  # Per agent request: 10 s of game time.
 
 comptime CMD_FLAG_CREATE_ONLY: UInt8 = 1  # CMD_SAVE_SCENE
+comptime CMD_FLAG_HAS_SLOT: UInt8 = 1  # CMD_SET_ANIM: `arg0` has to be the slot of the object
 comptime CMD_FLAG_REPLACE: UInt8 = 2  # CMD_SAVE_SCENE: the user confirmed replacing the file
 comptime CMD_FLAG_HAS_X: UInt8 = 1 << 0
 comptime CMD_FLAG_HAS_Y: UInt8 = 1 << 1
@@ -131,16 +132,17 @@ struct CommandResult(TrivialRegisterPassable):
     var entity_id: UInt64
     var val_u32: UInt32
     var err_code: UInt32
+    var reason: StaticString  # Why it failed, in the words of the status line, or empty. JSON takes it without escapes
 
     @staticmethod
     @always_inline
     def success(eid: UInt64 = INVALID_ENTITY, val: UInt32 = 0) -> Self:
-        return Self(True, eid, val, CMD_ERR_NONE)
+        return Self(True, eid, val, CMD_ERR_NONE, "")
 
     @staticmethod
     @always_inline
-    def fail(err: UInt32 = CMD_ERR_FAILED) -> Self:
-        return Self(False, INVALID_ENTITY, 0, err)
+    def fail(err: UInt32 = CMD_ERR_FAILED, reason: StaticString = "") -> Self:
+        return Self(False, INVALID_ENTITY, 0, err, reason)
 
 
 @always_inline
