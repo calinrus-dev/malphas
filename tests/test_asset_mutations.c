@@ -1,10 +1,12 @@
 /*
- * Truncation at every byte and seeded mutation of KTX2, MTEX, minst, mskin, manim and WAV. Inputs are exact heap blocks
- * so that ASan reports any read past the end. The skin loader runs whole, with host memory for its GPU buffers. The WAV
- * reader is the Phoenix file streamer. The clips of a project go through the Mojo parser of phx_audio/wav_mem.mojo.
+ * Truncation at every byte and seeded mutation of mpak, mmesh, mmat, KTX2, MTEX, minst, mskin, mmorph, manim and WAV,
+ * and a version one above the current one for each Malphas format. Inputs are exact heap blocks so that ASan reports any
+ * read past the end. The skin loader runs whole, with host memory for its GPU buffers. The WAV reader is the Phoenix file
+ * streamer. The clips of a project go through the Mojo parser of phx_audio/wav_mem.mojo.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <sched.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +85,57 @@ static int load_texture(const uint8_t* data, size_t size) {
     return 1;
 }
 
+static int load_mmesh(const uint8_t* data, size_t size) {
+    MalphasMmeshView v;
+    if (malphas_mmesh_parse(data, size, &v) != 0) return 0;
+    read_all(v.positions, (size_t)v.header.vertex_count * 3u * sizeof(float));
+    read_all(v.attrs, (size_t)v.header.vertex_count * sizeof(*v.attrs));
+    if (v.meshlets) read_all(v.meshlets, (size_t)v.header.meshlet_count * 16u);
+    for (uint32_t i = 0u; i < v.header.index_count; ++i) CHECK(v.indices[i] < v.header.vertex_count, "index out of range");
+    return 1;
+}
+
+static int load_mmat(const uint8_t* data, size_t size) {
+    const GpuMaterial32* materials;
+    uint32_t count;
+    if (malphas_mmat_parse(data, size, &materials, &count) != 0) return 0;
+    CHECK(count <= MALPHAS_MAX_GPU_MATERIALS, "too many materials");
+    read_all(materials, (size_t)count * sizeof(*materials));
+    return 1;
+}
+
+static int open_mpak(const uint8_t* data, size_t size) {
+    MalphasMpakView v;
+    MalphasMpakSlice mesh, mats;
+    if (malphas_mpak_open_mem(data, size, &v) != 0) return 0;
+    const int has_mesh = malphas_mpak_find_path(&v, "mesh/0.mmesh", &mesh) == 0;
+    const int has_mats = malphas_mpak_find_path(&v, "materials.mmat", &mats) == 0;
+    CHECK(malphas_mpak_find_path(&v, "missing", &(MalphasMpakSlice){0}) != 0, "found a missing path");
+    if (has_mesh) read_all(mesh.data, (size_t)mesh.size);
+    if (has_mats) read_all(mats.data, (size_t)mats.size);
+    const int mesh_loaded = has_mesh ? load_mmesh(mesh.data, (size_t)mesh.size) : 0;
+    const int mats_loaded = has_mats ? load_mmat(mats.data, (size_t)mats.size) : 0;
+    return mesh_loaded < 0 || mats_loaded < 0 ? -1 : mesh_loaded && mats_loaded;
+}
+
+/* Opens the file as it is, and with a checksum that matches, so that damaged TOC entries get past it. */
+static int load_mpak(const uint8_t* data, size_t size) {
+    MpakHeaderC h;
+    const int as_is = open_mpak(data, size);
+    if (as_is < 0 || size < sizeof(h)) return as_is;
+    memcpy(&h, data, sizeof(h));
+    const uint64_t toc_bytes = (uint64_t)h.entry_count * sizeof(MpakTocEntryC);
+    if (h.toc_offset > size || toc_bytes > size - h.toc_offset) return as_is;
+    uint8_t* sealed = (uint8_t*)malloc(size);
+    CHECK(sealed != NULL, "out of memory");
+    memcpy(sealed, data, size);
+    h.toc_checksum = malphas_fnv1a_64(data + h.toc_offset, (size_t)toc_bytes);
+    memcpy(sealed, &h, sizeof(h));
+    const int result = open_mpak(sealed, size);
+    free(sealed);
+    return result;
+}
+
 static int load_minst(const uint8_t* data, size_t size) {
     const MinstRecord64* records;
     uint32_t count;
@@ -93,8 +146,8 @@ static int load_minst(const uint8_t* data, size_t size) {
 
 static uint8_t g_skin[sizeof(MskinHeader32) + JOINTS * (4u + 48u + 40u) + VERTICES * sizeof(GpuSkinVertex16)];
 
-/* Loads a pack that ends at the last byte of the clip, or of the skin without one. */
-static int load_pack(const uint8_t* skin, size_t skin_size, const uint8_t* anim, size_t anim_size) {
+/* Loads a pack that ends at the last byte of the clip, or without one of the skin or morph targets at `path`. */
+static int load_pack(const char* path, const uint8_t* skin, size_t skin_size, const uint8_t* anim, size_t anim_size) {
     static GpuMeshAsset asset;
     static uint32_t     vertices = VERTICES;
     static uint8_t      rest[VERTICES * sizeof(GpuVertexAttr32)];
@@ -105,7 +158,7 @@ static int load_pack(const uint8_t* skin, size_t skin_size, const uint8_t* anim,
     r.buf_verts = r.buf_attrs = (BdaBuffer){.mapped = rest, .size = sizeof(rest)};
 
     MpakTocEntryC toc[2] = {
-        {malphas_fnv1a_64("skin/0.mskin", 12u), sizeof(toc), skin_size, 0u, 0u},
+        {malphas_fnv1a_64(path, strlen(path)), sizeof(toc), skin_size, 0u, 0u},
         {malphas_fnv1a_64("anim/0.manim", 12u), sizeof(toc) + skin_size, anim_size, 0u, 0u}
     };
     const size_t total = sizeof(toc) + skin_size + anim_size;
@@ -137,7 +190,12 @@ static int load_pack(const uint8_t* skin, size_t skin_size, const uint8_t* anim,
             CHECK(ch->target_path <= 2u && ch->key_count - 1u < clip->keyframe_count
                 && ch->key_offset <= clip->keyframe_count - ch->key_count, "channel out of range");
         }
-        for (uint32_t step = 0u; step < 4u; ++step) {
+        CHECK(m->morph_target_count <= MALPHAS_SKIN_MAX_MORPHS, "too many morph targets");
+        if (m->morph_target_count) {
+            read_all(m->buf_morph_pos.mapped, (size_t)m->morph_target_count * VERTICES * 12u);
+            read_all(m->buf_morph_nrm.mapped, (size_t)m->morph_target_count * VERTICES * 12u);
+        }
+        for (uint32_t step = 0u; m->joint_count && step < 4u; ++step) {
             skin_eval_palette(m, clip, 0.4f * (float)step, (float*)m->buf_palette[0].mapped);
         }
     }
@@ -145,8 +203,9 @@ static int load_pack(const uint8_t* skin, size_t skin_size, const uint8_t* anim,
     return anim ? clips == 1u : loaded;
 }
 
-static int load_mskin(const uint8_t* data, size_t size) { return load_pack(data, size, NULL, 0u); }
-static int load_manim(const uint8_t* data, size_t size) { return load_pack(g_skin, sizeof(g_skin), data, size); }
+static int load_mskin(const uint8_t* data, size_t size) { return load_pack("skin/0.mskin", data, size, NULL, 0u); }
+static int load_mmorph(const uint8_t* data, size_t size) { return load_pack("morph/0.mmorph", data, size, NULL, 0u); }
+static int load_manim(const uint8_t* data, size_t size) { return load_pack("skin/0.mskin", g_skin, sizeof(g_skin), data, size); }
 
 static int load_wav(const uint8_t* data, size_t size) {
     PhxAudioSpscView ring = {.slot_bytes = 2u * sizeof(float)};
@@ -194,12 +253,66 @@ static int mutate(const char* name, int (*load)(const uint8_t*, size_t), const u
     return 0;
 }
 
+/* Every Malphas header holds its version after the magic of eight bytes. */
+static int reject_newer(const char* name, int (*load)(const uint8_t*, size_t), const uint8_t* seed, size_t size) {
+    const uint32_t newer = MALPHAS_ASSET_VERSION_U32 + 1u;
+    uint8_t* file = (uint8_t*)malloc(size);
+    CHECK(file != NULL, "out of memory");
+    memcpy(file, seed, size);
+    memcpy(file + 8u, &newer, sizeof(newer));
+    const int result = load(file, size);
+    free(file);
+    if (result) fprintf(stderr, "%s: a newer version is not rejected\n", name);
+    return result != 0;
+}
+
 static void put(uint8_t* out, uint64_t value, uint32_t bytes) {
     for (uint32_t i = 0u; i < bytes; ++i) out[i] = (uint8_t)(value >> (8u * i));
 }
 
 int main(void) {
     const uint32_t rounds = MUTATIONS * mutation_scale();
+
+    struct { MmeshHeaderC header; float positions[16]; GpuVertexAttr32 attrs[4]; uint32_t indices[16]; uint32_t meshlets[16]; } mmesh = {
+        .header  = {.magic = MALPHAS_MMSH_MAGIC_U64, .version = MALPHAS_ASSET_VERSION_U32, .vertex_count = VERTICES, .index_count = 3u, .meshlet_count = 1u},
+        .indices = {0u, 1u, 2u}
+    };
+    struct { MmatHeaderC header; GpuMaterial32 materials[2]; } mmat = {
+        .header = {.magic = MALPHAS_MMAT_MAGIC_U64, .version = MALPHAS_ASSET_VERSION_U32, .material_count = 2u}
+    };
+
+    /* The payload of the mesh is last, so its end is the end of the file. */
+    struct { MpakHeaderC header; MpakTocEntryC toc[2]; uint8_t mmat[sizeof(mmat)]; uint8_t mmesh[sizeof(mmesh)]; } mpak = {
+        .header = {
+            .magic = MALPHAS_MPAK_MAGIC_U64, .version = MALPHAS_ASSET_VERSION_U32, .entry_count = 2u,
+            .toc_offset = sizeof(MpakHeaderC), .data_offset = sizeof(mpak) - sizeof(mmesh) - sizeof(mmat), .total_size = sizeof(mpak)
+        },
+        .toc = {
+            {malphas_fnv1a_64("materials.mmat", 14u), sizeof(mpak) - sizeof(mmesh) - sizeof(mmat), sizeof(mmat), 0u, 0u},
+            {malphas_fnv1a_64("mesh/0.mmesh", 12u), sizeof(mpak) - sizeof(mmesh), sizeof(mmesh), 0u, 0u}
+        }
+    };
+    if (mpak.toc[0].path_hash > mpak.toc[1].path_hash) {
+        const MpakTocEntryC first = mpak.toc[0];
+        mpak.toc[0] = mpak.toc[1];
+        mpak.toc[1] = first;
+    }
+    mpak.header.toc_checksum = malphas_fnv1a_64(mpak.toc, sizeof(mpak.toc));
+    memcpy(mpak.mmat, &mmat, sizeof(mmat));
+    memcpy(mpak.mmesh, &mmesh, sizeof(mmesh));
+
+    /* The same pack with the mesh one byte later, where its indices are not aligned. */
+    _Alignas(8) uint8_t shifted[sizeof(mpak) + 1u] = {0};
+    const size_t mesh_at = sizeof(mpak) - sizeof(mmesh);
+    memcpy(shifted, &mpak, mesh_at);
+    memcpy(shifted + mesh_at + 1u, &mmesh, sizeof(mmesh));
+    put(shifted + offsetof(MpakHeaderC, total_size), sizeof(shifted), 8u);
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (mpak.toc[i].data_offset == mesh_at) {
+            put(shifted + sizeof(MpakHeaderC) + i * sizeof(MpakTocEntryC) + offsetof(MpakTocEntryC, data_offset), mesh_at + 1u, 8u);
+        }
+    }
+    CHECK(load_mpak(shifted, sizeof(shifted)) == 0, "a payload off its alignment is accepted");
 
     /* BC7, 8 x 8 and 4 x 4 */
     uint8_t ktx2[80u + 48u + 80u] = {0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u, 0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
@@ -224,6 +337,10 @@ int main(void) {
     memcpy(g_skin, &skin_header, sizeof(skin_header));
     put(g_skin + sizeof(skin_header), 0xFFFFFFFFu, 4u); /* the first joint is the root, the second is its child */
 
+    struct { MmorphHeader32 header; float weights[2]; float deltas[2][2][VERTICES][3]; } mmorph = {
+        .header = {.magic = MALPHAS_MMORP_MAGIC_U64, .version = MALPHAS_ASSET_VERSION_U32, .target_count = 2u, .vertex_count = VERTICES}
+    };
+
     struct { ManimHeader32 header; ManimChannel16 channels[2]; float times[KEYS]; float values[KEYS][4]; } manim = {
         {MALPHAS_MANIM_MAGIC_U64, MALPHAS_ASSET_VERSION_U32, 2u, KEYS, 1.0f, 1u, 0u},
         {{0u, 1u, 0u, 2u}, {1u, 0u, 2u, 2u}},
@@ -243,12 +360,24 @@ int main(void) {
     memcpy(wav + 36u, "data", 4u);
     put(wav + 40u, 64u, 4u);
 
-    if (mutate("KTX2", load_texture, ktx2, sizeof(ktx2), 128u, rounds)
+    if (mutate("mpak", load_mpak, (const uint8_t*)&mpak, sizeof(mpak), sizeof(mpak.header) + sizeof(mpak.toc), rounds)
+        || mutate("mmesh", load_mmesh, (const uint8_t*)&mmesh, sizeof(mmesh), sizeof(mmesh.header), rounds)
+        || mutate("mmat", load_mmat, (const uint8_t*)&mmat, sizeof(mmat), sizeof(mmat.header), rounds)
+        || mutate("mmorph", load_mmorph, (const uint8_t*)&mmorph, sizeof(mmorph), sizeof(mmorph.header), rounds)
+        || mutate("KTX2", load_texture, ktx2, sizeof(ktx2), 128u, rounds)
         || mutate("MTEX", load_texture, mtex, sizeof(mtex), sizeof(MtexHeaderC), rounds)
         || mutate("minst", load_minst, minst, sizeof(minst), sizeof(MinstHeaderC), rounds)
         || mutate("mskin", load_mskin, g_skin, sizeof(g_skin), sizeof(MskinHeader32) + 4u * JOINTS, rounds)
         || mutate("manim", load_manim, (const uint8_t*)&manim, sizeof(manim), sizeof(manim.header) + sizeof(manim.channels), rounds)
         || mutate("WAV", load_wav, wav, sizeof(wav), 44u, rounds)) return 1;
+    if (reject_newer("mpak", load_mpak, (const uint8_t*)&mpak, sizeof(mpak))
+        || reject_newer("mmesh", load_mmesh, (const uint8_t*)&mmesh, sizeof(mmesh))
+        || reject_newer("mmat", load_mmat, (const uint8_t*)&mmat, sizeof(mmat))
+        || reject_newer("mmorph", load_mmorph, (const uint8_t*)&mmorph, sizeof(mmorph))
+        || reject_newer("mtex", load_texture, mtex, sizeof(mtex))
+        || reject_newer("minst", load_minst, minst, sizeof(minst))
+        || reject_newer("mskin", load_mskin, g_skin, sizeof(g_skin))
+        || reject_newer("manim", load_manim, (const uint8_t*)&manim, sizeof(manim))) return 1;
     printf("PASS asset_mutations\n");
     return 0;
 }

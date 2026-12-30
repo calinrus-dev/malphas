@@ -58,7 +58,7 @@ python3 scripts/preflight.py --base origin/main --oracle-only --oracle "python3 
 | Full-suite job ID | What it establishes |
 | --- | --- |
 | `pr-oracle` | The oracle of the PR when it needs a compiler, submodules or built products. Skipped otherwise, in any scope |
-| `verify-abi-and-gates` | Linux C gates, TSan on the stream queue and job pool, Android SPIR-V tests and an NDK ARM64 cross-build |
+| `verify-abi-and-gates` | Linux C gates, TSan on the stream queue, job pool, asset watcher and WAV streamer, Android SPIR-V tests and an NDK ARM64 cross-build |
 | `verify-mojo-tests` | `test-tools`, `test-engine` and `test-standalone`, the three shards of `pixi run test`, on separate machines |
 | `verify-mojo-shaders-and-dist` | Locked environment, distribution tasks, installed SDK, Android link, Player symbol isolation and restart |
 | `verify-win64-pal` | Native MSVC PAL, Win32 PAL loader/bench gates, and complete extracted Win64 Player archive (`malphas_core.dll`, `.spv` shaders, `showcase.mpak`, and `run-player.bat --check-player`) |

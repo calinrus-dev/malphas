@@ -56,6 +56,7 @@ int32_t malphas_mpak_open_mem(const uint8_t* data, size_t size, MalphasMpakView*
         if (i > 0u && e.path_hash <= prev_hash) return -8;
         prev_hash = e.path_hash;
         if (e.data_offset < hdr.data_offset || e.data_offset > hdr.total_size) return -5;
+        if (e.data_offset % 8ULL != 0ULL) return -8; /* the parsers cast payloads, and both writers align them */
         if (e.data_size > hdr.total_size - e.data_offset) return -4;
         if (e.data_size > 0ULL && toc_bytes > 0ULL &&
             e.data_offset < toc_end && (e.data_offset + e.data_size) > hdr.toc_offset) {

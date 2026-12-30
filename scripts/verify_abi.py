@@ -874,10 +874,11 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
 
 
 def run_tsan_gates(build_dir: Path, stream_source: Path = ROOT / "pal" / "pal_stream.c") -> None:
-    """Runs the stream queue and the job pool under ThreadSanitizer. Raises on a data race.
+    """Runs the stream queue, job pool, asset watcher and WAV streamer under ThreadSanitizer. Raises on a data race.
 
     `tests/uring_peer.c` stands in for the kernel, whose side of the ring TSan does not see."""
     stolas_pal = ROOT / "deps" / "stolas" / "pal"
+    phoenix_pal = ROOT / "deps" / "phoenix" / "pal"
     flags = [
         "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=thread",
         f"-I{ROOT / 'pal'}", f"-I{stolas_pal}",
@@ -906,8 +907,27 @@ def run_tsan_gates(build_dir: Path, stream_source: Path = ROOT / "pal" / "pal_st
         "-lm", "-ldl", "-lpthread", "-o", str(exe_stress),
     ])
     gates.run([str(exe_stress)], check=True)
+    exe_watcher = build_dir / "test_pal_watcher"
+    gates.compile([
+        *flags,
+        str(ROOT / "tests" / "test_pal_watcher.c"),
+        str(ROOT / "pal" / "pal_watcher.c"),
+        "-lpthread", "-o", str(exe_watcher),
+    ])
+    gates.run([str(exe_watcher)], check=True)
+    exe_wav = build_dir / "test_phx_audio_stream_tsan"
+    gates.compile([
+        *flags, f"-I{phoenix_pal}", "-Wl,--wrap=malloc",
+        str(ROOT / "tests" / "test_phx_audio_stream_tsan.c"),
+        str(phoenix_pal / "phx_audio_stream.c"),
+        str(phoenix_pal / "phx_audio_io.c"),
+        str(phoenix_pal / "phx_audio_backends.c"),
+        str(stolas_pal / "stolas_os.c"), str(stolas_pal / "stolas_jobs.c"),
+        "-lm", "-ldl", "-lpthread", "-o", str(exe_wav),
+    ])
+    gates.run([str(exe_wav)], check=True)
     gates.finish()
-    print("PASS TSAN | stream queue (io_uring peer and POSIX workers), job pool")
+    print("PASS TSAN | stream queue (io_uring peer and POSIX workers), job pool, asset watcher, WAV streamer")
 
 
 def check_win32_syntax() -> bool:
