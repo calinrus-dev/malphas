@@ -99,6 +99,8 @@ from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
     REL_FLAG_ON_DELETE_CASCADE,
     REL_FLAG_ON_DELETE_REMOVE,
+    relation_collect_sources,
+    relation_collect_targets,
 )
 from ecs.query import (
     IntegrateJobCtx,
@@ -146,6 +148,7 @@ from ecs.world import (
     ecs_spawn_dynamic_archetype_256,
     ecs_spawn_batch_dynamic_256,
     ecs_despawn,
+    ecs_despawn_recursive,
     ecs_set_local_pos,
     ecs_get_pos_checked,
     ecs_get_telemetry,
@@ -168,6 +171,7 @@ from ecs.world import (
     ecs_set_sparse_component,
     ecs_get_sparse_component,
     ecs_add_relation,
+    ecs_remove_relation,
     ecs_has_relation,
     ecs_instantiate_prefab,
     ecs_get_inherited,
@@ -1252,6 +1256,61 @@ def test_despawn_reaches_more_victims_than_the_world_holds() raises:
     assert_equal(w.alive_entity_count, UInt32(3))
     assert_equal(w.entities()[unsafe_offset=Int(entity_index(line[3]))].depth(), 2)
     ecs_world_destroy(w, _standalone_free)
+
+
+def _check_same_relation_order(a: EcsWorld, b: EcsWorld, entities: List[UInt64]) raises:
+    var in_a = List[UInt64](length=64, fill=0)
+    var in_b = List[UInt64](length=64, fill=0)
+    var pa = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(in_a.unsafe_ptr()))
+    var pb = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(in_b.unsafe_ptr()))
+    for e in entities:
+        var n = relation_collect_sources(a.relations, 0, e, pa, 64)
+        assert_equal(relation_collect_sources(b.relations, 0, e, pb, 64), n)
+        for i in range(n):
+            assert_equal(in_b[i], in_a[i], "source order")
+        n = relation_collect_targets(a.relations, e, 0, pa, 64)
+        assert_equal(relation_collect_targets(b.relations, e, 0, pb, 64), n)
+        for i in range(n):
+            assert_equal(in_b[i], in_a[i], "target order")
+    keep(in_a)
+    keep(in_b)
+
+
+def test_snapshots_keep_relation_order_after_reparenting() raises:
+    # 0 rounds: one reparent reuses the first edge slot. Later rounds mix parent changes with a many-to-many relation.
+    for rounds in [0, 7, 60, 400]:
+        var live = _world_reacting_to(-1, 0)
+        var likes = ecs_register_relation(live, _standalone_alloc, _standalone_free, 0xA4)
+        var e = List[UInt64]()
+        for _ in range(16):
+            e.append(_spawn_at_origin(live, COMP_TRANSFORM))
+        for pair in [(1, 0), (2, 0), (3, 1), (4, 2), (3, 2)]:
+            assert_true(ecs_reparent(live, _standalone_alloc, _standalone_free, e[pair[0]], e[pair[1]], require_core_comps=False))
+        var seed = 12345
+        for _ in range(rounds):
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            var a = (seed >> 8) % 15 + 1
+            var b = (seed >> 16) % 16
+            if (seed >> 24) % 3 == 0:
+                _ = ecs_reparent(live, _standalone_alloc, _standalone_free, e[a], e[b % a], require_core_comps=False)
+            elif not ecs_remove_relation(live, e[a], likes, e[b]):
+                assert_true(ecs_add_relation(live, _standalone_alloc, _standalone_free, e[a], likes, e[b]))
+
+        var snap = List[UInt8](length=1 << 18, fill=0)
+        var addr = UInt64(Int(snap.unsafe_ptr()))
+        var size = ecs_world_snapshot_save(live, addr, UInt64(len(snap)), True)
+        assert_true(size > 0)
+        var loaded = _world_reacting_to(-1, 0)
+        assert_equal(ecs_world_snapshot_load(loaded, _standalone_alloc, _standalone_free, addr, size), Int32(16))
+        keep(snap)
+        _check_same_relation_order(live, loaded, e)
+        # The next spawns reuse the indices in the order that the despawn freed them.
+        var expected = ecs_despawn_recursive(live, e[0])
+        assert_equal(ecs_despawn_recursive(loaded, e[0]), expected)
+        for _ in range(Int(expected)):
+            assert_equal(_spawn_at_origin(loaded, COMP_TRANSFORM), _spawn_at_origin(live, COMP_TRANSFORM), "reused handle")
+        ecs_world_destroy(live, _standalone_free)
+        ecs_world_destroy(loaded, _standalone_free)
 
 
 def test_exact_snapshots_accept_every_world_that_saves() raises:
