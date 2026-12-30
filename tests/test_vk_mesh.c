@@ -499,23 +499,27 @@ static int by_path_hash(const void* a, const void* b) {
 }
 
 typedef struct FullPack {
-    MpakHeaderC head; MpakTocEntryC toc[MAX_MESH_ASSETS]; MmeshHeaderC mesh; float pos[16]; GpuVertexAttr32 attr[4]; uint32_t idx[16];
+    MpakHeaderC head; MpakTocEntryC toc[MAX_MESH_ASSETS + 1u]; MmeshHeaderC mesh; float pos[16]; GpuVertexAttr32 attr[4]; uint32_t idx[16];
+    MmatHeaderC mats; GpuMaterial32 materials[MALPHAS_MAX_GPU_MATERIALS];
 } FullPack;
 
 /* A pack whose `count` meshes are the same triangle. As sphere proxies they need no distance volume, which would take minutes. */
-static int write_full_pack(const char* path, uint32_t count) {
+static int write_full_pack(const char* path, uint32_t count, uint32_t mats) {
     static FullPack pack;
     const uint64_t at = offsetof(FullPack, mesh);
     memset(&pack, 0, sizeof(pack));
-    pack.head = (MpakHeaderC){ .magic = MALPHAS_MPAK_MAGIC_U64, .version = 1u, .entry_count = count,
+    pack.head = (MpakHeaderC){ .magic = MALPHAS_MPAK_MAGIC_U64, .version = 1u, .entry_count = count + 1u,
                                .toc_offset = offsetof(FullPack, toc), .data_offset = at, .total_size = sizeof(pack) };
     for (uint32_t i = 0u; i < count; ++i) {
         char name[32];
         const int length = snprintf(name, sizeof(name), "mesh/%u.mmesh", i);
         pack.toc[i] = (MpakTocEntryC){ .path_hash = malphas_fnv1a_64(name, (size_t)length), .data_offset = at, .data_size = sizeof(pack) - at };
     }
-    qsort(pack.toc, count, sizeof(pack.toc[0]), by_path_hash);
-    pack.head.toc_checksum = malphas_fnv1a_64(pack.toc, count * sizeof(pack.toc[0]));
+    pack.toc[count] = (MpakTocEntryC){ .path_hash = malphas_fnv1a_64("materials.mmat", 14u), .data_offset = offsetof(FullPack, mats),
+                                       .data_size = sizeof(pack) - offsetof(FullPack, mats) };
+    qsort(pack.toc, count + 1u, sizeof(pack.toc[0]), by_path_hash);
+    pack.head.toc_checksum = malphas_fnv1a_64(pack.toc, (count + 1u) * sizeof(pack.toc[0]));
+    pack.mats = (MmatHeaderC){ .magic = MALPHAS_MMAT_MAGIC_U64, .version = 1u, .material_count = mats };
     pack.mesh = (MmeshHeaderC){ .magic = MALPHAS_MMSH_MAGIC_U64, .version = 1u, .vertex_count = 3u, .index_count = 3u, .aabb_max = { 1.0f, 1.0f, 0.0f },
                                 .flags = MALPHAS_MESH_SPHERE_PROXY };
     pack.pos[3] = pack.pos[7] = 1.0f;
@@ -535,7 +539,7 @@ static int check_full_pack_import(void) {
     CHECK(write_triangle(glb, 0.0f, 1u));
     g_backed = 1;
     for (uint32_t i = 0u; i < 4u; ++i) {
-        CHECK(write_full_pack(pack, counts[i]) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == counts[i]);
+        CHECK(write_full_pack(pack, counts[i], 0u) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == counts[i]);
         memcpy(before, assets, sizeof(before));
         const int32_t rc = malphas_vk_renderer_import_glb(&r, glb, 0u, &got);
         if (i == 0u) {
@@ -570,24 +574,63 @@ static int check_import_left_out(void) {
 
     CHECK(write_triangle(two, 0.0f, 2u) && write_triangle(one, 1.0f, 1u));
     g_backed = 1;
-    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u, 0u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
     CHECK(malphas_vk_renderer_import_glb(&r, two, 0u, &got) == 0 && got.first_mesh_id == FIRST_POSED_MESH - 2u);
 
-    CHECK(write_full_pack(pack, MAX_MESH_ASSETS) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == MAX_MESH_ASSETS);
+    CHECK(write_full_pack(pack, MAX_MESH_ASSETS, 0u) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == MAX_MESH_ASSETS);
     for (uint32_t wait = 0u; wait < 2u; ++wait)
         CHECK(malphas_vk_renderer_import_glb(&r, two, wait, &got) == -1 && strstr(got.message, "mesh pool is full") && !got.instances_ptr);
     CHECK(malphas_vk_renderer_import_glb(&r, NULL, FIRST_POSED_MESH - 1u, &got) == -1);
 
     /* One row is free, but imports keep their order. */
-    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 1u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 1u, 0u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
     CHECK(malphas_vk_renderer_import_glb(&r, one, 0u, &got) == -1 && strstr(got.message, "mesh pool is full") && r.mesh_count == FIRST_POSED_MESH - 1u);
 
-    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+    CHECK(write_full_pack(pack, FIRST_POSED_MESH - 2u, 0u) && malphas_vk_renderer_load_pak(&r, pack) == 0);
     CHECK(malphas_vk_renderer_import_glb(&r, two, 0u, &got) == 0 && got.first_mesh_id == FIRST_POSED_MESH - 2u && r.mesh_count == FIRST_POSED_MESH);
     malphas_vk_mesh_pool_destroy(&r);
     malphas_vk_imports_free(&r, r.imports);
     g_backed = 0;
     return remove(two) | remove(one) | remove(pack);
+}
+
+/* The same for a pack that leaves an import with rows for its mesh but none for its material. */
+static int check_import_materials_left_out(void) {
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    const char *pack = "build/test_materials_left_out.mpak", *paths[2] = { "build/material0.glb", "build/material1.glb" };
+    MalphasGlbImport got;
+
+    MeshImport last = { .material_count = 1u }, row = { .next = &last, .material_count = 1u };
+    r.imports = &row;
+    number_imports(&r, 0u, MALPHAS_MAX_GPU_MATERIALS - 2u);
+    CHECK(row.result.first_material_id == MALPHAS_MAX_GPU_MATERIALS - 1u && last.result.first_material_id == MALPHAS_MAX_GPU_MATERIALS);
+    number_imports(&r, 0u, MALPHAS_MAX_GPU_MATERIALS - 1u);
+    CHECK(row.result.first_material_id == MALPHAS_MAX_GPU_MATERIALS && last.result.first_material_id == 0u);
+    r.imports = NULL;
+
+    CHECK(write_triangle(paths[0], 0.0f, 1u) && write_triangle(paths[1], 1.0f, 1u));
+    g_backed = 1;
+    /* The pack leaves room for both materials, for one, for none and for both again. */
+    static const uint32_t room[] = { 2u, 1u, 0u, 2u };
+    for (uint32_t step = 0u; step < 4u; ++step) {
+        const uint32_t mats = MALPHAS_MAX_GPU_MATERIALS - room[step];
+        CHECK(write_full_pack(pack, 6u, mats) && malphas_vk_renderer_load_pak(&r, pack) == 0);
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            const int32_t want = i < room[step] ? 0 : -1;
+            for (uint32_t wait = 0u; wait < 2u; ++wait) {
+                CHECK(malphas_vk_renderer_import_glb(&r, paths[i], wait, &got) == want);
+                CHECK(want ? strstr(got.message, "material table is full") && !got.instances_ptr : got.first_material_id == mats + 1u + i);
+            }
+            CHECK(malphas_vk_renderer_import_glb(&r, NULL, 6u + i, &got) == want && (want ? !got.instances_ptr : got.first_mesh_id == 6u + i));
+        }
+        CHECK(r.mesh_count == 8u && r.material_count == mats + room[step]);
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    g_backed = 0;
+    return remove(paths[0]) | remove(paths[1]) | remove(pack);
 }
 
 /* An import leaves the textures of the live pack alone, and brings the pack back after a reload that lost it. */
@@ -635,6 +678,7 @@ int main(void) {
     CHECK(check_pack_import() == 0);
     CHECK(check_full_pack_import() == 0);
     CHECK(check_import_left_out() == 0);
+    CHECK(check_import_materials_left_out() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];

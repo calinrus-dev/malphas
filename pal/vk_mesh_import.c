@@ -253,8 +253,9 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_
         if (commit_imports(r) != 0) return -1;
         const MeshImport* it = r->imports;
         while (it && mesh_id - it->result.first_mesh_id >= it->mesh_count) it = it->next;
-        if (it) *out = it->result;
-        return it ? 0 : -1;
+        if (!it || it->result.first_material_id == 0u) return -1;
+        *out = it->result;
+        return 0;
     }
     size_t size = 0u;
     uint8_t* data = malphas_vk_read_file(path, &size);
@@ -276,6 +277,7 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_
     const MeshImport* it = problem ? NULL : *link;
     if (it && mesh_id == 0u && commit_imports(r) != 0) problem = "The mesh pool could not be rebuilt";
     else if (it && it->result.first_mesh_id == MAX_MESH_ASSETS) problem = "The mesh pool is full";
+    else if (it && it->result.first_material_id == 0u) problem = "The material table is full";
     if (problem && problem != out->message) snprintf(out->message, sizeof(out->message), "%s", problem);
     if (problem) {
         fprintf(stderr, "error: cannot import '%s': %s\n", path, out->message);
