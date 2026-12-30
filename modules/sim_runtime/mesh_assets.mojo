@@ -4,7 +4,7 @@ from abi.host import GlbImport, HostRenderTable
 from ecs import World
 from ecs.archetype import make_entity_id
 from ecs.planar_meta import schema_hash_of
-from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_col, slab_header, unpack_material_id
+from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_col, slab_header, unpack_material_id, unpack_mesh_asset_id
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_get_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
@@ -177,6 +177,23 @@ def _bind_mesh_assets(
     return (shown, lost, last)
 
 
+def _batch_fits(world: World, host: HostRenderTable, cid: Int, last: UInt32) -> Bool:
+    """Whether the pools hold the file of the mesh `last` and those of all objects bound to staged files.
+
+    A rebuild can succeed and still leave out a new file, while one that was in the pools before keeps its place.
+    """
+    var file = host.glb_of(last)
+    for idx in reversed(range(1, Int(world.raw().next_entity_index))):
+        if not file:
+            return False
+        if not _shown_asset(world, idx, cid):
+            continue
+        var mesh = unpack_mesh_asset_id(_packed_slots(world, idx).value()[])
+        if mesh != 0 and not file.value().mesh_of(mesh):  # Objects of one file follow each other.
+            file = host.glb_of(mesh)
+    return Bool(file)
+
+
 def sim_load_mesh_assets(
     mut world: World, host: Optional[HostRenderTable], scene: Pointer[UInt8, ImmAnyOrigin],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
@@ -190,7 +207,7 @@ def sim_load_mesh_assets(
     guard host and cid >= 0 else:
         return (Int(0), Optional[MeshAssetRef](None))
     var bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, True)
-    if bound[2] and not host.value().glb_of(bound[2].value()):
+    if bound[2] and not _batch_fits(world, host.value(), cid, bound[2].value()):
         # The files do not fit together. One by one, those that fit stay.
         bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, False)
     return (bound[0], bound[1])

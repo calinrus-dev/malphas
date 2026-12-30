@@ -2108,6 +2108,8 @@ struct _MeshHost:
     """A renderer whose imported files hold the same meshes from `first_mesh_id` on: a slab, a plinth and a flat card."""
     var file: GlbImport
     var full: Bool  # No room for big.glb, which shows when the pool is rebuilt
+    var pooled: Bool  # The pool has ramp.glb already, and a rebuild that leaves big.glb out succeeds
+    var held: Int  # Files in the pool
     var waiting: Int
     var stages: Int
     var loads: Int
@@ -2121,6 +2123,8 @@ struct _MeshHost:
     def __init__(out self):
         self.file = GlbImport.empty()
         self.full = False
+        self.pooled = False
+        self.held = 1
         self.waiting = 0
         self.stages = 0
         self.loads = 0
@@ -2161,9 +2165,11 @@ def _import_glb(
             host.path[i] = path.value()[unsafe_offset=i]
             if host.path[i] == 0:
                 break
-        if mesh != 0:
-            file.first_mesh_id += UInt32(3 * host.waiting)
-            file.first_material_id += UInt32(3 * host.waiting)
+        if mesh != 0 and host.pooled and bytes_equal(Span(host.path), "/home/me/game/assets/ramp.glb\0"):
+            host.stages += 1
+        elif mesh != 0:
+            file.first_mesh_id += UInt32(3 * (host.waiting + Int(host.pooled)))
+            file.first_material_id += UInt32(3 * (host.waiting + Int(host.pooled)))
             host.waiting += 1
             host.stages += 1
         else:
@@ -2171,11 +2177,16 @@ def _import_glb(
             if host.full and bytes_equal(Span(host.path), "/home/me/game/assets/big.glb\0"):
                 return -1
     else:
-        var batch = host.waiting
+        var failed = host.full and host.waiting > 0 and not host.pooled
+        if not host.full:
+            host.held = max(host.held, host.waiting)
         host.waiting = 0
         host.queries += 1
-        if (host.full and batch > 0) or mesh - file.first_mesh_id >= UInt32(3 * max(batch, 1)):
+        if failed or mesh - file.first_mesh_id >= UInt32(3 * host.held):
             return -1
+        var before = (mesh - file.first_mesh_id) // 3 * 3
+        file.first_mesh_id += before
+        file.first_material_id += before
     result.unsafe_bitcast[GlbImport]()[] = file
     return 0
 
@@ -2366,16 +2377,17 @@ def test_scene_follows_the_names_of_its_nodes() raises:
 
 
 def test_scene_loads_its_mesh_files_together() raises:
-    # Both files fit, the batch fails because big.glb does not fit, and no path is valid.
-    var stages: List[Int] = [2, 2, 0]
-    var queries: List[Int] = [1, 1, 0]
-    var loads: List[Int] = [0, 2, 0]
-    var meshes: List[List[Int]] = [[5, 9, 10], [0, 6, 7], [0, 0, 0]]
-    var materials: List[List[Int]] = [[11, 15, 40], [1, 12, 40], [1, 1, 40]]
-    for run in range(3):
+    # Both files fit, the batch fails because big.glb does not fit, no path is valid, and the rebuild leaves only big.glb out.
+    var stages: List[Int] = [2, 2, 0, 2]
+    var queries: List[Int] = [2, 1, 0, 2]
+    var loads: List[Int] = [0, 2, 0, 2]
+    var meshes: List[List[Int]] = [[5, 9, 10], [0, 6, 7], [0, 0, 0], [0, 6, 7]]
+    var materials: List[List[Int]] = [[11, 15, 40], [1, 12, 40], [1, 1, 40], [1, 12, 40]]
+    for run in range(4):
         var host = _MeshHost()
         host.publish()
-        host.full = run == 1
+        host.full = run == 1 or run == 3
+        host.pooled = run == 3
         var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
         var w = World.empty()
         assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
