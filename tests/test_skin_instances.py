@@ -113,8 +113,8 @@ class SkinInstanceTests(unittest.TestCase):
         return [*host, *options, *VIEW]
 
     def save(self, right_clip: int, blend: bool = False) -> PpmImage:
-        """Saves a red bar on each side, and returns how Workbench shows them. Without a project, as it opens one only on the
-        built-in meshes. The left one plays clip 0. As it comes last, it drives the slot when the scene loads,
+        """Saves a red bar on each side, and returns how Workbench shows them. Without a project, as the pack
+        is not that of its manifest. The left one plays clip 0. As it comes last, it drives the slot when the scene loads,
         and the right one is the instance."""
         with _editor(self.command(CORE, *HOST_OPTIONS), dict(os.environ), self.folder) as ask:
             def send(tool: str, **arguments: object) -> dict:

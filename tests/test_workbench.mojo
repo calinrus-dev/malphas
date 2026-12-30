@@ -27,6 +27,7 @@ from test_workbench_glb_import import main as check_glb_import
 from test_workbench_position import main as check_position
 from test_workbench_rotation import main as check_rotation
 from test_workbench_skin_pause import main as check_skin_pause
+from test_workbench_skin_instances import main as check_skin_instances
 from test_workbench_ux import main as check_ux
 from test_workbench_session_metrics import main as check_session_metrics
 from test_profiler_memory import main as check_profiler_memory
@@ -60,6 +61,7 @@ def main() raises:
     check_position()
     check_rotation()
     check_skin_pause()
+    check_skin_instances()
     check_ux()
     check_session_metrics()
     check_profiler_memory()

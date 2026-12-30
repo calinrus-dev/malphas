@@ -572,6 +572,8 @@ def ai_execute_tool_json(
         known = _json_get_u32(req_ptr, req_len, "enabled", cmd.arg0, True)
     elif tool == "set_animation":
         cmd.kind = CMD_SET_ANIM
+        # Without an `entity_id` the slot counts, and not the selection.
+        if _json_find_val_start(req_ptr, req_len, "entity_id", True) != -1: cmd.entity_id = target
         known = _json_get_u32(req_ptr, req_len, "slot", cmd.arg0, True)
         known &= _json_get_u32(req_ptr, req_len, "action", cmd.arg1, True)
         _ = _json_get_f32(req_ptr, req_len, "value", cmd.f0)

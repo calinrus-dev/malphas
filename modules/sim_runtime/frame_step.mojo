@@ -3,7 +3,7 @@
 from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
 from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, skin_cues_advance
 from anim_runtime.skin_instances import skin_runtime_posed, skin_runtime_sync_ecs
-from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger
+from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_rewind
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
 from ecs.types import DispatchJobsFn
@@ -175,6 +175,7 @@ def sim_tick(
     _ = scene_step_simulation(world, FIXED_DT, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
     scene_follow_camera(world)
 
+    if clock.ticks == 0: skin_runtime_rewind(skin)  # A frame drawn before must not start a crossfade.
     sim_sync_skins(world, skin, clock.blend)
     var crossed = Array[CrossedCue, SKIN_RUNTIME_POSES * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
     for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):
