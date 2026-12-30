@@ -35,6 +35,7 @@ set(MALPHAS_ANDROID_SOURCES
     "${MALPHAS_ROOT}/pal/vk_specular.c"
     "${MALPHAS_ROOT}/pal/vk_ibl.c"
     "${MALPHAS_ROOT}/pal/vk_skin.c"
+    "${MALPHAS_ROOT}/pal/vk_skin_instances.c"
     "${MALPHAS_ROOT}/pal/vk_taa_post.c"
     "${MALPHAS_ROOT}/pal/vk_swarm.c"
     "${MALPHAS_ROOT}/pal/vk_particles.c"

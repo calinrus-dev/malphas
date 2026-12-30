@@ -422,7 +422,9 @@ static int check_import_batch(void) {
     CHECK(g_rebuilds == rebuilds + 1u && r.mesh_count == 10u && again.first_mesh_id == 7u && again.first_material_id == got[2].first_material_id && !r.staged);
     CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &again) == 0 && again.instances_ptr == got[1].instances_ptr && g_rebuilds == rebuilds + 1u);
 
-    /* Each buffer of the pool, the BLASes and the device can fail. */
+    /* Each buffer of the pool, the BLASes and the device can fail. The rows of a skinned instance stay too. */
+    assets[FIRST_POSED_MESH].vertex_pos_bda = 1u; vcounts[FIRST_POSED_MESH] = 77u;
+    bounds[FIRST_POSED_MESH].max_p[0] = 7.0f; alpha[FIRST_POSED_MESH] = 3u;
     memcpy(live.assets, assets, sizeof(assets));
     memcpy(live.vcounts, vcounts, sizeof(vcounts));
     memcpy(live.bounds, bounds, sizeof(bounds));
@@ -491,6 +493,65 @@ static int write_pack(const char* path) {
     return f && fwrite(&pack, sizeof(pack), 1u, f) && fclose(f) == 0;
 }
 
+static int by_path_hash(const void* a, const void* b) {
+    const uint64_t x = ((const MpakTocEntryC*)a)->path_hash, y = ((const MpakTocEntryC*)b)->path_hash;
+    return (x > y) - (x < y);
+}
+
+typedef struct FullPack {
+    MpakHeaderC head; MpakTocEntryC toc[MAX_MESH_ASSETS]; MmeshHeaderC mesh; float pos[16]; GpuVertexAttr32 attr[4]; uint32_t idx[16];
+} FullPack;
+
+/* A pack whose `count` meshes are the same triangle. As sphere proxies they need no distance volume, which would take minutes. */
+static int write_full_pack(const char* path, uint32_t count) {
+    static FullPack pack;
+    const uint64_t at = offsetof(FullPack, mesh);
+    memset(&pack, 0, sizeof(pack));
+    pack.head = (MpakHeaderC){ .magic = MALPHAS_MPAK_MAGIC_U64, .version = 1u, .entry_count = count,
+                               .toc_offset = offsetof(FullPack, toc), .data_offset = at, .total_size = sizeof(pack) };
+    for (uint32_t i = 0u; i < count; ++i) {
+        char name[32];
+        const int length = snprintf(name, sizeof(name), "mesh/%u.mmesh", i);
+        pack.toc[i] = (MpakTocEntryC){ .path_hash = malphas_fnv1a_64(name, (size_t)length), .data_offset = at, .data_size = sizeof(pack) - at };
+    }
+    qsort(pack.toc, count, sizeof(pack.toc[0]), by_path_hash);
+    pack.head.toc_checksum = malphas_fnv1a_64(pack.toc, count * sizeof(pack.toc[0]));
+    pack.mesh = (MmeshHeaderC){ .magic = MALPHAS_MMSH_MAGIC_U64, .version = 1u, .vertex_count = 3u, .index_count = 3u, .aabb_max = { 1.0f, 1.0f, 0.0f },
+                                .flags = MALPHAS_MESH_SPHERE_PROXY };
+    pack.pos[3] = pack.pos[7] = 1.0f;
+    pack.idx[1] = 1u; pack.idx[2] = 2u;
+    FILE* f = fopen(path, "wb");
+    return f && fwrite(&pack, sizeof(pack), 1u, f) && fclose(f) == 0;
+}
+
+/* A pack may fill the rows of skinned instances. An import may not, and the pack stays whole. */
+static int check_full_pack_import(void) {
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS], before[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    const char *pack = "build/test_full.mpak", *glb = "build/full.glb";
+    const uint32_t counts[] = { FIRST_POSED_MESH - 1u, FIRST_POSED_MESH, FIRST_POSED_MESH + 1u, MAX_MESH_ASSETS };
+    MalphasGlbImport got;
+    CHECK(write_triangle(glb, 0.0f, 1u));
+    g_backed = 1;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        CHECK(write_full_pack(pack, counts[i]) && malphas_vk_renderer_load_pak(&r, pack) == 0 && r.mesh_count == counts[i]);
+        memcpy(before, assets, sizeof(before));
+        const int32_t rc = malphas_vk_renderer_import_glb(&r, glb, 0u, &got);
+        if (i == 0u) {
+            CHECK(rc == 0 && got.first_mesh_id == counts[0] && r.mesh_count == FIRST_POSED_MESH);
+            malphas_vk_imports_free(&r, r.imports);
+            r.imports = NULL;
+        } else {
+            CHECK(rc == -1 && strstr(got.message, "mesh pool is full") && !r.staged && !r.imports);
+            CHECK(r.mesh_count == counts[i] && memcmp(before, assets, sizeof(before)) == 0);
+        }
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    g_backed = 0;
+    return remove(glb) | remove(pack);
+}
+
 /* An import leaves the textures of the live pack alone, and brings the pack back after a reload that lost it. */
 static int check_pack_import(void) {
     static const char* const paths[3] = { "build/pack0.glb", "build/pack1.glb", "build/pack2.glb" };
@@ -534,6 +595,7 @@ int main(void) {
     CHECK(check_glb_textures() == 0);
     CHECK(check_import_batch() == 0);
     CHECK(check_pack_import() == 0);
+    CHECK(check_full_pack_import() == 0);
     static MalphasVkRenderer r;
     static uint32_t vcounts[MAX_MESH_ASSETS];
     static TempMesh meshes[MAX_MESH_ASSETS];

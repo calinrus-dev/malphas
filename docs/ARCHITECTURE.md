@@ -359,7 +359,8 @@ Each joint channel stores one time and one four-float value per key. A three-com
 ```text
 .mpak (MSKIN001 skin/*.mskin + MANIM001 anim/0..15.manim + MMORP001 morph/*.mmorph)
    -> pal/vk_skin.c: loads skeletons, up to 16 clips (MalphasAnimClipDesc 40 B), up to 8 morph
-        targets per mesh (pos + normal deltas), and rest vertices; exposes MalphasHostRenderTable
+        targets per mesh (pos + normal deltas), and rest vertices; records the skinning pass
+   -> pal/vk_skin_instances.c: owns the instance list; exposes MalphasHostRenderTable
         via MalphasHostIoTable.render_table_ptr (skin_set_instances / skin_describe /
         skin_set_palette / skin_set_morph_weights)
    -> modules/anim_runtime/skin_runtime.mojo + modules/anim_runtime/skin_anim_graph.mojo: builds malphas_animation

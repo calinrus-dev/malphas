@@ -1,6 +1,9 @@
 /* The TLAS never holds a destroyed structure, and a frame reuses it only while its inputs are unchanged. */
 #include "../pal/vk_skin.c"
+#include "../pal/vk_skin_instances.c"
 #include "../pal/vk_specular.c"
+#include "../pal/pal_jobs.h"
+#include "../pal/vk_mesh_blas.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +55,11 @@ int32_t malphas_vram_alloc(MalphasVramAllocator* a, uint32_t type, uint32_t cls,
     return -1;
 }
 int32_t malphas_mpak_find_path(const MalphasMpakView* mpak, const char* path, MalphasMpakSlice* out) { (void)mpak; (void)path; (void)out; return -1; }
+int32_t malphas_minst_parse(const uint8_t* data, size_t size, const MinstRecord64** out, uint32_t* count) { (void)data; (void)size; (void)out; (void)count; return -1; }
+int32_t malphas_mtex_parse(const uint8_t* data, size_t size, MalphasMtexView* out) { (void)data; (void)size; (void)out; return -1; }
+int32_t stolas_job_pool_init_with_threads(uint32_t threads) { (void)threads; return 0; }
+uint32_t stolas_job_pool_worker_count(void) { return 1u; }
+void stolas_job_pool_dispatch(void* fn, void* ctx, uint32_t count, uint32_t grain) { (void)fn; (void)ctx; (void)count; (void)grain; }
 void malphas_vram_free(MalphasVramAllocator* a, MalphasVramAlloc* m) { (void)a; (void)m; }
 int32_t malphas_vk_create_image_2d(MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt, VkFlags usage, VkFlags aspect,
                                    VkImage* img, MalphasVramAlloc* mem, VkImageView* view) {
@@ -181,7 +189,7 @@ static int records(MalphasVkRenderer* r, uint32_t slot, uint32_t instances, uint
     r->frame_submitted[slot] = 0u;
     malphas_vk_rt_record_tlas_build(r, r->cmd_buf[slot], instances);
     r->frame_submitted[slot] = 1u;
-    return g_as_builds == (want == FULL) && g_as_updates == (want == UPDATE) && r->rt_tlas_instances == instances;
+    return g_as_builds == (want == FULL ? 1u : 0u) && g_as_updates == (want == UPDATE ? 1u : 0u) && r->rt_tlas_instances == instances;
 }
 
 static int test_tlas_reuse(void) {
@@ -333,6 +341,55 @@ static void mock_cmd_push_skin(VkCommandBuffer cb, VkPipelineLayout l, VkFlags s
 }
 static VkResult mock_counted_idle(VkDevice d) { (void)d; ++g_idles; return VK_SUCCESS; }
 
+/* A failed build of the static BLASes takes their table away, with ray query still on. */
+static int check_instances_without_blas(MalphasVkRenderer* r, MalphasHostRenderTable* table) {
+    const uint32_t pair[2] = { 0u, 0u };
+    const GpuMeshAsset* posed = (const GpuMeshAsset*)r->buf_mesh_assets.mapped + FIRST_POSED_MESH;
+    uint32_t first = 7u;
+    CHECK(!table->skin_set_instances(r, NULL, 0u, &first), "an empty list");
+    g_blas_fails = 1u;
+    CHECK(malphas_vk_rt_rebuild_blas(r) != 0 && r->rt_blas_count == 0u && !r->buf_rt_blas_table.mapped, "no static BLAS");
+    const int live = g_live_buffers, live_as = g_live_as;
+    g_build_calls = g_as_updates = g_dispatches = 0u;
+    CHECK(!table->skin_set_instances(r, pair, 2u, &first) && first == FIRST_POSED_MESH, "a list without static BLASes");
+    CHECK(posed[0].vertex_pos_bda != posed[1].vertex_pos_bda && g_live_buffers == live + 8 && g_live_as == live_as, "has vertices and palettes only");
+    malphas_vk_skin_record(r, r, 0u, 0.0f);
+    CHECK(g_dispatches == 4u && g_build_calls == 0u && g_as_updates == 0u, "poses its meshes and refits nothing");
+    CHECK(!table->skin_set_instances(r, NULL, 0u, &first) && g_live_buffers == live, "and goes away");
+    g_blas_fails = 0u;
+    CHECK(malphas_vk_rt_rebuild_blas(r) == 0, "static BLASes again");
+    return 0;
+}
+
+/* An import that cannot build its BLASes leaves those of the live pool and of its instances. */
+static int check_failed_mesh_blas(MalphasVkRenderer* r, MalphasHostRenderTable* table) {
+    const uint32_t list[3] = { 0u, 0u, 1u }, count = r->rt_blas_count;
+    const int static_as = g_live_as;
+    VkAccelerationStructureKHR was[MALPHAS_RT_MAX_BLAS];
+    uint64_t addresses[MALPHAS_RT_MAX_BLAS];
+    float rows[24] = { 3.0f };
+    uint32_t first = 7u;
+    CHECK(!table->skin_set_instances(r, list, 3u, &first), "three instances");
+    memcpy(was, r->rt_blas, sizeof(was));
+    memcpy(addresses, r->buf_rt_blas_table.mapped, sizeof(addresses));
+    const int live = g_live_buffers, live_as = g_live_as;
+    for (int step = 0; step < 8; ++step) { /* each structure, then each buffer: three of BLASes, the scratch and the table */
+        if (step < 3) g_as_left = step;
+        else g_buffers_left = step - 3;
+        CHECK(replace_mesh_blas(r, NULL, NULL, NULL) != 0, "the failure is reported");
+        g_as_left = g_buffers_left = INT32_MAX;
+        CHECK(g_live_buffers == live && g_live_as == live_as && !g_bad_destroys, "the partial set is gone");
+        CHECK(r->rt_blas_count == count && !memcmp(was, r->rt_blas, sizeof(was))
+              && !memcmp(addresses, r->buf_rt_blas_table.mapped, sizeof(addresses)) && r->rt_tlas_built == 0u, "the live set is back");
+    }
+    for (uint32_t i = 0u; i < 3u; ++i) CHECK(!table->skin_set_palette(r, MALPHAS_SKIN_MAX_SLOTS + i, rows, 2u), "a new pose");
+    g_as_updates = 0u;
+    malphas_vk_skin_record(r, r, 1u, 0.0f);
+    CHECK(g_as_updates == 3u, "and refits with the instances that moved");
+    CHECK(replace_mesh_blas(r, NULL, NULL, NULL) == 0 && g_live_as == static_as && !r->rt_blas[FIRST_POSED_MESH], "a new pool drops their BLASes");
+    return 0;
+}
+
 static int test_posed_instances(void) {
     enum { P = FIRST_POSED_MESH };
     static GpuMeshAsset assets[MAX_MESH_ASSETS], before[MAX_MESH_ASSETS];
@@ -367,8 +424,8 @@ static int test_posed_instances(void) {
         m->parents = memcpy(malloc(sizeof(parents)), parents, sizeof(parents));
         m->inv_bind = memcpy(malloc(sizeof(inv_bind)), inv_bind, sizeof(inv_bind));
         m->bind_trs = memcpy(malloc(sizeof(bind_trs)), bind_trs, sizeof(bind_trs));
-        for (uint32_t f = 0u; f < 2u; ++f) CHECK(skin_create_buffer(r, 96u, &m->buf_palette[f]) == 0, "slot palette");
-        CHECK(skin_create_buffer(r, 12u * m->vertex_count, &m->buf_rest_pos) == 0, "rest pose");
+        for (uint32_t f = 0u; f < 2u; ++f) CHECK(malphas_vk_skin_create_buffer(r, 96u, &m->buf_palette[f]) == 0, "slot palette");
+        CHECK(malphas_vk_skin_create_buffer(r, 12u * m->vertex_count, &m->buf_rest_pos) == 0, "rest pose");
     }
     r->skin->meshes[2].vertex_count = 9u; /* what a mesh that failed to load leaves */
     MalphasHostRenderTable* table = malphas_vk_renderer_render_table_ptr(r, NULL);
@@ -448,6 +505,7 @@ static int test_posed_instances(void) {
     CHECK(!table->skin_set_instances(r, pair, 3u, &first) && assets[P].vertex_pos_bda != assets[P + 1].vertex_pos_bda, "a list without RT");
     CHECK(g_build_calls == 0u && g_live_as == static_as && g_usages[0] == VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "costs no BLAS");
     r->rt_enabled = 1u; r->rt_blas_count = blas_count;
+    if (check_instances_without_blas(r, table) || check_failed_mesh_blas(r, table)) return 1;
 
     const uint64_t generation = table->skin_generation;
     malphas_vk_rt_destroy_blas(r);

@@ -56,13 +56,6 @@ void malphas_vk_rt_refit_blases(MalphasVkRenderer* r, VkCommandBuffer cb, const 
     (void)r; (void)cb; (void)meshes; (void)count;
 }
 
-int32_t malphas_vk_rt_build_posed(MalphasVkRenderer* r, VkCommandBuffer cb, PosedBlas* blas, uint32_t count, BdaBuffer* scratch) {
-    (void)r; (void)cb; (void)blas; (void)count; (void)scratch;
-    return -2;
-}
-void malphas_vk_rt_swap_posed(MalphasVkRenderer* r, uint32_t mesh, PosedBlas* blas) { (void)r; (void)mesh; (void)blas; }
-void malphas_vk_rt_destroy_posed(MalphasVkRenderer* r, PosedBlas* blas) { (void)r; (void)blas; }
-
 uint32_t phx_audio_spsc_push(PhxAudioSpscView* ring, const void* items, uint32_t count) { (void)ring; (void)items; return count; }
 
 /* ---- One loader for each format: 1 accepted, 0 rejected, -1 broken contract ---- */

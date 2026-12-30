@@ -199,6 +199,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_render = build_dir / "test_vk_render_gates.exe"
+        exe_rt = build_dir / "test_vk_rt.exe"
         exe_watcher = build_dir / "test_pal_watcher.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
         exe_stream = build_dir / "test_pal_stream.exe"
@@ -292,6 +293,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
                 str(ROOT / "pal" / "vk_specular.c"),
                 str(ROOT / "pal" / "vk_ibl.c"),
                 str(ROOT / "pal" / "vk_skin.c"),
+                str(ROOT / "pal" / "vk_skin_instances.c"),
                 str(ROOT / "pal" / "vk_taa_post.c"),
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_particles.c"),
@@ -338,6 +340,18 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             [
                 "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{ROOT / 'pal'}",
+                f"/I{stolas_pal}",
+                str(ROOT / "tests" / "test_vk_rt.c"),
+                str(ROOT / "pal" / "vk_rt.c"),
+                f"/Fe:{exe_rt}",
+                f"/Fo:{build_dir}\\",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "cl", "/nologo", "/std:c11", "/W4", "/WX", "/O2", "/D_CRT_SECURE_NO_WARNINGS",
+                f"/I{ROOT / 'pal'}",
                 str(ROOT / "tests" / "test_pal_watcher.c"),
                 str(ROOT / "pal" / "pal_watcher.c"),
                 f"/Fe:{exe_watcher}",
@@ -360,6 +374,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_render)], check=True)
+        subprocess.run([str(exe_rt)], check=True)
         subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_stream)], check=True)
@@ -373,6 +388,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         exe_test = build_dir / "test_abi_and_furnace.exe"
         exe_alloc = build_dir / "test_vk_alloc.exe"
         exe_render = build_dir / "test_vk_render_gates.exe"
+        exe_rt = build_dir / "test_vk_rt.exe"
         exe_watcher = build_dir / "test_pal_watcher.exe"
         exe_audio = build_dir / "test_pal_audio.exe"
         exe_stream = build_dir / "test_pal_stream.exe"
@@ -440,6 +456,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             f'"{ROOT / "pal" / "vk_specular.c"}" '
             f'"{ROOT / "pal" / "vk_ibl.c"}" '
             f'"{ROOT / "pal" / "vk_skin.c"}" '
+            f'"{ROOT / "pal" / "vk_skin_instances.c"}" '
             f'"{ROOT / "pal" / "vk_taa_post.c"}" '
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'"{ROOT / "pal" / "vk_particles.c"}" '
@@ -463,6 +480,11 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
             f'"{ROOT / "pal" / "vk_swarm.c"}" '
             f'/Fe:"{exe_render}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
             f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
+            f'/I"{ROOT / "pal"}" /I"{stolas_pal}" '
+            f'"{ROOT / "tests" / "test_vk_rt.c"}" '
+            f'"{ROOT / "pal" / "vk_rt.c"}" '
+            f'/Fe:"{exe_rt}" /Fo:"{build_dir}\\\\" || exit /b 1\r\n'
+            f'cl /nologo /std:c11 /W4 /WX /O2 /D_CRT_SECURE_NO_WARNINGS '
             f'/I"{ROOT / "pal"}" '
             f'"{ROOT / "tests" / "test_pal_watcher.c"}" '
             f'"{ROOT / "pal" / "pal_watcher.c"}" '
@@ -478,6 +500,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
         subprocess.run([str(exe_test)], check=True)
         subprocess.run([str(exe_alloc)], check=True)
         subprocess.run([str(exe_render)], check=True)
+        subprocess.run([str(exe_rt)], check=True)
         subprocess.run([str(exe_watcher)], check=True)
         subprocess.run([str(exe_audio)], check=True)
         subprocess.run([str(exe_stream)], check=True)
@@ -580,6 +603,7 @@ def compile_and_run_c_gates(*, host_only: bool = False, force: bool = False) -> 
                 str(ROOT / "pal" / "vk_specular.c"),
                 str(ROOT / "pal" / "vk_ibl.c"),
                 str(ROOT / "pal" / "vk_skin.c"),
+                str(ROOT / "pal" / "vk_skin_instances.c"),
                 str(ROOT / "pal" / "vk_taa_post.c"),
                 str(ROOT / "pal" / "vk_swarm.c"),
                 str(ROOT / "pal" / "vk_particles.c"),
