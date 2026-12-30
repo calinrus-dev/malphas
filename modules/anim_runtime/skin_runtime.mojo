@@ -583,12 +583,14 @@ def _take_instance(mut rt: SkinRuntime, slot: UInt32, eid: UInt64):
 
 def _assign_poses(world: World, mut rt: SkinRuntime, animator_cid: Int):
     """Each entity keeps its pose while it names the slot. A free slot goes to its heir, or else to the entity with the highest
-    index. The others get instances in that order, and those without one show the pose of the slot."""
+    index. The others get instances in that order, and those without one show the pose of the slot. A pose starts anew when its
+    entity leaves it and when another one takes it, so that nothing of the last owner stays in an empty slot."""
     var slots = _slots(rt)
     var posed = Array[UInt64, DEFAULT_MAX_ENTITIES // 64](fill=0)
     for pose in range(SKIN_RUNTIME_POSES):
-        if not _keeps_pose(world, rt, animator_cid, pose):
+        if slots[pose].owner != INVALID_ENTITY and not _keeps_pose(world, rt, animator_cid, pose):
             slots[pose].owner = INVALID_ENTITY
+            _reset_pose(rt, pose)
         var idx = Int(entity_index(slots[pose].owner))
         posed[idx >> 6] |= UInt64(1) << UInt64(idx & 63)
     for slot in range(Int(rt.slot_count)):
@@ -605,6 +607,7 @@ def _assign_poses(world: World, mut rt: SkinRuntime, animator_cid: Int):
             continue
         if slots[Int(slot)].owner == INVALID_ENTITY:
             slots[Int(slot)].owner = eid
+            _reset_pose(rt, Int(slot))
         elif _draws_slot(world, rt, eid, slot):
             _take_instance(rt, slot, eid)
 

@@ -168,12 +168,13 @@ struct Score(Movable, SavedState):
 - `STATE_NAME` identifies the state in the file, so keep it when you rename the type. Names that start with `malphas.` belong to the engine. `write_bytes` and `read_bytes` take the elements of a list. An `Entity` stays valid in the loaded game: write its `raw()`.
 - After a load, `world.resource[Score]()` has the saved value as soon as a system asks for it. If the type reads more or fewer bytes than the file has, that state starts anew and the log says so.
 - A resource with both `SavedState` and `SessionState` takes the value of the file. One with only `SessionState` goes on as in a change of scene. The others start anew.
-- The bodies start from the saved poses and linear velocities. Contacts, spin, joint impulses and sleep are not saved, so a stack can settle a little differently. Animations start at 0, and voices stop.
+- The bodies start from the saved poses and linear velocities. Contacts, spin, joint impulses and sleep are not saved, so a stack can settle a little differently. Voices stop.
+- The tick, the order in which new entities get their handles, the queued impulses and velocities, and the clocks of the animations go on from the save. A crossfade under way loses its visual offset, so the pose can jump.
 - Register the hulls and meshes of level colliders again after a load, in the same order. Their ids belong to the session.
 - `sim_save_result(world)` is `SaveResult.none` until the host has answered, and then `SaveResult.done` or `SaveResult.failed`. After a failure the log says why and the earlier file of the slot stays as it was.
 - `sim_load_game` counts as a call of `sim_change_scene`, and the last one of the tick wins. A file that is missing, damaged or from a newer Malphas leaves the game as it was, and the log says why. A save comes before a load or a quit of the same tick, and cancels them if it fails. The game can then ask again without the save.
 - R in the Player restarts the scene of the saved game, not the save. Stop in Workbench returns to the open scene. Workbench does not open an `.msave` as a scene.
-- The limits are 4 MiB of objects and 1 MiB of state. Android has no folder for saved games yet, so both calls fail there with a line in the log.
+- The limits are 4 MiB of objects and 1 MiB of state. The engine takes up to about 25 KB of that 1 MiB for its own records. Android has no folder for saved games yet, so both calls fail there with a line in the log.
 
 ### Quit the game
 

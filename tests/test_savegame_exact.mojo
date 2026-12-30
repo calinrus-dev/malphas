@@ -9,6 +9,7 @@ from abi.host import MESH_POOL_BUILTIN, AnimClipDesc, FileTable, GpuTelemetry, H
 from anim_runtime.skin_runtime import SKIN_RUNTIME_MAX_SLOTS, _graph_at, skin_runtime_get_slot
 from animation.cues import CueKind
 from ecs import Entity
+from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_set_typed, ecs_spawn_archetype
 from math.vec import Vec3f
@@ -17,7 +18,8 @@ from scene.scene_animation import AnimBlend, AnimCues
 from scene.scene_components import ANIM_COMP_FLAG_FSM, SceneAnimator, rhi_register_scene_components
 from scene.scene_refs import ROLE_MOVE, ecs_bind_role, ecs_resolve_role
 from scene.scene_state import scene_root
-from sim_runtime import ProjectIo, sim_apply_impulse, sim_motions
+from sim_runtime import FIXED_DT, ProjectIo, sim_apply_impulse, sim_motions
+from sim_runtime.replay import _sum_poses, ecs_world_state_hash_fnv64, replay_fnv64_mix_u64
 from scene_fixtures import _list, _remove, disk_write
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_project_play_player_parity import RING_BYTES, Rig, Stage, _c_str, _posix_read_file, _posix_write_file, _use
@@ -81,18 +83,29 @@ def _author_fall(bench: Bench, path: String) raises:
     editor_world_destroy(s, _test_free_pages)
 
 
-def _go_on(mut rig: Rig, fps: Int) raises -> List[UInt64]:
-    """What the 61 ticks after the save lead to: hashes, voices and the handles of two new entities."""
+def _hash(mut rig: Rig, walker: Bool) -> UInt64:
+    """The hash of the game. After a despawn it leaves out the bodies, as a load closes the gaps between them."""
+    if not walker: return rig.hash()
+    return replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(rig.world()[]), _sum_poses(rig.skin()[]))
+
+
+def _go_on(mut rig: Rig, fps: Int, walker: Bool = False) raises -> List[UInt64]:
+    """What the 61 ticks after the save lead to: hashes, voices and the handles of two new entities, or of a new walker."""
     assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))  # A state that no type has claimed yet does not enter the hash.
-    var notes: List[UInt64] = [rig.hash()]
+    var notes: List[UInt64] = [_hash(rig, walker)]
     _reach(rig, SAVE_TICK + 1)
-    notes.append(rig.hash())
+    notes.append(_hash(rig, walker))
     notes.append(UInt64(rig.voices()))
     _reach(rig, SAVE_TICK + 5, fps)
-    notes.append(rig.hash())
-    for _ in range(2): notes.append(rig.world()[].spawn(Fuel(1.0, 0)).raw())
+    notes.append(_hash(rig, walker))
+    if walker:
+        notes.append(rig.world()[].spawn(SceneAnimator.default(0)).raw())
+        _reach(rig, SAVE_TICK + 7, fps)
+        assert_equal(skin_runtime_get_slot(rig.skin()[], 0).time_s, 2 * FIXED_DT)  # Not the clock of the empty slot
+    else:
+        for _ in range(2): notes.append(rig.world()[].spawn(Fuel(1.0, 0)).raw())
     _reach(rig, SAVE_TICK + 61, fps)
-    notes.append(rig.hash())
+    notes.append(_hash(rig, walker))
     return notes^
 
 
@@ -140,6 +153,33 @@ def check_load(bench: Bench, game: String, saves: String) raises:
                 rig.close()
 
 
+def check_orphan(bench: Bench, game: String) raises:
+    """A slot that lost all its walkers, the last one at twice the speed and with a layer, goes on as the saved one."""
+    for player in [False, True]:
+        var rig = bench.open(game, player)
+        _reach(rig, SAVE_TICK - 2)
+        var owner = Entity.from_raw(skin_runtime_get_slot(rig.skin()[], 0).owner)
+        var animator = rig.world()[].get[SceneAnimator](owner).value()
+        assert_equal(animator.layer_weight, Float32(0.5))
+        animator.speed = 2.0
+        assert_true(rig.world()[].insert(owner, animator))
+        _reach(rig, SAVE_TICK - 1)
+        assert_equal(skin_runtime_get_slot(rig.skin()[], 0).speed, Float32(2.0))
+        for i in range(SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_MAX_SLOTS + 2):
+            assert_true(rig.world()[].despawn(Entity.from_raw(skin_runtime_get_slot(rig.skin()[], i).owner)))
+        assert_true(rig.world()[].despawn(owner))
+        _ask(rig, SAVE, "orphan")
+        assert_true(_script()[].accepted)
+        assert_equal(skin_runtime_get_slot(rig.skin()[], 0).owner, INVALID_ENTITY)
+        var expected = _go_on(rig, 60, walker=True)
+        for fps in [30, 60]:
+            _ask(rig, LOAD, "orphan", fps)
+            assert_equal(rig.clock()[].ticks, SAVE_TICK)
+            assert_equal(_go_on(rig, fps, walker=True), expected)
+        for line in _lines(rig): raise Error(line)
+        rig.close()
+
+
 def _record(file: List[UInt8], name: StaticString) raises -> Int:
     var bytes = name.as_bytes()
     for at in range(len(file) - len(bytes)):
@@ -149,8 +189,21 @@ def _record(file: List[UInt8], name: StaticString) raises -> Int:
     raise Error(name)
 
 
+def _play_bad(mut rig: Rig, saves: String, file: List[UInt8], tick: UInt64) raises -> List[UInt64]:
+    """What a load of `file` leads to: hashes, and the handles of two entities that take the free slots."""
+    disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/bad.msave", file)
+    _ask(rig, LOAD, "bad")
+    assert_equal(rig.clock()[].ticks, tick)
+    assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))
+    var notes: List[UInt64] = [rig.hash()]
+    for _ in range(2): notes.append(rig.world()[].spawn(Fuel(1.0, 0)).raw())
+    _reach(rig, tick + 60, 30)
+    notes.append(rig.hash())
+    return notes^
+
+
 def check_damaged(bench: Bench, game: String, saves: String) raises:
-    """A record that does not fit is left out with one line in the log, and the game plays on without it."""
+    """A record that does not fit is left out with one line in the log, and the game plays on as from a file without it."""
     var good = _file(saves, "play.msave")
     var clock = _record(good, "malphas.clock"); var entities = _record(good, "malphas.entities")
     var motions = _record(good, "malphas.motions"); var skins = _record(good, "malphas.skins")
@@ -179,7 +232,6 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
         (second + 8, UInt32(80), StaticString(" skins")),
         (third, vfs_rd_u32_span(Span(good), second).value(), StaticString(" skins")),
         (third + 8, UInt32(SKIN_RUNTIME_MAX_SLOTS), StaticString(" skins")),
-        (clock + 8, UInt32(0x78636F6C), StaticString("")),  # An unknown name in place of the clock is not a damaged one.
     ]
     var files = List[List[UInt8]](); var why = List[String]()
     for case_ in cases:
@@ -189,17 +241,23 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
     why.append(" clock skins")
     for player in [False, True]:
         var rig = bench.open(game, player)
+        var without = List[UInt64]()
         for i in range(len(files)):
-            disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/bad.msave", files[i])
+            var tick = UInt64(0) if why[i].startswith(" clock") else SAVE_TICK
             var before = len(_lines(rig))
-            _ask(rig, LOAD, "bad")
-            var tick = rig.clock()[].ticks
-            assert_equal(tick, UInt64(0) if why[i].startswith(" clock") or why[i] == "" else SAVE_TICK, String("case ", i))
-            assert_equal(_state(rig), (SAVE_TICK, SAVE_TICK))
-            _reach(rig, tick + 60, 30)
+            if i == 0 or why[i] != why[i - 1]:
+                var file = good.copy()
+                for record in [clock, entities, motions, skins]:  # An unknown name is not a damaged record.
+                    var name = String(" ")
+                    var at = record + 8
+                    while good[at] != 0: name += chr(Int(good[at])); at += 1
+                    if name in why[i]: file = _sealed(file, record + 8, 0x78636F6C)
+                without = _play_bad(rig, saves, file, tick)
+                assert_equal(len(_lines(rig)), before, why[i])
+            assert_equal(_play_bad(rig, saves, files[i], tick), without, String("case ", i))
             var lines = _lines(rig)
-            assert_equal(len(lines), before + Int(why[i] != ""), String("case ", i))
-            if why[i] != "": assert_equal(lines[before], "bad.msave has records that do not fit and start anew:" + why[i])
+            assert_equal(len(lines), before + 1, String("case ", i))
+            assert_equal(lines[before], "bad.msave has records that do not fit and start anew:" + why[i])
         rig.close()
 
 
@@ -237,6 +295,7 @@ def main() raises:
         _author_fall(bench, String(argv()[1]) + "/alpha.mscene\0")
         check_save(bench, game, saves)
     elif part == "load": check_load(bench, game, saves)
+    elif part == "orphan": check_orphan(bench, game)
     elif part == "damaged": check_damaged(bench, game, saves)
     else: raise Error("No such part")
     assert_equal(_script()[].made, _script()[].ended)

@@ -100,7 +100,8 @@ def skin_state_load(mut world: World, mut rt: SkinRuntime, mut data: StateReader
             rt.resend = 1
         _slots(rt)[pose].owner = poses[i].owner
         _reset_pose(rt, pose)
-    # The blend space, the layer and the speed follow from the components. A change of clip restarts its clock, so those come after.
+    # The blend space, the layer and the speed follow from the components, or from the reset in an empty slot. A change
+    # of clip restarts its clock, so those come after.
     _ = skin_runtime_sync_ecs(world, rt, take_triggers=False)
     for i in range(count):
         var p = poses[i]

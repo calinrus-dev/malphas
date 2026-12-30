@@ -16,7 +16,7 @@ class SaveGameTest(unittest.TestCase):
         self.run_suite("tests/test_savegame.mojo", "round", ("fresh", "refused", "failed", "after"))
 
     def test_goes_on_as_the_saved_game(self) -> None:
-        self.run_suite("tests/test_savegame_exact.mojo", "save", ("load", "damaged"))
+        self.run_suite("tests/test_savegame_exact.mojo", "save", ("load", "orphan", "damaged"))
 
     def run_suite(self, source: str, writer: str, parts: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="malphas_save_") as directory:
