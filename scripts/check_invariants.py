@@ -51,6 +51,8 @@ BLOCK_LAYOUTS = {
     "HudBuffer": ("HudOverlay", "HudQuad", "_BUFFER_BYTES"),  # A reload keeps the HudOverlay of the ECS resource
     "PoseBlend": ("_BLEND_BYTES",),
     "EditorWorldState": ("TreeRow",),
+    # A reload keeps the ECS resources that a world has. Each one is bytes behind a type hash.
+    "World": ("SceneState", "GpuSlotTable", "MotionQueue", "CueQueue", "ClipQueue", "SceneRequest"),
 }
 
 CORE_PACKAGES = frozenset({
