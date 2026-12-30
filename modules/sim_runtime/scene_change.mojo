@@ -83,7 +83,7 @@ def sim_enter_scene(
         sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
     var bodies = PhysicsWorld.empty(); var refused = LogText(); var built = rc == VFS_OK
     if built and section:
-        built = sim_restore_world(section.value(), next, bodies, alloc_fn, free_fn, frame.render_table(), refused)
+        built = sim_restore_world(section.value(), next, bodies, alloc_fn, free_fn, frame.render_table(), refused, note)
     elif built: built = sim_build_physics(bodies, next, alloc_fn, free_fn, frame.render_table())
     if not built:
         if rc == VFS_OK or not note.view():

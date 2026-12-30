@@ -17,7 +17,8 @@ from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY,
 from ecs.world import ecs_set_typed, ecs_spawn_archetype
 from math.vec import Vec3f
 from physics import (
-    BODY_FLAG_ALIVE, BODY_FLAG_SLEEPING, SHAPE_HULL, body_handle_make, physics_set_angular_velocity,
+    BODY_FLAG_ALIVE, BODY_FLAG_SLEEPING, SHAPE_HULL, body_handle_make, physics_set_angular_velocity, physics_set_velocity,
+    physics_world_required_bytes,
 )
 from physics.contact_cache import patches_at
 from scene.gpu_slots import world_from_hook
@@ -26,9 +27,10 @@ from scene.scene_components import ANIM_COMP_FLAG_FSM, Joint, SceneAnimator, rhi
 from scene.scene_refs import ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role
 from scene.scene_state import scene_root
 from sim_runtime import FIXED_DT, ProjectIo, sim_apply_impulse, sim_motions
+from sim_runtime.replay import _mix_bodies, _sum_poses, ecs_world_state_hash_fnv64
 from sim_runtime.joint_resource import sim_joint_travel, sim_set_joint
 from scene_fixtures import _list, _remove, disk_write
-from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from test_project_play_player_parity import RING_BYTES, Rig, Stage, _c_str, _posix_read_file, _posix_write_file, _use
 from test_savegame import (
     LOAD, SAVE, SAVE_TICK, Bench, Fuel, Script, _ask, _file, _lines, _play, _reach, _rename, _script, _sealed, _state,
@@ -446,6 +448,46 @@ def check_damaged_physics(bench: Bench, game: String, saves: String) raises:
     var why = List[String](length=len(files), fill=" physics")
     _check_refused(bench, game, saves, good, files, why, [record], STACK_TICK)
 
+    # There is memory for the bodies of the entities, but not for a saved world of the largest capacity.
+    var track = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
+    var large = _sealed(good, head + 12, 4160)
+    for player in [False, True]:
+        var rig = bench.open(game, player)
+        var without = _play_bad(rig, saves, _sealed(good, record + 8, 0x78636F6C), STACK_TICK, STACK_TICK)
+        assert_equal(len(_lines(rig)), 0)
+        track[unsafe_offset=5] = physics_world_required_bytes(4160)
+        var notes = _play_bad(rig, saves, large, STACK_TICK, STACK_TICK)
+        track[unsafe_offset=5] = 0
+        assert_equal(notes, without)
+        assert_equal(_lines(rig), [String("Out of memory for the saved bodies, which start anew")])
+        rig.close()
+
+
+def check_far_body(bench: Bench, game: String) raises:
+    """Steps carry a body past the limit of a spawn, and a load leaves it there."""
+    for player in [False, True]:
+        var rig = bench.open(game, player)
+        _ask(rig, LOAD, "stack-play")
+        ref physics = rig.physics()[]
+        var b = _body_at(rig, SPINNER)
+        var body = body_handle_make(UInt32(b), physics.u32_col(physics.off_gen)[unsafe_offset=b])
+        while physics.f32_col(physics.off_px)[unsafe_offset=b] < 2e6:
+            physics_set_velocity(physics, body, Vec3f(1e6, 0, 0))
+            rig.draw(FIXED_DT)
+            assert_true(rig.clock()[].ticks < STACK_TICK + 200)
+        _ask(rig, SAVE, "far")
+        assert_true(_script()[].accepted)
+        var x = physics.f32_col(physics.off_px)[unsafe_offset=b]
+        # `Tour` moves across loads as a `SessionState` resource and `Loose` is not saved, so compare ticks, ECS, bodies, and poses.
+        var saved = (rig.clock()[].ticks, ecs_world_state_hash_fnv64(rig.world()[]), _mix_bodies(0, physics), _sum_poses(rig.skin()[]))
+        rig.draw(FIXED_DT)
+        _ask(rig, LOAD, "far")
+        var loaded = (rig.clock()[].ticks, ecs_world_state_hash_fnv64(rig.world()[]), _mix_bodies(0, rig.physics()[]), _sum_poses(rig.skin()[]))
+        assert_equal(physics.f32_col(physics.off_px)[unsafe_offset=b], x)
+        assert_equal(loaded, saved)
+        for line in _lines(rig): raise Error(line)
+        rig.close()
+
 
 def _check_refused(
     bench: Bench, game: String, saves: String, good: List[UInt8], files: List[List[UInt8]], why: List[String],
@@ -524,7 +566,9 @@ def main() raises:
     elif part == "stacks": check_load(bench, game, saves, "stack-notes", ["stack-play", "stack-player"], STACK_TICK)
     elif part == "orphan": check_orphan(bench, game)
     elif part == "damaged": check_damaged(bench, game, saves)
-    elif part == "damaged-physics": check_damaged_physics(bench, game, saves)
+    elif part == "damaged-physics":
+        check_damaged_physics(bench, game, saves)
+        check_far_body(bench, game)
     else: raise Error("No such part")
     assert_equal(_script()[].made, _script()[].ended)
     keep(pio); keep(files); keep(render); keep(gpu); keep(game); keep(other); keep(saves)
