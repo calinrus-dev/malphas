@@ -132,7 +132,7 @@ class FpsIntegrationTest(unittest.TestCase):
         saves = self.folder / "saves"
         saves.mkdir()
         game = self.game()
-        game.tap(KEY_ENTER)  # CONTINUE without a file leaves the title as it was.
+        game.tap(KEY_ENTER, "MENU LOAD FAILED")  # CONTINUE without a file
         game.tap(KEY_DOWN, "MENU focus 2")
         start = game.tap(KEY_ENTER, "STATE").split()
         self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
@@ -191,7 +191,7 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertEqual(code, 0, "\n".join(log[-30:]))
         return log
 
-    def play_ticks(self, name: str, turn: int, idle: int = 0) -> tuple[list[str], str]:
+    def play_ticks(self, name: str, turn: int, idle: int = 0, shots: int = 0) -> tuple[list[str], str]:
         """Plays a script in a new Workbench. Returns the state hashes and what the game printed."""
         folder = self.folder / name
         project = folder / "game"
@@ -226,6 +226,9 @@ class FpsIntegrationTest(unittest.TestCase):
             self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
                 step(2, *keys)
+            for _ in range(shots):  # At foe_0, straight ahead
+                step(2, "F")
+                step(2)
             step(60, "W")
             step(turn, "LEFT")
             step(2, "F")
@@ -235,12 +238,17 @@ class FpsIntegrationTest(unittest.TestCase):
         return hashes[4:], (folder / "host.log").read_text(encoding="utf-8", errors="replace")
 
     def test_same_ticks_give_the_same_game(self) -> None:
-        first, log = self.play_ticks("first", 31)
-        self.assertEqual(self.play_ticks("second", 31)[0], first)
-        other = self.play_ticks("other", 30)[0]
+        first, log = self.play_ticks("first", 31, shots=3)
+        self.assertIn("SHOT foe_0 0 3 0 1", log)  # A death, which despawns the foe
+        self.assertEqual(self.play_ticks("second", 31, shots=3)[0], first)
+        other = self.play_ticks("other", 30, shots=3)[0]
         self.assertEqual(other[0], first[0])
         self.assertNotEqual(other[-1], first[-1])  # The same number of ticks, one of them without the turn
         self.assertNotIn("DEAD", log)
+
+    def test_scenes_match_their_script(self) -> None:
+        run = subprocess.run([sys.executable, SAMPLE / "build_scenes.py", "--check"], capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_foes_kill_an_idle_player(self) -> None:
         log = self.play_ticks("idle", 31, idle=700)[1].splitlines()

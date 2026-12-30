@@ -25,6 +25,7 @@ struct Menu(Movable):
     var screen: Int
     var toggle_held: Bool
     var saving: Bool
+    var loading: Bool
     var heading: StaticString
     var focused: UInt32
 
@@ -34,7 +35,7 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
     if not sim_hud(world):
         return False
     var kept = world.take_resource[Menu]()
-    var menu = kept.take() if kept else Menu(BOOT, False, False, "FPS INTEGRATION", 0)
+    var menu = kept.take() if kept else Menu(BOOT, False, False, False, "FPS INTEGRATION", 0)
     var toggle = keys.is_key_down(UInt32(ord("P")))
     var was = menu.screen
     if not world.resource[Run]():
@@ -50,6 +51,10 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
         menu.saving = False
         menu.heading = StaticString("SAVED") if sim_save_result(world) == SaveResult.done else StaticString("SAVE FAILED")
         print("MENU", menu.heading, flush=True)
+    if menu.loading:  # A game that loads brings a world without this menu.
+        menu.loading = False
+        menu.heading = "LOAD FAILED"
+        print("MENU", menu.heading, flush=True)
     if menu.screen != PLAY:
         var chosen = _show(world, menu)
         if chosen == QUIT:
@@ -58,9 +63,13 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
             if chosen == CONTINUE: menu.screen = PLAY
             if chosen == NEW_GAME:
                 menu.saving = sim_save_game(world, "slot1")
+                if not menu.saving:
+                    menu.heading = "SAVE FAILED"
+                    print("MENU", menu.heading, flush=True)
                 world.resource[Run]().value().get().report(get_position(world, find_role(world, "player").value()).value())
         elif chosen == CONTINUE:
-            _ = sim_load_game(world, "slot1")  # Without a file the log says so, and the title stays.
+            _ = sim_load_game(world, "slot1")  # Also False for a slot that has already failed.
+            menu.loading = True
         elif chosen == NEW_GAME and sim_change_scene(world, "yard"):
             _ = world.insert_resource(Run())
     if menu.screen != was:

@@ -14,14 +14,15 @@ from workbench.documents import (
 from workbench.play_session import pie_enter, scene_load_default
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, handle_close
 from workbench.recovery import (
-    CloseChoice, recovery_due, recovery_open, recovery_save_if_due, recovery_save_on_shutdown, recovery_tick,
-    resolve_close,
+    CloseChoice, recovery_due, recovery_open, recovery_retire, recovery_save_if_due, recovery_save_on_shutdown,
+    recovery_tick, resolve_close,
 )
 from workbench.state import EditorWorldState, RecoverySession, editor_set_custom_accent
 from workbench.state_fmt import text_ptr
 from workbench.undo import undo_push
 from scene_fixtures import (
-    WRITE_FAILS, disk_counter, disk_io, disk_read, disk_remove_dir, disk_temp_dir, move_x, name_scene, run, use_project,
+    WRITE_FAILS, disk_counter, disk_exists, disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, move_x, name_scene, run,
+    use_project,
 )
 from workbench.commands import CMD_LOAD_SCENE, CMD_PLAY_TOGGLE, CMD_SAVE_SCENE
 from workbench.workspace_io import (
@@ -152,7 +153,7 @@ def check_crash_copy() raises:
     assert_true(document_dirty(next))
     assert_true(run(next, frame, CMD_SAVE_SCENE))
     tick(next, frame, 101)
-    assert_equal(len(disk_read(copy)), 0)
+    assert_false(disk_exists(copy))
 
     move_x(next, frame, 33)
     tick(next, frame, 200)
@@ -161,7 +162,7 @@ def check_crash_copy() raises:
     handle_close(next, frame, CloseChoice.wait, _test_alloc_pages, _test_free_pages)
     handle_close(next, frame, CloseChoice.save, _test_alloc_pages, _test_free_pages)
     assert_true((frame.frame_flags & FRAME_FLAG_CLOSE_APPROVED) != 0)
-    assert_equal(len(disk_read(copy)), 0)
+    assert_false(disk_exists(copy))
     editor_world_destroy(next, _test_free_pages)
 
     _ = io.audio_table_ptr
@@ -191,6 +192,24 @@ def check_copy_after_play() raises:
     assert_true(recovery_open(offer, state, frame, io, text_ptr(offer.path), _test_alloc_pages, _test_free_pages))
     assert_equal(ecs_get_telemetry(state.ecs.raw(), moved).local_x, Float32(31))
     editor_world_destroy(state, _test_free_pages)
+    _ = io.audio_table_ptr
+    disk_remove_dir(dir, ["hall.mscene.recovery"])
+
+
+def check_retire_without_delete() raises:
+    """A host that cannot delete the copy empties it, and a copy that stays is reported."""
+    var dir = disk_temp_dir()
+    var copy = dir + "/hall.mscene.recovery"
+    disk_write(copy, [1, 2, 3])
+    var io = disk_io()
+    io.file_table_ptr = 0
+    var session = RecoverySession()
+    var bytes = copy.as_bytes()
+    for i in range(len(bytes)): session.path[i] = bytes[i]
+    for fails in [True, False]:
+        disk_counter(WRITE_FAILS)[] = UInt64(fails)
+        assert_equal(recovery_retire(session, UInt64(Int(Pointer(to=io)))), not fails)
+        assert_equal(len(disk_read(copy)), 3 if fails else 0)
     _ = io.audio_table_ptr
     disk_remove_dir(dir, ["hall.mscene.recovery"])
 
@@ -266,6 +285,7 @@ def main() raises:
 
     check_crash_copy()
     check_copy_after_play()
+    check_retire_without_delete()
 
     _ = io.audio_table_ptr
     _ = path.as_bytes()[0]

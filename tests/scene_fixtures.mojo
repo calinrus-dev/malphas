@@ -113,6 +113,13 @@ def disk_read(path: String) -> List[UInt8]:
     return out^
 
 
+def disk_exists(path: String) -> Bool:
+    var c = path + "\0"
+    var found = external_call["access", Int32](_ptr(c), Int32(0)) == 0
+    _ = c.as_bytes()[0]
+    return found
+
+
 def disk_write(path: String, data: List[UInt8]) raises:
     var c = path + "\0"
     var fd = external_call["creat", Int32](c.as_bytes().unsafe_ptr(), UInt32(420))

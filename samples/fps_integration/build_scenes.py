@@ -1,8 +1,13 @@
-"""Rebuild yard.mscene and vault.mscene through a headless Workbench. Needs build-editor, build-pal and build-shaders."""
+"""Rebuild yard.mscene and vault.mscene through a headless Workbench, or compare them with --check.
 
+Needs build-editor, build-pal and build-shaders.
+"""
+
+import argparse
 import os
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 
@@ -67,7 +72,19 @@ def author(ask, name: str) -> None:
     send("save_scene", name=name)
 
 
+def content(file: Path) -> bytes:
+    """The bytes of a scene without the change epoch, which counts the frames of the editor, and the checksums over it."""
+    data = bytearray(file.read_bytes())
+    snapshot = struct.unpack_from("<Q", data, 72)[0]  # MsceneHeader.payload_offset
+    for start, size in ((88, 8), (snapshot + 20, 4), (len(data) - 8, 8)):
+        data[start:start + size] = bytes(size)
+    return bytes(data)
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="fail if a committed scene differs, and write nothing")
+    check = parser.parse_args().check
     command = build_host_command("editor", [
         "--shaders", str(ROOT / "build/shaders"), "--pak", "@builtin", "--headless-render",
         "--width", "320", "--height", "180", "--max-frames", "100000",
@@ -76,8 +93,14 @@ def main() -> None:
         with _editor(command, dict(os.environ), Path(directory)) as ask:
             for name in SCENES:
                 author(ask, name)
-        for name in SCENES:
-            shutil.copyfile(f"{directory}/{name}.mscene", SAMPLE / f"{name}.mscene")
+        built = {SAMPLE / f"{name}.mscene": Path(directory, f"{name}.mscene") for name in SCENES}
+        if check:
+            stale = [file.name for file, new in built.items() if content(file) != content(new)]
+            if stale:
+                raise SystemExit(f"{', '.join(stale)}: not what build_scenes.py writes. Run it without --check")
+            return
+        for file, new in built.items():
+            shutil.copyfile(new, file)
 
 
 if __name__ == "__main__":
