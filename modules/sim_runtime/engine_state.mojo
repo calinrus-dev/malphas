@@ -137,9 +137,9 @@ def _load_entities(mut data: StateReader, mut world: World) -> Bool:
 
 
 def _load_physics(
-    mut data: StateReader, mut world: World, mut physics: PhysicsWorld, alloc_fn: AllocPagesFn
+    mut data: StateReader, mut world: World, mut physics: PhysicsWorld, alloc_fn: AllocPagesFn, mut no_memory: Bool
 ) -> Bool:
-    """Fills the empty `physics` and the joints of `world`. False also without memory, and may then leave joints behind."""
+    """Fills the empty `physics` and the joints of `world`. False also with `no_memory`, and may then leave joints behind."""
     var shapes = data.read[UInt32](); var slots = Int(world.raw().max_entities); var place = data.place
     var bytes = physics_state_check(place, data.remaining, max(slots + 64, 256), slots) if data.ok else 0
     if bytes == 0: return False
@@ -158,10 +158,14 @@ def _load_physics(
     var none = PhysicsJointBank.empty(); var bank = Pointer(to=none).unsafe_origin_cast[MutUntrackedOrigin]()
     if joints != 0:
         var made = _ensure_joints(world, joints)
-        if not made: return False
+        if not made:
+            no_memory = True
+            return False
         bank = Pointer(to=made.value()[].bank)
         for k in range(joints): made.value()[].give(k, data.read[UInt64]())
-    if not physics_state_load(physics, bank[], place, alloc_fn): return False
+    if not physics_state_load(physics, bank[], place, alloc_fn):
+        no_memory = True
+        return False
     keep(none)
 
     # A body without its geometry here has address 0, and the next tick replaces it before the step.
@@ -203,23 +207,26 @@ def _load_skins(mut data: StateReader, mut world: World, mut skin: SkinRuntime) 
 
 def sim_restore_world(
     section: Pointer[UInt8, MutUntrackedOrigin], mut world: World, mut physics: PhysicsWorld, alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn, host: Optional[HostRenderTable], mut refused: LogText,
+    free_fn: FreePagesFn, host: Optional[HostRenderTable], mut refused: LogText, mut note: LogText,
 ) -> Bool:
     """Gives a world just read from a saved game its entity order, bodies and motions. `physics` is empty. A record that does
-    not fit changes nothing, and its name goes to `refused`. Without that of the physics the bodies start from the entities.
-    False without memory for them."""
+    not fit changes nothing, and its name goes to `refused`. Without that of the physics the bodies start from the entities,
+    and `note` says so if it was memory that lacked. False without memory for them."""
     if host: sim_bind_mesh_host(world, host.value())
     var names: Array[StaticString, 3] = [_ENTITIES, _PHYSICS, _MOTIONS]
     for i in range(len(names)):
-        var name = names[i]; var found = _find(section, name); var fits = Bool(found)
+        var name = names[i]; var found = _find(section, name); var fits = Bool(found); var no_memory = False
         if found:
             ref data = found.value()
             fits = data.read[UInt32]() == _LAYOUT
             if fits:
                 if name == _ENTITIES: fits = _load_entities(data, world)
-                elif name == _PHYSICS: fits = _load_physics(data, world, physics, alloc_fn)
+                elif name == _PHYSICS: fits = _load_physics(data, world, physics, alloc_fn, no_memory)
                 else: fits = _load_motions(data, world)
-            if not fits: refused.append(" "); refused.append(name[byte=8:])
+            if no_memory:
+                if note.view(): note.append("; ")
+                note.append("Out of memory for the saved bodies, which start anew")
+            elif not fits: refused.append(" "); refused.append(name[byte=8:])
         if name == _PHYSICS and not fits and not sim_build_physics(physics, world, alloc_fn, free_fn, host): return False
     return True
 

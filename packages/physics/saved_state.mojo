@@ -7,6 +7,7 @@ a hull or a mesh comes back without its geometry: the caller sets `off_hull`, or
 from std.memory import Pointer
 from std.sys import size_of
 from math.vec import TILE_WIDTH, Vec3f
+from .broadphase import BOUNDS_LIMIT
 from .contact import MAX_PATCH_POINTS
 from .contact_cache import patches_at
 from .joint_bank import _JOINT_FREE, DRIVE_PULL, JOINT_SLIDER, JointDrive, JointState, PhysicsJoint, PhysicsJointBank
@@ -15,7 +16,7 @@ from .solver import _count_bodies
 from .storage import PATCHES_PER_BODY
 from .types import (
     BODY_FLAG_ALIVE, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_BOX, SHAPE_HULL, SHAPE_MESH, SHAPE_PLANE, BodyDesc,
-    PhysicsAllocFn, _quat_valid, physics_body_desc_valid,
+    PhysicsAllocFn, _quat_valid, _vec3_within, physics_body_desc_valid,
 )
 from .world import (
     MAX_PLANE_BODIES, PHYSICS_WORLD_SCHEMA_HASH, PhysicsWorld, _clear_state_row, _column_bytes, _round_tile, physics_world_init,
@@ -150,17 +151,18 @@ def _finite(words: WordsPtr, count: Int) -> Bool:
 
 
 def _spawnable(floats: Pointer[Float32, MutUntrackedOrigin], rows: Int, i: Int, shape: UInt32) -> Bool:
-    """Whether the finite floats of a body are within what a spawn and `physics_set_orientation` let in."""
+    """Whether the finite floats of a body are within what a spawn and `physics_set_orientation` let in. Steps can
+    carry it past the positions of a spawn, so that limit is the one of the broadphase."""
     var at = floats.unsafe_offset(i)
     var half = at.unsafe_offset(_HALF * rows); var turn = at.unsafe_offset(_TURN * rows)
+    var pos = Vec3f(at[], at[unsafe_offset=rows], at[unsafe_offset=2 * rows])
     var desc = BodyDesc.static_box(
-        Vec3f(at[], at[unsafe_offset=rows], at[unsafe_offset=2 * rows]),
-        Vec3f(half[], half[unsafe_offset=rows], half[unsafe_offset=2 * rows]),
+        Vec3f(0.0, 0.0, 0.0), Vec3f(half[], half[unsafe_offset=rows], half[unsafe_offset=2 * rows]),
     )
     desc.shape_kind = SHAPE_BOX if shape >= SHAPE_HULL else shape  # Those two spawn as the box around them
     for c in range(_INV_MASS, _INV_MASS + 4):
         if at[unsafe_offset=c * rows] < 0: return False
-    return physics_body_desc_valid(desc) and _quat_valid(
+    return _vec3_within(pos, BOUNDS_LIMIT) and physics_body_desc_valid(desc) and _quat_valid(
         turn[], turn[unsafe_offset=rows], turn[unsafe_offset=2 * rows], turn[unsafe_offset=3 * rows])
 
 
