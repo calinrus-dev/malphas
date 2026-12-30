@@ -1,12 +1,21 @@
 from std.sys import size_of
 from abi.host import HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
+from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
 from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
-from input import verify_input_layouts
-from physics import verify_physics_layouts
+from hud_overlay import verify_hud_layouts
+from input import verify_input_layouts, verify_replay_layouts as verify_input_replay_layouts
+from math.mat4 import verify_mat4_layout
+from math.xform import verify_xform_layouts
+from physics import verify_constraint_layouts, verify_physics_layouts
 from renderer.planner import verify_rhi_layouts
-from anim_runtime.skin_runtime import skin_runtime_release
+from anim_runtime.skin_runtime import skin_runtime_release, verify_skin_runtime_layouts
+from scene.gpu_slots import verify_gpu_slot_layouts
+from scene.scene_prefabs import verify_scene_prefab_layouts
+from scene.scene_refs import verify_scene_ref_layouts
 from scene.scene_runtime import scene_rebind_world_hooks
+from scene.scene_state import verify_scene_state_layouts
+from sim_runtime.replay import verify_replay_layouts
 from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UIPrimitive, verify_all_ui_layouts
 from vfs.vfs import verify_vfs_layouts
@@ -37,11 +46,25 @@ def _register_schemas(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
 @export("malphas_init")
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
+    verify_mat4_layout()
+    verify_xform_layouts()
     verify_input_layouts()
+    comptime assert verify_input_replay_layouts(), "Input replay records changed size"
     verify_audio_layouts()
     verify_physics_layouts()
+    verify_constraint_layouts()
+    verify_anim_core_layouts()
+    verify_curve_layouts()
+    verify_cue_layouts()
+    verify_hud_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()
+    verify_scene_ref_layouts()
+    verify_scene_state_layouts()
+    verify_scene_prefab_layouts()
+    verify_gpu_slot_layouts()
+    verify_skin_runtime_layouts()
+    verify_replay_layouts()
     verify_sirius_layouts()
     verify_vfs_layouts()
     verify_all_ui_layouts()

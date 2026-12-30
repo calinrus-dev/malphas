@@ -13,24 +13,33 @@ from input import (
     INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT, INPUT_MOUSE_MIDDLE, INPUT_MOUSE_RIGHT,
     INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_AXIS_RX, INPUT_PAD_AXIS_RY, INPUT_PAD_BTN_A,
     InputActionMap, RawInputEvent, verify_input_layouts,
+    verify_replay_layouts as verify_input_replay_layouts,
 )
+from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
+from math.mat4 import verify_mat4_layout
 from math.vec import TileF32, Vec3f
+from math.xform import verify_xform_layouts
 from ecs import World
 from ecs.query import sincos_tile
 from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_mark_all_sim_dirty, verify_ecs_layouts
 from ecs.world_memory import free_pages
-from scene.scene_prefabs import scene_populate_default_scene
+from scene.gpu_slots import verify_gpu_slot_layouts
+from scene.scene_prefabs import scene_populate_default_scene, verify_scene_prefab_layouts
+from scene.scene_refs import verify_scene_ref_layouts
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
-from scene.scene_state import CAM_DIST_MAX, scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set
+from scene.scene_state import (
+    CAM_DIST_MAX, scene_set_sim_running, scene_sim_running, scene_state_get, scene_state_set, verify_scene_state_layouts,
+)
 from audio import (
     MalphasAudioWorld, ROOM_SANCTUM_CHAMBER, audio_mount_default_acoustics, audio_orbit_listener_pos,
     audio_reset_playback, audio_tick_host, audio_world_destroy, audio_world_init, verify_audio_layouts,
 )
-from physics import PhysicsWorld, physics_world_destroy, verify_physics_layouts
+from physics import PhysicsWorld, physics_world_destroy, verify_constraint_layouts, verify_physics_layouts
 from renderer.planner import SceneView, rhi_sync_frame_inputs, rhi_sync_scene, verify_rhi_layouts
-from hud_overlay import hud_draw_frame
+from hud_overlay import hud_draw_frame, verify_hud_layouts
 from anim_runtime.skin_runtime import (
     SkinRuntime, skin_runtime_release, skin_runtime_rewind, skin_runtime_show, skin_runtime_sync,
+    verify_skin_runtime_layouts,
 )
 from scene.scene_components import (
     rhi_register_scene_components,
@@ -44,6 +53,7 @@ from sim_runtime import (
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     sim_state_refused, sim_step_frame, sim_world_destroy,
 )
+from sim_runtime.replay import verify_replay_layouts
 from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
@@ -269,12 +279,26 @@ def _holds_pointer(world: World, events: Span[InputEvent, ImmAnyOrigin], held: B
 @export("malphas_init")
 def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C") -> Int32:
     verify_abi_sizes()
+    verify_mat4_layout()
+    verify_xform_layouts()
     verify_input_layouts()
+    comptime assert verify_input_replay_layouts(), "Input replay records changed size"
     verify_audio_layouts()
     verify_physics_layouts()
+    verify_constraint_layouts()
+    verify_anim_core_layouts()
+    verify_curve_layouts()
+    verify_cue_layouts()
+    verify_hud_layouts()
     verify_ecs_layouts()
     verify_rhi_layouts()
     verify_scene_component_layouts()
+    verify_scene_ref_layouts()
+    verify_scene_state_layouts()
+    verify_scene_prefab_layouts()
+    verify_gpu_slot_layouts()
+    verify_skin_runtime_layouts()
+    verify_replay_layouts()
     verify_sirius_layouts()
     verify_vfs_layouts()
     comptime assert size_of[PlayerWorldState]() <= Int(PLAYER_PAGE_BYTES), "PlayerWorldState must fit 16 KiB"
