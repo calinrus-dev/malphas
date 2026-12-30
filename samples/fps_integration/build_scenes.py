@@ -15,7 +15,7 @@ SAMPLE = Path(__file__).resolve().parent
 ROOT = SAMPLE.parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from playtest_runner import _editor, warm_up  # noqa: E402
+from playtest_runner import _editor, wait_for_play_state  # noqa: E402
 from run_host import build_host_command  # noqa: E402
 
 SCALE, MATERIAL = 3, 65
@@ -91,7 +91,7 @@ def main() -> None:
     ], root=ROOT)
     with tempfile.TemporaryDirectory(prefix="malphas-") as directory:
         with _editor(command, dict(os.environ), Path(directory)) as ask:
-            warm_up(ask)
+            wait_for_play_state(ask)
             for name in SCENES:
                 author(ask, name)
         built = {SAMPLE / f"{name}.mscene": Path(directory, f"{name}.mscene") for name in SCENES}

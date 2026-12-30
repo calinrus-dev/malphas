@@ -196,7 +196,7 @@ def _editor(command: list[str], env: dict[str, str], folder: Path) -> Iterator[A
             host.kill()
 
 
-def warm_up(ask: Ask) -> None:
+def wait_for_play_state(ask: Ask) -> None:
     """Waits for three answers in a row. Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout."""
     deadline = time.monotonic() + START_S
     while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):

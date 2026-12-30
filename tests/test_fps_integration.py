@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from malphas_ctl import advance_play  # noqa: E402
 from package_project_player import build_project_player_bundle  # noqa: E402
-from playtest_runner import _editor, warm_up  # noqa: E402
+from playtest_runner import _editor, wait_for_play_state  # noqa: E402
 from project_build import _with_systems  # noqa: E402
 from run_host import build_host_command  # noqa: E402
 from test_playable_slice import (  # noqa: E402
@@ -213,10 +213,10 @@ class FpsIntegrationTest(unittest.TestCase):
                     self.assertTrue(reply.get("ok"), reply)
                 hashes.append(reply["state_hash"])
 
-            warm_up(ask)
+            wait_for_play_state(ask)
             reply = ask({"tool": "load_scene", "name": "yard"})
             self.assertTrue(reply.get("ok"), reply)
-            warm_up(ask)
+            wait_for_play_state(ask)
             reply = ask({"tool": "play_toggle", "paused": True})
             self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
