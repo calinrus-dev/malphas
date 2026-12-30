@@ -5,6 +5,11 @@
  *
  * As in a ring without SQPOLL, io_uring_enter consumes the submissions on the calling thread. Completions reach the
  * client only through the release store of the CQ tail. The pipe orders the client before the peer, never the reverse.
+ *
+ * A peer that always finishes before the client polls hides two accesses: the client never reloads the tail after
+ * io_uring_enter, and its head store follows every load by the peer. So the peer holds every other pair of completions,
+ * each until the client waits for it. The other pairs run free, so a poll can also find a completion. A client must
+ * call malphas_stream_wait to receive a held completion.
  */
 #define _GNU_SOURCE
 #include <linux/io_uring.h>
@@ -26,6 +31,7 @@ enum { SQ_HEAD, SQ_TAIL, SQ_MASK, CQ_HEAD = 16, CQ_TAIL = 32, CQ_MASK, SQ_ARRAY 
 static _Atomic uint32_t*    g_ring; /* the word offsets above, then the CQEs */
 static struct io_uring_sqe* g_sqes;
 static uint32_t             g_entries;
+static _Atomic uint32_t     g_awaited; /* the tail that the client waits for; relaxed, so that TSan sees no ordering */
 
 static uint32_t cqe_offset(void) { return (SQ_ARRAY + g_entries + 15u) / 16u * 64u; }
 
@@ -53,6 +59,7 @@ static void* complete_reads(void* arg) {
     while (read(fd, &sqe, sizeof(sqe)) == (ssize_t)sizeof(sqe)) {
         const ssize_t n = pread(sqe.fd, (void*)(uintptr_t)sqe.addr, sqe.len, (off_t)sqe.off);
         const uint32_t tail = atomic_load_explicit(&g_ring[CQ_TAIL], memory_order_relaxed);
+        if (tail & 2u) while (atomic_load_explicit(&g_awaited, memory_order_relaxed) != tail + 1u) sched_yield();
         while (tail - atomic_load_explicit(&g_ring[CQ_HEAD], memory_order_acquire) == g_entries) sched_yield();
         struct io_uring_cqe* cqe = (struct io_uring_cqe*)((uint8_t*)g_ring + cqe_offset()) + (tail & (g_entries - 1u));
         cqe->user_data = sqe.user_data;
@@ -92,6 +99,10 @@ static long ring_enter(int fd, uint32_t to_submit, uint32_t min_complete) {
         REQUIRE(write(fd, &g_sqes[at], sizeof(g_sqes[at])) == (ssize_t)sizeof(g_sqes[at]));
     }
     atomic_store_explicit(&g_ring[SQ_HEAD], head, memory_order_release);
+    if (min_complete > 0u) {
+        const uint32_t reaped = atomic_load_explicit(&g_ring[CQ_HEAD], memory_order_relaxed);
+        atomic_store_explicit(&g_awaited, reaped + min_complete, memory_order_relaxed);
+    }
     /* Relaxed: the client must order the CQEs with its own load of the tail. */
     while (atomic_load_explicit(&g_ring[CQ_TAIL], memory_order_relaxed)
            - atomic_load_explicit(&g_ring[CQ_HEAD], memory_order_relaxed) < min_complete) sched_yield();
