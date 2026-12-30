@@ -27,3 +27,28 @@ env.bloom_threshold = 1.25
 env.bloom_strength = 0.10
 env.fog_density = 0.0012
 ```
+
+## animation and hud: methods that no product used are gone
+
+`animation` drops `AnimStateMachine.blend_alpha`, `BoneMask.weights_span`, `BoneTransform.to_mat3x4` and `PoseBuffer.bones_span`. `hud` drops `HudDrawList.narrow_clip`. A project that calls one of them has to change.
+
+Before:
+
+```mojo
+var alpha = fsm.blend_alpha()
+var weight = mask.weights_span()[bone]
+var matrix = transform.to_mat3x4()
+var local = pose.bones_span()[bone]
+var previous = list.narrow_clip(rect)
+```
+
+After:
+
+```mojo
+var alpha = min(fsm.blend_elapsed_s / fsm.blend_duration_s, 1.0) if fsm.is_blending() else Float32(1.0)
+var weight = mask.get_weight(bone)
+var matrix = transform.rot.to_mat3x4(transform.pos, transform.scale)
+var local = pose.get_bone(bone)
+var previous = list.clip
+list.clip = previous.intersect(rect)
+```

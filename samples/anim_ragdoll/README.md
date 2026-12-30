@@ -1,6 +1,6 @@
 # Animation Blend Tree and Ragdoll Sample
 
-End-to-end sample connecting `packages/animation` (`BlendSpace1D`, `blend_poses_weighted`, `make_additive_pose`, `apply_additive_pose`, `RagdollBoneMap`, `blend_ragdoll_poses`), `modules/anim_runtime/skin_anim_graph.mojo`, and `packages/physics` (`PhysicsWorld` + `PhysicsJointBank`).
+End-to-end sample connecting `packages/animation` (`BlendSpace1D`, `blend_poses_weighted`, `make_additive_pose`, `apply_additive_pose`, `RagdollBoneMap`, `blend_ragdoll_poses`) and `packages/physics` (`PhysicsWorld` + `PhysicsJointBank`).
 
 ## Run
 

@@ -78,7 +78,7 @@ def test_anchors_and_scale() raises:
 def test_clip_and_capacity() raises:
     var quads = storage(3)
     var list = HudDrawList(Span(quads), SCREEN)
-    var previous = list.narrow_clip(HudRect(100.0, 100.0, 50.0, 2000.0))
+    list.clip = list.clip.intersect(HudRect(100.0, 100.0, 50.0, 2000.0))
     assert_rect(list.clip, 100.0, 100.0, 50.0, 620.0)
     list.push(HudRect(80.0, 90.0, 40.0, 40.0), WHITE)
     var q = list.view()[0]
@@ -91,7 +91,7 @@ def test_clip_and_capacity() raises:
     for rect in [HudRect(150.0, 100.0, 9.0, 9.0), HudRect(110.0, 110.0, 0.0, 9.0), HudRect(nan, 110.0, 9.0, 9.0)]:
         list.push(rect, WHITE)
     assert_equal(list.count, 1)
-    list.clip = previous
+    list.clip = SCREEN
     for _ in range(4):
         list.push(HudRect(0.0, 0.0, 9.0, 9.0), WHITE)
     assert_equal(list.count, 3)

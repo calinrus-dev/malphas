@@ -198,11 +198,6 @@ struct AnimStateMachine(Copyable, Movable):
     def is_blending(self) -> Bool:
         return self.prev_state >= 0 and self.blend_duration_s > Float32(1e-4)
 
-    def blend_alpha(self) -> Float32:
-        if not self.is_blending():
-            return Float32(1.0)
-        return min(max(self.blend_elapsed_s / self.blend_duration_s, Float32(0.0)), Float32(1.0))
-
     def step(
         mut self,
         dt_seconds: Float32,

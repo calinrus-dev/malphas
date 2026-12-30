@@ -34,6 +34,8 @@
       "packages/animation/curves.mojo:eval_transform_curve",
       "packages/animation/skeleton.mojo:anim_clip_sample_bone",
       "packages/animation/skeleton.mojo:skeleton_compute_inv_bind_from_bind_pose",
+      "packages/animation/state_machine.mojo:AnimStateMachine.add_transition",
+      "packages/animation/state_machine.mojo:AnimStateMachine.sample_pose",
       "packages/animation/types.mojo:RootMotionDelta",
       "packages/ecs/access.mojo:Changed",
       "packages/ecs/access.mojo:MutRes",
@@ -160,10 +162,9 @@
     ]
   },
   "demo:anim-ragdoll": {
-    "until": "0.4.0",
-    "reason": "Only samples/anim_ragdoll uses ragdoll types and the setup of a clip asset.",
+    "until": "1.0.0",
+    "reason": "Exported by the animation package and used only by samples/anim_ragdoll. Give it a product consumer or retire it before docs/API_POLICY.md makes it stable.",
     "symbols": [
-      "modules/anim_runtime/skin_anim_graph.mojo:skin_graph_apply_ragdoll",
       "packages/animation/blend_tree.mojo:BlendWeights.sync_phase",
       "packages/animation/ragdoll.mojo:RagdollBlendConfig",
       "packages/animation/ragdoll.mojo:RagdollBoneMap",
@@ -297,18 +298,6 @@
       "packages/physics/types.mojo:BodyDesc.dynamic_sphere"
     ]
   },
-  "methods:animation": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under animation on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/animation/state_machine.mojo:AnimStateMachine.add_transition",
-      "packages/animation/state_machine.mojo:AnimStateMachine.blend_alpha",
-      "packages/animation/state_machine.mojo:AnimStateMachine.sample_pose",
-      "packages/animation/types.mojo:BoneMask.weights_span",
-      "packages/animation/types.mojo:BoneTransform.to_mat3x4",
-      "packages/animation/types.mojo:PoseBuffer.bones_span"
-    ]
-  },
   "methods:behavior": {
     "until": "0.5.0",
     "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire.",
@@ -436,13 +425,6 @@
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_3",
       "packages/ecs/world_storage.mojo:ecs_find_event_channel_by_hash",
       "packages/ecs/world_storage.mojo:ecs_register_event_channel"
-    ]
-  },
-  "methods:hud": {
-    "until": "0.4.0",
-    "reason": "Public methods and helpers under hud on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/hud/draw_list.mojo:HudDrawList.narrow_clip"
     ]
   },
   "methods:input": {
