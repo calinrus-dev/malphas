@@ -528,6 +528,51 @@ static int write_full_pack(const char* path, uint32_t count, uint32_t mats) {
     return f && fwrite(&pack, sizeof(pack), 1u, f) && fclose(f) == 0;
 }
 
+/* A manifest that is damaged or newer does not limit the meshes of its pack. A pack with a flag set does not open. */
+static int check_pack_versions_and_flags(void) {
+    static FullPack pack;
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets };
+    static const struct { uint64_t magic; uint32_t version, meshes; } manifests[] = {
+        { MALPHAS_MBAK_MAGIC_U64,      MALPHAS_ASSET_VERSION_U32,      6u },
+        { MALPHAS_MBAK_MAGIC_U64,      MALPHAS_ASSET_VERSION_U32 + 1u, 8u },
+        { MALPHAS_MBAK_MAGIC_U64 ^ 1u, MALPHAS_ASSET_VERSION_U32,      8u },
+    };
+    static const struct { uint32_t head, entry; int32_t rc; } flags[] = {
+        { 0u, 0u, 0 }, { 1u, 0u, -8 }, { 1u << 31, 0u, -8 }, { 0u, 1u /* MPAK_ENTRY_FLAG_COMPRESSED */, -8 }, { 0u, 2u, -8 },
+    };
+    const char* path = "build/test_versions.mpak";
+    CHECK(write_full_pack(path, 8u, 0u));
+    FILE* f = fopen(path, "rb");
+    CHECK(f && fread(&pack, sizeof(pack), 1u, f) == 1u && fclose(f) == 0);
+    /* The manifest takes the place of the materials. */
+    for (uint32_t i = 0u; i < 9u; ++i)
+        if (pack.toc[i].path_hash == malphas_fnv1a_64("materials.mmat", 14u)) pack.toc[i].path_hash = malphas_fnv1a_64("manifest.mbak", 13u);
+    qsort(pack.toc, 9u, sizeof(pack.toc[0]), by_path_hash);
+    pack.head.toc_checksum = malphas_fnv1a_64(pack.toc, 9u * sizeof(pack.toc[0]));
+
+    g_backed = 1;
+    for (uint32_t i = 0u; i < sizeof(manifests) / sizeof(manifests[0]); ++i) {
+        const MbakManifestC man = { .magic = manifests[i].magic, .version = manifests[i].version, .mesh_count = 6u };
+        memcpy((uint8_t*)&pack + offsetof(FullPack, mats), &man, sizeof(man));
+        f = fopen(path, "wb");
+        CHECK(f && fwrite(&pack, sizeof(pack), 1u, f) == 1u && fclose(f) == 0);
+        CHECK(malphas_vk_renderer_load_pak(&r, path) == 0 && r.mesh_count == manifests[i].meshes);
+    }
+    malphas_vk_mesh_pool_destroy(&r);
+    g_backed = 0;
+
+    for (uint32_t i = 0u; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+        MalphasMpakView view;
+        pack.head.flags = flags[i].head;
+        pack.toc[8].flags = flags[i].entry;
+        pack.head.toc_checksum = malphas_fnv1a_64(pack.toc, 9u * sizeof(pack.toc[0]));
+        CHECK(malphas_mpak_open_mem((const uint8_t*)&pack, sizeof(pack), &view) == flags[i].rc);
+    }
+    return remove(path);
+}
+
 /* A pack may fill the rows of skinned instances. An import may not, and the pack stays whole. */
 static int check_full_pack_import(void) {
     static uint32_t vcounts[MAX_MESH_ASSETS];
@@ -676,6 +721,7 @@ int main(void) {
     CHECK(check_glb_textures() == 0);
     CHECK(check_import_batch() == 0);
     CHECK(check_pack_import() == 0);
+    CHECK(check_pack_versions_and_flags() == 0);
     CHECK(check_full_pack_import() == 0);
     CHECK(check_import_left_out() == 0);
     CHECK(check_import_materials_left_out() == 0);

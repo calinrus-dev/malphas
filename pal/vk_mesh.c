@@ -38,6 +38,7 @@ int32_t malphas_mpak_open_mem(const uint8_t* data, size_t size, MalphasMpakView*
     memcpy(&hdr, data, sizeof(hdr));
     if (hdr.magic != MALPHAS_MPAK_MAGIC_U64) return -2;
     if (hdr.version != MALPHAS_ASSET_VERSION_U32) return -3;
+    if (hdr.flags != 0u) return -8;
     if (hdr.entry_count > 1048576u) return -5;
     if (hdr.total_size < sizeof(MpakHeaderC) || hdr.total_size > (uint64_t)size) return -4;
     if (hdr.data_offset < sizeof(MpakHeaderC) || hdr.data_offset > hdr.total_size) return -8;
@@ -55,6 +56,7 @@ int32_t malphas_mpak_open_mem(const uint8_t* data, size_t size, MalphasMpakView*
         memcpy(&e, data + hdr.toc_offset + (uint64_t)i * sizeof(MpakTocEntryC), sizeof(e));
         if (i > 0u && e.path_hash <= prev_hash) return -8;
         prev_hash = e.path_hash;
+        if (e.flags != 0u) return -8; /* compressed payloads included: nothing here can unpack them */
         if (e.data_offset < hdr.data_offset || e.data_offset > hdr.total_size) return -5;
         if (e.data_offset % 8ULL != 0ULL) return -8; /* the parsers cast payloads, and both writers align them */
         if (e.data_size > hdr.total_size - e.data_offset) return -4;
@@ -602,7 +604,8 @@ static int32_t try_load_mpak_into_pool(MalphasVkRenderer* r, const char* path) {
     if (malphas_mpak_find_path(&mpak, "manifest.mbak", &man_sl) == 0 && man_sl.size >= sizeof(MbakManifestC)) {
         MbakManifestC man;
         memcpy(&man, man_sl.data, sizeof(man));
-        if (man.magic == MALPHAS_MBAK_MAGIC_U64 && man.mesh_count > 0u && man.mesh_count <= MAX_MESH_ASSETS) {
+        if (man.magic == MALPHAS_MBAK_MAGIC_U64 && man.version == MALPHAS_ASSET_VERSION_U32 &&
+            man.mesh_count > 0u && man.mesh_count <= MAX_MESH_ASSETS) {
             want_meshes = man.mesh_count;
         }
     }

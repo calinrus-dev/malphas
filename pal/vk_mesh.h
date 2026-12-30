@@ -163,6 +163,8 @@ typedef struct MalphasMmeshView {
 uint64_t malphas_fnv1a_64(const void* data, size_t len);
 int32_t  malphas_mpak_open_mem(const uint8_t* data, size_t size, MalphasMpakView* out);
 int32_t  malphas_mpak_find_path(const MalphasMpakView* view, const char* path, MalphasMpakSlice* out);
+/* The next three return typed pointers into `data`, which must be 4-byte aligned. malphas_mpak_open_mem checks that
+ * payload offsets are multiples of 8, so slices of a pack in an 8-byte aligned buffer qualify. */
 int32_t  malphas_mmesh_parse(const uint8_t* data, size_t size, MalphasMmeshView* out);
 int32_t  malphas_mmat_parse(const uint8_t* data, size_t size, const GpuMaterial32** out_mats, uint32_t* out_count);
 int32_t  malphas_minst_parse(const uint8_t* data, size_t size, const MinstRecord64** out_insts, uint32_t* out_count);
