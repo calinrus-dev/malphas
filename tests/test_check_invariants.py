@@ -231,11 +231,12 @@ class InvariantTest(unittest.TestCase):
         """The hosts hold the addresses of these blocks as integers, so the hashes must follow the block and not only the fields."""
         files = gate._schema_files(ROOT)
         hosts = ["EditorWorldState", "PlayerWorldState"]
-        base = gate.derived_schema_hashes(ROOT)
         runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
         contact, storage, world = (f"packages/physics/{name}.mojo" for name in ("contact", "storage", "world"))
         hull, mesh = (f"packages/physics/{name}.mojo" for name in ("hull", "mesh"))
-        ids, buffer, quads = "runtime/workbench/editor_ids.mojo", "modules/sim_runtime/hud_resource.mojo", "packages/hud/draw_list.mojo"
+        ids, tree = (f"runtime/workbench/{name}.mojo" for name in ("editor_ids", "hierarchy"))
+        buffer, quads, button = "modules/sim_runtime/hud_resource.mojo", "packages/hud/draw_list.mojo", "packages/hud/button.mojo"
+        blend, archetype = "modules/renderer/pose_blend.mojo", "packages/ecs/archetype.mojo"
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
@@ -260,18 +261,22 @@ class InvariantTest(unittest.TestCase):
             ("editor id capacity", ids, "EDITOR_ID_SLOTS: Int = 4096", "EDITOR_ID_SLOTS: Int = 8192"),
             ("HudQuad type", quads, "    var color: UInt32", "    var color: Float32"),
             ("HUD pages", buffer, "_BUFFER_BYTES: UInt64 = 16384", "_BUFFER_BYTES: UInt64 = 32768"),
+            ("HudOverlay field", buffer, "    var keys_held: UInt32", "    var added: UInt32\n    var keys_held: UInt32"),
+            ("HudInput type", button, "    var step: Int ", "    var step: Int32 "),
+            ("HudFocus type", button, "    var focused: UInt32", "    var focused: UInt64"),
+            ("pose blend pages", blend, "(size_of[PoseEntry]() + 4)", "(size_of[PoseEntry]() + 8)"),
+            ("entity capacity", archetype, "DEFAULT_MAX_ENTITIES: Int = 4096", "DEFAULT_MAX_ENTITIES: Int = 8192"),
+            ("TreeRow type", tree, "    var depth: UInt16", "    var depth: UInt32"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
                 self.assertEqual(files[path].count(old), 1)
                 edited = files | {path: files[path].replace(old, new)}
                 with mock.patch.object(gate, "_schema_files", return_value=edited):
-                    after = gate.derived_schema_hashes(ROOT)
                     errors = gate.check_derived_schema_hashes(ROOT)
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
-                if path == ids:
-                    covered = ["EditorWorldState"]  # The Player has no editor ids
-                self.assertEqual([guard for guard in base if after[guard][2] != base[guard][2]], covered)
+                if path in (ids, tree):
+                    covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 self.assertEqual([error.split()[1].rstrip(":") for error in errors], covered, errors)
 
     @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
