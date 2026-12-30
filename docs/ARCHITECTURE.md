@@ -364,7 +364,7 @@ Each joint channel stores one time and one four-float value per key. A three-com
         skin_set_palette / skin_set_morph_weights)
    -> modules/anim_runtime/skin_runtime.mojo + modules/anim_runtime/skin_anim_graph.mojo: builds malphas_animation
         SkeletonAssets and per-slot AnimStateMachine graphs, syncs 64B Planar SoA ECS
-        SceneAnimator entities, blends the clips of an AnimBlend, applies partial-body BoneMask / additive layers and analytic
+        SceneAnimator entities (skin_instances.mojo), blends the clips of an AnimBlend, applies partial-body BoneMask / additive layers and analytic
         Two-Bone / LookAt IK, computes FK * inverse bind palettes and uploads them
    -> shaders/skinning.slang (SkinPush128: additive GPU morph targets + optional 4-bone LBS
         into GpuMeshAsset vertex buffers) -> Dynamic BLAS refit -> TLAS -> VisBuffer

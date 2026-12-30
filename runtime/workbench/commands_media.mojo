@@ -3,6 +3,7 @@
 from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE
 from anim_runtime.skin_cues import skin_cue_track
+from anim_runtime.skin_instances import skin_runtime_owner
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_MAX_MORPHS,
     SKIN_RUNTIME_MAX_SLOTS,
@@ -10,7 +11,6 @@ from anim_runtime.skin_runtime import (
     skin_runtime_crossfade_clip,
     skin_runtime_fsm_trigger,
     skin_runtime_get_slot,
-    skin_runtime_owner,
     skin_runtime_set_layer,
     skin_runtime_set_look_at_ik,
     skin_runtime_set_playback,

@@ -2,9 +2,8 @@
 
 from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
 from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, skin_cues_advance
-from anim_runtime.skin_runtime import (
-    SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_posed, skin_runtime_sync_ecs,
-)
+from anim_runtime.skin_instances import skin_runtime_posed, skin_runtime_sync_ecs
+from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import World
 from ecs.types import DispatchJobsFn
