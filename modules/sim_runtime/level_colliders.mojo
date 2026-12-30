@@ -59,7 +59,7 @@ struct LevelShape:
 
 @fieldwise_init
 struct LevelGeometry(ImplicitlyCopyable, Movable):
-    """Points without a scale, followed in memory by three indices per triangle. A hull has its corners only."""
+    """Points without a scale, followed in memory by three indices per triangle."""
 
     var points: Pointer[Vec3f, MutUntrackedOrigin]
     var bytes: UInt64
@@ -179,23 +179,17 @@ def _register(
     var built = _build_shape(kind, scale, points, point_count, indices, triangle_count, alloc_fn, free_fn)
     if not built:
         return 0
-    ref hull = built.value()[].hull
-    # Another scale moves the corners of a hull and adds none, so the rest of a dense cloud is not needed again.
-    var kept_count = hull.vertex_count if kind == SHAPE_HULL else point_count
-    var bytes = UInt64(kept_count * size_of[Vec3f]() + 3 * triangle_count * size_of[UInt32]())
+    # All the points of a hull too: from its corners, rounded and in another order, the next scale would get other bits.
+    var bytes = UInt64(point_count * size_of[Vec3f]() + 3 * triangle_count * size_of[UInt32]())
     var pages = alloc_fn(bytes, 64) if built.value()[].built else None
     if not pages:
         _free_shape(built.value(), free_fn)
         return 0
     var kept = LevelGeometry(
-        pages.value().unsafe_bitcast[Vec3f](), bytes, UInt32(kept_count), UInt32(triangle_count), None, built,
+        pages.value().unsafe_bitcast[Vec3f](), bytes, UInt32(point_count), UInt32(triangle_count), None, built,
     )
-    for i in range(kept_count):
-        if kind == SHAPE_HULL:
-            var corner = hull.center + hull.turn.rotate_vec3(Vec3f(hull.x[i], hull.y[i], hull.z[i]))
-            kept.points[unsafe_offset=i] = Vec3f(corner.x / scale.x, corner.y / scale.y, corner.z / scale.z)
-        else:
-            kept.points[unsafe_offset=i] = points[unsafe_offset=i]
+    for i in range(point_count):
+        kept.points[unsafe_offset=i] = points[unsafe_offset=i]
     for i in range(3 * triangle_count):
         kept.indices()[unsafe_offset=i] = indices[unsafe_offset=i]
     ref bank = found.value()[]
@@ -265,6 +259,19 @@ def body_level_address(physics: PhysicsWorld, b: Int) -> UInt64:
     """Address of the hull or the triangle mesh of a body, or 0 if it has another shape."""
     var kind = physics.u32_col(physics.off_shape)[unsafe_offset=b]
     return physics.u64_col(physics.off_hull)[unsafe_offset=b] if kind == SHAPE_HULL or kind == SHAPE_MESH else UInt64(0)
+
+
+def sim_level_scale(ecs: World, address: UInt64) -> Vec3f:
+    """The scale of the shape at an address as `body_level_address` returns it, or zero if this world did not build it."""
+    var found = scene_resource[LevelColliderBank](ecs, RESOURCE_LEVEL_COLLIDERS_HASH)
+    for i in range(Int(found.value()[].count) if found else 0):
+        var first = found.value()[].table.value()[unsafe_offset=i].shapes
+        var shape = first
+        while shape:
+            if shape.value()[].address() == address: return shape.value()[].scale
+            var next = shape.value()[].next
+            shape = Optional(next) if next != first.value() else None
+    return Vec3f(0.0, 0.0, 0.0)
 
 
 def sim_drop_level_shape(mut ecs: World, physics: PhysicsWorld, address: UInt64):

@@ -12,7 +12,7 @@ from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_state import scene_state_get
-from sim_runtime.engine_state import sim_restore_engine_state
+from sim_runtime.engine_state import sim_restore_clocks, sim_restore_world
 from sim_runtime.frame_step import SimClock
 from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
@@ -81,8 +81,11 @@ def sim_enter_scene(
         next = saved^; sirius_flags = view.header.sirius_flags
         _ = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
         sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
-    var bodies = PhysicsWorld.empty()
-    if rc != VFS_OK or not sim_build_physics(bodies, next, alloc_fn, free_fn, frame.render_table()):
+    var bodies = PhysicsWorld.empty(); var refused = LogText(); var built = rc == VFS_OK
+    if built and section:
+        built = sim_restore_world(section.value(), next, bodies, alloc_fn, free_fn, frame.render_table(), refused)
+    elif built: built = sim_build_physics(bodies, next, alloc_fn, free_fn, frame.render_table())
+    if not built:
         if rc == VFS_OK or not note.view():
             note = LogText("Out of memory for ")
             note.append(text.view())
@@ -102,7 +105,7 @@ def sim_enter_scene(
     _ = skin_runtime_sync(skin, frame, alloc_fn, free_fn)  # A .glb of the scene can have rebuilt the pools.
     skin_runtime_rewind(skin)
     if section:
-        var refused = sim_restore_engine_state(section.value(), world, skin, clock)
+        sim_restore_clocks(section.value(), world, skin, clock, refused)
         if refused.view():
             if note.view(): note.append("; ")
             note.append(name_text(request[0], ".msave").view())
