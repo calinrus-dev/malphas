@@ -12,9 +12,8 @@
   },
   "w8:anim-graph": {
     "until": "0.4.0",
-    "reason": "SceneAnimator has no blend space, and only tests add a transition for its fsm_trigger.",
+    "reason": "Only tests add a transition for the fsm_trigger of a SceneAnimator.",
     "symbols": [
-      "modules/anim_runtime/skin_anim_graph.mojo:skin_graph_sample_blend_1d",
       "modules/anim_runtime/skin_runtime.mojo:skin_runtime_fsm_add_transition",
       "modules/anim_runtime/skin_runtime.mojo:skin_runtime_get_fsm_state"
     ]
@@ -217,12 +216,10 @@
   },
   "demo:anim-ragdoll": {
     "until": "0.4.0",
-    "reason": "Only samples/anim_ragdoll uses blend space 1D and ragdoll types.",
+    "reason": "Only samples/anim_ragdoll uses ragdoll types and the setup of a clip asset.",
     "symbols": [
       "modules/anim_runtime/skin_anim_graph.mojo:skin_graph_apply_ragdoll",
-      "packages/animation/blend_tree.mojo:BlendSpace1D",
-      "packages/animation/blend_tree.mojo:BlendWeights",
-      "packages/animation/blend_tree.mojo:blend_poses_weighted",
+      "packages/animation/blend_tree.mojo:BlendWeights.sync_phase",
       "packages/animation/ragdoll.mojo:RagdollBlendConfig",
       "packages/animation/ragdoll.mojo:RagdollBoneMap",
       "packages/animation/ragdoll.mojo:blend_ragdoll_poses",

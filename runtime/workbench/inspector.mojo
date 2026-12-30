@@ -113,7 +113,7 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_CAMERA
     if comp_id == cids.env_cid:
         return ICON_SIRIUS
-    if comp_id == cids.animator_cid:
+    if comp_id == cids.animator_cid or comp_id == cids.blend_cid:
         return ICON_VELOCITY
     if comp_id == cids.collider_cid:
         return ICON_CUBE

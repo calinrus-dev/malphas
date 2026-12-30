@@ -3,7 +3,7 @@
 A pose has the index of the PAL: below `SKIN_RUNTIME_MAX_SLOTS` it is that of a slot, and from there on that of an instance, which
 shows the mesh of a slot for one more entity. The functions that take a `slot` take any pose.
 
-Supports multi-clip playback with inertialized transitions, per-slot `AnimStateMachine`,
+Supports multi-clip playback with inertialized transitions, an `AnimBlend` space in place of a clip, per-slot `AnimStateMachine`,
 partial-body `BoneMask` / additive layers, analytic Two-Bone & LookAt IK, ECS `SceneAnimator`
 synchronization, live pose overrides (`skin_runtime_sample_pose` / `skin_runtime_submit_pose`),
 and up to 8 GPU morph targets per slot.
@@ -29,7 +29,7 @@ from animation import (
     skeleton_set_bone,
     skeleton_set_inv_bind,
 )
-from scene.scene_animation import MorphWeights
+from scene.scene_animation import AnimBlend, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_FLAG_LAYER_ADDITIVE,
@@ -52,8 +52,10 @@ from anim_runtime.skin_anim_graph import (
     skin_graph_inertialize,
     skin_graph_init_default_fsm,
     skin_graph_measure_pending,
+    skin_graph_rate,
+    skin_graph_sample_base,
+    skin_graph_set_blend,
     skin_graph_step,
-    skin_sample_clip_pose,
     verify_skin_graph_layouts,
 )
 
@@ -281,7 +283,7 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, a
         time_s = gp[].fsm.prev_time_s if pending else gp[].fsm.current_time_s
     var lag = Float32(1.0) - alpha
     var desc = skin_get_clip_desc(s.desc, clip)
-    skin_sample_clip_pose(s.skel, desc, skin_clock_before(time_s, s.moved_s * lag, desc), pose)
+    skin_graph_sample_base(s.skel, s.desc, gp[], clip, skin_clock_before(time_s, s.moved_s * lag, desc), pose, alpha)
     # An offset that began inside the tick is younger than the tick.
     gp[].fsm.inertia.apply(pose, min(s.tick_s, gp[].fsm.inertia.elapsed_s) * lag)
 
@@ -685,6 +687,8 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: 
         if not ecs_get_typed[SceneAnimator](world.raw(), eid, cids.animator_cid, a):
             continue
 
+        # Before a crossfade, which measures its offset against the pose of the blend.
+        if skin_graph_set_blend(_graph_at(rt, slot)[], s.desc, world.get[AnimBlend](Entity.from_raw(eid))): s.pose_dirty = 1
         skin_runtime_set_playback(rt, slot, a.speed, a.playing != 0)
         if (a.flags & ANIM_COMP_FLAG_FSM) != 0:
             skin_runtime_enable_fsm(rt, slot, True)
@@ -726,17 +730,18 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
         skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
     var state = gp[].fsm.current_state; var speed = s.speed
     var start = gp[].fsm.current_time_s if fsm_on else s.time_s
+    if not fsm_on: speed *= skin_graph_rate(gp[], s.desc, s.active_clip)
     skin_graph_step(gp[], s.desc, dt, s.speed)
     if fsm_on:
         skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
         var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
         s.active_clip = UInt32(max(Int(st.clip_idx), 0))
         s.time_s = gp[].fsm.current_time_s
-        speed *= st.speed
+        speed *= st.speed * skin_graph_rate(gp[], s.desc, s.active_clip)
     else:
         var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
-        gp[].fsm.track_hold(s.time_s, s.speed, cur_c.duration, cur_c.looping != 0, dt)
-        s.time_s = skin_advance_clip_time(s.time_s, dt, s.speed, cur_c)
+        gp[].fsm.track_hold(s.time_s, speed, cur_c.duration, cur_c.looping != 0, dt)
+        s.time_s = skin_advance_clip_time(s.time_s, dt, speed, cur_c)
         gp[].fsm.inertia.advance(dt)
     if not fsm_on or gp[].fsm.current_state == state:
         s.moved_s = dt * speed if skin_get_clip_desc(s.desc, s.active_clip).looping != 0 else s.time_s - start
