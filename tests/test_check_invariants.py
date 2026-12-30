@@ -235,6 +235,7 @@ class InvariantTest(unittest.TestCase):
         runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
         contact, storage, world = (f"packages/physics/{name}.mojo" for name in ("contact", "storage", "world"))
         hull, mesh = (f"packages/physics/{name}.mojo" for name in ("hull", "mesh"))
+        ids, buffer, quads = "runtime/workbench/editor_ids.mojo", "modules/sim_runtime/hud_resource.mojo", "packages/hud/draw_list.mojo"
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
@@ -255,6 +256,10 @@ class InvariantTest(unittest.TestCase):
             ("impulse response length", audio, "FDTD_IR_MAX_LEN: Int = 2048", "FDTD_IR_MAX_LEN: Int = 4096"),
             ("clip voices", clips, "AUDIO_CLIP_VOICES: Int = 32", "AUDIO_CLIP_VOICES: Int = 64"),
             ("clip pages", clips, "AUDIO_CLIP_BYTES: Int = 32 *", "AUDIO_CLIP_BYTES: Int = 64 *"),
+            ("EditorIdSlot field order", ids, "    var entity_id: UInt64\n    var editor_id: UInt64\n", "    var editor_id: UInt64\n    var entity_id: UInt64\n"),
+            ("editor id capacity", ids, "EDITOR_ID_SLOTS: Int = 4096", "EDITOR_ID_SLOTS: Int = 8192"),
+            ("HudQuad type", quads, "    var color: UInt32", "    var color: Float32"),
+            ("HUD pages", buffer, "_BUFFER_BYTES: UInt64 = 16384", "_BUFFER_BYTES: UInt64 = 32768"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
@@ -262,8 +267,12 @@ class InvariantTest(unittest.TestCase):
                 edited = files | {path: files[path].replace(old, new)}
                 with mock.patch.object(gate, "_schema_files", return_value=edited):
                     after = gate.derived_schema_hashes(ROOT)
+                    errors = gate.check_derived_schema_hashes(ROOT)
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
+                if path == ids:
+                    covered = ["EditorWorldState"]  # The Player has no editor ids
                 self.assertEqual([guard for guard in base if after[guard][2] != base[guard][2]], covered)
+                self.assertEqual([error.split()[1].rstrip(":") for error in errors], covered, errors)
 
     @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
     def test_union_cases_change_the_hash(self):
