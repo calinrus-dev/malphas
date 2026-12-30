@@ -268,7 +268,7 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, a
         time_s = gp[].fsm.prev_time_s if pending else gp[].fsm.current_time_s
     var lag = Float32(1.0) - alpha
     var desc = skin_get_clip_desc(s.desc, clip)
-    skin_graph_sample_base(s.skel, s.desc, gp[], clip, skin_clock_before(time_s, s.moved_s * lag, desc), pose, alpha)
+    skin_graph_sample_base(s.skel, s.desc, gp[].blend, clip, skin_clock_before(time_s, s.moved_s * lag, desc), pose, alpha)
     # An offset that began inside the tick is younger than the tick.
     gp[].fsm.inertia.apply(pose, min(s.tick_s, gp[].fsm.inertia.elapsed_s) * lag)
 
@@ -415,6 +415,7 @@ def skin_runtime_set_layer(
     weight: Float32,
     additive: Bool = False,
 ):
+    """Plays `clip_idx` over the branch of `root_bone`. A weight of 0 or a clip that the skin lacks turns the layer off."""
     if not _has_pose(rt, slot):
         return
     var gp = _graph_at(rt, slot)
@@ -426,7 +427,7 @@ def skin_runtime_set_layer(
     gp[].layer.root_bone = root_bone
     gp[].layer.weight = w
     gp[].layer.additive = UInt32(1) if additive else UInt32(0)
-    gp[].layer.enabled = UInt32(1) if w > Float32(1e-4) else UInt32(0)
+    gp[].layer.enabled = UInt32(Int(w > Float32(1e-4) and clip_idx < _slots(rt)[slot].desc.clip_count))
 
 
 def skin_runtime_set_look_at_ik(
@@ -515,14 +516,14 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
         skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
     var state = gp[].fsm.current_state; var speed = s.speed
     var start = gp[].fsm.current_time_s if fsm_on else s.time_s
-    if not fsm_on: speed *= skin_graph_rate(gp[], s.desc, s.active_clip)
+    if not fsm_on: speed *= skin_graph_rate(gp[].blend, s.desc, s.active_clip)
     skin_graph_step(gp[], s.desc, dt, s.speed)
     if fsm_on:
         skin_graph_measure_pending(s.skel, s.desc, gp[], s.speed)
         var st = gp[].fsm.states.unsafe_ptr()[unsafe_offset=gp[].fsm.current_state]
         s.active_clip = UInt32(max(Int(st.clip_idx), 0))
         s.time_s = gp[].fsm.current_time_s
-        speed *= st.speed * skin_graph_rate(gp[], s.desc, s.active_clip)
+        speed *= st.speed * skin_graph_rate(gp[].blend, s.desc, s.active_clip)
     else:
         var cur_c = skin_get_clip_desc(s.desc, s.active_clip)
         gp[].fsm.track_hold(s.time_s, speed, cur_c.duration, cur_c.looping != 0, dt)

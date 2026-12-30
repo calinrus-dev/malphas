@@ -48,7 +48,7 @@ def skin_cues_advance[o: MutOrigin, //](
             clip = UInt32(max(Int(state.clip_idx), 0))
             start = graph[].fsm.current_time_s
             speed *= state.speed
-        speed *= skin_graph_rate(graph[], before.desc, clip)
+        speed *= skin_graph_rate(graph[].blend, before.desc, clip)
         skin_runtime_advance(skin, slot, dt)
         if before.playing == 0 or before.skel.bone_count == 0:
             continue

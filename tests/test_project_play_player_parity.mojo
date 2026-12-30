@@ -1679,8 +1679,15 @@ def check_blend_space(mut pio: ProjectIo, scene: String, stage: Stage, bursts: U
                     assert_equal(_pose_rows(mock), shown)
             rig.close()
     assert_equal(_hash_without_host(pio, scene, project_first=False), expected[1])
-    _use(pio, _pace_late)
-    assert_true(_hash_without_host(pio, scene, project_first=False) != expected[1])
+    # The hash also has the parameter, so only the clock shows that the blend sets the pace.
+    var clocks = List[Float32]()
+    for late in [False, True]:
+        if late: _use(pio, _pace_late)
+        var rig = Rig(stage, player=False)
+        rig.run(100, FIXED_DT)
+        clocks.append(skin_runtime_get_slot(rig.skin()[], 0).time_s)
+        rig.close()
+    assert_true(clocks[0] != clocks[1])
 
 
 def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
