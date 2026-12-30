@@ -137,7 +137,7 @@ struct SkinGraphSlot(Copyable, Movable):
     var fsm_enabled: UInt32
     var default_clip_triggers: Bool
     var blend: SkinBlend
-    var blend_before: SkinBlend  # That of the sync before, whose pose a transition starts from
+    var blend_before: SkinBlend  # That of the last tick, whose pose a transition starts from
     var layer: SkinLayerConfig
     var ik: SkinIkConfig
 

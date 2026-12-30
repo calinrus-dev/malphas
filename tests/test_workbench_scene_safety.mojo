@@ -129,6 +129,8 @@ def check_anim_cues(dir: String) raises:
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 3.0), CMD_ERR_FAILED)
     for index in [Float32(-1.0), Float32(2.0)]:  # The skin has two morph targets.
         assert_equal(animate(state, frame, CMD_SET_ANIM, 3, index, 0.5), CMD_ERR_FAILED)
+    for clip in [Float32(2.0), Float32(99.0)]:  # And two clips for a layer.
+        assert_equal(animate(state, frame, CMD_SET_ANIM, 5, clip, 0.5), CMD_ERR_FAILED)
     assert_equal(state.undo.serial, serial)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1.0), CMD_ERR_NONE)
     assert_equal(cue_tags(state.ecs, owner), "2 2 ")
@@ -146,6 +148,7 @@ def check_anim_cues(dir: String) raises:
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.5), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 0.0, 0.75), CMD_ERR_NONE)
     assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 1.0, 5.0), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_SET_ANIM, 5, 0.0, 0.5), CMD_ERR_NONE)
     attach.arg0 = 10
     assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
     var ids = rhi_lookup_scene_comp_ids(state.ecs)

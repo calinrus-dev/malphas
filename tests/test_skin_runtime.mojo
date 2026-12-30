@@ -28,11 +28,11 @@ from anim_runtime.skin_runtime import (
     SKIN_NO_SLOT,
     SKIN_RUNTIME_MAX_INSTANCES,
     SkinRuntime,
+    _graph_at,
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
     skin_runtime_enable_fsm,
     skin_runtime_fsm_trigger,
-    skin_runtime_get_fsm_state,
     skin_runtime_get_slot,
     skin_runtime_release,
     skin_runtime_rewind,
@@ -649,11 +649,11 @@ def test_interrupted_crossfade_and_fsm_takeover_keep_the_pose() raises:
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.5)), 1)
     assert_true(skin_runtime_sample_pose(rt, 0, before))
     skin_runtime_fsm_trigger(rt, 0, 0)
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 1)
     assert_true(skin_runtime_sample_pose(rt, 0, after))
     assert_almost_equal(after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=1e-6)
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.001)), 1)
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 0)
     assert_true(skin_runtime_sample_pose(rt, 0, after))
     assert_almost_equal(after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=2e-3)
 
@@ -704,10 +704,10 @@ def test_skin_runtime_fsm_layer_and_ik() raises:
 
     # 1. AnimStateMachine trigger transitions state 0 -> 1 with 0.25s fade
     skin_runtime_enable_fsm(rt, 0, True)
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 0)
     skin_runtime_fsm_trigger(rt, 0, 1)
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 1)
 
     # 2. Partial-body BoneMask layer (root_bone=1) leaves root bone 0 identity
     skin_runtime_enable_fsm(rt, 0, False)
@@ -769,7 +769,7 @@ def test_scene_animator_ecs_sync() raises:
     assert_equal(skin_runtime_sync_ecs(ecs, rt, take_triggers=False), 1)
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.3)), 1)
     assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], UInt32(1))
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 0)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 0)
     skin_runtime_rewind(rt)
     assert_equal(skin_runtime_get_slot(rt, 0).time_s, Float32(0.0))
 
@@ -778,7 +778,7 @@ def test_scene_animator_ecs_sync() raises:
     assert_equal(Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=Int(p_trig))[], ANIM_COMP_TRIGGER_NONE)
 
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
-    assert_equal(skin_runtime_get_fsm_state(rt, 0), 1)
+    assert_equal(_graph_at(rt, 0)[].fsm.current_state, 1)
     var r = _f32p(state, OFF_ROWS)
     var ex = r[unsafe_offset=24 + 1] * 2.0 + r[unsafe_offset=24 + 3]
     var ey = r[unsafe_offset=24 + 5] * 2.0 + r[unsafe_offset=24 + 7]
@@ -1145,6 +1145,29 @@ def test_a_transition_starts_from_the_blend_on_screen() raises:
             assert_equal(skin_runtime_tick(c.rt, c.frame, 0.0), 1)
             assert_equal(skin_runtime_get_slot(c.rt, 0).active_clip, UInt32(1))
             assert_almost_equal(c.tilt(0), before, atol=1e-5, msg=String("flags ", flags, " change ", i))
+            c^.close()
+
+
+def test_a_crossfade_outside_the_sync_starts_from_the_blend_on_screen() raises:
+    var changes: List[Optional[AnimBlend]] = [_pace(2.0), AnimBlend(0.0, 0.0, 0.0, 0.0, 0.0, 1, 0, 0, 0), None]
+    for playing in [UInt32(0), UInt32(1)]:
+        for i in range(len(changes)):
+            var c = Crowd(1)
+            _shorten_clip_1(c.state)
+            var animator = SceneAnimator.default(0)
+            _animate(c, _pace(1.0), animator)
+            for _ in range(3): _ = c.tick()
+            animator.playing = playing
+            if not changes[i]: assert_true(c.world.remove[AnimBlend](Entity.from_raw(c.ids[0])))
+            _animate(c, changes[i], animator)
+            _ = c.tick()
+            var before = PoseBuffer(0)
+            var after = PoseBuffer(0)
+            assert_true(skin_runtime_sample_pose(c.rt, 0, before))
+            assert_true(skin_runtime_crossfade_clip(c.rt, 0, 1, 1.0))
+            assert_true(skin_runtime_sample_pose(c.rt, 0, after))
+            assert_almost_equal(
+                after.get_bone(1).rot.z, before.get_bone(1).rot.z, atol=1e-5, msg=String("playing ", playing, " change ", i))
             c^.close()
 
 

@@ -17,8 +17,8 @@ from abi.host import (
 )
 from anim_runtime.skin_instances import skin_runtime_owner
 from anim_runtime.skin_runtime import (
-    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_fsm_add_transition,
-    skin_runtime_fsm_trigger, skin_runtime_get_fsm_state, skin_runtime_get_slot,
+    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_enable_fsm,
+    skin_runtime_fsm_trigger, skin_runtime_get_slot,
     skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
 )
 from animation.cues import CueKind
@@ -372,7 +372,7 @@ def _note_tick(
     assert_equal(clock.ticks, UInt64(tick))
     if tick == 1 or tick == 100 or tick == 300 or tick == 600:
         notes.append(sim_state_hash(world, physics, skin, clock.ticks))
-    if skin_runtime_get_fsm_state(skin, 0) == 1 and notes[0] == 0:
+    if _graph_at(skin, 0)[].fsm.current_state == 1 and notes[0] == 0:
         notes[0] = UInt64(tick)
 
 
@@ -927,7 +927,7 @@ def check_rates(mut pio: ProjectIo, stage: Stage, bursts: UInt64, mock: Int) rai
                     assert_equal(rig.clock()[].ticks, UInt64(tick))
                     notes.append(rig.hash())
                 if tick == 100 or tick == 310:
-                    assert_equal(skin_runtime_get_fsm_state(rig.skin()[], 0), 1 if tick == 100 else 0)
+                    assert_equal(_graph_at(rig.skin()[], 0)[].fsm.current_state, 1 if tick == 100 else 0)
             if len(expected) == 0:
                 expected = notes.copy()
                 expected_bursts = len(dust)
@@ -1468,12 +1468,13 @@ def check_skin_clocks() raises:
         var skin = SkinRuntime.empty()
         assert_equal(skin_runtime_sync(skin, frame, _test_alloc_pages, _test_free_pages), 1)
         if scenario == 1:
-            assert_true(skin_runtime_fsm_add_transition(skin, 0, 0, 1, 7, 0.0) >= 0)
+            skin_runtime_enable_fsm(skin, 0, True)
+            assert_true(_graph_at(skin, 0)[].fsm.add_transition(0, 1, 7, 0.0) >= 0)
             for _ in range(20):
                 skin_runtime_advance(skin, 0, FIXED_DT)
             skin_runtime_fsm_trigger(skin, 0, 7)
             skin_runtime_advance(skin, 0, FIXED_DT)
-            assert_equal(skin_runtime_get_fsm_state(skin, 0), 1)
+            assert_equal(_graph_at(skin, 0)[].fsm.current_state, 1)
             assert_equal(skin_runtime_show(skin, frame, 0.5), 1)
             assert_almost_equal(_clip_time(mock), Float32(0), atol=1e-4)
         elif scenario == 2:

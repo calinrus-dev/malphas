@@ -379,32 +379,11 @@ def skin_runtime_enable_fsm(mut rt: SkinRuntime, slot: Int, enabled: Bool):
     gp[].fsm.inertia_pending = False
 
 
-def skin_runtime_fsm_add_transition(
-    mut rt: SkinRuntime,
-    slot: Int,
-    from_state: Int,
-    to_state: Int,
-    trigger_id: UInt32,
-    fade_duration_s: Float32 = 0.25,
-    exit_time_norm: Float32 = -1.0,
-) -> Int:
-    if not _has_pose(rt, slot):
-        return -1
-    _start_fsm(rt, slot)
-    return _graph_at(rt, slot)[].fsm.add_transition(from_state, to_state, trigger_id, fade_duration_s, exit_time_norm)
-
-
 def skin_runtime_fsm_trigger(mut rt: SkinRuntime, slot: Int, trigger_id: UInt32):
     if not _has_pose(rt, slot):
         return
     _start_fsm(rt, slot)
     _graph_at(rt, slot)[].fsm.trigger(trigger_id)
-
-
-def skin_runtime_get_fsm_state(rt: SkinRuntime, slot: Int) -> Int:
-    if not _has_pose(rt, slot):
-        return -1
-    return _graph_at(rt, slot)[].fsm.current_state
 
 
 def skin_runtime_set_layer(
@@ -508,6 +487,7 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
     var gp = _graph_at(rt, slot)
     s.moved_s = 0.0; s.tick_s = 0.0; gp[].layer.moved_s = 0.0
     if s.valid == 0 or s.playing == 0 or s.skel.bone_count == 0:
+        gp[].blend_before = gp[].blend.copy()
         slots[slot] = s
         return
     s.tick_s = dt
@@ -531,6 +511,7 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
         gp[].fsm.inertia.advance(dt)
     if not fsm_on or gp[].fsm.current_state == state:
         s.moved_s = dt * speed if skin_get_clip_desc(s.desc, s.active_clip).looping != 0 else s.time_s - start
+    gp[].blend_before = gp[].blend.copy()
     s.pose_dirty = 1
     slots[slot] = s
 

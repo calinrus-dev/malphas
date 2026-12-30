@@ -131,7 +131,11 @@ def _cmd_set_anim(
         skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
         editor_set_status(state, "Animation: FSM trigger fired")
     elif cmd.arg1 == 5:
-        skin_runtime_set_layer(state.skin, slot, UInt32(max(Int(cmd.f0), 0)), UInt32(max(Int(cmd.f2), 0)), cmd.f1, cmd.f3 > Float32(0.5))
+        var layer_clip = UInt32(max(Int(cmd.f0), 0))
+        guard layer_clip < sl.desc.clip_count else:
+            editor_set_status(state, "Animation: Layer rejected (unknown clip)")
+            return CommandResult.fail(CMD_ERR_FAILED)
+        skin_runtime_set_layer(state.skin, slot, layer_clip, UInt32(max(Int(cmd.f2), 0)), cmd.f1, cmd.f3 > Float32(0.5))
         editor_set_status(state, "Animation: Layer updated")
     elif cmd.arg1 == 6:
         var ikm = UInt32(max(Int(cmd.f0), 0))
