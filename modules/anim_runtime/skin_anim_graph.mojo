@@ -137,6 +137,7 @@ struct SkinGraphSlot(Copyable, Movable):
     var fsm_enabled: UInt32
     var default_clip_triggers: Bool
     var blend: SkinBlend
+    var blend_before: SkinBlend  # That of the last tick, whose pose a transition starts from
     var layer: SkinLayerConfig
     var ik: SkinIkConfig
 
@@ -145,6 +146,7 @@ struct SkinGraphSlot(Copyable, Movable):
         self.fsm_enabled = 0
         self.default_clip_triggers = False
         self.blend = SkinBlend()
+        self.blend_before = SkinBlend()
         self.layer = SkinLayerConfig.empty()
         self.ik = SkinIkConfig.empty()
 
@@ -294,7 +296,8 @@ def skin_graph_set_blend(mut g: SkinGraphSlot, d: SkinDesc, samples: Optional[An
         var low = blend.space.thresholds[0]
         # NaN fails the comparison and plays the first sample.
         blend.param = min(s.param, blend.space.thresholds[max(blend.space.count - 1, 0)]) if s.param > low else low
-    ref old = g.blend
+    g.blend_before = g.blend.copy()
+    ref old = g.blend_before
     blend.param_before = old.param if old.space.count > 0 else blend.param
     var changed = blend.space.count != old.space.count or blend.param != old.param
     for i in range(blend.space.count):
@@ -303,11 +306,11 @@ def skin_graph_set_blend(mut g: SkinGraphSlot, d: SkinDesc, samples: Optional[An
     return changed
 
 
-def skin_graph_rate(g: SkinGraphSlot, d: SkinDesc, clip: UInt32) -> Float32:
+def skin_graph_rate(blend: SkinBlend, d: SkinDesc, clip: UInt32) -> Float32:
     """How much faster the clock of `clip` runs while the blend space, whose cycle has another length, plays in its place."""
-    if not g.blend.replaces(clip):
+    if not blend.replaces(clip):
         return 1.0
-    return skin_get_clip_desc(d, clip).duration / g.blend.space.evaluate(g.blend.param).duration_s
+    return skin_get_clip_desc(d, clip).duration / blend.space.evaluate(blend.param).duration_s
 
 
 def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float32):
@@ -315,7 +318,7 @@ def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float
     if g.fsm_enabled != 0 and g.fsm.state_count > 0:
         var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
         var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
-        var rate = skin_graph_rate(g, d, UInt32(max(Int(cur.clip_idx), 0)))
+        var rate = skin_graph_rate(g.blend, d, UInt32(max(Int(cur.clip_idx), 0)))
         var trigger = g.fsm.pending_trigger
         var fired = g.fsm.step(dt, speed * rate, cur_c.duration, cur_c.looping != 0)
         var waiting = g.fsm.pending_trigger != ANIM_TRIGGER_NONE
@@ -347,22 +350,22 @@ def skin_graph_inertialize(
     var a = skin_get_clip_desc(d, from_clip)
     var b = skin_get_clip_desc(d, to_clip)
     var time_s = from_time_s
-    var speed = from_speed * skin_graph_rate(g, d, from_clip)
+    var speed = from_speed * skin_graph_rate(g.blend_before, d, from_clip)
     if a.looping == 0:
         time_s = min(max(time_s, Float32(0.0)), a.duration)
         if from_holding:
             speed = 0.0
     var back = anim_velocity_sample(time_s, speed, a.duration, a.looping != 0, -ANIM_VELOCITY_STEP_S)
-    var ahead = anim_velocity_sample(to_time_s, to_speed * skin_graph_rate(g, d, to_clip), b.duration, b.looping != 0, ANIM_VELOCITY_STEP_S)
+    var ahead = anim_velocity_sample(to_time_s, to_speed * skin_graph_rate(g.blend, d, to_clip), b.duration, b.looping != 0, ANIM_VELOCITY_STEP_S)
     var source = PoseBuffer(0)
     var source_other = PoseBuffer(0)
     var target = PoseBuffer(0)
     var target_other = PoseBuffer(0)
-    # The source is what the last tick left on screen, before the parameter of this one.
-    skin_graph_sample_base(skel, d, g, from_clip, time_s, source, 0.0)
-    skin_graph_sample_base(skel, d, g, from_clip, back[0], source_other, 0.0)
-    skin_graph_sample_base(skel, d, g, to_clip, to_time_s, target)
-    skin_graph_sample_base(skel, d, g, to_clip, ahead[0], target_other)
+    # The source is what the last tick left on screen, before the blend of this one.
+    skin_graph_sample_base(skel, d, g.blend_before, from_clip, time_s, source)
+    skin_graph_sample_base(skel, d, g.blend_before, from_clip, back[0], source_other)
+    skin_graph_sample_base(skel, d, g.blend, to_clip, to_time_s, target)
+    skin_graph_sample_base(skel, d, g.blend, to_clip, ahead[0], target_other)
     g.fsm.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], duration_s)
 
 
@@ -454,16 +457,16 @@ def skin_graph_sample_blend_1d[o: ImmOrigin](
 
 
 def skin_graph_sample_base(
-    skel: SkeletonAsset, d: SkinDesc, g: SkinGraphSlot, clip: UInt32, time_s: Float32, mut pose: PoseBuffer,
+    skel: SkeletonAsset, d: SkinDesc, blend: SkinBlend, clip: UInt32, time_s: Float32, mut pose: PoseBuffer,
     alpha: Float32 = 1.0,
 ):
     """Samples `clip`, or the blend space that plays in its place, with the parameter at `alpha` of the last tick."""
     var c = skin_get_clip_desc(d, clip)
-    if not g.blend.replaces(clip):
+    if not blend.replaces(clip):
         skin_sample_clip_pose(skel, c, time_s, pose)
         return
-    var param = g.blend.param_before + (g.blend.param - g.blend.param_before) * alpha
-    _ = skin_graph_sample_blend_1d(skel, d, g.blend.space, Span(g.blend.clips), param, time_s / c.duration, pose)
+    var param = blend.param_before + (blend.param - blend.param_before) * alpha
+    _ = skin_graph_sample_blend_1d(skel, d, blend.space, Span(blend.clips), param, time_s / c.duration, pose)
 
 
 def skin_graph_apply_ragdoll[po: ImmOrigin, ro: ImmOrigin](

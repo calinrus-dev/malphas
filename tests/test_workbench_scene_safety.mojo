@@ -5,7 +5,7 @@ from abi.host import FrameState, HostIoTable
 from ecs import Entity, World
 from ecs.world_memory import free_pages
 from scene.scene_animation import SCENE_CUE_CAPACITY, AnimBlend, AnimCues, MorphWeights
-from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_components import SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_runtime import scene_world_init
 from sim_runtime import LogText, sim_load_mscene, sim_world_destroy
 from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
@@ -58,7 +58,7 @@ def cue_tags(world: World, owner: UInt64) -> String:
 
 
 def assert_saved_animation(world: World, owner: UInt64) raises:
-    """The 32 cues, two weights and the clip of a blend space that `check_anim_cues` authors."""
+    """The 32 cues, two weights and the clips of a blend space and a layer that `check_anim_cues` authors."""
     var cues = world.get[AnimCues](Entity.from_raw(owner)).value().copy()
     assert_equal(cues.count, UInt32(SCENE_CUE_CAPACITY))
     for i in range(SCENE_CUE_CAPACITY):
@@ -68,6 +68,7 @@ def assert_saved_animation(world: World, owner: UInt64) raises:
     var weights = world.get[MorphWeights](Entity.from_raw(owner)).value()
     assert_equal((weights.w0, weights.w1), (Float32(0.75), Float32(2.0)))
     assert_equal(world.get[AnimBlend](Entity.from_raw(owner)).value().clip1, UInt32(1))
+    assert_equal(world.get[SceneAnimator](Entity.from_raw(owner)).value().layer_clip, UInt32(1))
 
 
 def write_field(mut state: EditorWorldState, mut frame: FrameState, cid: Int, field: UInt32, value: Float32) -> Bool:
@@ -128,6 +129,8 @@ def check_anim_cues(dir: String) raises:
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 3.0), CMD_ERR_FAILED)
     for index in [Float32(-1.0), Float32(2.0)]:  # The skin has two morph targets.
         assert_equal(animate(state, frame, CMD_SET_ANIM, 3, index, 0.5), CMD_ERR_FAILED)
+    for clip in [Float32(2.0), Float32(99.0)]:  # And two clips for a layer.
+        assert_equal(animate(state, frame, CMD_SET_ANIM, 5, clip, 0.5), CMD_ERR_FAILED)
     assert_equal(state.undo.serial, serial)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1.0), CMD_ERR_NONE)
     assert_equal(cue_tags(state.ecs, owner), "2 2 ")
@@ -145,6 +148,7 @@ def check_anim_cues(dir: String) raises:
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.5), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 0.0, 0.75), CMD_ERR_NONE)
     assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 1.0, 5.0), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_SET_ANIM, 5, 0.0, 0.5), CMD_ERR_NONE)
     attach.arg0 = 10
     assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
     var ids = rhi_lookup_scene_comp_ids(state.ecs)
@@ -155,6 +159,11 @@ def check_anim_cues(dir: String) raises:
     assert_true(run(state, frame, CMD_REDO))
     assert_true(write_field(state, frame, ids.animator_cid, 6, 1.0))  # layer_clip
     assert_false(write_field(state, frame, ids.animator_cid, 1, 1.0))  # clip_index
+    serial = state.undo.serial
+    for value in [Float32(-1.0), nan]:
+        assert_false(write_field(state, frame, ids.blend_cid, 6, value))
+        assert_false(write_field(state, frame, ids.animator_cid, 6, value))
+    assert_equal(state.undo.serial, serial)
     assert_saved_animation(state.ecs, owner)
     assert_true(run(state, frame, CMD_SAVE_SCENE))
 
@@ -179,9 +188,14 @@ def check_anim_cues(dir: String) raises:
 
     var remove = EditorCommand.make(CMD_REMOVE_COMPONENT)
     remove.entity_id = owner
-    remove.arg0 = UInt32(rhi_lookup_scene_comp_ids(state.ecs).animator_cid)
-    assert_true(editor_dispatch_command(state, frame, remove, _test_alloc_pages, _test_free_pages).ok)
     var bare = Entity.from_raw(owner)
+    remove.arg0 = UInt32(ids.blend_cid)
+    assert_true(editor_dispatch_command(state, frame, remove, _test_alloc_pages, _test_free_pages).ok)
+    assert_true(state.ecs.has[SceneAnimator](bare) and not state.ecs.has[AnimBlend](bare))
+    assert_true(run(state, frame, CMD_UNDO))
+    assert_saved_animation(state.ecs, owner)
+    remove.arg0 = UInt32(ids.animator_cid)
+    assert_true(editor_dispatch_command(state, frame, remove, _test_alloc_pages, _test_free_pages).ok)
     assert_false(state.ecs.has[AnimCues](bare) or state.ecs.has[MorphWeights](bare) or state.ecs.has[AnimBlend](bare))
     assert_true(run(state, frame, CMD_UNDO))
     assert_saved_animation(state.ecs, owner)

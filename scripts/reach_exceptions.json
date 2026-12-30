@@ -1,12 +1,4 @@
 {
-  "w8:anim-graph": {
-    "until": "0.4.0",
-    "reason": "Only tests add a transition for the fsm_trigger of a SceneAnimator.",
-    "symbols": [
-      "modules/anim_runtime/skin_runtime.mojo:skin_runtime_fsm_add_transition",
-      "modules/anim_runtime/skin_runtime.mojo:skin_runtime_get_fsm_state"
-    ]
-  },
   "w8:fixed-step": {
     "until": "0.4.0",
     "reason": "Replay codec that a project outside of the repository uses and no host does. Give it an owner or retire.",

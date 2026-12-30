@@ -7,7 +7,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_true
 from abi.host import (
     FrameState, GpuTelemetry, HostIoTable, ParticleEmitFn, ParticleEmitter, VK_CAP_REBAR, VkCaps,
 )
-from anim_runtime.skin_runtime import skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_release
+from anim_runtime.skin_runtime import _graph_at, skin_runtime_get_slot, skin_runtime_release
 from animation.cues import CueKind
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from math.vec import Vec3f
@@ -84,7 +84,7 @@ def check_cues(mut s: EditorWorldState, mut f: FrameState, place: Vec3f) raises:
     ref foley = s.audio.foley.value()[]
     for _ in range(30):  # One loop of the clip
         _ = draw(s, f)
-    assert_equal((foley.bank.active_voices(), len(bursts), skin_runtime_get_fsm_state(s.skin, 0)), (0, 0, 0))
+    assert_equal((foley.bank.active_voices(), len(bursts), _graph_at(s.skin, 0)[].fsm.current_state), (0, 0, 0))
 
     # Nothing renders the sound here, so each voice that starts still plays at the end.
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
@@ -101,7 +101,7 @@ def check_cues(mut s: EditorWorldState, mut f: FrameState, place: Vec3f) raises:
     for _ in range(40):
         assert_true(agent_command(s, f, '{"tool":"play_step"}'))
         _ = draw(s, f)
-    assert_equal((foley.bank.active_voices(), len(bursts), skin_runtime_get_fsm_state(s.skin, 0)), (2, 2, 1))
+    assert_equal((foley.bank.active_voices(), len(bursts), _graph_at(s.skin, 0)[].fsm.current_state), (2, 2, 1))
 
     assert_true(command(s, f, CMD_PLAY_STOP))
     var clear = EditorCommand.make(CMD_ANIM_CUE)
