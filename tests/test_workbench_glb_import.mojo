@@ -29,7 +29,7 @@ from workbench.play_session import scene_load_mscene_path, scene_save_mscene_pat
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
 from workbench.state_fmt import text_span
 
-comptime ITEMS_BYTES: UInt64 = 72 * 5000
+comptime ITEMS_BYTES: UInt64 = UInt64(size_of[GlbInstance]() * 5000)
 
 
 struct Host(Movable):
