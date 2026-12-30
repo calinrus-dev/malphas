@@ -15,11 +15,12 @@ from abi.host import (
     KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F11, KEY_TAB, KEY_UP, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
     FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
-from anim_runtime.skin_instances import skin_runtime_owner
+from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed
 from anim_runtime.skin_runtime import (
-    SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_enable_fsm,
+    SKIN_RUNTIME_MAX_SLOTS, SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_enable_fsm,
     skin_runtime_fsm_trigger, skin_runtime_get_slot,
-    skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
+    skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_state,
+    skin_runtime_sync,
 )
 from animation.cues import CueKind
 from audio import (
@@ -69,7 +70,7 @@ from scene.scene_components import (
 )
 from sim_runtime import (
     FIXED_DT, GAMEPLAY_ACTION_JUMP, GAMEPLAY_ACTION_SPRINT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick,
-    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_hud, sim_load_mscene, sim_register_level_hull,
+    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_change_scene, sim_hud, sim_load_mscene, sim_register_level_hull,
     sim_set_joint, sim_sync_skins, sim_tick, sim_tick_project_systems, sim_world_destroy,
 )
 from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
@@ -1596,6 +1597,43 @@ def check_twins(mut pio: ProjectIo, scene: String, stage: Stage, mock: Int) rais
     _u32p(mock, OFF_TAKES)[] = 0
 
 
+def check_first_poses(mut pio: ProjectIo, scene: String, stage: Stage, mock: Int) raises:
+    """The first frame of a game and of another scene shows the clip of each skin. A crossfade that starts in tick 0
+    keeps its duration."""
+    _author_tick_scene(pio, scene, 1.0, 0, twins=1)
+    _use(pio, _shove)
+    _u32p(mock, OFF_TAKES)[] = 1
+    for player in [False, True]:
+        var rig = Rig(stage, player)
+        for scene_index in range(2):
+            rig.draw(0.004 if scene_index == 0 else FIXED_DT)  # The first frame has less than a tick.
+            assert_equal(rig.clock()[].ticks, UInt64(1 - scene_index))
+            ref skin = rig.skin()[]
+            var walker = skin_runtime_posed(skin)[0]
+            assert_true(walker != 0)
+            assert_equal(skin_runtime_get_slot(skin, 0).active_clip, UInt32(1))  # The twin drives the slot
+            assert_equal(skin_runtime_get_slot(skin, SKIN_RUNTIME_MAX_SLOTS).active_clip, UInt32(0))
+            var ring = Pointer[DirtyXformPacket, MutUntrackedOrigin](unsafe_from_address=Int(stage.ring))
+            var mesh = UInt32(0)
+            for i in range(Int(rig.frame()[].dirty_packet_count)):
+                if ring[unsafe_offset=i].entity_id == entity_index(walker): mesh = ring[unsafe_offset=i].mesh_asset_id
+            assert_equal(mesh, skin.first_mesh)
+            if scene_index == 0: assert_true(sim_change_scene(rig.world()[], "main"))
+        var walker = skin_runtime_posed(rig.skin()[])[0]
+        var cid = rhi_register_scene_components(rig.world()[], _test_alloc_pages, _test_free_pages).animator_cid
+        var animator = SceneAnimator.default(0)
+        assert_true(ecs_get_typed[SceneAnimator](rig.world()[].raw(), walker, cid, animator))
+        animator.clip_index = 1; animator.blend_duration = 0.5
+        assert_true(ecs_set_typed(rig.world()[].raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
+        rig.draw(FIXED_DT)
+        assert_equal(rig.clock()[].ticks, UInt64(1))
+        var state = skin_runtime_state(rig.skin()[], SKIN_RUNTIME_MAX_SLOTS)
+        # The clip, and the time and duration of its crossfade
+        assert_equal((state[0], state[10], state[11]), (Float32(1), FIXED_DT, Float32(0.5)))
+        rig.close()
+    _u32p(mock, OFF_TAKES)[] = 0
+
+
 def _set_pace(world: UInt64, keys: UInt64, late: UInt32):
     """Moves the parameter of the blend space from 0 to 2 every 120 ticks."""
     ref w = world_from_hook(world)
@@ -1721,6 +1759,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))), mock)
     check_instance_packets(stage, mock)
     check_twins(pio, scene, stage, mock)
+    check_first_poses(pio, scene, stage, mock)
     check_blend_space(pio, scene, stage, UInt64(Int(Pointer(to=bursts))), mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)

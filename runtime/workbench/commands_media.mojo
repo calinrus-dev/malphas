@@ -39,6 +39,7 @@ from workbench.command_types import (
     CMD_FLAG_HAS_ACCENT,
     CMD_FLAG_HAS_LIGHT,
     CMD_FLAG_HAS_SCALE,
+    CMD_FLAG_HAS_SLOT,
     CMD_FLAG_HAS_X,
     CMD_FLAG_HAS_Y,
     CMD_FLAG_HAS_YAW,
@@ -103,6 +104,11 @@ def _write_animator(
     return state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
 
 
+def _refuse(mut state: EditorWorldState, reason: StaticString, err: UInt32 = CMD_ERR_FAILED) -> CommandResult:
+    editor_set_status(state, reason, LOG_WARN)
+    return CommandResult.fail(err, reason)
+
+
 def _cmd_set_anim(
     mut state: EditorWorldState, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> CommandResult:
@@ -110,8 +116,11 @@ def _cmd_set_anim(
         return CommandResult.fail(CMD_ERR_NON_FINITE)
     var slot = _edited_pose(state, cmd)
     guard slot >= 0 else:
-        return CommandResult.fail(CMD_ERR_FAILED)
+        if cmd.entity_id == INVALID_ENTITY: return _refuse(state, "Animation: No such slot")
+        return _refuse(state, "Animation: This object has no pose of its own")
     var sl = skin_runtime_get_slot(state.skin, slot)
+    guard cmd.entity_id == INVALID_ENTITY or (cmd.flags & CMD_FLAG_HAS_SLOT) == 0 or cmd.arg0 == sl.slot else:
+        return _refuse(state, "Animation: entity_id and slot name different skins")
     if cmd.arg1 == 0:
         skin_runtime_set_playback(state.skin, slot, sl.speed, cmd.f0 > Float32(0.5))
         editor_set_status(state, "Animation: Playing" if cmd.f0 > Float32(0.5) else "Animation: Paused")
@@ -119,8 +128,7 @@ def _cmd_set_anim(
         var tgt = UInt32(max(Int(cmd.f0), 0))
         var dur = cmd.f1 if cmd.f1 >= Float32(0.0) else Float32(0.25)
         if not skin_runtime_crossfade_clip(state.skin, slot, tgt, dur):
-            editor_set_status(state, "Animation: Clip rejected (unknown clip, or FSM in control)")
-            return CommandResult.fail(CMD_ERR_FAILED)
+            return _refuse(state, "Animation: Clip rejected (unknown clip, or FSM in control)")
         editor_set_status(state, "Animation: Crossfade clip")
     elif cmd.arg1 == 2:
         skin_runtime_set_playback(state.skin, slot, cmd.f0, sl.playing != 0)
@@ -129,12 +137,12 @@ def _cmd_set_anim(
         return _cmd_set_morph(state, slot, cmd, alloc_fn, free_fn)
     elif cmd.arg1 == 4:
         skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
+        state.clock.rewind_poses = False  # Only the pose holds the trigger, so tick 0 has to keep it.
         editor_set_status(state, "Animation: FSM trigger fired")
     elif cmd.arg1 == 5:
         var layer_clip = UInt32(max(Int(cmd.f0), 0))
         guard layer_clip < sl.desc.clip_count else:
-            editor_set_status(state, "Animation: Layer rejected (unknown clip)")
-            return CommandResult.fail(CMD_ERR_FAILED)
+            return _refuse(state, "Animation: Layer rejected (unknown clip)")
         skin_runtime_set_layer(state.skin, slot, layer_clip, UInt32(max(Int(cmd.f2), 0)), cmd.f1, cmd.f3 > Float32(0.5))
         editor_set_status(state, "Animation: Layer updated")
     elif cmd.arg1 == 6:
@@ -150,7 +158,7 @@ def _cmd_set_anim(
             skin_runtime_clear_ik(state.skin, slot)
         editor_set_status(state, "Animation: IK updated")
     else:
-        return CommandResult.fail(CMD_ERR_FAILED)
+        return _refuse(state, "Animation: Unknown action")
     state.layout_dirty = 1
     var owner = _edited_object(state, cmd)
     guard owner == INVALID_ENTITY or _write_animator(state, owner, cmd, alloc_fn, free_fn) else:
@@ -160,14 +168,11 @@ def _cmd_set_anim(
 
 def _edited_pose(mut state: EditorWorldState, cmd: EditorCommand) -> Int:
     """The pose of the object of an animation command, or without one its slot `arg0`. -1 if there is none."""
+    # The object can be new in this frame, or Play can start in it.
+    sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
     if cmd.entity_id == INVALID_ENTITY:
         return Int(cmd.arg0) if cmd.arg0 < state.skin.slot_count else -1
-    # The object can be new in this frame.
-    sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
-    var pose = skin_runtime_pose(state.skin, cmd.entity_id)
-    if pose < 0:
-        editor_set_status(state, "Animation: This object has no pose of its own", LOG_WARN)
-    return pose
+    return skin_runtime_pose(state.skin, cmd.entity_id)
 
 
 def _edited_object(state: EditorWorldState, cmd: EditorCommand) -> UInt64:
@@ -175,12 +180,9 @@ def _edited_object(state: EditorWorldState, cmd: EditorCommand) -> UInt64:
     return cmd.entity_id if cmd.entity_id != INVALID_ENTITY else skin_runtime_owner(state.ecs, state.skin, Int(cmd.arg0))
 
 
-def _cue_owner(mut state: EditorWorldState, cmd: EditorCommand) -> UInt64:
-    """The object that holds the cues and weights. Without one, the status says what to do."""
-    var owner = _edited_object(state, cmd)
-    if owner == INVALID_ENTITY:
-        editor_set_status(state, "Animation: No object drives this skin. Add Animation to one first", LOG_WARN)
-    return owner
+def _refuse_undriven(mut state: EditorWorldState) -> CommandResult:
+    """Without an object, nothing can hold cues or weights."""
+    return _refuse(state, "Animation: No object drives this skin. Add Animation to one first", CMD_ERR_INVALID_ENTITY)
 
 
 def _cmd_set_morph(
@@ -188,10 +190,10 @@ def _cmd_set_morph(
 ) -> CommandResult:
     var targets = min(Int(skin_runtime_get_slot(state.skin, slot).desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
     guard cmd.f0 >= Float32(0.0) and cmd.f0 < Float32(targets) else:
-        return CommandResult.fail(CMD_ERR_FAILED)
-    var owner = _cue_owner(state, cmd)
+        return _refuse(state, "Animation: Unknown morph target")
+    var owner = _edited_object(state, cmd)
     guard owner != INVALID_ENTITY else:
-        return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        return _refuse_undriven(state)
     var held = state.ecs.get[MorphWeights](Entity.from_raw(owner))
     var weights = held.value().lanes() if held else TileF32(0.0)
     weights[Int(cmd.f0)] = min(max(cmd.f1, Float32(-2.0)), Float32(2.0))
@@ -210,9 +212,9 @@ def _cmd_anim_cue(
 ) -> CommandResult:
     guard cmd.arg0 < UInt32(SKIN_RUNTIME_MAX_SLOTS) and cmd.arg1 <= 2 else:
         return CommandResult.fail(CMD_ERR_FAILED)
-    var owner = _cue_owner(state, cmd)
+    var owner = _edited_object(state, cmd)
     guard owner != INVALID_ENTITY else:
-        return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
+        return _refuse_undriven(state)
     var object = Entity.from_raw(owner)
     var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
     var track = skin_cue_track(state.ecs, owner, Span(places))
