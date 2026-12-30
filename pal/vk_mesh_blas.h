@@ -1,7 +1,7 @@
 #ifndef MALPHAS_VK_MESH_BLAS_H
 #define MALPHAS_VK_MESH_BLAS_H
 
-/* Internal BLAS build and replacement for the mesh pool, included only by pal/vk_mesh.c. */
+/* Internal BLAS build and replacement for the mesh pool, included by pal/vk_mesh.c and tests/test_vk_rt.c. */
 
 static int32_t build_mesh_blas(MalphasVkRenderer* r, const TempMesh* meshes, const GpuMaterialTexInfo16* infos, const MalphasMpakView* mpak) {
     MalphasOmmSet set;
