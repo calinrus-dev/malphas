@@ -61,7 +61,7 @@ from physics import PhysicsWorld, body_handle_index, physics_world_destroy
 from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
 from renderer.planner import CameraDataGPU, SceneView, rhi_keep_poses, rhi_sync_scene
 from renderer.pose_blend import DirtyXformPacket, PoseBlend
-from scene.scene_animation import MorphWeights
+from scene.scene_animation import AnimBlend, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM, COLLIDER_NONE, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Collider, Joint, SceneAnimator,
     SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
@@ -303,11 +303,13 @@ comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
 
 
 def _author_tick_scene(
-    mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False, twins: Int = 0
+    mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False, twins: Int = 0,
+    blend: Optional[AnimBlend] = None, layer: Float32 = 0.0,
 ) raises:
     """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. The skin has two
     morph weights and a cue of each kind at 0.5 s, `gameplay` only with a state machine. With `joined`, also a door on a
-    hinge and an entity with a velocity and no body. The `twins` share the skin and play clip 1."""
+    hinge and an entity with a velocity and no body. The `twins` share the skin and play clip 1. The skin also gets a
+    `blend` and clip 1 as a `layer` of that weight on joint 1."""
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
@@ -331,8 +333,10 @@ def _author_tick_scene(
     var animator = SceneAnimator.default(0)
     animator.speed = speed
     animator.flags = animator_flags
+    animator.layer_clip = 1; animator.layer_root_bone = 1; animator.layer_weight = layer
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
     assert_true(s.ecs.insert(Entity.from_raw(walker), MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+    if blend: assert_true(s.ecs.insert(Entity.from_raw(walker), blend.value()))
     animator.clip_index = 1
     for i in range(twins):
         var twin = ecs_spawn_archetype(
@@ -1590,6 +1594,94 @@ def check_twins(mut pio: ProjectIo, scene: String, stage: Stage, mock: Int) rais
     _u32p(mock, OFF_TAKES)[] = 0
 
 
+def _set_pace(world: UInt64, keys: UInt64, late: UInt32):
+    """Moves the parameter of the blend space from 0 to 2 every 120 ticks."""
+    ref w = world_from_hook(world)
+    var tally = _count(w, keys)
+    var walker = Entity.from_raw(skin_runtime_owner(w, SkinRuntime.empty(), 0))
+    var blend = w.get[AnimBlend](walker).value()
+    blend.param = Float32((tally.ticks - late) % 120) / 60.0
+    _ = w.insert(walker, blend)
+    _ = w.insert(Entity.from_raw(ecs_resolve_role(w, ROLE_MOVE)), tally)
+
+
+def _pace(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _set_pace(world, keys, 0)
+    return 0
+
+
+def _pace_late(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _set_pace(world, keys, 1)
+    return 0
+
+
+def _pose_rows(mock: Int) -> List[Float32]:
+    """The last palette of the skin. `sim_state_hash` has the clocks and not the pose."""
+    var rows = List[Float32]()
+    for i in range(24):
+        rows.append(_f32p(mock, OFF_ROWS)[unsafe_offset=i])
+    return rows^
+
+
+def check_blend_space(mut pio: ProjectIo, scene: String, stage: Stage, bursts: UInt64, mock: Int) raises:
+    """A blend space moves the clock, the cues and the pose alike in Play, the Player and without a host."""
+    Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=mock + OFF_CLIPS)[unsafe_offset=1].duration = 0.5
+    ref dust = Pointer[List[ParticleEmitter], MutUntrackedOrigin](unsafe_from_address=Int(bursts))[]
+    # A cycle of 0.625 s is 37.5 ticks. The cue falls 3/4 into every other tick that crosses it, past the end of a step at
+    # the speed of clip 0 alone.
+    var blend = AnimBlend(1.5, 0.0, 2.0, 0.0, 0.0, 0, 1, 0, 0)
+    _use(pio, _shove)
+    var rows = List[List[Float32]]()
+    var hashes = List[UInt64]()
+    var times = List[Float32]()
+    for run in range(3):  # The blend with a layer, only the layer, only the blend
+        var saved = Optional(blend) if run != 1 else None
+        _author_tick_scene(pio, scene, 1.0, 0, blend=saved, layer=Float32(0.0) if run == 2 else Float32(0.5))
+        for player in [False, True]:
+            dust.clear()
+            var rig = Rig(stage, player)
+            rig.run(240, FIXED_DT)
+            assert_equal(len(dust), 4 if run == 1 else 6, String("run ", run))
+            if not player:
+                rows.append(_pose_rows(mock)); hashes.append(rig.hash()); times.append(skin_runtime_get_slot(rig.skin()[], 0).time_s)
+            assert_equal(_pose_rows(mock), rows[run])
+            assert_equal(rig.hash(), hashes[run])
+            rig.close()
+    assert_true(hashes[0] != hashes[1] and times[0] != times[1] and rows[0] != rows[1] and rows[0] != rows[2])
+
+    _author_tick_scene(pio, scene, 1.0, 0, blend=blend, layer=0.5)
+    _use(pio, _pace)
+    var expected = List[UInt64]()
+    var shown = List[Float32]()
+    for player in [False, True]:
+        for fps in [60, 30, 144]:
+            var rig = Rig(stage, player)
+            for session in range(2 if fps == 60 else 1):
+                if session == 1 and player:
+                    rig.send(EVENT_KEY, UInt32(ord("R")))  # The next frame restarts and runs tick 1.
+                elif session == 1:
+                    rig.command(CMD_PLAY_STOP)
+                    rig.command(CMD_PLAY_TOGGLE)
+                var notes = List[UInt64]()
+                for tick in [1, 100, 300]:
+                    if tick < 300:
+                        rig.draw(FIXED_DT)  # Twice, as in `_state_notes`
+                    while rig.clock()[].ticks < UInt64(tick):
+                        rig.draw(Float32(1.0) / Float32(fps))
+                    assert_equal(rig.clock()[].ticks, UInt64(tick))
+                    notes.append(rig.hash())
+                if len(expected) == 0:
+                    expected = notes.copy()
+                    shown = _pose_rows(mock)
+                assert_equal(notes, expected, String("player ", player, " fps ", fps, " session ", session))
+                if fps == 60:
+                    assert_equal(_pose_rows(mock), shown)
+            rig.close()
+    assert_equal(_hash_without_host(pio, scene, project_first=False), expected[1])
+    _use(pio, _pace_late)
+    assert_true(_hash_without_host(pio, scene, project_first=False) != expected[1])
+
+
 def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
     var mock = _make_mock_state()
     var tbl = 0
@@ -1620,6 +1712,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_rates(pio, stage, UInt64(Int(Pointer(to=bursts))), mock)
     check_instance_packets(stage, mock)
     check_twins(pio, scene, stage, mock)
+    check_blend_space(pio, scene, stage, UInt64(Int(Pointer(to=bursts))), mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)
     _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)

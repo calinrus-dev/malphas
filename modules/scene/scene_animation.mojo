@@ -1,4 +1,4 @@
-"""Timeline cues and morph weights of the object whose `SceneAnimator` drives a skin."""
+"""Timeline cues, blend space and morph weights of the object whose `SceneAnimator` drives a skin."""
 
 from std.utils import StaticTuple
 from ecs.planar_meta import PersistedComponent, UiReadOnlyTag
@@ -28,6 +28,22 @@ struct AnimCues(Copyable, Movable, PersistedComponent):
         self.kind = StaticTuple[UInt32, SCENE_CUE_CAPACITY](fill=0)
         self.payload_u32 = StaticTuple[UInt32, SCENE_CUE_CAPACITY](fill=0)
         self.payload_f32 = StaticTuple[Float32, SCENE_CUE_CAPACITY](fill=0.0)
+
+
+@fieldwise_init
+struct AnimBlend(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
+    """Up to four clips by one parameter, such as speed, that play in place of `clip0`. Each `at` is the parameter at which its
+    clip plays alone, in ascending order. A sample out of order or without a clip is ignored."""
+    comptime COMPONENT_NAME: StaticString = "malphas.AnimBlend"
+    var param: Float32
+    var at0: Float32
+    var at1: Float32
+    var at2: Float32
+    var at3: Float32
+    var clip0: UInt32
+    var clip1: UInt32
+    var clip2: UInt32
+    var clip3: UInt32
 
 
 @fieldwise_init

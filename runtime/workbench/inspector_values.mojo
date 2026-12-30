@@ -40,12 +40,19 @@ def attachment_id(world: World, eid: UInt64, ids: SceneCompIds, kind: UInt32) ->
     if kind == 7: return ids.collider_cid
     if kind == 8: return ids.joint_cid
     if kind == 9: return ids.acoustic_cid
+    if kind == 10: return ids.blend_cid if ecs_has_component(world.raw(), eid, ids.animator_cid) else -1
     return Int(kind) if project_component(world, ids, Int(kind)) else -1
 
 
 def of_project(ids: SceneCompIds, cid: Int) -> Bool:
     """Whether a component comes after those of the scene, which take the first ids."""
     return ids.acoustic_cid >= 0 and cid > ids.acoustic_cid
+
+
+def typed_whole(ids: SceneCompIds, cid: Int, fd: FieldDesc) -> Bool:
+    """Whether the Inspector types this Bool or integer as a number. The others of the scene are choices, flags and slots."""
+    if cid == ids.animator_cid: return field_named(fd, "layer_clip") or field_named(fd, "layer_root_bone")
+    return cid == ids.blend_cid or of_project(ids, cid)
 
 
 def project_component(world: World, ids: SceneCompIds, cid: Int) -> Bool:
@@ -69,7 +76,7 @@ def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
 
 def attachable(world: World, eid: UInt64, ids: SceneCompIds, cid: Int) -> Bool:
     """Whether + Components adds a component to this object, so that the Inspector can also remove it."""
-    for kind in range(1, 10):
+    for kind in range(1, 11):
         if cid >= 0 and attachment_id(world, eid, ids, UInt32(kind)) == cid:
             return True
     return project_component(world, ids, cid)
@@ -117,8 +124,8 @@ def remove_component(
     ref raw = world.raw_mut()
     if cid == ids.material_cid and ecs_has_component(raw, eid, ids.coverage_cid):  # It overrides the alpha of that material.
         _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, ids.coverage_cid, 1)
-    if cid == ids.animator_cid:  # Both belong to the skin that it drives.
-        for part in [ids.cues_cid, ids.morphs_cid]:
+    if cid == ids.animator_cid:  # They belong to the skin that it drives.
+        for part in [ids.cues_cid, ids.morphs_cid, ids.blend_cid]:
             if ecs_has_component(raw, eid, part): _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, part, 1)
     return ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, cid, 1)
 
@@ -358,10 +365,10 @@ def _store_whole[T: DType](mut world: World, eid: UInt64, comp_id: Int, fd: Fiel
 
 
 def _write_whole(mut world: World, eid: UInt64, comp_id: Int, fd: FieldDesc, value: Float32) -> Bool:
-    """Writes a Bool or an integer of a project component. Those of the scene are choices, flags and slots."""
+    """Writes a Bool or an integer for which `typed_whole`."""
     var ids = rhi_lookup_scene_comp_ids(world)
     var domain = numeric_range(comp_id, ids, fd)
-    if not of_project(ids, comp_id) or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
+    if not typed_whole(ids, comp_id, fd) or (fd.flags & FIELD_FLAG_UI_READONLY) != 0:
         return False
     if value < domain.low or value > domain.high or Float32(Int(value)) != value:
         return False
@@ -391,7 +398,7 @@ def inspector_read_field_f32(
     if not ecs_get_component_field_range(world.raw(), comp_id, start, count) or field_idx < 0 or field_idx >= count:
         return False
     var fd = world.raw().field_descs()[unsafe_offset=start + field_idx]
-    if is_whole(fd) and of_project(rhi_lookup_scene_comp_ids(world), comp_id):
+    if is_whole(fd) and typed_whole(rhi_lookup_scene_comp_ids(world), comp_id, fd):
         out_val = Float32(whole_value(world, eid, comp_id, fd))
         return holds_component(world, eid, comp_id)
     if fd.dtype_code != DTYPE_F32:

@@ -3,7 +3,7 @@
 from std.math import isfinite
 from animation.cues import AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
 from animation.curves import WRAP_CLAMP, WRAP_LOOP
-from anim_runtime.skin_anim_graph import skin_get_clip_desc
+from anim_runtime.skin_anim_graph import skin_get_clip_desc, skin_graph_rate
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_POSES, SkinRuntime, _graph_at, _has_pose, skin_runtime_advance, skin_runtime_get_slot,
 )
@@ -48,6 +48,7 @@ def skin_cues_advance[o: MutOrigin, //](
             clip = UInt32(max(Int(state.clip_idx), 0))
             start = graph[].fsm.current_time_s
             speed *= state.speed
+        speed *= skin_graph_rate(graph[], before.desc, clip)
         skin_runtime_advance(skin, slot, dt)
         if before.playing == 0 or before.skel.bone_count == 0:
             continue

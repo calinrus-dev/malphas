@@ -21,7 +21,7 @@ from workbench.inspector_sections import group_field
 from workbench.joints import JOINT_TARGET, joint_of
 from workbench.inspector_values import (
     PropertyRange, choice_count, choice_default, field_value, has_numeric_defaults, inspector_read_field_f32,
-    numeric_default, numeric_range, of_project,
+    numeric_default, numeric_range, typed_whole,
 )
 from workbench.material_menu import draw_property_menu
 from workbench.position import NumericTraversal, draw_numeric_field
@@ -317,7 +317,7 @@ def draw_component_fields(
         if rgb:
             draw_color_row(state, eid, cids, COLOR_LIGHT if light else (COLOR_ALBEDO if i == 0 else COLOR_EMISSION))
             widget = FieldWidget.vector
-        if comp_id == cids.joint_cid and i == JOINT_TARGET or widget == FieldWidget.integer and of_project(cids, comp_id):
+        if comp_id == cids.joint_cid and i == JOINT_TARGET or widget == FieldWidget.integer and typed_whole(cids, comp_id, fd):
             widget = FieldWidget.number
         elif comp_id == cids.joint_cid and not state.inspector_input.filtering and (i == 3 or i == 6 or i == 9):
             widget = FieldWidget.vector  # The anchors and the axis are plain fields of the component.

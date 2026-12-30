@@ -2,7 +2,7 @@
 from std.memory import OpaquePointer
 
 from std.ffi import external_call
-from std.math import cos, sin
+from std.math import cos, isfinite, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import AnimClipAsset, PoseBuffer
@@ -12,7 +12,7 @@ from ecs.world import (
     EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
 )
 from math import Vec3f
-from scene.scene_animation import MorphWeights
+from scene.scene_animation import AnimBlend, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_TRIGGER_NONE,
@@ -1038,6 +1038,111 @@ def test_a_reload_sends_one_list_and_frees_each_skeleton_once() raises:
         assert_equal(_u32p(c.state, OFF_LIST)[unsafe_offset=i], UInt32(0) if i < 4 else SKIN_NO_SLOT)
     c^.close()
     assert_equal(_live()[], before)
+
+
+def _shorten_clip_1(state: Int):
+    Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=state + OFF_CLIPS)[unsafe_offset=1].duration = 0.5
+
+
+def _pace(param: Float32) -> AnimBlend:
+    """Clip 0, of 1 s, at 0 and clip 1, of 0.5 s, at 2."""
+    return AnimBlend(param, 0.0, 2.0, 0.0, 0.0, 0, 1, 0, 0)
+
+
+def _animate(mut c: Crowd, blend: Optional[AnimBlend], animator: SceneAnimator) raises:
+    var object = Entity.from_raw(c.ids[0])
+    if blend: assert_true(c.world.insert(object, blend.value()))
+    assert_true(c.world.insert(object, animator))
+
+
+def _blended(blend: Optional[AnimBlend], layer: Float32 = 0.0) raises -> Tuple[Float32, Float32]:
+    """The clock and the sine of the turn of joint 1 after 3/8 s."""
+    var c = Crowd(1)
+    _shorten_clip_1(c.state)
+    var animator = SceneAnimator.default(0)
+    animator.layer_clip = 1; animator.layer_root_bone = 1; animator.layer_weight = layer
+    _animate(c, blend, animator)
+    for _ in range(3): _ = c.tick()
+    var shown = (skin_runtime_get_slot(c.rt, 0).time_s, c.tilt(0))
+    c^.close()
+    return shown
+
+
+def test_a_blend_space_plays_in_place_of_its_first_clip() raises:
+    var plain = _blended(None)
+    var zeros = _blended(AnimBlend(0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0))
+    assert_equal(zeros[0], plain[0])
+    assert_almost_equal(zeros[1], plain[1], atol=1e-6)
+    # Half of each: halfway through a cycle of 0.75 s. Clip 0 is at 45 degrees and clip 1 at -21.6.
+    var half = _blended(_pace(1.0))
+    assert_almost_equal(half[0], Float32(0.5), atol=1e-6)
+    assert_almost_equal(half[1], Float32(0.202803), atol=1e-5)
+    # A layer of weight 1 hides the blend.
+    assert_equal(_blended(_pace(0.0), 1.0)[1], _blended(_pace(2.0), 1.0)[1])
+
+
+def test_a_damaged_blend_space_shows_a_clip() raises:
+    var nan = Float32(0.0) / Float32(0.0)
+    var infinite = Float32(1.0) / Float32(0.0)
+    var first = _blended(None)
+    var last = _blended(_pace(2.0))
+    var cases: List[Tuple[AnimBlend, Bool]] = [  # Whether the last sample plays instead of the first
+        (_pace(nan), False), (_pace(-infinite), False), (_pace(infinite), True),
+        (AnimBlend(1.0, 0.0, -1.0, nan, infinite, 0, 1, 1, 1), False),
+        (AnimBlend(1.0, 0.0, 2.0, 0.0, 0.0, 0, 99, 0, 0), False),
+        (AnimBlend(1.0, 0.0, 2.0, 0.0, 0.0, 99, 1, 0, 0), False),
+        (AnimBlend(1.0, nan, 2.0, 0.0, 0.0, 0, 1, 0, 0), False),
+    ]
+    for i in range(len(cases)):
+        var shown = _blended(cases[i][0])
+        var expected = last if cases[i][1] else first
+        assert_true(isfinite(shown[1]))
+        assert_almost_equal(shown[0], expected[0], atol=1e-6, msg=String("case ", i))
+        assert_almost_equal(shown[1], expected[1], atol=1e-6, msg=String("case ", i))
+
+
+def test_the_parameter_of_a_blend_space_moves_inside_the_tick() raises:
+    var c = Crowd(1)
+    _shorten_clip_1(c.state)
+    var animator = SceneAnimator.default(0)
+    _animate(c, _pace(1.0), animator)
+    for _ in range(3): _ = c.tick()
+    animator.playing = 0
+    _animate(c, None, animator)
+    _ = c.tick()
+    var middle = c.tilt(0)
+    var tilts = List[Float32]()
+    for step in range(3):  # From 0 to 2 in the last sync
+        if step < 2: _animate(c, _pace(Float32(step) * 2.0), animator)
+        if step < 2: assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 1)
+        assert_equal(skin_runtime_show(c.rt, c.frame, Float32(0.5) if step == 1 else Float32(1.0)), 1)
+        tilts.append(c.tilt(0))
+    assert_almost_equal(tilts[1], middle, atol=1e-6)
+    assert_true(tilts[0] > middle + 0.1 and tilts[2] < middle - 0.1)
+    assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 1)
+    assert_equal(skin_runtime_show(c.rt, c.frame), 0)
+    c^.close()
+
+
+def test_a_transition_starts_from_the_blend_on_screen() raises:
+    for flags in [UInt32(0), ANIM_COMP_FLAG_FSM]:
+        var c = Crowd(1)
+        _shorten_clip_1(c.state)
+        var animator = SceneAnimator.default(0)
+        animator.flags = flags
+        _animate(c, _pace(1.0), animator)
+        for _ in range(3): _ = c.tick()
+        var before = c.tilt(0)
+        assert_almost_equal(before, Float32(0.202803), atol=1e-5)
+        # The parameter changes in the same tick.
+        if flags == 0: animator.clip_index = 1
+        else: animator.fsm_trigger = 1
+        _animate(c, _pace(2.0), animator)
+        _ = skin_runtime_sync_ecs(c.world, c.rt)
+        assert_equal(skin_runtime_tick(c.rt, c.frame, 0.0), 1)
+        assert_equal(skin_runtime_get_slot(c.rt, 0).active_clip, UInt32(1))
+        assert_almost_equal(c.tilt(0), before, atol=1e-5)
+        c^.close()
 
 
 def main() raises:
