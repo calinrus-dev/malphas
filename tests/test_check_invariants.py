@@ -150,7 +150,7 @@ class InvariantTest(unittest.TestCase):
         with (
             mock.patch.multiple(
                 gate, OUT_PARAM_ALLOWED=out_params, CPU_COUNT_ALLOWED=cpu_counts,
-                VERSION_SITES={},
+                VERSION_SITES={}, BLOCK_LAYOUTS={},
             ),
             mock.patch.object(gate, "check_reachability", return_value=[]),
             mock.patch.object(gate, "check_contracts", return_value=[]),
@@ -162,6 +162,7 @@ class InvariantTest(unittest.TestCase):
             except SystemExit as usage_error:
                 return usage_error.code, output.getvalue()
 
+    @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
     def test_layout_changes_require_their_constant(self):
         write(self.root, FILES)
         git(self.root, "init", "-q")
@@ -213,6 +214,7 @@ class InvariantTest(unittest.TestCase):
         hash_b = gate.derived_schema_hashes(self.root)["EditorWorldState"][2]
         self.assertNotEqual(hash_a, hash_b)
 
+    @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
     def test_physics_layout_changes_every_constant_that_covers_it(self):
         """Workbench and the Player hold a PhysicsWorld in their state, and a project reads one. Each has its own constant."""
         physics = "comptime PHYSICS_WORLD_SCHEMA_HASH: UInt64 = 0x30\nstruct PhysicsWorld(Copyable):\n    var count: Int\n"
@@ -225,12 +227,14 @@ class InvariantTest(unittest.TestCase):
         constants = {"WORKBENCH_SCHEMA_HASH", "PLAYER_SCHEMA_HASH", "PHYSICS_WORLD_SCHEMA_HASH"}
         self.assertEqual({e.split(": ")[1].split()[0] for e in errors}, constants)
 
-    def test_skin_block_layout_changes_both_hosts(self):
-        """SkinRuntime holds the address of its slots as a UInt64, so the hashes must follow the block and not only the fields."""
+    def test_block_layout_changes_every_guard_that_covers_it(self):
+        """The hosts hold the addresses of these blocks as integers, so the hashes must follow the block and not only the fields."""
         files = gate._schema_files(ROOT)
-        hosts = ("EditorWorldState", "PlayerWorldState")
+        hosts = ["EditorWorldState", "PlayerWorldState"]
         base = gate.derived_schema_hashes(ROOT)
         runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
+        contact, storage, world = (f"packages/physics/{name}.mojo" for name in ("contact", "storage", "world"))
+        audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -238,6 +242,14 @@ class InvariantTest(unittest.TestCase):
             ("SkinLayerConfig type", graph, "    var additive: UInt32", "    var additive: Float32"),
             ("SkinIkConfig type", graph, "    var mid_bone: UInt32", "    var mid_bone: Int32"),
             ("instance count", runtime, "SKIN_RUNTIME_MAX_INSTANCES: Int = 64", "SKIN_RUNTIME_MAX_INSTANCES: Int = 32"),
+            ("SkinIkMode case order", graph, "    case look_at\n    case two_bone\n", "    case two_bone\n    case look_at\n"),
+            ("ContactPatch field", contact, "    var spare: UInt32", "    var spare: Float32"),
+            ("solver body size", storage, "STATE_FLOATS: Int = 32", "STATE_FLOATS: Int = 40"),
+            ("sweep columns", storage, "SWEEP_COLUMNS: Int = 15", "SWEEP_COLUMNS: Int = 16"),
+            ("plane capacity", world, "MAX_PLANE_BODIES: Int = 32", "MAX_PLANE_BODIES: Int = 64"),
+            ("impulse response length", audio, "FDTD_IR_MAX_LEN: Int = 2048", "FDTD_IR_MAX_LEN: Int = 4096"),
+            ("clip voices", clips, "AUDIO_CLIP_VOICES: Int = 32", "AUDIO_CLIP_VOICES: Int = 64"),
+            ("clip pages", clips, "AUDIO_CLIP_BYTES: Int = 32 *", "AUDIO_CLIP_BYTES: Int = 64 *"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
@@ -245,7 +257,26 @@ class InvariantTest(unittest.TestCase):
                 edited = files | {path: files[path].replace(old, new)}
                 with mock.patch.object(gate, "_schema_files", return_value=edited):
                     after = gate.derived_schema_hashes(ROOT)
-                self.assertEqual([host for host in hosts if after[host][2] != base[host][2]], list(hosts))
+                covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
+                self.assertEqual([guard for guard in base if after[guard][2] != base[guard][2]], covered)
+
+    def test_missing_block_symbol_is_named(self):
+        """--fix-schema must not accept a hash that leaves the block out."""
+        files = gate._schema_files(ROOT)
+        path = "packages/physics/contact.mojo"
+        renamed = files | {path: files[path].replace("struct ContactPatch(", "struct SolverPatch(")}
+        output = io.StringIO()
+        with (
+            mock.patch.object(gate, "_schema_files", return_value=renamed), mock.patch.object(gate, "check_contracts", return_value=[]),
+            mock.patch.object(gate, "fix_schema_hashes") as fix, mock.patch.object(sys, "argv", ["gate", "--fix-schema"]),
+            contextlib.redirect_stdout(output),
+        ):
+            errors = gate.check_derived_schema_hashes(ROOT)
+            self.assertEqual(gate.main(), 1)
+        fix.assert_not_called()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("SolverArrays: BLOCK_LAYOUTS names ContactPatch, which is not defined", errors[0])
+        self.assertIn(errors[0], output.getvalue())
 
     def check_reach(self, cases: list[tuple[str, dict[str, str], list[str]]]) -> None:
         """Compares the start of each REACH-001 error for REACH and these edits with the expected ones."""
@@ -1022,7 +1053,8 @@ class ContractTest(unittest.TestCase):
 
     def test_the_command_compares_with_the_base_and_fixes_the_tables(self):
         others = {name: lambda *_: [] for name in ("check_user_raw_world", "check_packages", "check_test_suites", "check_versions",
-                                                   "check_derived_schema_hashes", "check_reachability", "check_public_api")}
+                                                   "check_derived_schema_hashes", "missing_block_symbols", "check_reachability",
+                                                   "check_public_api")}
         others |= {name: lambda *_: ([], []) for name in ("check_out_params", "check_cpu_counts")}
         def run(*arguments: str) -> int:
             with (
