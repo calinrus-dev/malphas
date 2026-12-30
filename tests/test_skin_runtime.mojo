@@ -23,6 +23,7 @@ from anim_runtime.skin_anim_graph import (
     SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel, SkinGraphSlot, skin_graph_step,
     skin_graph_init_default_fsm,
 )
+from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed, skin_runtime_sync_ecs
 from anim_runtime.skin_runtime import (
     SKIN_NO_SLOT,
     SKIN_RUNTIME_MAX_INSTANCES,
@@ -33,8 +34,6 @@ from anim_runtime.skin_runtime import (
     skin_runtime_fsm_trigger,
     skin_runtime_get_fsm_state,
     skin_runtime_get_slot,
-    skin_runtime_owner,
-    skin_runtime_posed,
     skin_runtime_release,
     skin_runtime_rewind,
     skin_runtime_sample_pose,
@@ -45,7 +44,6 @@ from anim_runtime.skin_runtime import (
     skin_runtime_show,
     skin_runtime_submit_pose,
     skin_runtime_sync,
-    skin_runtime_sync_ecs,
     skin_runtime_tick,
     verify_skin_runtime_layouts,
 )

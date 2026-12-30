@@ -15,9 +15,10 @@ from abi.host import (
     KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F11, KEY_TAB, KEY_UP, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
     FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
+from anim_runtime.skin_instances import skin_runtime_owner
 from anim_runtime.skin_runtime import (
     SkinRuntime, _graph_at, skin_runtime_advance, skin_runtime_crossfade_clip, skin_runtime_fsm_add_transition,
-    skin_runtime_fsm_trigger, skin_runtime_get_fsm_state, skin_runtime_get_slot, skin_runtime_owner,
+    skin_runtime_fsm_trigger, skin_runtime_get_fsm_state, skin_runtime_get_slot,
     skin_runtime_release, skin_runtime_set_layer, skin_runtime_set_playback, skin_runtime_show, skin_runtime_sync,
 )
 from animation.cues import CueKind

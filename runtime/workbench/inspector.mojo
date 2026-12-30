@@ -26,7 +26,8 @@ from scene.scene_animation import SCENE_CUE_CAPACITY
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
 from anim_runtime.skin_cues import skin_cue_track
-from anim_runtime.skin_runtime import skin_runtime_get_slot, skin_runtime_owner
+from anim_runtime.skin_instances import skin_runtime_owner
+from anim_runtime.skin_runtime import skin_runtime_get_slot
 from animation.cues import AnimCue
 from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root

@@ -2,9 +2,9 @@
 
 from std.math import isfinite
 from std.sys import size_of
+from anim_runtime.skin_instances import _draws_slot, _named_slot, skin_runtime_sync_ecs
 from anim_runtime.skin_runtime import (
-    SKIN_NO_SLOT, SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES, SkinRuntime, _draws_slot, _graph_at, _has_pose, _named_slot,
-    _reset_pose, _slots, skin_runtime_sync_ecs,
+    SKIN_NO_SLOT, SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES, SkinRuntime, _graph_at, _has_pose, _reset_pose, _slots,
 )
 from ecs import StateReader, StateWriter, World
 from ecs.archetype import INVALID_ENTITY
