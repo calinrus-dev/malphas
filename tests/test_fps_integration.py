@@ -1,0 +1,253 @@
+"""Play samples/fps_integration to its end in a real X11 window under Xvfb, and repeat a script of ticks in Workbench.
+
+Needs Xvfb, a Vulkan driver that presents to it (Lavapipe does), build-pal, build-shaders, build-player and build-editor.
+"""
+
+import math
+import os
+from pathlib import Path
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
+
+from malphas_ctl import advance_play  # noqa: E402
+from package_project_player import build_project_player_bundle  # noqa: E402
+from playtest_runner import _editor  # noqa: E402
+from project_build import _with_systems  # noqa: E402
+from run_host import build_host_command  # noqa: E402
+from test_playable_slice import (  # noqa: E402
+    BUTTON_PRESS, BUTTON_RELEASE, FRAMES, HEIGHT, KEY_DOWN, KEY_ENTER, KEY_P, KEY_PRESS, KEY_RELEASE, KEY_W, WIDTH, X11, amber,
+    pixels,
+)
+from visual_diff import write_png  # noqa: E402
+
+SAMPLE = ROOT / "samples" / "fps_integration"
+KEY_R = 27
+EIGHTH = 196  # Pixels of mouse motion that turn 45 degrees, at 0.004 rad each
+TIMEOUT = 15.0  # For one answer of the Player
+STARTUP = 60.0  # For its first frame, which waits for the pipelines
+
+
+def red(image) -> int:
+    """Pixels of the foes. Nothing else in the yard is red."""
+    return len(pixels(image, lambda r, g, b: r > 150 and r > 1.8 * max(g, b)))
+
+
+class Game:
+    """The packaged Player in its window, and the lines that it prints."""
+
+    def __init__(self, test: unittest.TestCase, bundle: Path, saves: Path, display: int) -> None:
+        self.test, self.log = test, []
+        env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+        env |= {"DISPLAY": f":{display}", "MALPHAS_BACKEND": "xcb", "MALPHAS_AUDIO_BACKEND": "null",
+                "MALPHAS_SAVE_DIR": str(saves), "MALPHAS_STRICT": "1"}
+        self.process = subprocess.Popen(
+            [bundle / "bin" / "malphas-project-player", "--width", str(WIDTH), "--height", str(HEIGHT)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.lines: queue.Queue[str] = queue.Queue()
+        self.reader = threading.Thread(target=lambda: [self.lines.put(line) for line in self.process.stdout], daemon=True)
+        self.reader.start()
+        test.addCleanup(self.process.stdout.close)
+        test.addCleanup(self.process.wait)
+        test.addCleanup(self.process.kill)
+        deadline = time.monotonic() + STARTUP
+        self.until("MENU title", STARTUP)
+        self.x11 = X11(display)
+        test.addCleanup(self.x11.sock.close)
+        self.window = self.x11.window()
+        self.x11.focus(self.window)
+        while not amber(self.x11.screenshot(self.window)):  # The title is printed before its first frame is drawn.
+            test.assertLess(time.monotonic(), deadline, "the Player never drew the title")
+            time.sleep(0.1)
+
+    def until(self, start: str, timeout: float = TIMEOUT) -> str:
+        """The next line that begins with `start`."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(deadline - time.monotonic(), 0.0)).strip()
+            except queue.Empty:
+                self.test.fail(f"the Player never printed {start!r}\n" + "\n".join(self.log[-30:]))
+            self.log.append(line)
+            if line.startswith(start):
+                return line
+
+    def tap(self, key: int, answer: str = "") -> str:
+        """Holds a key until the game answers, or long enough for a frame to read it."""
+        self.x11.key(KEY_PRESS, key)
+        try:
+            return self.until(answer) if answer else time.sleep(0.3) or ""
+        finally:
+            self.x11.key(KEY_RELEASE, key)
+            time.sleep(0.2)
+
+    def shoot(self) -> str:
+        self.x11.key(BUTTON_PRESS, 1)
+        try:
+            return self.until("SHOT").removeprefix("SHOT ")
+        finally:
+            self.x11.key(BUTTON_RELEASE, 1)
+            time.sleep(0.2)
+
+    def turn(self, eighths: float) -> None:
+        for _ in range(28):
+            self.x11.push_mouse(-round(eighths * EIGHTH / 28), 0)
+        time.sleep(0.4)
+
+    def capture(self, name: str):
+        time.sleep(0.5)  # Let the temporal filters settle.
+        image = self.x11.screenshot(self.window)
+        write_png(FRAMES / f"fps_{name}.png", image)
+        return image
+
+
+class FpsIntegrationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        FRAMES.mkdir(parents=True, exist_ok=True)
+        directory = tempfile.TemporaryDirectory(prefix="malphas-fps-")
+        cls.addClassCleanup(directory.cleanup)
+        cls.folder = Path(directory.name)
+        cls.bundle = build_project_player_bundle(SAMPLE, cls.folder / "bundle")
+
+    def game(self) -> Game:
+        ready, server_end = os.pipe()
+        server = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(server_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
+            pass_fds=[server_end], stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        os.close(server_end)
+        with os.fdopen(ready) as pipe:
+            return Game(self, self.bundle, self.folder / "saves", int(pipe.readline()))
+
+    def test_player_finishes_the_game(self) -> None:
+        saves = self.folder / "saves"
+        saves.mkdir()
+        game = self.game()
+        game.tap(KEY_ENTER)  # CONTINUE without a file leaves the title as it was.
+        game.tap(KEY_DOWN, "MENU focus 2")
+        start = game.tap(KEY_ENTER, "STATE").split()
+        self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
+        before = red(game.capture("foes"))
+        self.assertEqual([game.shoot() for _ in range(3)], ["foe_0 2 3 0 0", "foe_0 1 3 0 0", "foe_0 0 3 0 1"])
+        after = red(game.capture("one_down"))
+        print(f"red pixels {before} -> {after}")
+        self.assertGreater(before, 1000)
+        self.assertLess(after, before / 2)
+        self.assertEqual(game.shoot(), "none 0 3 0 1")
+        game.turn(1)
+        self.assertEqual(game.shoot(), "foe_1 0 2 0 1")
+
+        game.tap(KEY_W)  # Toward foe_1, which stays in the crosshair.
+        game.tap(KEY_P, "MENU pause")
+        game.tap(KEY_DOWN, "MENU focus 2")
+        saved = game.tap(KEY_ENTER, "STATE")
+        game.until("MENU SAVED")
+        self.assertEqual([file.name for file in saves.iterdir()], ["slot1.msave"])
+        self.assertEqual(saved.split()[7:], "100 1 0 2 0".split())
+        self.assertNotEqual(saved.split()[2:5], start[2:5])
+        game.tap(KEY_P, "MENU play")
+        self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
+        game.tap(KEY_R, "MENU title")
+        self.assertEqual(game.tap(KEY_ENTER, "STATE"), saved)
+        self.assertIn("Cannot read slot1.msave", self.finish(game, close=True))
+
+        game = self.game()
+        self.assertEqual(game.tap(KEY_ENTER, "STATE"), saved)
+        self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
+        x, _, z, yaw = map(float, saved.split()[2:6])
+        game.turn((math.atan2(x, z) - yaw) / (EIGHTH * 0.004))  # Face the exit, at the origin.
+        vault = game.tap(KEY_W, "STATE").split()
+        self.assertEqual((vault[1:7], vault[8:]), ("2 0.0 0.915 8.0 0.0 0.0".split(), "2 3 3 3".split()))
+        time.sleep(3.0)  # The foes come closer, so a late release of W no longer spoils the shots at 45 degrees.
+        for turn, foe in ((0, 0), (1, 1), (-2, 2)):
+            game.turn(turn)
+            for _ in range(3):
+                self.assertEqual(game.shoot().split()[0], f"foe_{foe}")
+        self.assertEqual(game.until("STATE").split()[8:], "5 0 0 0".split())
+        game.until("WIN")
+        game.until("MENU title")
+        game.capture("win")
+        game.tap(KEY_DOWN, "MENU focus 2")
+        game.tap(KEY_DOWN, "MENU focus 3")
+        game.tap(KEY_ENTER)
+        self.finish(game)
+
+    def finish(self, game: Game, close: bool = False) -> list[str]:
+        """Returns the log. A pipe holds back the lines of the host until the end, when a page leak changes the exit code."""
+        if close:
+            game.x11.close_window(game.window)
+        code = game.process.wait(TIMEOUT)
+        game.reader.join()
+        log = game.log + [line.strip() for line in game.lines.queue]
+        self.assertEqual(code, 0, "\n".join(log[-30:]))
+        return log
+
+    def play_ticks(self, name: str, turn: int, idle: int = 0) -> tuple[list[str], str]:
+        """Plays a script in a new Workbench. Returns the state hashes and what the game printed."""
+        folder = self.folder / name
+        project = folder / "game"
+        project.mkdir(parents=True)
+        for file in SAMPLE.glob("*.mscene"):
+            (project / file.name).write_bytes(file.read_bytes())
+        (project / "malphas.project").write_bytes((SAMPLE / "malphas.project").read_bytes())
+        command = build_host_command("editor", [
+            "--shaders", str(ROOT / "build/shaders"), "--pak", "@builtin", "--project", str(project), "--headless-render",
+            "--width", "320", "--height", "180", "--max-frames", "4294967295",
+        ], root=ROOT)
+        library = next((self.bundle / "lib").glob("libmalphas_project_systems*"))
+        hashes = []
+        with _editor(_with_systems(command, library), dict(os.environ), folder) as ask:
+            def step(ticks: int, *keys: str) -> None:
+                for done in range(0, ticks, 600):
+                    reply = advance_play(ask, min(600, ticks - done), keys)
+                    self.assertTrue(reply.get("ok"), reply)
+                hashes.append(reply["state_hash"])
+
+            def warm() -> None:
+                deadline = time.monotonic() + STARTUP
+                while not all(ask({"tool": "play_state"}).get("ok") for _ in range(3)):
+                    self.assertLess(time.monotonic(), deadline, "Workbench did not answer play_state")
+                    time.sleep(0.1)
+
+            warm()  # Lavapipe compiles shaders on the first frames, which can outlast the 3 s tool timeout.
+            reply = ask({"tool": "load_scene", "name": "yard"})
+            self.assertTrue(reply.get("ok"), reply)
+            warm()
+            reply = ask({"tool": "play_toggle", "paused": True})
+            self.assertTrue(reply.get("ok"), reply)
+            for keys in ((), ("DOWN",), (), ("ENTER",)):
+                step(2, *keys)
+            step(60, "W")
+            step(turn, "LEFT")
+            step(2, "F")
+            step(100 - turn)
+            if idle:
+                step(idle)
+        return hashes[4:], (folder / "host.log").read_text(encoding="utf-8", errors="replace")
+
+    def test_same_ticks_give_the_same_game(self) -> None:
+        first, log = self.play_ticks("first", 31)
+        self.assertEqual(self.play_ticks("second", 31)[0], first)
+        other = self.play_ticks("other", 30)[0]
+        self.assertEqual(other[0], first[0])
+        self.assertNotEqual(other[-1], first[-1])  # The same number of ticks, one of them without the turn
+        self.assertNotIn("DEAD", log)
+
+    def test_foes_kill_an_idle_player(self) -> None:
+        log = self.play_ticks("idle", 31, idle=700)[1].splitlines()
+        dead = log.index("DEAD")
+        self.assertEqual(log[dead - 1].split()[7:9], ["0", "0"])
+        self.assertIn("MENU title", log[dead:])
+
+
+if __name__ == "__main__":
+    unittest.main()
