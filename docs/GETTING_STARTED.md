@@ -8,12 +8,12 @@ Every x86-64 build of the engine cores, prebuilt or from source, targets `x86-64
 
 ### Linux x86-64
 
-Download `malphas-0.3.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
+Download `malphas-0.4.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-mkdir malphas-0.3.0
-tar -xzf malphas-0.3.0-linux-x86_64.tar.gz -C malphas-0.3.0 --strip-components=1
-cd malphas-0.3.0
+mkdir malphas-0.4.0
+tar -xzf malphas-0.4.0-linux-x86_64.tar.gz -C malphas-0.4.0 --strip-components=1
+cd malphas-0.4.0
 ./install.sh
 ```
 
@@ -117,7 +117,7 @@ malphas playtest walk.json    # builds, then runs a scripted playtest without a 
 
 Each command also takes the project folder, as in `malphas play ~/games/my-game`. `malphas dev --demo` and `malphas play --demo` open the Sanctum showcase. Both pass other options on to the host, as in `malphas play --headless-render --max-frames 60`.
 
-The systems compile against the engine sources, which release archives ship from `v0.3.0`. There, all these commands and `malphas pack` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. `malphas dev` still opens the scene then, and shows the error in the Console. From a release it keeps the layout of Workbench in the `.malphas` folder of the project, lists recent projects per project in `.malphas-recent`, and has no [Update panel](WORKBENCH_UPDATE.md). `malphas playtest` needs Linux. To use a [source checkout](SETUP.md) instead, build its PAL, shaders and cores and set `MALPHAS_HOME` to it.
+The systems compile against the engine sources, which release archives ship from `v0.3.0`. There, all these commands and `malphas pack` need the exact Mojo version in `mojo_version` of `manifest.json`: they use `mojo` from `PATH`, or let [Pixi](https://pixi.sh/) install the pinned one, and stop with both versions in the error if they differ. Without `mojo` and Pixi, the error names the version to install. `malphas dev` still opens the scene then, and shows the error in the Console. From a release it keeps the layout of Workbench in the `.malphas` folder of the project, lists recent projects per project in `.malphas-recent`, and has no [Update panel](WORKBENCH_UPDATE.md). `malphas playtest` needs Linux. To use a [source checkout](SETUP.md) instead, build its PAL, shaders and cores and set `MALPHAS_HOME` to it.
 
 A build error names the file and line in the project, in the terminal and in the Console of Workbench. `malphas play`, `build` and `check` keep the last four libraries in `.malphas/systems`, one for each version of the project, the engine and the compiler. `build --json` and `check --json` print the result for tools:
 
@@ -169,11 +169,15 @@ malphas pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
 malphas pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
 ```
 
+Inside the project folder, `malphas pack` alone writes the release bundle to `dist/<project>-release`.
+
 In a source checkout, build the PAL, shaders and Player first, and run `pixi run --frozen python3 scripts/malphas_cli.py pack` with the same arguments.
 
 `--out` must be a new or empty directory, or an earlier bundle, which is replaced.
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player opens that pack, other packs and WAV files where they are, and never unpacks the archive with the other assets.
+
+When a packed game draws, its host logs `WORKBENCH LIVE` at the start and `WORKBENCH EXIT` at the end, although the bundle has no editor code. The Player and Workbench share the host, and the benchmarks read those two lines.
 
 The launcher creates a folder for saved games outside the bundle, so an installed game can be read-only. Set `MALPHAS_SAVE_DIR` to choose another one. `<project>` is the project folder name, with `_` and two hex digits for each byte that is not a letter, a digit, a space or one of `.-~`. The launcher also escapes the first letter of a Windows device name such as `con` and a dot or space at the end, and shortens a name of more than 64 characters to its start and a hash.
 
@@ -198,7 +202,7 @@ Copy the folder to Windows and start `bin\malphas-project-player.bat`. The comma
 | Windows host, which only MSVC on Windows builds | `verify/pal_win32.exe` | `pal_win32.exe` |
 | Player core, from `pixi run build-win64-player` | `win64-player/malphas_core.dll` | `malphas_core_win64_player.dll` |
 
-A release holds the host only if its build had one. Otherwise, put it there. Take it from the same revision as the core.
+The Linux archive has the two Windows cores in that folder, the Player one and `malphas_core_win64_editor.dll`, but no Windows host. `cross_artifacts` in `manifest.json` lists what an archive holds. Copy `pal_win32.exe` into the folder from the `malphas-player-<version>-win64-x86_64.zip` of the same release, or build it on Windows from the same tag with `python3 scripts/verify_abi.py --compile-pal`. Instead of copying it, you can pass `--build-dir` with a folder that has the two paths of the checkout column and `shaders/`. The host and the core must come from the same revision.
 
 The systems link without a C runtime, so any runtime or libm symbol that the freestanding shim does not provide fails to link for Windows. Examples are heap allocation, which `List`, `Dict` and `String` use, and `tan`. CI checks the core of a packed project on Windows, not its systems, and nobody has played one on a Windows GPU yet.
 

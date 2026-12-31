@@ -417,6 +417,7 @@ int main(int argc, char** argv) {
         frame.upload_ring_capacity  = malphas_vk_renderer_upload_ring_capacity(vk_renderer);
         frame.ui_primitive_capacity = malphas_vk_renderer_ui_capacity(vk_renderer);
 
+        // The Player also prints WORKBENCH LIVE and WORKBENCH EXIT, because bench/ and the packaging tests parse them.
         printf("WORKBENCH LIVE | BACKEND=%s GPU=\"%s\" VK=1.%u TIER=%u SG=%u VRAM=%lluMiB XFER=0x%x(REBAR=%u,ASYNC=%u,UMA=%u) MAX_INST=%u UI_CAP=%u SCHEMAS=%u UI_BDA=0x%llx\n",
                be_name,
                vk_rt.device_name,

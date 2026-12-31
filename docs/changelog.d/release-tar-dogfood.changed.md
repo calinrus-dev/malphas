@@ -1,0 +1,1 @@
+- Projects: `malphas pack` without a folder packs the project in the current one. If `pal_win32.exe`, another input of the bundle, or both `mojo` and Pixi are missing, the error says where to get them.
