@@ -8,7 +8,7 @@ from ecs.registry import (
     MAX_EVENT_CHANNELS,
 )
 
-comptime ECS_WORLD_SCHEMA_HASH: UInt64 = 0xB361DDE7B1B78D69
+comptime ECS_WORLD_SCHEMA_HASH: UInt64 = 0xE324E20D5A0A9A97
 comptime SNAPSHOT_MAGIC: UInt64 = 0x4D414C50534E4150  # "MALPSNAP"
 
 # Layout offsets inside POOL_ARCHETYPES_BYTES (790,528 B = 772 KiB, all 64B aligned)

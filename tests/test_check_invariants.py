@@ -241,6 +241,7 @@ class InvariantTest(unittest.TestCase):
         scene, slots = (f"modules/scene/{name}.mojo" for name in ("scene_state", "gpu_slots"))
         motions, cues, plays = (f"modules/sim_runtime/{name}_resource.mojo" for name in ("motion", "cue", "clip"))
         request = "modules/sim_runtime/scene_request.mojo"
+        registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -276,6 +277,13 @@ class InvariantTest(unittest.TestCase):
             ("CueQueue type", cues, "    var count: Int\n", "    var count: UInt32\n"),
             ("ClipQueue type", plays, "    var music_path: UInt64", "    var music_path: UInt32"),
             ("SceneRequest field order", request, "    var quit: Bool\n    var load: Bool", "    var load: Bool\n    var quit: Bool"),
+            ("ResourceSlot type", registry, "    var misread: UInt32", "    var misread: Int32"),
+            ("EntityRecord type", archetype, "    var _pad_u16: UInt16", "    var _pad_u16: Int16"),
+            ("Archetype type", archetype, "    var gpu_swarm_pool_idx: Int32", "    var gpu_swarm_pool_idx: UInt32"),
+            ("SparsePoolHeader type", relations, "    var elem_bytes: UInt16", "    var elem_bytes: Int16"),
+            ("RelationEdge type", relations, "    var next_tgt_edge: Int32", "    var next_tgt_edge: UInt32"),
+            ("RelationTypeDesc field order", relations, "    var flags: UInt32\n    var rel_id: UInt32\n", "    var rel_id: UInt32\n    var flags: UInt32\n"),
+            ("resource table offset", offsets, "OFF_RESOURCES: Int = 548864", "OFF_RESOURCES: Int = 548928"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
@@ -286,6 +294,8 @@ class InvariantTest(unittest.TestCase):
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
                 if path in (ids, tree):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
+                if path in (registry, relations, offsets) or name in ("EntityRecord type", "Archetype type"):
+                    covered = ["EcsWorld"]  # Both hosts compare the hash of the world apart from their own
                 stale = [f"ABI-001 {guard}: {gate.SCHEMA_GUARDS[guard]} is" for guard in covered]
                 self.assertEqual([error.split(" 0x")[0] for error in errors], stale, errors)
 

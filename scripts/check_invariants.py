@@ -53,6 +53,13 @@ BLOCK_LAYOUTS = {
     "EditorWorldState": ("TreeRow",),
     # A reload keeps the ECS resources that a world has. Each one is bytes behind a type hash.
     "World": ("SceneState", "GpuSlotTable", "MotionQueue", "CueQueue", "ClipQueue", "SceneRequest"),
+    "EcsWorld": (
+        "EntityRecord", "Archetype", "SparsePoolHeader", "ResourceSlot", "RelationEdge", "RelationTypeDesc",
+        "OFF_ARCHETYPES", "OFF_ARCH_HASH", "OFF_WORLD_HOOKS", "OFF_OBSERVERS", "OFF_COMP_REGISTRY", "OFF_SPARSE_POOLS",
+        "OFF_RESOURCES", "OFF_EVENT_CHANNELS", "OFF_ARENA_BLOCKS", "OFF_QUERY_SCRATCH", "OFF_FIELD_DESCS",
+        "OFF_WORKER_CMD_COUNTS", "OFF_DEPTH_LEVEL_PTRS", "OFF_DEPTH_LEVEL_CAPS", "OFF_DEPTH_COUNTS", "OFF_DEPTH_CLEAN",
+        "OFF_COMP_PLANAR_LAYOUTS", "OFF_COMP_NAMES", "OFF_FIELD_DEFAULTS",
+    ),
 }
 
 CORE_PACKAGES = frozenset({
