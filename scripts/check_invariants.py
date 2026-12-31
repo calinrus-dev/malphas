@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import re
@@ -15,7 +16,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from api_surface import C_DEFINE_RE, Module, breaking_changes, c_aggregates, c_surface, split, statements
-from check_hygiene import strip_c_comments_and_strings, strip_mojo_comments_and_strings
+from check_hygiene import (
+    C_TOKEN_RE, MOJO_TOKEN_RE, NON_NEWLINE_RE, strip_c_comments_and_strings, strip_mojo_comments_and_strings,
+)
 from symbol_reach import reach_report, unused_pal_headers
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -384,6 +387,12 @@ class Sources(dict[str, Source]):
         """False only for a file of a submodule that is not checked out."""
         return not site.startswith("deps/") or (self.root / site.split(":")[0]).is_file()
 
+    def defines(self, kind: str, site: str) -> bool:
+        """Whether a file still has a symbol. A submodule that is not checked out cannot show that it is gone."""
+        path, name = site.split(":")
+        absent = path.startswith("deps/") and not any(self.root.joinpath(*path.split("/")[:2]).glob("*"))
+        return absent or name in getattr(self[path], kind)
+
     def find(self, table: str, name: str, path: str):
         tables = (getattr(self[p], table) for p in (path, *SHARED_SOURCES))
         return next((found[name] for found in tables if name in found), None)
@@ -585,6 +594,17 @@ def check_mirrors(src: Sources, abi: dict) -> list[str]:
     return errors
 
 
+@functools.cache
+def strip_comments(text: str, c_like: bool) -> str:
+    """Blanks comments, and Mojo or Python docstrings, and keeps every other literal."""
+    def blank(match: re.Match[str]) -> str:
+        opens_line = not text[text.rfind("\n", 0, match.start()) + 1:match.start()].strip()
+        docstring = not c_like and opens_line and match[0].startswith(('"""', "'''"))
+        return NON_NEWLINE_RE.sub(" ", match[0]) if docstring or match[0][0] in "#/" else match[0]
+
+    return (C_TOKEN_RE if c_like else MOJO_TOKEN_RE).sub(blank, text)
+
+
 def function_body(text: str, name: str) -> str:
     """The text of a Mojo, Python or C function, up to the next line that starts at its indent."""
     head = rf"^([ \t]*)(?:def|fn) {name}\b|^\w[^;={{}}#]*?\b{name}\s*\([^;{{}}]*\)\s*\{{"
@@ -613,11 +633,15 @@ def check_evidence(src: Sources, tables: dict[str, dict]) -> list[str]:
                 if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
                     errors.append(f"DATA-002 {path}: missing or changed. No later build writes this file.")
             for case, claim in row["evidence"].items():
-                if claim:
-                    path, function = claim[0].split(":")
-                    body = function_body(src[path].text, function)
-                    if not body or any(token not in body for token in claim[1:]):
-                        errors.append(f"DATA-003 {table}.{name}.{case}: {claim[0]} does not contain {claim[1:]}")
+                if claim is None:
+                    continue
+                if len(claim) < 2 or not all(token.strip() for token in claim):
+                    errors.append(f"DATA-003 {table}.{name}.{case}: {claim} needs a test and the text that proves the claim.")
+                    continue
+                path, function = claim[0].split(":")
+                body = function_body(strip_comments(src[path].text, not path.endswith((".mojo", ".py"))), function)
+                if not body or any(token not in body for token in claim[1:]):
+                    errors.append(f"DATA-003 {table}.{name}.{case}: the code of {claim[0]} does not contain {claim[1:]}")
     return errors
 
 
@@ -662,9 +686,42 @@ def lost_values(name: str, was: dict, rows: dict[str, dict]) -> set[str]:
     return lost | set(was.get("former", "").split()) - set(former) | set(was["released"]) - set(now["released"])
 
 
+def row_sites(name: str, row: dict, field: str) -> set[str]:
+    return {f"{row['c']}:{name}"} if field == "c" and "c" in row else set(row.get(field, ()))
+
+
+def lost_mirrors(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> list[str]:
+    """The copies that a row no longer compares while their file still defines them."""
+    errors = []
+    for table in (*ABI_TABLES, "formats", "limits"):
+        was, now = (tables["abi"][table] if table in ABI_TABLES else tables[table] for tables in (old, new))
+        kind = table if table in ABI_TABLES else "constants"
+        for name, row in was.items():
+            kept = now.get(name, {})
+            # Once the C declaration is gone, a deleted row has nothing to compare its Mojo copies with.
+            for field in ("c", "mojo", "at", "version") if kept else ("c",):
+                for site in sorted(row_sites(name, row, field) - row_sites(name, kept, field)):
+                    if src.defines(kind, site):
+                        errors.append(f"DATA-005 {table}.{name}: `{field}` lost the copy {site}, which still exists.")
+            for group in row.get("same", ()) if kept else ():
+                live = {site for site in group if src.defines(kind, site)}
+                if len(live) > 1 and not any(live <= set(other) for other in kept.get("same", ())):
+                    errors.append(f"DATA-005 {table}.{name}: `same` no longer compares {', '.join(sorted(live))}.")
+    return errors
+
+
+def magics(row: dict) -> dict[str, int | None]:
+    return {site: value for site, value in row["at"].items() if "MAGIC" in site.split(":")[1]}
+
+
+def magic_changed(old: dict[str, int | None], new: dict[str, int | None]) -> bool:
+    """A magic may move to another constant, but a site that stays keeps its value."""
+    return any(new[site] != value if site in new else value not in new.values() for site, value in old.items())
+
+
 def lost_promises(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> list[str]:
     """What the tables of the merge base state and these no longer do. A new row is no loss."""
-    errors = abi_breaks(old["abi"], new["abi"])
+    errors = abi_breaks(old["abi"], new["abi"]) + lost_mirrors(src, old, new)
     for name, was in old["components"].items():
         if lost := lost_values(name, was, new["components"]):
             errors.append(f"COMP-001 {name}: saved scenes lose {', '.join(sorted(lost))}. Keep each field, or name it in FORMER_NAMES.")
@@ -680,6 +737,10 @@ def lost_promises(src: Sources, old: dict[str, dict], new: dict[str, dict]) -> l
             before, after = (max(value or 0 for value in row.get("version", {0: 0}).values()) for row in (was, now))
             if after <= before and was.get("layouts", {}).items() - now.get("layouts", {}).items():
                 errors.append(f"DATA-004 {name}: the layout changed and its version did not go up.")
+            if after < before:
+                errors.append(f"DATA-005 {table}.{name}: the version went from {before} back to {after}.")
+            if after <= before and magic_changed(magics(was), magics(now)):
+                errors.append(f"DATA-005 {table}.{name}: the magic changed and its version did not go up.")
             lost = {f for f, d in was.get("fixtures", {}).items() if now.get("fixtures", {}).get(f) != d}
             lost |= {case for case, claim in was["evidence"].items() if claim and not now["evidence"].get(case)}
             errors += [f"DATA-005 {table}.{name}: lost {item}" for item in sorted(lost)]

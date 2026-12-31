@@ -1077,7 +1077,10 @@ class ContractTest(unittest.TestCase):
             ("new C constant with a mirror", [added, FIX, mirrors(f"{CONSTANTS}:PLATFORM_WEB"), (CONSTANTS, "comptime PLATFORM_WIN64", "comptime PLATFORM_WEB: UInt32 = 5\ncomptime PLATFORM_WIN64"), FIX], ""),
             ("new constant marked C-only", [added, FIX, mirrors()], ""),
             ("C-only value", [("pal/pal_stream.h", "MAX_INFLIGHT 32u", "MAX_INFLIGHT 64u"), FIX], ""),
-            ("shared constant marked C-only", [table(ABI_JSON, lambda t: t["constants"]["STOLAS_PAD_BTN_A"].update(mojo=[])), FIX], "ABI-001"),
+            ("shared constant marked C-only", [table(ABI_JSON, lambda t: t["constants"]["STOLAS_PAD_BTN_A"].update(mojo=[])), FIX], "ABI-001 DATA-005"),
+            ("struct mirror dropped", [table(ABI_JSON, lambda t: t["structs"]["MalphasSkinDesc"].update(mojo=[])), FIX], "DATA-005"),
+            ("callback mirror dropped", [table(ABI_JSON, lambda t: t["callbacks"]["MalphasAllocPagesFn"]["mojo"].pop(0)), FIX], "DATA-005"),
+            ("callback mirror whose Stolas file is gone", [table(ABI_JSON, lambda t: t["callbacks"]["MalphasAllocPagesFn"]["mojo"].pop()), FIX], ""),
         ])
 
     def test_each_release_takes_one_bump(self):
@@ -1097,6 +1100,7 @@ class ContractTest(unittest.TestCase):
             ("version taken back", [*version(ABI + 1, ABI), *io_field("net_table_ptr"), FIX], "ABI-004"),
             ("release with a hidden change", [released, *io_field("net_table_ptr"), FIX], "ABI-001"),
             ("release", [released, FIX], ""),
+            ("row of a live struct dropped", [table(ABI_JSON, lambda t: t["structs"].pop("InstanceSurfaces")), FIX], "DATA-005"),
         ], unreleased)
         self.check([
             ("change after the release", [*io_field("net_table_ptr"), FIX], "ABI-001"),
@@ -1149,6 +1153,14 @@ class ContractTest(unittest.TestCase):
         assets = [("pal/vk_mesh.h", "MALPHAS_ASSET_VERSION_U32 1u", "MALPHAS_ASSET_VERSION_U32 2u"), (VFS, "MPAK_VERSION: UInt32 = 1", "MPAK_VERSION: UInt32 = 2"),
                   (baker, "MPAK_VERSION = 1", "MPAK_VERSION = 2"), (baker, "\nASSET_VERSION = 1", "\nASSET_VERSION = 2")]
         slots, no_slots = (REGISTRY, "comptime MAX_RESOURCES: Int = 64 ", "comptime SLOTS: Int = 64 "), table(LIMITS_JSON, lambda t: t.pop("resources"))
+        magic = ("pal/vk_mesh.h", "0x313030304E494B53ULL", "0x323030304E494B53ULL")
+        mpak_magic = (VFS, "MPAK_MAGIC: UInt64 = 0x31", "MPAK_MAGIC: UInt64 = 0x32")
+        no_same = table(FORMATS_JSON, lambda t: t["mpak"].pop("same"))
+        old_magic = table(FORMATS_JSON, lambda t: t["mskin"]["at"].update({f"{baker}:MSKIN_MAGIC": 0}))
+        def unversion(tables: dict) -> None:
+            site = f"{baker}:MPAK_VERSION"
+            tables["mpak"]["at"][site] = tables["mpak"]["version"].pop(site)
+        no_copy = table(LIMITS_JSON, lambda t: t["materials"]["at"].pop(f"{baker}:MAX_GPU_MATERIALS"))
         fixture = "tests/fixtures/scenes/v0.1.0.mscene"
         self.check([
             ("layout", [reordered, FIX], "DATA-004"),
@@ -1166,11 +1178,47 @@ class ContractTest(unittest.TestCase):
             ("row of a live limit dropped", [no_slots], "DATA-005"),
             ("limit removed from the sources and the table", [slots, no_slots], ""),
             ("limit removed from the sources only", [slots, FIX], "DATA-001"),
+            ("magic", [magic, FIX], "DATA-005"),
+            ("magic and version", [magic, *assets, FIX], ""),
+            ("magic beside a copy of the old one", [magic, old_magic, FIX], "DATA-005"),
+            ("equal magics no longer compared", [no_same, FIX], "DATA-005"),
+            ("one of two magics, no longer compared", [no_same, mpak_magic, FIX], "DATA-005"),
+            ("version no longer compared", [table(FORMATS_JSON, unversion), FIX], "DATA-005"),
+            ("baker copy of a version dropped", [table(FORMATS_JSON, lambda t: t["mskin"]["version"].pop(f"{baker}:ASSET_VERSION"))], "DATA-005"),
+            ("baker copy of a limit dropped", [no_copy], "DATA-005"),
+            ("baker copy of a limit gone from both", [(baker, "MAX_GPU_MATERIALS = 512", "MATERIAL_ROWS = 512"), no_copy], ""),
         ])
+        self.check([
+            ("version taken back", [*((path, new, old) for path, old, new in assets), FIX], "DATA-005"),
+        ], [*assets, FIX])
         file = self.root / fixture
         file.write_bytes(file.read_bytes()[:-1])
         self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
         self.assertEqual([error[:len(fixture) + 9] for error in gate.check_contracts(self.root)], [f"DATA-002 {fixture}"])
+
+    def test_evidence_is_code_and_not_a_comment(self):
+        c, mojo, python = "tests/test_vk_mesh.c", "tests/test_vfs_standalone.mojo", "tests/test_albedo_bench.py"
+        c_head, mojo_head = "static int check_pack_versions_and_flags(void) {\n", "def test_mscene_field_table() raises:\n"
+        python_head = "    def test_instance_tint(self):\n"
+        flag = "(12, UInt32(10), VFS_ERR_VERSION)"
+        def edge(*claim: str) -> tuple:
+            return table(LIMITS_JSON, lambda t: t["materials"]["evidence"].update(edge=[*claim]))
+        self.check([
+            ("test without a token", [edge(f"{c}:check_glb_textures")], "DATA-003"),
+            ("empty token", [edge(f"{c}:check_glb_textures", "")], "DATA-003"),
+            ("blank token", [edge(f"{c}:check_glb_textures", "   ")], "DATA-003"),
+            ("empty claim", [edge()], "DATA-003 DATA-005"),
+            ("C block comment", [(c, "{ 1u << 31, 0u, -8 }", "/* { 1u << 31, 0u, -8 } */")], "DATA-003"),
+            ("C line comment", [(c, "MALPHAS_MBAK_MAGIC_U64 ^ 1u,", "0u, // MALPHAS_MBAK_MAGIC_U64 ^ 1u,")], "DATA-003"),
+            ("Mojo comment", [(mojo, flag, f"# {flag}")], "DATA-003"),
+            ("Mojo docstring", [(mojo, f"{flag}, ", ""), (mojo, mojo_head, f'{mojo_head}    """{flag}"""\n')], "DATA-003"),
+            ("Mojo docstring in single quotes", [(mojo, f"{flag}, ", ""), (mojo, mojo_head, f"{mojo_head}    '''{flag}'''\n")], "DATA-003"),
+            ("Python docstring", [(python, "in (7, 4095):", "in (7,):"), (python, python_head, f"{python_head}        '''4095'''\n")], "DATA-003"),
+            ("Python comment", [(python, "in (7, 4095):", "in (7,):  # 4095")], "DATA-003"),
+            ("markers in a C literal", [(c, c_head, f'{c_head}    puts("// 12 /* rows");\n'), edge(f"{c}:check_pack_versions_and_flags", "// 12 /* rows")], ""),
+            ("marker in a Mojo literal", [(mojo, mojo_head, f'{mojo_head}    print("# 12 rows")\n'), edge(f"{mojo}:test_mscene_field_table", "# 12 rows")], ""),
+            ("triple-quoted Mojo argument", [(mojo, mojo_head, f'{mojo_head}    print("""12 rows""")\n'), edge(f"{mojo}:test_mscene_field_table", "12 rows")], ""),
+        ])
 
     def test_released_scenes_carry_the_hashes_of_the_table(self):
         rows, found = self.tables["components"], set()
@@ -1201,9 +1249,13 @@ class ContractTest(unittest.TestCase):
                 self.assertEqual([e.split()[0] for e in gate.check_contracts(self.root, fix=True)], fixed)
                 self.assertEqual([e.split()[0] for e in gate.check_contracts(self.root)], fixed)
                 git(self.root, "checkout", "-q", "HEAD", "--", "docs")
-        write(self.root, {INPUT: (ROOT / INPUT).read_text().replace("INPUT_PAD_BTN_A: UInt32 = 0", "INPUT_PAD_BTN_A: UInt32 = 1")})
         self.addCleanup(git, self.root, "reset", "-q", "--hard", "HEAD")
         self.pin_stolas(self.pin)
+        path, drop = table(ABI_JSON, lambda t: t["structs"]["StolasUIPrimitive"].update(mojo=[]))
+        write(self.root, {path: drop((self.root / path).read_text())})
+        self.assertEqual([e.split(":")[0] for e in gate.check_contracts(self.root, "HEAD")], ["DATA-005 structs.StolasUIPrimitive"])
+        git(self.root, "checkout", "-q", "HEAD", "--", "docs")
+        write(self.root, {INPUT: (ROOT / INPUT).read_text().replace("INPUT_PAD_BTN_A: UInt32 = 0", "INPUT_PAD_BTN_A: UInt32 = 1")})
         self.assertEqual({e.split(":")[0] for e in gate.check_contracts(self.root)}, {f"ABI-002 {INPUT}"})
 
     def test_the_command_compares_with_the_base_and_fixes_the_tables(self):
