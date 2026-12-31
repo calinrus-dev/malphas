@@ -13,7 +13,6 @@ from ecs.world import ecs_mark_all_sim_dirty, ecs_propagate_waves, ecs_spawn_arc
 from ecs.world_memory import free_pages
 from ecs.world_migrate import ecs_copy_registrations
 from ecs.world_storage import ecs_find_component_by_hash
-from scene.scene_refs import MeshAssetRef
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import (
     scene_root, scene_set_camera, scene_set_root, scene_set_sim_running, scene_state_get,
@@ -31,6 +30,7 @@ from sim_runtime import (
     LogText, component_note, make_third_person_input_map, scene_name, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
     sim_unbind_project_components, sim_world_destroy,
 )
+from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY, MeshAssetLoad
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, migrate_scene, scene_schema_table, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -569,10 +569,10 @@ def scene_load_mscene_path(
     var incoming = World.empty()
     if ok:
         rc = stage_snapshot(state.ecs, incoming, alloc_fn, free_fn, view.payload_ptr, view.payload_size, file=view); ok = rc == VFS_OK
-    var lost = Optional[MeshAssetRef](None)
+    var meshes = MeshAssetLoad(0, None, False)
     if ok:
         _ = rebind_scene_meshes(incoming, state.meshes)
-        lost = sim_load_mesh_assets(incoming, frame.render_table(), path_cstr, alloc_fn, free_fn)[1]
+        meshes = sim_load_mesh_assets(incoming, frame.render_table(), path_cstr, alloc_fn, free_fn)
         ok = undo_push(state.undo, incoming, scene_root(incoming), alloc_fn, free_fn, 0, CMD_LOAD_SCENE)
     if ok:
         state.prefab_overrides.release(free_fn)
@@ -599,12 +599,13 @@ def scene_load_mscene_path(
         var note = scene_note(VFS_OK, view, path_cstr)
         if note.view(): editor_log(state, LOG_WARN, note.view())
         log_kept(state, True)
-        if lost:
+        if meshes.lost:
             var text = LabelText[120]()
             text.text("Objects missing from ")
-            text.text(lost.value().file())
+            text.text(meshes.lost.value().file())
             text.text(" show as cubes")
             editor_set_status(state, StringSpan(unsafe_from_utf8=text.span()), LOG_ERR)
+        if meshes.lacks_memory: editor_set_status(state, MESHES_OUT_OF_MEMORY, LOG_ERR)
     else:
         staged_overrides.release(free_fn)
         if rc == VFS_OK: rc = VFS_ERR_ALLOC  # The overrides or the undo entry found no memory.

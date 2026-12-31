@@ -728,7 +728,7 @@ def sim_load_mscene(
     # Retain exact authored snapshot copy for deterministic Stop/Restart. It has the mesh slots of this session, which
     # those of the file are not, so a restart reads no .glb again.
     var host = HostRenderTable.at(io.value().render_table_ptr)
-    _ = sim_load_mesh_assets(incoming, host, path_cstr, alloc_fn, free_fn)
+    var meshes = sim_load_mesh_assets(incoming, host, path_cstr, alloc_fn, free_fn)
     var copy_cap = (view.payload_size + SNAP_EXACT_GROWTH + 4095) & ~UInt64(4095)
     var copy_mem = alloc_fn(copy_cap, 64)
     var copy_len = ecs_world_snapshot_save(incoming.raw(), UInt64(Int(copy_mem.value())), copy_cap, True) if copy_mem else 0
@@ -750,6 +750,7 @@ def sim_load_mscene(
     sim_world_destroy(ecs, free_fn)
     ecs = incoming^
     free_pages(free_fn, alloc_ptr, alloc_bytes)
+    meshes.add_to(out_note)  # After a failure the note only tells why.
     return VFS_OK
 
 
