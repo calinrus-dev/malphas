@@ -244,7 +244,7 @@ class InvariantTest(unittest.TestCase):
         joints, levels = (f"modules/sim_runtime/{name}.mojo" for name in ("joint_resource", "level_colliders"))
         registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
         slab, waves, saved = (f"packages/ecs/{name}.mojo" for name in ("slab", "world_wave_plan", "saved_state"))
-        vectors = "packages/math/vec.mojo"
+        query, vectors = "packages/ecs/query.mojo", "packages/math/vec.mojo"
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -333,6 +333,17 @@ class InvariantTest(unittest.TestCase):
             ("slab header", slab, "SLAB_HEADER_BYTES: Int = 128", "SLAB_HEADER_BYTES: Int = 192"),
             ("slab tier", slab, "SLAB_SMALL_2K_BYTES: Int = 2048", "SLAB_SMALL_2K_BYTES: Int = 3072"),
             ("slab column", slab, "COL_YAW: Int = 12", "COL_YAW: Int = 13"),
+            ("IntegrateJobCtx size", query, "    var pad4: UInt64\n", "    var pad4: UInt64\n    var pad5: UInt64\n"),
+            ("archetype capacity", archetype, "MAX_ARCHETYPES: Int = 1024", "MAX_ARCHETYPES: Int = 512"),
+            ("slab flag", slab, "SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 0", "SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 5"),
+            ("component mask", slab, "COMP_DATA: UInt64 = UInt64(1) << 7", "COMP_DATA: UInt64 = UInt64(1) << 8"),
+            ("component flag", registry, "COMP_FLAG_UNBOUND: UInt8 = 1 << 0", "COMP_FLAG_UNBOUND: UInt8 = 1 << 1"),
+            ("storage kind", registry, "STORAGE_TABLE_COLD: UInt8 = 4", "STORAGE_TABLE_COLD: UInt8 = 6"),
+            ("resource flag", registry, "RESOURCE_HELD: UInt32 = 1 << 0", "RESOURCE_HELD: UInt32 = 1 << 3"),
+            ("resource operation", registry, "RESOURCE_DROP: UInt64 = 0", "RESOURCE_DROP: UInt64 = 3"),
+            ("wave mode", waves, "WAVE_CHAIN: UInt32 = 0", "WAVE_CHAIN: UInt32 = 7"),
+            ("command code", archetype, "CMD_DESPAWN: UInt32 = 1", "CMD_DESPAWN: UInt32 = 13"),
+            ("entity flag", archetype, "ENTITY_FLAG_QUEUED: UInt8 = 0x40", "ENTITY_FLAG_QUEUED: UInt8 = 0x20"),
             ("tile width", vectors, "TILE_WIDTH: Int = 8", "TILE_WIDTH: Int = 16"),
         ]
         for name, path, old, new in cases:
@@ -348,7 +359,7 @@ class InvariantTest(unittest.TestCase):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 if path == vectors:
                     covered = hosts + ["EcsWorld", "PhysicsWorld"]
-                if path in (registry, relations, offsets, slab, waves, saved) or path == archetype and name != "entity capacity":
+                if path in (registry, relations, offsets, slab, waves, saved, query) or path == archetype and name != "entity capacity":
                     covered = ["EcsWorld"]  # Both hosts compare the hash of the world apart from their own
                 if name.startswith("HierarchyNode"):
                     covered = ["HierarchyNode"]
