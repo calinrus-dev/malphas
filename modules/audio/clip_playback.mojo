@@ -1,11 +1,14 @@
-"""Loads and plays recorded clips, and sets the volume of the buses."""
+"""Loads and plays recorded clips, plays music from disk, and sets the volume of the buses."""
 
-from abi.host import AllocPagesFn
-from phx_audio.arena import AudioArena, PHX_AUD_ERR_FORMAT, PHX_AUD_ERR_NOT_READY
+from abi.host import AllocPagesFn, StreamTable
+from phx_audio.arena import AudioArena, PHX_AUD_ERR_FORMAT, PHX_AUD_ERR_NOT_READY, PHX_AUD_ERR_OOM
 from phx_audio.clips import BUS_MASTER, BUS_SFX, ClipId, VoiceHandle
 from phx_audio.wav_mem import _rd_u32_le, parse_wav_memory
 from .audio import MalphasAudioWorld
-from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, CLIP_PATH_BYTES, AudioBus
+from .clip_voices import (
+    AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AUDIO_MUSIC_BYTES, CLIP_PATH_BYTES, AudioBus,
+)
+from .music_stream import MUSIC_DECK_BYTES, MUSIC_DECKS
 
 
 def audio_find_clip(world: MalphasAudioWorld, key: UInt64) -> Optional[ClipId]:
@@ -83,6 +86,65 @@ def audio_play_clip(
         _ = mixer.fade_voice(voice, Float64(gain), Float64(fade_ms))
     world.active_voice_count = max(world.active_voice_count, 1)  # As in `audio_play_foley`
     return voice
+
+
+def audio_play_music(
+    mut world: MalphasAudioWorld, table: StreamTable, path: Span[UInt8, _], name_at: Int, key: UInt64, file_bytes: Int,
+    gain: Float32, fade_ms: Float32, alloc_fn: AllocPagesFn,
+) -> VoiceHandle:
+    """Loops a WAV of any length on the music bus while `audio_tick_host` reads it through `table`.
+
+    `path` is a C string whose part from `name_at` on names the file in the log. The deck keeps a copy. The first track
+    allocates `AUDIO_MUSIC_BYTES`. Two tracks can sound at once, and a third one cuts the oldest.
+    """
+    guard world.clips else:
+        return VoiceHandle(PHX_AUD_ERR_NOT_READY, 0)
+    ref clips = world.clips.value()[]
+    if not clips.music_pages:
+        clips.music_pages = alloc_fn(UInt64(AUDIO_MUSIC_BYTES), 64)
+        guard clips.music_pages else:
+            return VoiceHandle(PHX_AUD_ERR_OOM, 0)
+        for i in range(MUSIC_DECKS):
+            clips.decks[i].memory = Int(clips.music_pages.value()) + i * MUSIC_DECK_BYTES
+    ref deck = clips.decks[clips.tracks % MUSIC_DECKS]
+    if deck.is_playing(clips.mixer):
+        clips.mixer._voice_ptr(Int(deck.voice.slot))[].active = False
+    var slot = 0
+    while slot < AUDIO_CLIP_VOICES and clips.mixer._voice_ptr(slot)[].active:
+        slot += 1
+    if slot == AUDIO_CLIP_VOICES:
+        return VoiceHandle(AUDIO_ERR_FULL, 0)
+    clips.stream = table
+    clips.tracks += 1
+    deck.start(clips.mixer, slot, path, name_at, key, file_bytes)
+    _ = clips.mixer.fade_voice(deck.voice, Float64(gain), Float64(fade_ms))
+    world.active_voice_count = max(world.active_voice_count, 1)  # As in `audio_play_foley`
+    return deck.voice
+
+
+def audio_reload_music(mut world: MalphasAudioWorld, key: UInt64, file_bytes: Int) -> Bool:
+    """Opens the changed file of the track `key` again, at the same second. False if no deck plays it."""
+    var found = False
+    if world.clips:
+        ref clips = world.clips.value()[]
+        for i in range(MUSIC_DECKS):
+            if clips.decks[i].key == key and clips.decks[i].is_playing(clips.mixer):
+                clips.decks[i].reload(clips.mixer, file_bytes)
+                found = True
+    return found
+
+
+def audio_take_failed_music(mut world: MalphasAudioWorld) -> Optional[StaticString]:
+    """The path of a track that could not be read, once per failure. The text lasts until another track takes its deck."""
+    if world.clips:
+        for i in range(MUSIC_DECKS):
+            ref deck = world.clips.value()[].decks[i]
+            if deck.unreported:
+                deck.unreported = False
+                var name = deck.name()
+                var text = Span(unsafe_ptr=name.unsafe_ptr().as_imm().unsafe_origin_cast[ImmStaticOrigin](), length=len(name))
+                return StaticString(unsafe_from_utf8=text)
+    return None
 
 
 def audio_stop_clip(mut world: MalphasAudioWorld, voice: VoiceHandle, fade_ms: Float32 = 5.0):

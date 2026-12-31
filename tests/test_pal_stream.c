@@ -182,6 +182,39 @@ static int check_file_table(const char* root) {
     return 0;
 }
 
+/* Two buffers that read the file in a loop, each submitted again as soon as its bytes were used, as the music decks do. */
+static int check_two_readers(const MalphasStreamTable* st, const char* path, const uint8_t* ref, size_t size) {
+    enum { CHUNK = 4096 };
+    uint8_t* buf[2] = { (uint8_t*)malloc(CHUNK), (uint8_t*)malloc(CHUNK) };
+    size_t at[2] = { 0u, CHUNK };
+    CHECK(buf[0] && buf[1], "malloc readers");
+    for (uint64_t i = 0u; i < 2u; ++i) {
+        MalphasStreamReadDesc d = { path, buf[i], at[i], CHUNK, i };
+        CHECK(st->submit(st->ctx, &d) == MALPHAS_STREAM_OK, "submit reader");
+    }
+    MalphasStreamCompletion c[2];
+    uint32_t reads = 0u, inflight = 2u;
+    while (inflight > 0u) {
+        uint32_t n = st->poll(st->ctx, c, 2u);
+        if (n == 0u) n = st->wait(st->ctx, c, 2u); /* uring_peer holds every other pair until the client waits */
+        for (uint32_t k = 0u; k < n; ++k) {
+            const uint64_t i = c[k].user_tag;
+            CHECK(i < 2u && c[k].status == MALPHAS_STREAM_OK && c[k].bytes_read == CHUNK, "reader completion");
+            CHECK(memcmp(buf[i], ref + at[i], CHUNK) == 0, "reader bytes");
+            --inflight;
+            if (++reads >= 400u) continue;
+            memset(buf[i], 0xCC, CHUNK);
+            at[i] = (at[i] + CHUNK) % (size - size % CHUNK);
+            MalphasStreamReadDesc d = { path, buf[i], at[i], CHUNK, i };
+            CHECK(st->submit(st->ctx, &d) == MALPHAS_STREAM_OK, "submit reader again");
+            ++inflight;
+        }
+    }
+    free(buf[0]);
+    free(buf[1]);
+    return 0;
+}
+
 int main(void) {
     char tmp_path[160];
 #if defined(_WIN32)
@@ -260,6 +293,7 @@ int main(void) {
           "bridge completion valid");
     CHECK(memcmp(bridge_dst, ref_pak, pak_sz) == 0, "bridge streamed bytes bit-identical");
     free(bridge_dst);
+    CHECK(check_two_readers(st, tmp_path, ref_pak, pak_sz) == 0, "two readers");
     pal_stream_detach(sh);
 
     free(ref_pak);

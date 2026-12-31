@@ -36,10 +36,11 @@ from phx_audio.arena import (
 )
 from phx_audio.fdtd import Fdtd2DSolver, fdtd_min_stable_dx
 from phx_audio.limiter import TruePeakLimiter
-from .clip_voices import AUDIO_CLIP_BYTES, ClipVoices
+from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_MUSIC_BYTES, ClipVoices
 from .foley_bridge import FoleyVoices
 from .impact_material import ImpactMaterial
 from .modal_voices import ModalVoices
+from .music_stream import MUSIC_DECKS
 
 comptime AUDIO_SAMPLE_RATE: Int = 48000
 comptime AUDIO_BLOCK_FRAMES: Int = 128
@@ -208,9 +209,12 @@ def audio_world_init(
 
 def audio_world_destroy(mut world: MalphasAudioWorld, free_fn: FreePagesFn):
     if world.clips:
-        ref pages = world.clips.value()[].pages
-        if pages:
-            free_fn(pages.value(), UInt64(AUDIO_CLIP_BYTES))
+        ref clips = world.clips.value()[]
+        clips.finish_music_reads()
+        if clips.music_pages:
+            free_fn(clips.music_pages.value(), UInt64(AUDIO_MUSIC_BYTES))
+        if clips.pages:
+            free_fn(clips.pages.value(), UInt64(AUDIO_CLIP_BYTES))
     if world.arena_base != 0 and world.arena_bytes > 0:
         free_fn(
             OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(world.arena_base)),
@@ -497,9 +501,20 @@ def _mix_clips(mut world: MalphasAudioWorld, n: Int) -> UInt32:
         var gain = clips.synth_gain.advance()
         ml[i] = ml[i] * gain
         mr[i] = mr[i] * gain
-    if clips.count == 0:
+    if clips.count == 0 and clips.tracks == 0:
         return 0
+    # A track that waits for the disk sits the block out, with its cursor and its fade as they are.
+    var waits = Array[Bool, MUSIC_DECKS](fill=False)
+    for i in range(MUSIC_DECKS):
+        ref deck = clips.decks[i]
+        if deck.is_playing(clips.mixer) and deck.lacks_samples(clips.mixer, n):
+            ref voice = clips.mixer._voice_ptr(Int(deck.voice.slot))[]
+            voice.active = False
+            waits[i] = not voice.releasing  # One that was fading out ends here.
     _ = clips.mixer.mix_block_planar(world.spatial.scratch_l_addr, world.spatial.scratch_r_addr, n)
+    for i in range(MUSIC_DECKS):
+        if waits[i]:
+            clips.mixer._voice_ptr(Int(clips.decks[i].voice.slot))[].active = True
     var cl = arena_span(world.spatial, world.spatial.scratch_l_addr, n)
     var cr = arena_span(world.spatial, world.spatial.scratch_r_addr, n)
     for i in range(n):
@@ -614,6 +629,7 @@ def audio_tick_host(
     if tbl.get_telemetry(tbl.ctx, tel.unsafe_bitcast[NoneType]().unsafe_origin_cast[MutUntrackedOrigin]()) != 0:
         return 0
     world.telemetry = tel[]
+    world.clips.value()[].pump_music()
 
     # Cover the next graphics interval plus one PAL callback. Only enqueue complete blocks.
     var dt = frame.dt_seconds if frame.dt_seconds > 0 else Float32(1.0 / 30.0)

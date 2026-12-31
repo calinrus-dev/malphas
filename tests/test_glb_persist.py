@@ -327,9 +327,10 @@ class GlbPersistTests(unittest.TestCase):
             self.send(ask, "save_scene")
         gameplay = self.game / "systems" / "gameplay.mojo"
         gameplay.write_text(
-            "from ecs import World\nfrom input import InputActionMap\nfrom sim_runtime import sim_play_music\n\n\n"
+            "from ecs import World\nfrom input import InputActionMap\nfrom sim_runtime import sim_clips, sim_play_clip\n\n\n"
             "def tick(mut world: World, keys: InputActionMap, dt: Float32):\n"
-            '    _ = sim_play_music(world, "assets/tone.wav")\n', encoding="utf-8")
+            "    if sim_clips(world).value()[].plays == 0:\n"
+            '        _ = sim_play_clip(world, "assets/tone.wav", looping=True)\n', encoding="utf-8")
         tone = self.game / "assets" / "tone.wav"
 
         def wave_file(cycle: int) -> bytes:

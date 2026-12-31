@@ -4,17 +4,20 @@ from std.math import sqrt
 from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils import StaticTuple
+from abi.host import StreamCompletion, StreamTable
 from phx_audio.arena import AUDIO_ALIGN, AudioArena, PHX_AUD_ERR_FULL, PHX_AUD_ERR_OOM, PHX_AUD_OK, align_up, ptr_imm, ptr_mut
 from phx_audio.clips import BUS_MASTER, BUS_MUSIC, BUS_SFX, ClipBank, ClipId, ClipMixer, GainRamp
 from phx_audio.resampler import PolyphaseResampler, RESAMP_HALF
 from phx_audio.voices import AudioClipDesc
 from phx_audio.wav_mem import WavHeader
+from .music_stream import MUSIC_DECK_BYTES, MUSIC_DECKS, MusicDeck
 
 comptime AUDIO_CLIP_VOICES: Int = 32
 comptime AUDIO_MAX_CLIPS: Int = 64
 comptime AUDIO_CLIP_BYTES: Int = 32 * 1024 * 1024  # Decoded samples of all clips: 95 s of stereo at 44.1 kHz
 comptime AUDIO_ERR_FULL: Int32 = PHX_AUD_ERR_FULL
 comptime CLIP_PATH_BYTES: Int = 64  # With a zero at the end
+comptime AUDIO_MUSIC_BYTES: Int = MUSIC_DECKS * MUSIC_DECK_BYTES
 
 
 enum AudioBus(TrivialRegisterPassable, Equatable):
@@ -43,6 +46,10 @@ struct ClipVoices(Copyable, Movable):
     var paths: Array[StaticTuple[UInt8, CLIP_PATH_BYTES], AUDIO_MAX_CLIPS]  # Empty for a clip without one, or if it is longer
     var count: Int
     var synth_gain: GainRamp  # Of the foley and modal voices, which the mixer never sees
+    var decks: Array[MusicDeck, MUSIC_DECKS]
+    var tracks: Int  # Started since the reset. The next one takes the deck that the last one did not
+    var music_pages: Optional[OpaquePointer[MutUntrackedOrigin]]  # `AUDIO_MUSIC_BYTES` for the decks, from the first track on
+    var stream: Optional[StreamTable]  # Of the host, also for the wait before the pages go
 
     def __init__(out self):
         self.mixer = ClipMixer()
@@ -53,6 +60,10 @@ struct ClipVoices(Copyable, Movable):
         self.paths = Array[StaticTuple[UInt8, CLIP_PATH_BYTES], AUDIO_MAX_CLIPS](fill=StaticTuple[UInt8, CLIP_PATH_BYTES](fill=0))
         self.count = 0
         self.synth_gain = GainRamp()
+        self.decks = Array[MusicDeck, MUSIC_DECKS](fill=MusicDeck())
+        self.tracks = 0
+        self.music_pages = None
+        self.stream = None
 
     @staticmethod
     def required_bytes(block_frames: Int) -> Int:
@@ -65,6 +76,10 @@ struct ClipVoices(Copyable, Movable):
         self.samples.reset()
         self.count = 0
         self.synth_gain = GainRamp()
+        self.tracks = 0
+        for i in range(MUSIC_DECKS):
+            self.decks[i].close()
+            self.decks[i].unreported = False
         return self.mixer.init_in_arena(arena, sample_rate, block_frames, AUDIO_CLIP_VOICES, max_clips=AUDIO_MAX_CLIPS + 1)  # See `replace`
 
     def replace(mut self, slot: Int, header: WavHeader, wav: Span[UInt8, _]) -> Int32:
@@ -83,6 +98,7 @@ struct ClipVoices(Copyable, Movable):
             _move_down(clip.desc, clip.converter, start, bytes)
         for v in range(AUDIO_CLIP_VOICES):
             ref voice = self.mixer._voice_ptr(v)[]
+            if self._plays_music(v): continue
             _move_down(voice.clip, voice.converter, start, bytes)
         _ = self.mixer.load_wav(self.samples, wav)  # The old slot still offers its filter.
         self.mixer.bank.num_clips -= 1
@@ -91,7 +107,7 @@ struct ClipVoices(Copyable, Movable):
         var width = sqrt(Float32(fresh.desc.channels) / Float32(old.channels))  # The pan law differs for stereo.
         for v in range(AUDIO_CLIP_VOICES):
             ref voice = self.mixer._voice_ptr(v)[]
-            if not voice.active or voice.clip.pcm_addr != 0: continue
+            if not voice.active or voice.clip.pcm_addr != 0 or self._plays_music(v): continue
             voice.frame = voice.frame * header.sample_rate // old.sample_rate
             voice.active = voice.clip.looping or voice.frame < header.num_frames
             voice.frame %= header.num_frames
@@ -99,6 +115,32 @@ struct ClipVoices(Copyable, Movable):
             voice.clip = fresh.desc; voice.converter = fresh.converter
             voice.pan_l *= width; voice.pan_r *= width
         return PHX_AUD_OK
+
+    def _plays_music(self, slot: Int) -> Bool:
+        """Whether the voice reads the ring of a deck, which is outside of `samples`."""
+        for i in range(MUSIC_DECKS):
+            if Int(self.decks[i].voice.slot) == slot and self.decks[i].is_playing(self.mixer): return True
+        return False
+
+    def pump_music(mut self):
+        """Decodes what the disk has read and asks for more. It never waits."""
+        guard self.stream else:
+            return
+        self._take_reads(wait=False)
+        for i in range(MUSIC_DECKS):
+            self.decks[i].pump(self.mixer, self.stream.value(), UInt64(i))
+
+    def finish_music_reads(mut self):
+        """Waits until the queue has given every read buffer back."""
+        while self.decks[0].reading or self.decks[1].reading:
+            self._take_reads(wait=True)
+
+    def _take_reads(mut self, wait: Bool):
+        var reads = Array[StreamCompletion, MUSIC_DECKS](fill=StreamCompletion.empty())
+        var table = self.stream.value()
+        var count = table.wait(Span(reads)) if wait else table.poll(Span(reads))
+        for i in range(Int(count)):
+            self.decks[Int(reads[i].user_tag)].finish_read(self.mixer, reads[i])
 
 
 def _move_down(mut clip: AudioClipDesc, mut filter: PolyphaseResampler, start: Int, bytes: Int):

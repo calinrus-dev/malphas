@@ -8,11 +8,14 @@ from std.os import remove
 from std.sys import CompilationTarget
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from std.utils import StaticTuple
-from abi.host import FileEntry, FileTable, FrameState, HostIoTable
+from abi.host import (
+    AudioTable, AudioTelemetry, FileEntry, FileTable, FrameState, HostIoTable, StreamCompletion, StreamReadDesc, StreamTable,
+)
 from audio import (
     AUDIO_BLOCK_FRAMES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAT_METAL, AUDIO_MAX_CLIPS, AudioBus, MalphasAudioWorld,
     audio_find_clip, audio_load_wav_clip, audio_play_clip, audio_render_block, audio_replace_wav_clip, audio_reset_playback,
-    audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip, audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
+    audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip, audio_tick_host, audio_trigger_modal_impact, audio_world_destroy,
+    audio_world_init,
 )
 from ecs import World
 from math.vec import Vec3f
@@ -21,21 +24,35 @@ from phx_audio.wav_mem import (
 )
 from scene.scene_runtime import scene_world_init
 from sim_runtime import (
-    CLIP_CAPACITY, LiveFiles, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip, sim_play_music,
-    sim_set_bus_gain, sim_set_bus_mute, sim_stop_clip, sim_world_destroy,
+    CLIP_CAPACITY, ClipPlay, LiveFiles, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip,
+    sim_play_music, sim_set_bus_gain, sim_set_bus_mute, sim_stop_clip, sim_world_destroy,
 )
 from vfs.archive import MpakEntryMode, MpakWriter, mpak_write_add_span, mpak_write_begin_span, mpak_write_finish_status
+
+
+def _page_count() -> Optional[Pointer[Int64, MutUntrackedOrigin]]:
+    """Bytes of pages in use while a test counts them. The callbacks have no context, so the address is in the environment."""
+    var text = external_call["getenv", Int](StaticString("CLIP_TEST_PAGES\0").unsafe_ptr())
+    if text == 0:
+        return None
+    return Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=external_call["strtoll", Int](text, Int(0), Int32(10)))
 
 
 def _alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
     var bytes = (size + 63) & ~63
     var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](UInt64(64), bytes)
     _ = external_call["memset", Int](p, Int32(0), bytes)
+    var count = _page_count()
+    if count:
+        count.value()[] += Int64(size)
     return p
 
 
 def _free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
     external_call["free", NoneType](ptr)
+    var count = _page_count()
+    if count:
+        count.value()[] -= Int64(size)
 
 
 def _read_file(
@@ -281,10 +298,7 @@ def test_a_changed_file_loads_once_it_is_complete() raises:
     var files = Pointer(to=words).unsafe_bitcast[FileTable]()[]
     files.list_files_fn = _list_files
     var io = HostIoTable(_read_file, _write_file, 0, 0, 0, UInt64(Int(Pointer(to=files))))
-    var frame = FrameState(
-        0, 0.0, 0.0, 0, 0, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    )
+    var frame = _frame()
     frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
     var audio = _dry_world()
     var world = World.empty(); var authored = World.empty()
@@ -428,6 +442,455 @@ def test_a_project_plays_its_files_and_the_entries_of_its_packs() raises:
     remove("build/clip_tone.wav")
     remove("build/clip_pack.mpak")
     audio_world_destroy(audio, _free)
+    sim_world_destroy(world, _free)
+
+
+comptime NEVER: Int = 1 << 30
+comptime TICK_FRAMES: Int = 1024  # What `audio_tick_host` renders for a frame of 1/60 s on an empty device
+
+
+@fieldwise_init
+struct FakeRead(TrivialRegisterPassable):
+    var desc: StreamReadDesc
+    var file: Int
+    var polls: Int
+
+
+struct FakeHost(Movable):
+    """The disk and the sound device of a host. A read ends at the first poll after `delay` others."""
+
+    var reads: List[FakeRead]
+    var delay: Int
+    var full: Bool
+    var broken: Bool
+    var waits: Int
+    var misuse: Int  # Reads over 64 KiB, or into the buffer of another read
+    var pcm: List[Float32]
+
+    def __init__(out self):
+        self.reads = List[FakeRead]()
+        self.delay = 0
+        self.full = False; self.broken = False
+        self.waits = 0; self.misuse = 0
+        self.pcm = List[Float32]()
+
+
+def _submit(ctx: OpaquePointer[MutUntrackedOrigin], desc: OpaquePointer[ImmAnyOrigin]) abi("C") -> Int32:
+    """Opens the file at once, as the hosts do, and leaves noise in the buffer."""
+    ref host = ctx.unsafe_bitcast[FakeHost]()[]
+    if host.full:
+        return -2
+    var read = desc.unsafe_bitcast[StreamReadDesc]()[]
+    host.misuse += Int(read.byte_count > 65536)
+    for i in range(len(host.reads)):
+        host.misuse += Int(Int(host.reads[i].desc.dst_buf) == Int(read.dst_buf))
+    var path = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(read.path_ptr))
+    var file = external_call["fopen", Int](path, StaticString("rb\0").unsafe_ptr())
+    if file == 0:
+        return -3
+    _ = external_call["memset", Int](read.dst_buf, Int32(0x5A), read.byte_count)
+    host.reads.append(FakeRead(read, file, 0))
+    return 0
+
+
+def _finish(req: FakeRead, broken: Bool, into: OpaquePointer[MutUntrackedOrigin], at: Int):
+    _ = external_call["fseek", Int32](req.file, Int64(req.desc.file_offset), Int32(0))
+    var size = UInt64(0)
+    if not broken:
+        size = external_call["fread", UInt64](req.desc.dst_buf, UInt64(1), req.desc.byte_count, req.file)
+    _ = external_call["fclose", Int32](req.file)
+    var status = Int32(-3) if broken else Int32(0)
+    into.unsafe_bitcast[StreamCompletion]()[unsafe_offset=at] = StreamCompletion(req.desc.user_tag, size, status, 0)
+
+
+def _poll(ctx: OpaquePointer[MutUntrackedOrigin], into: OpaquePointer[MutUntrackedOrigin], capacity: UInt32) abi("C") -> UInt32:
+    ref host = ctx.unsafe_bitcast[FakeHost]()[]
+    var left = List[FakeRead]()
+    var done = 0
+    for i in range(len(host.reads)):
+        var read = host.reads[i]
+        read.polls += 1
+        if read.polls > host.delay and done < Int(capacity):
+            _finish(read, host.broken, into, done)
+            done += 1
+        else:
+            left.append(read)
+    host.reads = left^
+    return UInt32(done)
+
+
+def _wait(ctx: OpaquePointer[MutUntrackedOrigin], into: OpaquePointer[MutUntrackedOrigin], capacity: UInt32) abi("C") -> UInt32:
+    ref host = ctx.unsafe_bitcast[FakeHost]()[]
+    host.waits += 1
+    if len(host.reads) == 0:
+        return 0
+    _finish(host.reads.pop(), host.broken, into, 0)
+    return 1
+
+
+def _open(ctx: OpaquePointer[MutUntrackedOrigin], rate: UInt32, channels: UInt32, backend: UInt32) abi("C") -> Int32:
+    return 0
+
+
+def _close(ctx: OpaquePointer[MutUntrackedOrigin]) abi("C"):
+    pass
+
+
+def _push(ctx: OpaquePointer[MutUntrackedOrigin], pcm: Pointer[Float32, ImmAnyOrigin], frames: UInt32) abi("C") -> UInt32:
+    ref host = ctx.unsafe_bitcast[FakeHost]()[]
+    for i in range(2 * Int(frames)):
+        host.pcm.append(pcm[unsafe_offset=i])
+    return frames
+
+
+def _stats(ctx: OpaquePointer[MutUntrackedOrigin], into: OpaquePointer[MutUntrackedOrigin]) abi("C") -> Int32:
+    into.unsafe_bitcast[AudioTelemetry]()[] = AudioTelemetry.empty()
+    return 0
+
+
+def _length_of(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    """Never gives the bytes of a file, so music has to come through the stream table."""
+    return _read_file(path, dst, 0, size)
+
+
+def _frame() -> FrameState:
+    return FrameState(
+        0, 1.0 / 60.0, 0.0, 0, 0, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    )
+
+
+def _tick(mut world: World, mut audio: MalphasAudioWorld, mut host: FakeHost, paused: Bool = False) -> Int:
+    """What a host does after a tick of the project in `build`. Returns how many files it has to log."""
+    var ctx = Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]().unsafe_bitcast[NoneType]()
+    var stream = StreamTable(ctx, _submit, _poll, _wait, 16, 1)
+    var words = Array[UInt64, 8](fill=UInt64(Int(ctx)))  # The other callbacks are not called.
+    var device = Pointer(to=words).unsafe_bitcast[AudioTable]()[]
+    device.open_stream = _open; device.close_stream = _close
+    device.push_pcm = _push; device.get_telemetry = _stats
+    var io = HostIoTable(
+        _length_of, _write_file, UInt64(Int(Pointer(to=device))), 0, UInt64(Int(Pointer(to=stream))),
+    )
+    var logged = sim_drain_clips(world, audio, io, StaticString("build\0").unsafe_ptr().as_unsafe_any_origin())
+    var frame = _frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    _ = audio_tick_host(audio, frame, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, paused=paused)
+    keep(words); keep(device); keep(stream); keep(io)
+    return logged
+
+
+def _project() raises -> World:
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
+    sim_bind_clip_resource(world)
+    return world^
+
+
+def _write_wav(name: String, wav: Span[UInt8, _]) raises:
+    with open("build/" + name, "w") as f:
+        f.write_bytes(wav)
+
+
+def _song(frames: Int, channels: Int = 2, rate: Int = 48000, bits: Int = 16, filled: Int = NEVER) raises -> List[UInt8]:
+    """A WAV of noise up to a quarter of full scale, without a silent frame among the first `filled`."""
+    var bytes = bits // 8
+    var wav = List[UInt8](length=wav_encoded_size(frames, channels, bits), fill=0)
+    assert_equal(write_wav_header_memory(Int(wav.unsafe_ptr()), len(wav), rate, channels, bits, frames * channels * bytes), 44)
+    var state = UInt32(0x9E3779B9)
+    for i in range(min(frames, filled) * channels):
+        var level = 64 + _random_below(state, 8000)
+        _put(wav, 44 + i * bytes, UInt32(level) if bits == 16 else bitcast[DType.uint32](Float32(level) / 32768.0), bytes)
+    return wav^
+
+
+def _heard(pcm: List[Float32]) -> List[Float32]:
+    """The frames that are not silent."""
+    var heard = List[Float32]()
+    for i in range(len(pcm) // 2):
+        if pcm[2 * i] != 0.0 or pcm[2 * i + 1] != 0.0:
+            heard.append(pcm[2 * i]); heard.append(pcm[2 * i + 1])
+    return heard^
+
+
+def _whole_clip(wav: List[UInt8], frames: Int) raises -> List[Float32]:
+    """The first `frames` that are heard when the same file loops as a clip in memory."""
+    var world = _dry_world()
+    _ = audio_play_clip(world, audio_load_wav_clip(world, 1, Span(wav), _alloc), AudioBus.music, looping=True)
+    var pcm = List[Float32]()
+    var out = List[Float32](length=AUDIO_BLOCK_FRAMES * 2, fill=0.0)
+    while len(pcm) < 2 * (frames + 2 * AUDIO_BLOCK_FRAMES):  # The limiter holds back 150 frames.
+        assert_equal(audio_render_block(world, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, Int(out.unsafe_ptr())), Int32(AUDIO_BLOCK_FRAMES))
+        for i in range(len(out)):
+            pcm.append(out[i])
+    audio_world_destroy(world, _free)
+    return _heard(pcm)
+
+
+def _assert_same(pcm: List[Float32], whole: List[Float32], first: Int, frames: Int, label: String = "") raises:
+    var heard = _heard(pcm)
+    assert_true(len(heard) >= 2 * (first + frames) and len(whole) >= 2 * (first + frames), label + ": too short")
+    for i in range(2 * first, 2 * (first + frames)):
+        if heard[i] != whole[i]:
+            raise Error(label, ": frame ", i // 2, " is ", heard[i], " and not ", whole[i])
+
+
+def test_a_song_of_three_minutes_plays_from_disk() raises:
+    var song = _song(8640000, filled=3 * 48000)
+    assert_equal(len(song), 34560044)
+    _write_wav("clip_song.wav", Span(song))
+    var whole = _whole_clip(_song(3 * 48000), 96000)
+    for stalled in [0, 600]:
+        var world = _project(); var audio = _dry_world(); var host = FakeHost()
+        host.delay = NEVER if stalled > 0 else 0
+        _ = sim_play_music(world, "clip_song.wav", fade_ms=0.0)
+        for _ in range(stalled):
+            assert_equal(_tick(world, audio, host), 0)
+        assert_equal(len(_heard(host.pcm)), 0)
+        host.delay = 0
+        for _ in range(100):
+            assert_equal(_tick(world, audio, host), 0)
+        _assert_same(host.pcm, whole, 0, 96000)
+        assert_equal(host.misuse + host.waits, 0)
+        audio_world_destroy(audio, _free)
+        assert_equal(len(host.reads), 0)
+        sim_world_destroy(world, _free)
+    remove("build/clip_song.wav")
+
+
+def test_music_loops_as_a_clip_in_memory() raises:
+    for rate in [8000, 44100, 48000, 96000]:
+        for format in range(4):
+            var channels = 1 + format % 2
+            var bits = 16 * (1 + format // 2)
+            for frames in [1, rate // 10, 71680 // (channels * bits // 8)]:
+                if frames > rate: continue  # More than a second
+                var label = String(rate, " Hz, ", channels, " channels, ", bits, " bits, ", frames, " frames")
+                var wav = _song(frames, channels, rate, bits)
+                _write_wav("clip_loop.wav", Span(wav))
+                # Before the first frame a track has silence, and a clip has its last frames.
+                var second = frames * 48000 // rate + 64
+                var length = frames * 48000 // rate + 512
+                var world = _project(); var audio = _dry_world(); var host = FakeHost()
+                _ = sim_play_music(world, "clip_loop.wav", fade_ms=0.0)
+                for _ in range((second + length) // TICK_FRAMES + 4):
+                    assert_equal(_tick(world, audio, host), 0, label)
+                _assert_same(host.pcm, _whole_clip(wav, second + length), second, length, label)
+                assert_equal(host.misuse + host.waits, 0, label)
+                audio_world_destroy(audio, _free)
+                assert_equal(len(host.reads), 0)
+                sim_world_destroy(world, _free)
+    remove("build/clip_loop.wav")
+
+
+def test_a_slow_read_delays_music_without_loss() raises:
+    var song = _song(8 * 48000)
+    _write_wav("clip_slow.wav", Span(song))
+    var whole = _whole_clip(song, 100000)
+    for polls, gap in [(56, False), (141, True)]:  # 1.2 s and 3 s. The ring holds 1.36 s.
+        var world = _project(); var audio = _dry_world(); var host = FakeHost()
+        _ = sim_play_music(world, "clip_slow.wav", fade_ms=0.0)
+        for _ in range(20):
+            _ = _tick(world, audio, host)
+        host.delay = polls
+        for _ in range(polls + 16):  # The next read starts within 16 ticks.
+            _ = _tick(world, audio, host)
+        host.delay = 0
+        for _ in range(30):
+            _ = _tick(world, audio, host)
+        var silent = (len(host.pcm) - len(_heard(host.pcm))) // 2
+        assert_equal(silent > 4 * TICK_FRAMES, gap, String(silent))
+        _assert_same(host.pcm, whole, 0, 100000)
+        assert_equal(host.waits, 0)
+        audio_world_destroy(audio, _free)
+        assert_equal(len(host.reads), 0)
+        sim_world_destroy(world, _free)
+    remove("build/clip_slow.wav")
+
+
+def test_music_stops_restarts_and_closes_with_reads_in_flight() raises:
+    var pages = external_call["calloc", Pointer[Int64, MutUntrackedOrigin]](UInt64(1), UInt64(8))
+    var address = String(Int(pages), "\0")
+    _ = external_call["setenv", Int32](StaticString("CLIP_TEST_PAGES\0").unsafe_ptr(), address.unsafe_ptr(), Int32(1))
+    keep(address)
+    var song = _song(4 * 48000)
+    var names: List[StaticString] = ["clip_a.wav", "clip_b.wav", "clip_c.wav"]
+    for name in names:
+        _write_wav(String(name), Span(song))
+    var whole = _whole_clip(song, 35000)
+    var world = _project(); var audio = _dry_world(); var host = FakeHost()
+
+    # A pause stops the song between two frames.
+    var play = sim_play_music(world, names[0], fade_ms=0.0)
+    for tick in range(45):
+        var before = len(host.pcm)
+        var paused = tick >= 20 and tick < 25
+        _ = _tick(world, audio, host, paused)
+        assert_equal(len(host.pcm) == before, paused)
+    _assert_same(host.pcm, whole, 0, 35000)
+    assert_true(sim_stop_clip(world, play, 0.0))
+    _ = _tick(world, audio, host)
+    assert_equal(_voices(audio), 0)
+
+    # Each track fades for 0.5 s, and the third one cuts the first.
+    for name in names:
+        _ = sim_play_music(world, name)
+        for _ in range(4):
+            _ = _tick(world, audio, host)
+        assert_equal(_voices(audio), 1 if name == names[0] else 2)
+    for _ in range(30):
+        _ = _tick(world, audio, host)
+    assert_equal(_voices(audio), 1)
+
+    # A restart does not wait for the reads of either deck, and nothing reuses their buffers before they end.
+    host.delay = NEVER
+    _ = sim_play_music(world, names[0])  # The track before it reads on while it fades.
+    for _ in range(20):
+        _ = _tick(world, audio, host)
+    assert_equal(len(host.reads), 2)
+    audio_reset_playback(audio)
+    sim_clips(world).value()[].music = ClipPlay.NONE
+    assert_equal(_voices(audio), 0)
+    host.pcm = List[Float32]()
+    _ = sim_play_music(world, names[1], fade_ms=0.0)
+    _ = sim_play_music(world, names[0], fade_ms=0.0)
+    for _ in range(3):
+        _ = _tick(world, audio, host)
+    assert_equal(len(host.reads), 2)
+    host.delay = 0
+    for _ in range(45):
+        _ = _tick(world, audio, host)
+    _assert_same(host.pcm, whole, 0, 35000)
+    assert_equal(host.misuse + host.waits, 0)
+
+    host.delay = NEVER
+    _ = sim_play_music(world, names[2])
+    _ = _tick(world, audio, host)
+    assert_true(len(host.reads) > 0)
+    audio_world_destroy(audio, _free)
+    assert_equal(len(host.reads), 0)
+    assert_true(host.waits > 0)
+    sim_world_destroy(world, _free)
+    assert_equal(pages[], Int64(0))
+    _ = external_call["unsetenv", Int32](StaticString("CLIP_TEST_PAGES\0").unsafe_ptr())
+    for name in names:
+        remove("build/" + String(name))
+
+
+def test_a_track_that_fails_is_logged_once() raises:
+    var good = _song(48000)
+    var whole = _whole_clip(good, 10000)
+    _put(good, 40, 0xFFFFFFFF, 4)  # As an encoder that streams leaves it. The file ends the song.
+    _write_wav("clip_good.wav", Span(good))
+    var bad = List[List[UInt8]]()
+    for _ in range(4):
+        bad.append(_small_wav(2, 16))
+    bad[0][0] = 0
+    _put(bad[1], 24, 200000, 4)  # Rate
+    _put(bad[2], 40, 0, 4)  # Size of the samples
+    _put(bad[3], 34, 24, 2)  # Bits
+    bad.append(_small_wav(3, 16))
+    bad.append(_small_wav(2, 16, 70000))  # The samples start after the first read.
+    var damaged = len(bad)
+    for _ in range(2):  # A read error while the song plays, and a file that is cut.
+        bad.append(good.copy())
+    for case_ in range(len(bad)):
+        var label = String("case ", case_)
+        var world = _project(); var audio = _dry_world(); var host = FakeHost()
+        _write_wav("clip_bad.wav", Span(bad[case_]))
+        var logged = 0
+        for tick in range(130):
+            host.broken = case_ == damaged and tick >= 10
+            if case_ > damaged and tick == 10:
+                _write_wav("clip_bad.wav", Span(good)[: len(good) // 2])
+            _ = sim_play_music(world, "clip_bad.wav", fade_ms=0.0)  # As a system that asks in every tick
+            var failed = _tick(world, audio, host)
+            assert_true(failed == 0 or sim_clips(world).value()[].requests[0].path == "clip_bad.wav", label)
+            logged += failed
+        assert_equal(logged, 1, label)
+        assert_equal(len(_heard(host.pcm)) > 0, case_ >= damaged, label)  # What the ring held
+        for i in range(2 * TICK_FRAMES):
+            assert_equal(host.pcm[len(host.pcm) - 1 - i], Float32(0.0), label)
+
+        host.broken = False
+        host.pcm = List[Float32]()
+        _ = sim_play_music(world, "clip_good.wav", fade_ms=0.0)
+        for _ in range(15):
+            assert_equal(_tick(world, audio, host), 0, label)
+        _assert_same(host.pcm, whole, 0, 10000, label)
+        assert_equal(_voices(audio), 1, label)
+        assert_equal(host.misuse + host.waits, 0, label)
+        audio_world_destroy(audio, _free)
+        assert_equal(len(host.reads), 0)
+        sim_world_destroy(world, _free)
+
+    # A missing file is refused at once, and a full queue only delays a song.
+    var world = _project(); var audio = _dry_world(); var host = FakeHost()
+    for tick in range(3):
+        _ = sim_play_music(world, "clip_none.wav")
+        assert_equal(_tick(world, audio, host), Int(tick == 0))
+    host.full = True
+    _ = sim_play_music(world, "clip_good.wav", fade_ms=0.0)
+    for tick in range(20):
+        host.full = tick < 5
+        assert_equal(_tick(world, audio, host), 0)
+    _assert_same(host.pcm, whole, 0, 10000)
+    audio_world_destroy(audio, _free)
+    assert_equal(len(host.reads), 0)
+    sim_world_destroy(world, _free)
+    remove("build/clip_good.wav")
+    remove("build/clip_bad.wav")
+
+
+def _ramp(seconds: Int, rate: Int, slope: Float32) raises -> List[UInt8]:
+    """A mono WAV whose level tells the second."""
+    var pcm = List[Float32](length=seconds * rate, fill=0.0)
+    for i in range(len(pcm)):
+        pcm[i] = slope * Float32(i) / Float32(rate)
+    var wav = List[UInt8](length=wav_encoded_size(len(pcm), 1, 16), fill=0)
+    assert_equal(encode_wav_f32_to_memory(Int(pcm.unsafe_ptr()), len(pcm), 1, rate, 16, Int(wav.unsafe_ptr()), len(wav)), len(wav))
+    keep(pcm)
+    return wav^
+
+
+def test_a_changed_song_goes_on_at_the_same_second() raises:
+    var root = StaticString("build\0").unsafe_ptr().as_unsafe_any_origin()
+    var words = Array[UInt64, 4](fill=UInt64(Int(root)))  # Only `list_files_fn` may be called.
+    var files = Pointer(to=words).unsafe_bitcast[FileTable]()[]
+    files.list_files_fn = _list_files
+    var io = HostIoTable(_length_of, _write_file, 0, 0, 0, UInt64(Int(Pointer(to=files))))
+    var frame = _frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var world = _project(); var authored = World.empty(); var audio = _dry_world(); var host = FakeHost()
+    var live = LiveFiles()
+    var first = _ramp(4, 48000, 0.0625)
+    var changed = _ramp(5, 44100, -0.0625)
+    _write_wav("clip_live.wav", Span(first))
+    _ = sim_play_music(world, "clip_live.wav", fade_ms=0.0)
+    var reloads = 0
+    var logged = 0
+    for step in range(3):
+        if step > 0:  # Half of the new version is silent and logged. The rest brings the song back.
+            _write_wav("clip_live.wav", Span(changed)[: len(changed) * step // 2])
+            live.woken = True
+        for _ in range(30):
+            logged += _tick(world, audio, host)
+            frame.time_seconds += 0.02
+            _ = live.reload(world, authored, audio, frame, root, True, _alloc, _free)
+            reloads += Int(live.note.view() == "Reloaded clip_live.wav")
+    assert_equal(reloads, 2)
+    assert_equal(logged, 1)
+    var heard = _heard(host.pcm)
+    var seconds = Float32(len(heard) // 2) / 48000.0
+    assert_true(seconds > 0.8, String(seconds))
+    # A mono file has -3 dB on each side. The tolerance is 0.01 s.
+    assert_almost_equal(heard[len(heard) - 1], Float32(-0.0625 * 0.70710678) * seconds, atol=4.5e-4)
+
+    remove("build/clip_live.wav")
+    keep(words); keep(files); keep(io)
+    audio_world_destroy(audio, _free)
+    assert_equal(len(host.reads), 0)
     sim_world_destroy(world, _free)
 
 

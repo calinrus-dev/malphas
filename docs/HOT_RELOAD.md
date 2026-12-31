@@ -62,7 +62,8 @@ The host only wakes the core, which finds the file itself: it lists the folders 
 - The change is no step of its own in Undo. Every Undo step, checkpoint and restart shows the new version. If an object changed its size or place, the scene counts as unsaved.
 - During Play the running scene and the one behind it both change. Bodies that took their shape from the mesh are built again and keep their velocity.
 - Voices of a `.wav` go on at the same second. A clip in an `.mpak` follows the pack.
-- A damaged or half-written file is refused before anything changes. One error, such as `assets/model.glb keeps its last version`, gives the reason, and the file is not tried again until it changes. The same holds if the mesh pool cannot be rebuilt. An empty or locked file waits, and a deleted one stays live.
+- Music that plays from disk opens the new version at the same second, after a gap of two frames or more. It keeps no older version in memory, so a damaged file silences the track until the next good one. The log says `Reloaded` when it opens the file, and then names the file if it cannot be read.
+- Any other damaged or half-written file is refused before anything changes. One error, such as `assets/model.glb keeps its last version`, gives the reason, and the file is not tried again until it changes. The same holds if the mesh pool cannot be rebuilt. An empty or locked file waits, and a deleted one stays live.
 
 Known limits:
 
@@ -75,6 +76,7 @@ Known limits:
 - Folders reached through a link do not reload, and `malphas playtest` uses links. A check sees the first 4096 files of a folder by name, and up to 256 files of a project, with paths of at most 63 bytes.
 - The Player does not see changes in subfolders, or any on macOS. Workbench sees both while it draws.
 - A file saved while its scene is still loading needs one more save.
+- Music that is overwritten with another format while it plays can sound wrong until the reload.
 - Each change of a sound between two sample rates other than that of the mixer (for example 44.1 and 48 kHz) leaves a filter of 8 KiB in the clip memory until Stop when no other clip uses it.
 
 ## Observers and Hooks of Project Systems

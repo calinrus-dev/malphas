@@ -22,12 +22,18 @@ from .clip_playback import (
     audio_find_clip,
     audio_load_wav_clip,
     audio_play_clip,
+    audio_play_music,
+    audio_reload_music,
     audio_replace_wav_clip,
     audio_set_bus_gain,
     audio_set_bus_mute,
     audio_stop_clip,
+    audio_take_failed_music,
 )
-from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AudioBus
+from .clip_voices import (
+    AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AUDIO_MUSIC_BYTES, CLIP_PATH_BYTES, AudioBus,
+)
+from .music_stream import MUSIC_DECKS
 from .foley_bridge import foley_kind_from_u32
 from .impact_material import AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AUDIO_MAT_WOOD
 from .modal_synth import (

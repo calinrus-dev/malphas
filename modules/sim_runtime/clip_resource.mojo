@@ -5,7 +5,8 @@ from std.sys import size_of
 from abi.host import HostIoTable
 from audio import (
     AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AudioBus, ClipId, MalphasAudioWorld, VoiceHandle, audio_find_clip,
-    audio_load_wav_clip, audio_play_clip, audio_replace_wav_clip, audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip,
+    audio_load_wav_clip, audio_play_clip, audio_play_music, audio_replace_wav_clip, audio_set_bus_gain, audio_set_bus_mute,
+    audio_stop_clip, audio_take_failed_music,
 )
 from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -191,8 +192,8 @@ def sim_drain_clips(
     """Carries out the requests of a project tick and empties the queue. The host calls it right after the tick, while the
     library that holds the paths is open. `root` is the folder of the project as a C string.
 
-    Returns how many clips could not be loaded. Their requests are now the first ones of `sim_clips(ecs)`, for the log.
-    Each one comes up once.
+    Returns how many files could not be loaded, with the music that failed since the last tick. Their requests are now the
+    first ones of `sim_clips(ecs)`, for the log. Each one comes up once.
     """
     var alloc_fn = _alloc_of(ecs)
     var free_fn = _free_of(ecs)
@@ -207,15 +208,18 @@ def sim_drain_clips(
             case ClipOp.play:
                 _fade_out(audio, queue, request.ended, request.fade_ms)
                 var key = vfs_fnv1a_64_span(request.path.as_bytes())
-                var clip = audio_find_clip(audio, key)
-                if not clip:
-                    clip = _load_clip(audio, io, root, request.path, key, alloc_fn, free_fn)
-                    if not clip.value().is_ok():
-                        queue.requests[refused] = request
-                        refused += 1
-                var voice = audio_play_clip(
-                    audio, clip.value(), request.bus, request.gain, request.pan, request.on, request.fade_ms
-                )
+                var streamed = _stream_music(audio, io, root, request, key, alloc_fn)
+                if not streamed:
+                    var clip = audio_find_clip(audio, key)
+                    if not clip:
+                        clip = _load_clip(audio, io, root, request.path, key, alloc_fn, free_fn)
+                        if not clip.value().is_ok():
+                            queue.requests[refused] = request
+                            refused += 1
+                    streamed = audio_play_clip(
+                        audio, clip.value(), request.bus, request.gain, request.pan, request.on, request.fade_ms
+                    )
+                var voice = streamed.value()
                 if voice.is_ok():
                     queue.voices[Int(voice.slot)] = voice
                     queue.voice_plays[Int(voice.slot)] = request.play
@@ -227,7 +231,33 @@ def sim_drain_clips(
             case ClipOp.bus_gain: audio_set_bus_gain(audio, request.bus, request.gain, request.fade_ms)
             case ClipOp.bus_mute: audio_set_bus_mute(audio, request.bus, request.on, request.fade_ms)
     queue.count = 0
+    while refused < CLIP_CAPACITY:
+        var failed = audio_take_failed_music(audio)
+        if not failed: break
+        queue.requests[refused].path = failed.value()
+        refused += 1
     return refused
+
+
+def _stream_music(
+    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], request: ClipRequest, key: UInt64,
+    alloc_fn: AllocPagesFn,
+) -> Optional[VoiceHandle]:
+    """Plays a loose file of the music bus from disk. None for an entry of a pack, on a host without a stream table, and for
+    a file that is missing or gets no memory. Those go on as a clip, which reports what it cannot load."""
+    var name = request.path.as_bytes()
+    var table = io.stream_table()
+    if request.bus != AudioBus.music or not table or _file_length(name) < len(name): return None
+    var file = project_file_path(root, name)
+    var size = io.file_size(file.unsafe_ptr().as_imm())
+    if size == 0: return None
+    var folder = 0
+    while folder < 240 and root[unsafe_offset=folder] != 0: folder += 1  # Matches project_file_path and avoids LLVM lowering to strlen.
+    var voice = audio_play_music(
+        audio, table.value(), Span(file), folder + 1, key, Int(size), request.gain, request.fade_ms, alloc_fn
+    )
+    if voice.is_ok() or voice.slot == AUDIO_ERR_FULL: return voice
+    return None
 
 
 def _fade_out(mut audio: MalphasAudioWorld, queue: ClipQueue, play: ClipPlay, fade_ms: Float32):
@@ -264,11 +294,14 @@ def _load_clip(
 
 
 def sim_reload_clips(
-    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], file: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], file: UInt64, alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn, streamed: Bool,
 ) -> Bool:
-    """Reads the clips of a changed file again, whose path has the hash `file`. False if one keeps its last version."""
+    """Reads the clips of a changed file again, whose path has the hash `file`. False if one keeps its last version. When a
+    deck plays the file (`streamed`), a clip that was refused while it was missing stays without samples."""
     var ok = True
     for i in range(audio.clips.value()[].count):
+        if streamed and not audio.clips.value()[].loaded[i].is_ok(): continue
         var clip = MeshAssetRef(audio.clips.value()[].paths[i], 0, 0, 0)  # For its `file`
         if vfs_fnv1a_64_span(clip.file()[: _file_length(clip.file())]) == file:
             ok = _load_clip(audio, io, root, StringSpan(unsafe_from_utf8=clip.file()), audio.clips.value()[].keys[i], alloc_fn, free_fn, True).is_ok() and ok

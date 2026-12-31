@@ -155,7 +155,7 @@ class Player:
     def __init__(self, launcher: Path, display: int) -> None:
         env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
         env |= {"DISPLAY": f":{display}", "MALPHAS_BACKEND": "xcb", "MALPHAS_AUDIO_BACKEND": "null",
-                "MALPHAS_SAVE_DIR": str(launcher.parents[2] / "saves")}
+                "MALPHAS_STRICT": "1", "MALPHAS_SAVE_DIR": str(launcher.parents[2] / "saves")}
         self.process = subprocess.Popen(
             [launcher, "--width", str(WIDTH), "--height", str(HEIGHT)],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
