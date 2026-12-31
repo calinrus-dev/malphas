@@ -3,6 +3,7 @@
 from std.reflection import reflect
 from std.sys import size_of
 from ecs import World
+from ecs.archetype import HierarchyNode
 from ecs.planar_meta import _fnv_slice, _fnv_u64
 from ecs.registry import ResourceSlot
 from ecs.saved_state import SavedRecord, StateWriter
@@ -13,8 +14,9 @@ from input import InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
 from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
+from scene.scene_state import SceneState
 from .clip_resource import ClipQueue, ClipRequest
-from .cue_resource import CueQueue
+from .cue_resource import CueQueue, SoundCue
 from .hud_resource import HudOverlay
 from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
@@ -39,11 +41,14 @@ def _shared_types() -> UInt64:
     hash = _fnv_u64(hash, UInt64(OFF_FIELD_DEFAULTS))
     hash = _fnv_u64(hash, PHYSICS_WORLD_SCHEMA_HASH)
     hash = _fold[World](hash)
+    hash = _fold[HierarchyNode](hash)
     hash = _fold[ResourceSlot](hash)
     hash = _fold[SavedRecord](hash)
     hash = _fold[StateWriter](hash)
     hash = _fold[InputActionMap](hash)
+    hash = _fold[SceneState](hash)
     hash = _fold[CueQueue](hash)
+    hash = _fold[SoundCue](hash)
     hash = _fold[ClipQueue](hash)
     hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)

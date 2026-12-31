@@ -13,7 +13,7 @@ from abi.host import (
     EVENT_FOCUS_LOST, EVENT_GAMEPAD_AXIS, EVENT_GAMEPAD_BTN, EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_DELTA,
     EVENT_POINTER_MOV, EVENT_POINTER_SCROLL, FRAME_FLAG_POINTER_CAPTURE, FRAME_FLAG_PROJECT, FRAME_FLAG_TOGGLE_FULLSCREEN,
     KEY_DELETE, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F11, KEY_TAB, KEY_UP, MALPHAS_ABI_VERSION, MESH_POOL_BUILTIN, MOD_SHIFT, MOUSE_LEFT, MOUSE_RELEASE_BIT, MOUSE_RIGHT, VK_CAP_REBAR, AnimClipDesc,
-    FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
+    ComponentSchema, FrameState, GpuTelemetry, HostIoTable, HostTable, InputEvent, ParticleEmitFn, ParticleEmitter, VkCaps,
 )
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed
 from anim_runtime.skin_runtime import (
@@ -30,7 +30,7 @@ from audio.modal_voices import MODAL_VOICES_PER_MATERIAL
 from ecs import Changed, Entity, Query, Read, World
 from ecs.archetype import OBS_ON_SET, entity_generation, entity_index, make_entity_id
 from ecs.handle import Sparse
-from ecs.planar_meta import Cold, schema_hash_of
+from ecs.planar_meta import Cold, _fnv_u64, schema_hash_of
 from ecs.world_memory import free_pages
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import (
@@ -60,7 +60,7 @@ from input import (
 from math.vec import Vec3f
 from math.xform import Quat
 from physics import PhysicsWorld, body_handle_index, physics_world_destroy
-from player.entry_player import PlayerWorldState, malphas_init, malphas_shutdown, malphas_tick
+from player.entry_player import PLAYER_SCHEMA_HASH, PlayerWorldState, malphas_init, malphas_reload, malphas_shutdown, malphas_tick
 from renderer.planner import CameraDataGPU, SceneView, rhi_keep_poses, rhi_sync_scene
 from renderer.pose_blend import DirtyXformPacket, PoseBlend
 from scene.scene_animation import AnimBlend, MorphWeights
@@ -142,7 +142,13 @@ def _dummy_dispatch(fn_ptr: UInt64, ctx: UInt64, count: UInt32, grain: UInt32) a
         job(ctx, 0, count, 0)
 
 
+def _registered() -> Pointer[UInt64, MutUntrackedOrigin]:
+    """Hash of the last schema that a host registered. It sits behind `_ended`."""
+    return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr() + 80)
+
+
 def _dummy_reg_schema(ptr: OpaquePointer[ImmAnyOrigin], count: UInt32) abi("C") -> Int32:
+    _registered()[] = ptr.unsafe_bitcast[ComponentSchema]()[].schema_hash
     return Int32(count)
 
 
@@ -2120,6 +2126,12 @@ def main() raises:
     )
     var hptr = Pointer[HostTable, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))
     assert_equal(malphas_init(hptr), Int32(0))
+    # Literal HIERARCHY_SCHEMA_HASH so the oracle compiles against base before it moved to ecs.world_layout.
+    var schema = _fnv_u64(PLAYER_SCHEMA_HASH, UInt64(0x1B751937A7B3D889))
+    assert_equal(_registered()[], schema)
+    _registered()[] = 0
+    assert_equal(malphas_reload(hptr, pf.world_state_ptr), Int32(0))
+    assert_equal(_registered()[], schema)  # The PAL compares it with the one from init
     var wp = Pointer[PlayerWorldState, MutUntrackedOrigin](unsafe_from_address=Int(pf.world_state_ptr))
     assert_equal(wp[].project_mode, UInt32(1))
     assert_equal(ecs_resolve_role(wp[].ecs, ROLE_SPIN), cube)

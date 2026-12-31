@@ -20,8 +20,10 @@ from math.mat4 import verify_mat4_layout
 from math.vec import TileF32, Vec3f
 from math.xform import verify_xform_layouts
 from ecs import World
+from ecs.planar_meta import _fnv_u64
 from ecs.query import sincos_tile
 from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_mark_all_sim_dirty, verify_ecs_layouts
+from ecs.world_layout import HIERARCHY_SCHEMA_HASH
 from ecs.world_memory import free_pages
 from scene.gpu_slots import verify_gpu_slot_layouts
 from scene.scene_prefabs import scene_populate_default_scene, verify_scene_prefab_layouts
@@ -233,7 +235,8 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
 
 
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
-    var schema = ComponentSchema(PLAYER_SCHEMA_HASH, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
+    comptime hash = _fnv_u64(PLAYER_SCHEMA_HASH, HIERARCHY_SCHEMA_HASH)
+    var schema = ComponentSchema(hash, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
     var sref = Pointer(to=schema)
     var rc = host[].register_schema_fn(sref.as_imm().unsafe_bitcast[NoneType](), 1)
     return -4 if sref[].schema_hash == 0 else rc
