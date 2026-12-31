@@ -55,6 +55,8 @@ LIVE_TESTS = tuple(f"tests/test_{name}.py" for name in (
     "visual_regression", "particles", "user_journey", "playable_slice", "viewport_capture", "text_latin1", "glb_textures",
     "glb_persist", "native_core_launch", "editor_recovery", "skin_instances", "fps_integration",
 ))
+# Test drivers that Pixi tasks run. An oracle lays them over the base like tests/.
+TEST_DRIVER_GLOB = "scripts/test_*.py"
 LIVE_BUILD_TASKS = ("build-pal", "build-shaders", "build-player", "build-editor", "bake-showcase")
 ORACLE_TIMEOUT_S = 1800
 SHELL_META_RE = re.compile(r"[;&|`$<>\\(){}\[\]\n\r]")
@@ -74,7 +76,9 @@ SKIP_LINE_RE = re.compile(r"^\s*(?:SKIP\b|skip \[).*$|^.*\bskipped ['\"].*$|\bsk
 FAILED_NAME_RE = re.compile(r"^(?:FAIL|ERROR): (\w+ \([\w.]+\))", re.MULTILINE)
 ASSERTION_RE = re.compile(r"^FAILED \(failures=\d+|\b[1-9]\d* failed\b|\bstatic assertion failed\b", re.MULTILINE)
 BROKEN_TOOL_RE = re.compile(
-    r"^(?:\S*sh: .*not found|.*No such file or directory: '(?:[\w+-]+|[^'\n]*\bdeps/[^'\n]*)'|.*environment directory has moved.*)$",
+    r"^(?:\S*sh: .*not found|.*No such file or directory: '(?:[\w+-]+|[^'\n]*\bdeps/[^'\n]*)'"
+    # A driver that the PR deletes or renames is still named by the Pixi task of the base.
+    r"|.*can't open file '(?:[^'\n]*/)?scripts/test_\w+\.py'.*|.*environment directory has moved.*)$",
     re.MULTILINE,
 )
 BUILD_ERROR_RE = re.compile(
@@ -475,7 +479,7 @@ def _run_steps(steps: list[list[str]], cwd: Path) -> OracleRun:
 def _new_in_pr(root: Path, base_ref: str, name: str) -> bool:
     """True if product files contain `name`, as a word or a file name, on HEAD and not on the base."""
     def present(ref: str) -> bool:
-        spec = [f":(exclude){prefix}" for prefix in NON_PRODUCT_PREFIXES]
+        spec = [f":(exclude){prefix}" for prefix in NON_PRODUCT_PREFIXES] + [f":(exclude,glob){TEST_DRIVER_GLOB}"]
         if subprocess.run(["git", "grep", "-qwF", "-e", name, ref, "--", *spec], cwd=root, capture_output=True).returncode == 0:
             return True
         paths = _git(root, "ls-tree", "-r", "-z", "--name-only", ref).split("\0")
@@ -514,7 +518,7 @@ def run_oracle_check(root: Path, base_ref: str, cmd_text: str) -> dict:
     native, is_gate = needs_native_job(argv), argv[-1] in SAFE_GATE_SCRIPTS
     changed_tests: list[str] = []
     if not is_gate:
-        diff = _git(root, "diff", "--name-only", "--no-renames", "-z", base_ref, "HEAD", "--", "tests/")
+        diff = _git(root, "diff", "--name-only", "--no-renames", "-z", base_ref, "HEAD", "--", "tests/", f":(glob){TEST_DRIVER_GLOB}")
         changed_tests = [path for path in diff.split("\0") if path]
     result = {"command": cmd_text, "ok": False, "overlaid_tests": changed_tests, "base_clean": None, "base_rc": None, "head_rc": None}
     t0 = time.perf_counter()
