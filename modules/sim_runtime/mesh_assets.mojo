@@ -342,7 +342,7 @@ def sim_load_mesh_swap(
             # A file with the bytes of another import takes that one, and an older host adds the new version at the end.
             replaces = replaces and found.value().first_mesh_id == old.first_mesh_id
             old.instances_ptr = UInt64(Int(copy))
-            var keys = glb_object_keys(found.value(), alloc_fn).or_else(Span[UInt64, MutUntrackedOrigin]())
+            var keys = glb_object_keys(found.value(), alloc_fn, free_fn).or_else(Span[UInt64, MutUntrackedOrigin]())
             return MeshSwap(asset, old, found.value(), keys, bytes, replaces, False, False)
         problem = LogText("The mesh pool could not be rebuilt")
     elif staged[0] != 0:

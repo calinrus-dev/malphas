@@ -2679,7 +2679,7 @@ def test_a_new_version_of_a_mesh_file_keeps_what_the_user_did() raises:
     var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
     # The user made the wall twice as big, moved it to x = 10 and turned it, and gave the tile another material.
     var spawns = [(Float32(10), Float32(8), 5, 11), (Float32(3), Float32(1), 6, 14), (Float32(30), Float32(2), 7, 13)]
-    var keys = glb_object_keys(host.live[0], _tracked_alloc).value()
+    var keys = glb_object_keys(host.live[0], _tracked_alloc, _tracked_free).value()
     var assets = [
         _asset("assets/a.glb", 0, 11, keys[0]), _asset("assets/a.glb", 1, 12, keys[1]), _asset("assets/b.glb", 0, 13),
     ]
