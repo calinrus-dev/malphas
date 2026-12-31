@@ -2108,7 +2108,7 @@ struct _MeshHost:
     """A renderer whose imported files hold the same meshes from `first_mesh_id` on: a slab, a plinth and a flat card."""
     var file: GlbImport
     var full: Bool  # No room for big.glb, which shows when the pool is rebuilt
-    var pooled: Bool  # The pool has ramp.glb already, and a rebuild that leaves big.glb out succeeds
+    var pooled: Int  # How many of ramp.glb and tree.glb the pool has already. A rebuild that leaves big.glb out then succeeds
     var held: Int  # Files in the pool
     var waiting: Int
     var stages: Int
@@ -2123,7 +2123,7 @@ struct _MeshHost:
     def __init__(out self):
         self.file = GlbImport.empty()
         self.full = False
-        self.pooled = False
+        self.pooled = 0
         self.held = 1
         self.waiting = 0
         self.stages = 0
@@ -2165,19 +2165,24 @@ def _import_glb(
             host.path[i] = path.value()[unsafe_offset=i]
             if host.path[i] == 0:
                 break
-        if mesh != 0 and host.pooled and bytes_equal(Span(host.path), "/home/me/game/assets/ramp.glb\0"):
-            host.stages += 1
-        elif mesh != 0:
-            file.first_mesh_id += UInt32(3 * (host.waiting + Int(host.pooled)))
-            file.first_material_id += UInt32(3 * (host.waiting + Int(host.pooled)))
-            host.waiting += 1
+        var place = host.pooled + host.waiting if mesh != 0 else 0
+        var known = False
+        for i in range(host.pooled):
+            var name = StaticString("/home/me/game/assets/ramp.glb\0") if i == 0 else StaticString("/home/me/game/assets/tree.glb\0")
+            if bytes_equal(Span(host.path), name):
+                place = i
+                known = True
+        file.first_mesh_id += UInt32(3 * place)
+        file.first_material_id += UInt32(3 * place)
+        if mesh != 0:
+            host.waiting += Int(not known)
             host.stages += 1
         else:
             host.loads += 1
             if host.full and bytes_equal(Span(host.path), "/home/me/game/assets/big.glb\0"):
                 return -1
     else:
-        var failed = host.full and host.waiting > 0 and not host.pooled
+        var failed = host.full and host.waiting > 0 and host.pooled == 0
         if not host.full:
             host.held = max(host.held, host.waiting)
         host.waiting = 0
@@ -2377,17 +2382,19 @@ def test_scene_follows_the_names_of_its_nodes() raises:
 
 
 def test_scene_loads_its_mesh_files_together() raises:
-    # Both files fit, the batch fails because big.glb does not fit, no path is valid, and the rebuild leaves only big.glb out.
-    var stages: List[Int] = [2, 2, 0, 2]
-    var queries: List[Int] = [2, 1, 0, 2]
-    var loads: List[Int] = [0, 2, 0, 2]
-    var meshes: List[List[Int]] = [[5, 9, 10], [0, 6, 7], [0, 0, 0], [0, 6, 7]]
-    var materials: List[List[Int]] = [[11, 15, 40], [1, 12, 40], [1, 1, 40], [1, 12, 40]]
-    for run in range(4):
+    # Both files fit, the batch fails because big.glb does not fit, no path is valid, and the rebuild leaves only big.glb out,
+    # which comes first or between two files of the pool.
+    var stages: List[Int] = [2, 2, 0, 2, 3]
+    var queries: List[Int] = [2, 1, 0, 2, 2]
+    var loads: List[Int] = [0, 2, 0, 2, 3]
+    var meshes: List[List[Int]] = [[5, 9, 10], [0, 6, 7], [0, 0, 0], [0, 6, 7], [6, 0, 10]]
+    var materials: List[List[Int]] = [[11, 15, 40], [1, 12, 40], [1, 1, 40], [1, 12, 40], [12, 1, 40]]
+    for run in range(5):
         var host = _MeshHost()
         host.publish()
-        host.full = run == 1 or run == 3
-        host.pooled = run == 3
+        host.full = run == 1 or run >= 3
+        host.pooled = max(run - 2, 0)
+        host.held = max(host.pooled, 1)
         var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
         var w = World.empty()
         assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
@@ -2396,6 +2403,8 @@ def test_scene_loads_its_mesh_files_together() raises:
         var assets = [_asset("assets/big.glb", 0, 40), _asset("assets/ramp.glb", 1, 40), _asset("assets/ramp.glb", 2, 39)]
         if run == 2:
             assets = [_asset("../big.glb", 0, 40), _asset("../ramp.glb", 1, 40), _asset("../ramp.glb", 2, 39)]
+        elif run == 4:
+            assets = [_asset("assets/ramp.glb", 1, 40), _asset("assets/big.glb", 0, 40), _asset("assets/tree.glb", 2, 39)]
         var objects = List[UInt64]()
         for asset in assets:
             objects.append(ecs_spawn_archetype(
@@ -2416,6 +2425,34 @@ def test_scene_loads_its_mesh_files_together() raises:
             assert_equal(Int(unpack_mesh_asset_id(meta)), meshes[run][i], String(i))
             assert_equal(Int(unpack_material_id(meta)), materials[run][i], String(i))
         w^.destroy()
+
+
+def test_scene_keeps_a_chosen_material_while_its_file_is_missing() raises:
+    var host = _MeshHost()
+    host.publish()
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    # The user chose slot 1 for the first object. The second has the material of the file.
+    var chosen: List[UInt32] = [1, 40]
+    var objects = List[UInt64]()
+    for i in range(2):
+        objects.append(ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, chosen[i], 0, 30,
+        ))
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[i], cid, _asset("assets/big.glb", UInt32(i), 40)))
+    for session in range(3):  # The host cannot load the file in the first two.
+        host.full = session < 2
+        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+        assert_equal(Bool(result[1]), host.full)
+        for i in range(2):
+            var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
+            var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+            assert_equal(Int(unpack_mesh_asset_id(meta)), 0 if host.full else 5 + i, String(session))
+            assert_equal(Int(unpack_material_id(meta)), 1 if host.full or i == 0 else 12, String(session))
+    w^.destroy()
 
 
 def test_scene_keeps_cubes_on_a_host_without_glb_import() raises:
