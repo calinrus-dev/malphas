@@ -1313,6 +1313,52 @@ def test_snapshots_keep_relation_order_after_reparenting() raises:
         ecs_world_destroy(loaded, _standalone_free)
 
 
+def _linked_tags(w: EcsWorld, index: UInt64) -> String:
+    """The source count, then the local x of each source and each target in list order."""
+    var ends = List[UInt64](length=16, fill=0)
+    var p = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ends.unsafe_ptr()))
+    var sources = relation_collect_sources(w.relations, 0, index, p, 8)
+    var tags = String(sources)
+    for i in range(sources + relation_collect_targets(w.relations, index, 0, p.unsafe_offset(sources), 8)):
+        var rec = w.entities()[unsafe_offset=Int(entity_index(ends[i]))]
+        tags += String(" ", slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=Int(rec.row_in_slab)])
+    keep(ends)
+    return tags^
+
+
+def test_snapshots_keep_relation_order_after_a_despawn() raises:
+    var live = _world_reacting_to(-1, 0)
+    var likes = ecs_register_relation(live, _standalone_alloc, _standalone_free, 0xA5)
+    var e = List[UInt64]()
+    for i in range(6):
+        e.append(ecs_spawn_archetype(live, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, Float32(i), 0.0, 0.0))
+    # The last three edges reuse the slots that the despawn frees, so slot order is not list order.
+    for pair in [(0, 5), (1, 5), (2, 5), (3, 5), (2, 0), (2, 1), (3, 0), (3, 1), (4, 0), (4, 1), (0, 3)]:
+        if pair[0] == 4 and pair[1] == 0:
+            assert_true(ecs_despawn(live, e[2]))
+        assert_true(ecs_add_relation(live, _standalone_alloc, _standalone_free, e[pair[0]], likes, e[pair[1]]))
+    var snap = List[UInt8](length=1 << 16, fill=0)
+    var addr = UInt64(Int(snap.unsafe_ptr()))
+    var granted = live.alloc_fn_addr
+    var refuse: AllocPagesFn = _no_pages
+    for exact in [True, False]:
+        live.alloc_fn_addr = Pointer(to=refuse).unsafe_bitcast[UInt64]()[]
+        assert_equal(ecs_world_snapshot_save(live, addr, UInt64(len(snap)), exact), UInt64(0))
+        live.alloc_fn_addr = granted
+        var size = ecs_world_snapshot_save(live, addr, UInt64(len(snap)), exact)
+        var loaded = _world_reacting_to(-1, 0)
+        assert_equal(ecs_world_snapshot_load(loaded, _standalone_alloc, _standalone_free, addr, size), Int32(5))
+        assert_equal(loaded.relations.active_edge_count, UInt32(8))
+        for index in range(1, Int(loaded.next_entity_index)):
+            var rec = loaded.entities()[unsafe_offset=index]
+            if rec.is_alive():  # Without exact handles the indices change, and local x still names the entity
+                var tag = Int(slab_col_f32(rec.slab_ptr, COL_LOCAL_X)[unsafe_offset=Int(rec.row_in_slab)])
+                assert_equal(_linked_tags(loaded, UInt64(index)), _linked_tags(live, UInt64(entity_index(e[tag]))), "edge order")
+        ecs_world_destroy(loaded, _standalone_free)
+    keep(snap)
+    ecs_world_destroy(live, _standalone_free)
+
+
 def test_exact_snapshots_accept_every_world_that_saves() raises:
     # Render rows without a slot table, and more rows than the index limit for snapshots without handles
     comptime ROWS = 1050000
