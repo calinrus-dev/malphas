@@ -437,9 +437,9 @@ def _hash_without_host(mut pio: ProjectIo, scene: String, project_first: Bool) r
     var world = World.empty()
     var cam = MsceneCamera.default()
     var flags = UInt32(0); var snap = UInt64(0); var cap = UInt64(0); var size = UInt64(0)
-    var note = LogText()
+    var note = LogText(); var cubes = False
     assert_equal(sim_load_mscene(
-        world, f.io_table_ptr, _c_str(scene), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
+        world, f.io_table_ptr, _c_str(scene), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note, cubes,
     ), Int32(0))
     var physics = PhysicsWorld.empty()
     assert_true(sim_build_physics(physics, world, _test_alloc_pages, _test_free_pages, f.render_table()))

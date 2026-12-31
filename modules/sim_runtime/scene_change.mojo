@@ -14,7 +14,7 @@ from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_state import scene_state_get
 from sim_runtime.engine_state import sim_restore_clocks, sim_restore_world
 from sim_runtime.frame_step import SimClock, sim_sync_skins
-from sim_runtime.mesh_assets import MeshAssetLoad, sim_load_mesh_assets
+from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
 from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_read_mscene, sim_start_world, sim_world_destroy
 from sim_runtime.savegame import name_text, sim_save_root
@@ -30,18 +30,22 @@ struct AuthoredScene(TrivialRegisterPassable):
     var cap: UInt64
     var len: UInt64
     var cam: MsceneCamera
+    var lacks_meshes: Bool  # The snapshot shows cubes for lack of memory.
+    var world_lacks_meshes: Bool  # So does the world entered, which is another one for a saved game.
 
     def __init__(out self):
         self.ptr = 0
         self.cap = 0
         self.len = 0
         self.cam = MsceneCamera.default()
+        self.lacks_meshes = False
+        self.world_lacks_meshes = False
 
 
 def sim_enter_scene(
     mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
     mut keys: InputActionMap, mut clock: SimClock, mut frame: FrameState, root: Pointer[UInt8, ImmAnyOrigin],
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut note: LogText, mut save_note: LogText,
 ) -> Optional[AuthoredScene]:
     """Loads the scene or the saved game that the last tick asked for and starts it at tick 0, or at the tick of the
     save. The host calls it when `sim_scene_requested`.
@@ -49,6 +53,7 @@ def sim_enter_scene(
     The new world and its bodies are complete before the old ones go. Without them it returns None, `note` tells why, and
     the game is as it was. Keys that are down stay down, but their presses belong to the old scene. The caller owns the
     snapshot, which is the scene of its file also for a saved game. `root` is the folder of the project as a C string.
+    `save_note` names the records of a saved game that do not fit. It is a line of its own, since a `LogText` cuts its end.
     """
     var request = sim_take_scene_request(world); var name = request[0]; var is_save = request[1]
     var next = World.empty(); var authored = AuthoredScene(); var sirius_flags = UInt32(0)
@@ -73,14 +78,15 @@ def sim_enter_scene(
         free_pages(free_fn, pages, page_bytes)
         return None
 
-    var meshes = MeshAssetLoad(0, None, False)  # Those of the save. `sim_load_mscene` notes those of a scene.
     var rc = sim_load_mscene(
         next, frame.io_table_ptr, path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn, authored.cam, sirius_flags,
-        authored.ptr, authored.cap, authored.len, note, restart_only=is_save,
+        authored.ptr, authored.cap, authored.len, note, authored.lacks_meshes,
     )
+    authored.world_lacks_meshes = authored.lacks_meshes
     if rc == VFS_OK and is_save:  # The scene is only for a restart.
         next = saved^; sirius_flags = view.header.sirius_flags
-        meshes = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
+        var meshes = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
+        authored.world_lacks_meshes = meshes.lacks_memory
         sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
     var bodies = PhysicsWorld.empty(); var refused = LogText(); var built = rc == VFS_OK
     if built and section:
@@ -108,11 +114,9 @@ def sim_enter_scene(
     if section:
         sim_restore_clocks(section.value(), world, skin, clock, refused)
         if refused.view():
-            if note.view(): note.append("; ")
-            note.append(name_text(request[0], ".msave").view())
-            note.append(" has records that do not fit and start anew:")
-            note.append(refused.view())
-        meshes.add_to(note)  # Last, since `note` cuts what does not fit.
+            save_note = name_text(request[0], ".msave")
+            save_note.append(" has records that do not fit and start anew:")
+            save_note.append(refused.view())
         free_pages(free_fn, pages, page_bytes)
     # The host draws this frame without another tick.
     sim_sync_skins(world, skin, clock.blend, take_triggers=False)

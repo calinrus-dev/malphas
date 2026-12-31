@@ -11,7 +11,6 @@ from ecs.world import ecs_get_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
 from input import fnv1a_64_mix_u32
 from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_get_authored_mesh
-from sim_runtime.scene_ids import LogText
 from vfs.archive import vfs_fnv1a_64_span
 
 comptime HOST_PATH_BYTES: Int = 304  # The folder of a project, at most 240 bytes, a slash, a path in it and a zero
@@ -26,12 +25,6 @@ struct MeshAssetLoad(Copyable, Movable):
     var shown: Int  # Objects of .glb files, with their mesh or not
     var lost: Optional[MeshAssetRef]  # The first one whose file or node in it is missing
     var lacks_memory: Bool  # Some objects have no mesh because `alloc_fn` failed. `lost` leaves them out.
-
-    def add_to(self, mut note: LogText):
-        """Adds the lack of memory to what the host logs."""
-        if self.lacks_memory:
-            if note.view(): note.append("; ")
-            note.append(MESHES_OUT_OF_MEMORY)
 
 
 def mesh_asset_path_valid(path: Span[UInt8, _]) -> Bool:

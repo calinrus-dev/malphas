@@ -177,9 +177,9 @@ def check_anim_cues(dir: String) raises:
     var world = World.empty()
     var cam = MsceneCamera.default()
     var flags = UInt32(0); var snap = UInt64(0); var cap = UInt64(0); var size = UInt64(0)
-    var note = LogText()
+    var note = LogText(); var cubes = False
     assert_equal(sim_load_mscene(
-        world, frame.io_table_ptr, path_ptr, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
+        world, frame.io_table_ptr, path_ptr, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note, cubes,
     ), VFS_OK)
     assert_saved_animation(world, owner)
     sim_world_destroy(world, _test_free_pages)
@@ -341,12 +341,12 @@ def check_player_rejects_scene(mut state: EditorWorldState, mut frame: FrameStat
     var snap_ptr = UInt64(0)
     var snap_cap = UInt64(0)
     var snap_len = UInt64(0)
-    var note = LogText()
+    var note = LogText(); var cubes = False
     var table = io
     var path = dir + "/bad.mscene\0"
     var rc = sim_load_mscene(
         world, UInt64(Int(Pointer(to=table))), Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(path.as_bytes().unsafe_ptr())),
-        _test_alloc_pages, _test_free_pages, cam, flags, snap_ptr, snap_cap, snap_len, note,
+        _test_alloc_pages, _test_free_pages, cam, flags, snap_ptr, snap_cap, snap_len, note, cubes,
     )
     assert_true(rc != VFS_OK)
     assert_equal(world.entity_count(), before)
