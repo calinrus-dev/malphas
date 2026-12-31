@@ -168,7 +168,8 @@ def _bind_mesh_assets(
             var packed = _packed_slots(world, idx).value()
             var chosen = unpack_material_id(packed[])
             packed[] = (packed[] & RENDER_FLAGS) | pack_render_meta(material if chosen == one.material else chosen, mesh)
-            one.material = material
+            # No material has slot 0. It keeps a choice of slot 1 apart from the default of a missing object.
+            one.material = material if place >= 0 or chosen == one.material else 0
             var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
             _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, one)
             shown += 1
