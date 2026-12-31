@@ -75,11 +75,11 @@ def main() raises:
     var snapshot: UInt64 = 0
     var capacity: UInt64 = 0
     var length: UInt64 = 0
-    var note = LogText()
+    var note = LogText(); var cubes = False
     assert_equal(sim_load_mscene(
         world, UInt64(Int(Pointer(to=io))),
         Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(scene.as_bytes().unsafe_ptr())), _alloc, _free,
-        camera, flags, snapshot, capacity, length, note,
+        camera, flags, snapshot, capacity, length, note, cubes,
     ), Int32(0))
     keep(io); keep(scene)
     var solid = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_RENDER

@@ -206,11 +206,11 @@ def _load_player(
     mut w: World, f: FrameState, path: String, mut snap: UInt64, mut cap: UInt64, mut size: UInt64, mut note: LogText,
 ) -> Int32:
     var cam = MsceneCamera.default()
-    var flags: UInt32 = 0
+    var flags: UInt32 = 0; var cubes = False
     var c = path + "\0"
     var rc = sim_load_mscene(
         w, f.io_table_ptr, c.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages,
-        _test_free_pages, cam, flags, snap, cap, size, note,
+        _test_free_pages, cam, flags, snap, cap, size, note, cubes,
     )
     keep(c)
     return rc

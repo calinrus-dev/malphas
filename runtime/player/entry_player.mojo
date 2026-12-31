@@ -55,12 +55,13 @@ from sim_runtime import (
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     sim_state_refused, sim_step_frame, sim_world_destroy,
 )
+from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY
 from sim_runtime.replay import verify_replay_layouts
 from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x43F1274DC5E83948
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xC59E42F418B6FC4C
 comptime PLAYER_PAGE_BYTES: UInt64 = 16384
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
 comptime LOG_LEVEL_WARN: UInt32 = 1
@@ -99,6 +100,7 @@ struct PlayerWorldState(Movable):
     var authored_snap_ptr: UInt64
     var authored_snap_cap: UInt64
     var authored_snap_len: UInt64
+    var authored_lacks_meshes: Bool
     var contact_scratch_ptr: UInt64
     var contact_scratch_cap: UInt64
     var acoustics_mounted: UInt8
@@ -174,7 +176,7 @@ def _try_boot_project(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrack
     var rc = sim_load_mscene(
         wp.ecs, fp[].io_table_ptr, scene_path.unsafe_ptr().as_imm(),
         h[].alloc_pages_fn, h[].free_pages_fn, cam, sirius_flags,
-        wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len, note,
+        wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len, note, wp.authored_lacks_meshes,
     )
     keep(scene_path)
     guard rc == VFS_OK else:
@@ -334,7 +336,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     world_ptr.unsafe_write(PlayerWorldState(
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), clock^,
-        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, 0, 0, 0, 0, False, HudBuffer(),
+        0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, False, 0, 0, 0, 0, False, HudBuffer(),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
@@ -372,6 +374,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
             _log_error(h, line.view())
             return -3
         if note.view(): _log_error(h, note.view(), LOG_LEVEL_WARN)
+        if wp[].authored_lacks_meshes: _log_error(h, MESHES_OUT_OF_MEMORY, LOG_LEVEL_WARN)
 
     var dt = fp[].dt_seconds
     if not (dt > 0.0 and isfinite(dt)):
@@ -397,6 +400,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].play_keys = make_third_person_input_map()
                 wp[].clock.restart()
                 skin_runtime_rewind(wp[].skin)
+                if wp[].authored_lacks_meshes: _log_error(h, MESHES_OUT_OF_MEMORY, LOG_LEVEL_WARN)
             else:
                 _log_error(h, "Cannot restart the project. The game goes on")
         wp[].clock.open_input(wp[].play_keys, fp[].key_modifiers)
@@ -467,10 +471,10 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         if sim_take_quit_request(wp[].ecs):
             fp[].frame_flags |= FRAME_FLAG_CLOSE_APPROVED
         elif sim_scene_requested(wp[].ecs):
-            var note = LogText()
+            var note = LogText(); var save_note = LogText()
             var entered = sim_enter_scene(
                 wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[],
-                _project_root(game.service.value()), h[].alloc_pages_fn, h[].free_pages_fn, note,
+                _project_root(game.service.value()), h[].alloc_pages_fn, h[].free_pages_fn, note, save_note,
             )
             if entered:  # R starts this scene from now on.
                 free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
@@ -478,8 +482,11 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].authored_snap_cap = entered.value().cap
                 wp[].authored_snap_len = entered.value().len
                 wp[].authored_cam = entered.value().cam
+                wp[].authored_lacks_meshes = entered.value().lacks_meshes
             if note.view():
                 _log_error(h, note.view(), LOG_LEVEL_WARN if entered else LOG_LEVEL_ERROR)
+            if save_note.view(): _log_error(h, save_note.view(), LOG_LEVEL_WARN)
+            if entered and entered.value().world_lacks_meshes: _log_error(h, MESHES_OUT_OF_MEMORY, LOG_LEVEL_WARN)
     var audio_active = (not restarted and scene_sim_running(wp[].ecs) != 0) or wp[].audio.active_voice_count > 0
     if wp[].project_mode != 0 and (audio_active or wp[].audio.stream_opened != 0):
         var cam_st = scene_state_get(wp[].ecs)

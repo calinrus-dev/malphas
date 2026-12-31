@@ -384,9 +384,9 @@ def check_reopened_scene() raises:
         var snap: UInt64 = 0
         var cap: UInt64 = 0
         var size: UInt64 = 0
-        var note = LogText()
+        var note = LogText(); var cubes = False
         assert_equal(
-            sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note), Int32(0)
+            sim_load_mscene(w, UInt64(Int(Pointer(to=io))), path, _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note, cubes), Int32(0)
         )
         var kinds: List[UInt32] = [0, PRIM_CUBE, PRIM_SPHERE]
         assert_equal(w.entity_count(), 3)

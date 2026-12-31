@@ -2561,9 +2561,6 @@ def test_scene_loads_its_mesh_files_together() raises:
                 lost = i
         assert_equal(Int(result.lost.value().object) if result.lost else -1, lost, label)
         assert_equal(result.lacks_memory, starved, label)
-        var note = LogText("a.mscene")
-        result.add_to(note)
-        assert_equal(note.view(), "a.mscene; Out of memory for .glb files, whose objects show as cubes" if starved else "a.mscene", label)
         w^.destroy()
 
 
@@ -2680,17 +2677,27 @@ struct _EnterCase(Copyable, Movable):
     var optional: UInt32  # Flags of the scene
     var damaged: Bool
     var note: StaticString
+    var save_note: StaticString
+    var cubes: Bool  # In the world entered
+    var restart_cubes: Bool
+
+
+def _shown_mesh(w: World, eid: UInt64) -> Int:
+    var rec = w.raw().entities()[unsafe_offset=Int(entity_index(eid))]
+    return Int(unpack_mesh_asset_id(slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]))
 
 
 def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
     var cases = [
-        _EnterCase(False, 2, 0, False, "Out of memory for .glb files, whose objects show as cubes"),
-        _EnterCase(True, 2, 0, False, ""),
-        _EnterCase(True, 4, 0, False, "Out of memory for .glb files, whose objects show as cubes"),
-        _EnterCase(True, 2, 65536, False, "alpha.mscene has optional data 0x00010000 that a save drops"),
-        _EnterCase(True, 2, 0, True, "slot.msave has records that do not fit and start anew: entities physics clock"),
-        # The end is cut, but not the records.
-        _EnterCase(True, 4, 0, True, "slot.msave has records that do not fit and start anew: entities physics clock; Out of memory for .glb files, whose objects show "),
+        _EnterCase(False, 2, 0, False, "", "", True, True),
+        _EnterCase(True, 2, 0, False, "", "", False, True),
+        _EnterCase(True, 4, 0, False, "", "", True, False),
+        _EnterCase(True, 6, 0, False, "", "", True, True),
+        # One `LogText` could not hold both notes.
+        _EnterCase(
+            True, 4, 65536, True, "alpha.mscene has optional data 0x00010000 that a save drops",
+            "slot.msave has records that do not fit and start anew: entities physics clock", True, False,
+        ),
     ]
     var track = _tracker_begin()
     var disk = _Disk()
@@ -2721,13 +2728,25 @@ def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
         _write_scene(w, physics, "/game/alpha.mscene\0", run.optional, False)
         _write_scene(w, physics, "/game/slot.msave\0", MSCENE_FLAG_STATE, run.damaged)
         assert_true(sim_load_game(w, "slot") if run.load else sim_change_scene(w, "alpha"))
-        var audio = MalphasAudioWorld.empty(); var keys = InputActionMap.empty(); var clock = SimClock(); var note = LogText()
+        var audio = MalphasAudioWorld.empty(); var keys = InputActionMap.empty(); var clock = SimClock()
+        var note = LogText(); var save_note = LogText()
         assert_true(clock.blend.reserve(_tracked_alloc))
         track[unsafe_offset=3] = run.fails
-        var entered = sim_enter_scene(w, physics, audio, skin, keys, clock, frame, root, _alloc_some_keys, _tracked_free, note)
+        var entered = sim_enter_scene(
+            w, physics, audio, skin, keys, clock, frame, root, _alloc_some_keys, _tracked_free, note, save_note=save_note,
+        )
         assert_equal(note.view(), run.note)
+        assert_equal(save_note.view(), run.save_note)
         assert_true(Bool(entered))
-        _tracked_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(entered.value().ptr)), entered.value().cap)
+        var authored = entered.value()
+        assert_equal(authored.world_lacks_meshes, run.cubes)
+        assert_equal(_shown_mesh(w, eid), 0 if run.cubes else 6)
+        assert_equal(authored.lacks_meshes, run.restart_cubes)
+        assert_true(sim_restart_authored(
+            w, physics, audio, authored.ptr, authored.len, authored.cam, _tracked_alloc, _tracked_free, frame.render_table(),
+        ))
+        assert_equal(_shown_mesh(w, eid), 0 if run.restart_cubes else 6)
+        _tracked_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(authored.ptr)), authored.cap)
         clock.blend.release(_tracked_free)
         physics_world_destroy(physics, _tracked_free)
         sim_world_destroy(w, _tracked_free)

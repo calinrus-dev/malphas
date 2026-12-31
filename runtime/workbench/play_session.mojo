@@ -255,14 +255,16 @@ def pie_enter_scene(
 ):
     """Goes on playing in the scene that the project asked for. The open scene waits for Stop as before."""
     _keep_registrations(state, alloc_fn, free_fn)
-    var note = LogText()
+    var note = LogText(); var save_note = LogText()
     var entered = sim_enter_scene(
-        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, frame, root, alloc_fn, free_fn, note,
+        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, frame, root, alloc_fn, free_fn, note, save_note,
     )
     if note.view():
         editor_set_status(state, note.view(), LOG_WARN if entered else LOG_ERR)
     if not entered:
         return
+    if save_note.view(): editor_set_status(state, save_note.view(), LOG_WARN)
+    if entered.value().world_lacks_meshes: editor_set_status(state, MESHES_OUT_OF_MEMORY, LOG_WARN)
     free_pages(free_fn, entered.value().ptr, entered.value().cap)  # Stop goes back to the open scene.
     state.pie_left_scene = True
     scene_set_sim_running(state.ecs, UInt32(Int(state.mode == EDITOR_MODE_PLAY)))

@@ -148,9 +148,9 @@ def check_project(mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin]) ra
     var snap = UInt64(0)
     var cap = UInt64(0)
     var size = UInt64(0)
-    var note = LogText()
+    var note = LogText(); var cubes = False
     assert_equal(sim_load_mscene(
-        w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note,
+        w, f.io_table_ptr, path.as_bytes().unsafe_ptr().as_imm(), _test_alloc_pages, _test_free_pages, cam, flags, snap, cap, size, note, cubes,
     ), 0)
     host[].file.instance_count = 0  # As a file that is gone
     assert_true(sim_restart_authored(w, physics, audio, snap, size, cam, _test_alloc_pages, _test_free_pages))
