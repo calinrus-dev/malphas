@@ -1,2 +1,0 @@
-- Host ABI: version 5 adds file removal, renaming and listing, a folder for saved games and the node names of an imported `.glb`. The host creates `saves` in the project, or uses the folder in `MALPHAS_SAVE_DIR`. Rebuild hosts, cores and project systems together.
-- Workbench: saving a scene deletes its recovery copy instead of leaving an empty file.

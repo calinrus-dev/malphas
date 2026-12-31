@@ -1,1 +1,0 @@
-- Animation: the new `AnimBlend` component blends up to four clips by one parameter, such as idle, walk and run by speed, in place of the clip `clip0`. Add **Blend space** to an object with **Animation** in Workbench, and change `param` from the systems of a project. The Inspector also edits `layer_clip` and `layer_root_bone` of `SceneAnimator`.

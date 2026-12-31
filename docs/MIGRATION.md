@@ -2,6 +2,494 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.3 to v0.4
+
+Rebuild the host, the core and every project library together. Code from `v0.2` also needs the edits of the [next section](#v02-to-v03).
+
+### malphas_abi.h: host ABI 5
+
+A core refuses a host with another `MALPHAS_ABI_VERSION`, so rebuild the host, the core and every project library together. C hosts and code that reads the tables directly also have to change:
+
+- `MalphasHostRenderTable.skin_slot_count` is gone, and `skin_set_instances` takes its place. It takes the whole list of skinned instances, up to 64, and poses 16 to 79 of `skin_set_palette` and `skin_set_morph_weights` are its entries. Send the list again when `skin_generation` changes. Count slots by calling `skin_describe` until it returns -1.
+- `MalphasSkinDesc` has 56 bytes and no copy of clip 0. Read `clips_ptr[0]`.
+- `MalphasHostIoTable` has 48 bytes, with `file_table_ptr` at the end. `MalphasGlbInstance` has 80 and `MalphasGlbImport` 136.
+- `MALPHAS_WRITE_EXISTS` is now `MALPHAS_FILE_ERR_EXISTS`, with the same value.
+- On Android, `read_file` returns -4 for a short read, as on the other hosts.
+
+Before:
+
+```c
+for (uint32_t slot = 0; slot < table->skin_slot_count(table->ctx); ++slot) {
+    table->skin_describe(table->ctx, slot, &desc);
+    use_clip(desc.clip_channels_ptr, desc.clip_duration);
+}
+```
+
+After:
+
+```c
+for (uint32_t slot = 0; table->skin_describe(table->ctx, slot, &desc) == 0; ++slot) {
+    const MalphasAnimClipDesc* clips = (const MalphasAnimClipDesc*)(uintptr_t)desc.clips_ptr;
+    if (desc.clip_count) use_clip(clips[0].channels_ptr, clips[0].duration);
+}
+```
+
+Scenes, snapshots and packs do not change.
+
+### gameplay and scene: factories and helpers that no product used are gone
+
+`gameplay` drops `TriggerContacts.stayed`. The components of `scene.scene_components` drop `Joint.slider` and `SceneEnvironment.outdoor_daylight`. A project that calls one of them has to change.
+
+Before:
+
+```mojo
+var stayed = contacts.stayed()
+var joint = Joint.slider(target, a, b, axis, low, high, speed, force)
+var env = SceneEnvironment.outdoor_daylight()
+```
+
+After:
+
+```mojo
+var stayed = contacts.inside & ~contacts.entered
+
+var joint = Joint.hinge(target, a, b, axis, low, high, speed, force)
+joint.kind = JOINT_COMP_SLIDER  # From scene.scene_components
+
+var env = SceneEnvironment.studio_default()
+env.sky_mode = SKY_MODE_ATMOSPHERE  # From scene.scene_components
+env.sun_azimuth_deg = -24.0
+env.sun_elevation_deg = 54.0
+env.sun_intensity = 1.15
+env.bloom_threshold = 1.25
+env.bloom_strength = 0.10
+env.fog_density = 0.0012
+```
+
+### animation and hud: methods that no product used are gone
+
+`animation` drops `AnimStateMachine.blend_alpha`, `BoneMask.weights_span`, `BoneTransform.to_mat3x4` and `PoseBuffer.bones_span`. `hud` drops `HudDrawList.narrow_clip`. A project that calls one of them has to change.
+
+Before:
+
+```mojo
+var alpha = fsm.blend_alpha()
+var weight = mask.weights_span()[bone]
+var matrix = transform.to_mat3x4()
+var local = pose.bones_span()[bone]
+var previous = list.narrow_clip(rect)
+```
+
+After:
+
+```mojo
+var alpha = max(min(fsm.blend_elapsed_s / fsm.blend_duration_s, 1.0), 0.0) if fsm.is_blending() else Float32(1.0)
+var weight = mask.get_weight(bone)
+var matrix = transform.rot.to_mat3x4(transform.pos, transform.scale)
+var local = pose.get_bone(bone)
+var previous = list.clip
+list.clip = previous.intersect(rect)
+```
+
+### vfs: a view of a scene file tells the state of a saved game apart
+
+`MsceneView` has two more fields, `state_ptr` and `state_size`, and `MSCENE_UNKNOWN_FLAGS` no longer has bit 2, which marks a saved game. `payload_ptr`, `payload_size` and `header.payload_offset` of the view describe the ECS snapshot, after the state. A program that opens `.mscene` files and writes them again has to refuse one with state, or the state is lost.
+
+Before:
+
+```mojo
+if mscene_load(bytes, size, view) == VFS_OK:
+    edit(view)
+```
+
+After:
+
+```mojo
+if mscene_load(bytes, size, view) == VFS_OK and view.state_size == 0:
+    edit(view)
+```
+
+Scenes do not change. v0.3.0 refuses a saved game with `needs a newer Malphas (flags 0x0004)`.
+
+### sim_runtime: scene loads report missing meshes and saved records
+
+`sim_load_mscene` takes one more output argument, a `Bool` that tells whether objects of .glb files show as cubes for lack of memory. `sim_enter_scene` now also requires `save_note`, a `LogText` that names the records of a saved game that do not fit.
+
+## v0.2 to v0.3
+
+### ecs: components have a name of 1 to 31 bytes in files
+
+A scene file identifies a component by name. The default is the type name without its module, and `Cold[T]` and `Sparse[T]` use that of `T`. A type with parameters, or with a name over 31 bytes, no longer compiles as a component until it declares one. The prefix `malphas.` is reserved for the types of the engine.
+
+Before:
+
+```mojo
+@fieldwise_init
+struct Slots[count: Int](Copyable, Movable):
+    var used: UInt32
+```
+
+After:
+
+```mojo
+from ecs import PersistedComponent
+
+@fieldwise_init
+struct Slots[count: Int](Copyable, Movable, PersistedComponent):
+    comptime COMPONENT_NAME: StaticString = "Slots"
+    var used: UInt32
+```
+
+`sim_load_mscene` takes one more output argument, a `LogText` with the reason of a failure or with what a save would drop. In the Inspector, a field called `value` of an annotated cold struct keeps `value.` in the names of its own fields.
+
+### sim_runtime: `tick` runs 60 times per second
+
+Workbench Play and the Player call the `tick` of a project in steps of 1/60 s instead of once per rendered frame, and `dt` is always 1/60. A project that splits a long `dt` itself no longer has to. One that counts its calls as frames has to count seconds instead, or ticks at 60 per second.
+
+Before:
+
+```mojo
+var steps = Int(ceil(min(dt, 0.25) * 60.0))
+for _ in range(steps):
+    player.step(inp, dt / Float32(steps))
+```
+
+After:
+
+```mojo
+player.step(inp, dt)
+```
+
+The `state_hash` of `play_state` differs from that of earlier builds. Do not compare the two.
+
+### net: frames are FrameNumber, and None replaces -1
+
+`RollbackSession` counts frames with `FrameNumber`, the `UInt32` that snapshots already used, where it took and returned `Int`. `received_through` and `confirmed_frame` return `Optional[FrameNumber]`, `None` where they returned -1. Callers that keep frames in an `Int` or test for -1 have to change.
+
+Before:
+
+```mojo
+var acknowledged = session.received_through(player)  # -1 before the first input
+if session.confirmed_frame() >= 0:
+    checksum = saved[session.confirmed_frame() & 15]
+_ = session.add_input(player, Int(r.read_varuint()), input)
+```
+
+After:
+
+```mojo
+var acknowledged = session.received_through(player)  # None before the first input
+var confirmed = session.confirmed_frame()
+if confirmed:
+    checksum = saved[Int(confirmed.value() & 15)]
+_ = session.add_input(player, r.read_varuint(), input)
+```
+
+`encode_snapshot` returns `NetStatus.malformed` for a baseline newer than the frame, and `read_snapshot_header` sets it for a baseline from before frame 0. Both used to wrap around. Valid snapshots keep their bytes.
+
+### ecs and audio: EcsWorld and MalphasAudioWorld are move-only
+
+`EcsWorld` and `MalphasAudioWorld` no longer implement `Copyable`. A copy held the page addresses of the original, so destroying both freed the pages twice. `PlayerWorldState` and `EditorWorldState` own such a world and are move-only too. Functions that take `world: EcsWorld` or `mut world: EcsWorld` need no change.
+
+Before:
+
+```mojo
+ecs_world_destroy(world, free_fn)
+world = staged.copy()
+```
+
+After:
+
+```mojo
+ecs_world_destroy(world, free_fn)
+world = staged^
+```
+
+To duplicate the contents of a world, load the output of `ecs_world_snapshot_save` into a second one with `ecs_world_snapshot_load`.
+
+### physics: `dispatch_jobs` is called with a grain of 0
+
+`physics_step` calls `dispatch_jobs` once or a few times per step for 16 items with a grain of 0, as `par_each_slab` does: every thread runs one share of the items. They used to ask once per step for the threads they wanted, with a grain of 1. Only a host with a dispatch function of its own has to act. The job pool of Malphas needs no change.
+
+Before:
+
+```mojo
+for i in range(0, items, grain):
+    start_job(function, context, i, min(i + grain, items), worker=0)
+```
+
+After:
+
+```mojo
+threads = min(threads, items)
+for worker in range(threads):
+    start_job(function, context, items * worker // threads, items * (worker + 1) // threads, worker)
+```
+
+The call whose non-empty share holds item 0 leads and the others wait for its loops, so a host without threads must make that call first. `worker` identifies each thread in `0..threads-1` without gaps, and a step sends those with the highest numbers back first.
+
+### physics: `PhysicsFixedStepper` is gone
+
+`PhysicsFixedStepper`, `physics_step_fixed`, `physics_stepper_init`, `physics_stepper_destroy`, `physics_stepper_forget` and `physics_stepper_interp_pos` are removed. No host used them. A program that uses `packages/physics` alone keeps its own accumulator. A project needs none, because the host calls it once per tick of 1/60 s.
+
+Before:
+
+```mojo
+_ = physics_step_fixed(world, stepper, bank, frame_dt)
+```
+
+After:
+
+```mojo
+accumulator += min(frame_dt, 0.1)
+while accumulator >= DT:
+    physics_step(world, bank, DT)
+    accumulator -= DT
+_ = physics_collect_events(world, bank)
+```
+
+`physics_collect_events` returns the events of the last step. To have those of every step, call it inside the loop.
+
+### ecs and scene: resource borrows and acoustic materials without raw handles
+
+`ResMut` loses `is_changed`, and its constructor takes only the pointer. `World.resource_mut` stamps the resource when it lends it, so the method never told anything about earlier writes. Call `is_changed` on the `Res` of `World.resource`. `ecs_set_acoustic_material` of `scene` is gone, because `World.insert` does the same with the allocator of the world.
+
+Before:
+
+```mojo
+var changed = world.resource_mut[Score]().value().is_changed(since)
+_ = ecs_set_acoustic_material(world, alloc_fn, free_fn, entity, AcousticMaterial.wood())
+```
+
+After:
+
+```mojo
+var changed = world.resource[Score]().value().is_changed(since)
+_ = world.insert(Entity.from_raw(entity), AcousticMaterial.wood())
+```
+
+Projects keep compiling with `.raw()`. To move one to the typed calls, see "Write systems" in `docs/GETTING_STARTED.md`.
+
+### sim_runtime: path of any scene of a project
+
+`project_scene_path` replaces `project_first_scene_path`. It takes the name of the scene and returns `None` if the manifest does not list it. An empty name is the first scene. Only a host that opens projects has to change. Project systems call `sim_change_scene`.
+
+Before:
+
+```mojo
+var path = project_first_scene_path(spec)
+```
+
+After:
+
+```mojo
+var path = project_scene_path(spec, StringSpan("").as_bytes()).value().copy()
+```
+
+Rebuild project systems, because the layout that they share with the host changed.
+
+### ecs: a resource can own memory and has no size cap
+
+`World.insert_resource` and `App.insert_resource` take the value instead of a copy, so a variable of a type without implicit copies needs `^`. A resource type no longer has to be `Copyable`. `World.take_resource` moves a value out, for a system that changes it and the world.
+
+Before:
+
+```mojo
+if not world.resource[Player]():
+    _ = world.insert_resource(Player())
+var player = world.resource[Player]().value().get().copy()
+player.step(world)
+_ = world.insert_resource(player)
+```
+
+After:
+
+```mojo
+var kept = world.take_resource[Player]()
+if not kept:
+    kept = Player()
+var player = kept.take()
+player.step(world)
+_ = world.insert_resource(player^)
+```
+
+A hot reload keeps plain state with the same type name and fields. State that owns memory, such as a `List` or a `String`, starts anew at every hot reload.
+
+`PhysicsWorld` and `MalphasAudioWorld` have trivial destructors. A state that holds one has to free its pages in a `__deinit__` of its own. `RESOURCE_ARENA_BYTES`, `OFF_RESOURCE_ARENA` and `EcsWorld.resource_arena_addr` are gone.
+
+Build project libraries again. The `malphas` commands do it by themselves, and a host refuses an old library with `Incompatible project module`. The `state_hash` of `play_state` differs from that of earlier builds during Play, also without a `Hashable` resource. Do not compare the two.
+
+### vfs and animation: AssetRegistry and XPBD cloth are gone
+
+No engine module or sample used either one. `vfs` drops `AssetRegistry`, `AssetHandle`, `AssetSlot`, `INVALID_ASSET_HANDLE`, `ASSET_FLAG_*` and the `asset_*` functions. `AssetKind` and `ASSET_KIND_*` stay.
+
+Before:
+
+```mojo
+var reg = AssetRegistry.empty()
+_ = asset_reg_init(reg, alloc_fn, 64)
+var h = asset_register(reg, path_hash, ASSET_KIND_TEXTURE, data_ptr, data_size, mtime_ns)
+if asset_needs_reload(reg, h, observed_mtime_ns):
+    _ = asset_mark_reloaded(reg, h, new_ptr, new_size, observed_mtime_ns)
+var evicted: UInt64 = 0
+_ = asset_release(reg, h, evicted)
+asset_reg_destroy(reg, free_fn)
+```
+
+After: keep the handles, the payload addresses and the file times in the project. `vfs` has no replacement.
+
+`animation` drops `step_cloth_xpbd`, `ClothMesh`, `ClothParticle`, `ClothConstraint`, `ClothCollider`, `ClothConfig` and `CLOTH_*`, with no replacement. A project that uses them can copy `packages/animation/cloth.mojo` from `v0.2.1`. That file imports only `std.math` and `math.vec`.
+
+Two internal modules moved to the benchmark harness, `physics.spatial` to `bench/malphas/spatial.mojo` and `animation.rig_pool` to `bench/malphas/rig_pool.mojo`. `runtime/workbench/export_profiles.mojo`, which no command used, is deleted.
+
+### gameplay, tween, ecs and sim_runtime: helpers that no product used are gone
+
+`gameplay` drops `JumpAssist`, and `tween` drops `TweenPool.pause` and `resume`. `ThirdPersonController` of `sim_runtime` no longer looks for bodies tagged with `encode_trigger_entity_tag`, so `GameplayTriggerKind`, `controller_emit_audio` and the fields `active_trigger`, `entered_trigger`, `trigger_enter_count` and `goal_reached` are gone too. A project that uses any of them has to change.
+
+Before:
+
+```mojo
+if assist.step(grounded, jump_pressed, dt):  # JumpAssist
+    velocity.y = jump_speed
+
+_ = pool.pause(handle)
+
+controller.step(physics, forward, right, input, dt)
+if controller.entered_trigger == GameplayTriggerKind.checkpoint:
+    save()
+```
+
+After:
+
+```mojo
+controller.cfg.coyote_duration = 0.1  # ThirdPersonController times both windows
+controller.cfg.jump_buffer_duration = 0.12
+
+var reached = pool.value(handle)  # Start a new tween here to go on
+_ = pool.cancel(handle)
+
+controller.step(physics, forward, right, input, dt)
+triggers.update(contacts, controller.body.position)  # TriggerSystem and TriggerContacts of `gameplay`
+if checkpoints.visit(contacts.entered):  # CheckpointTracker
+    save()
+```
+
+A project with its own character controller can copy `JumpAssist` from `modules/gameplay/triggers.mojo` of `v0.2.1`. `ecs` drops `CompMask256.from_mask128` and `to_mask128`: the package never exported `CompMask128`, so build the mask with `from_lo` and `with_bit`.
+
+### ecs and SDK: a snapshot no longer invents components
+
+`ecs_world_snapshot_load` returns -5 for a column that neither the world nor the schema section of the snapshot describes. `mecs_snapshot_load` returns `MECS_ERR_SCHEMA_MISMATCH` in that case, and the world does not change. It used to register the column as an unnamed component with the hash `0x5000 + id`, or `0x6000 + id` in cold storage, and the next save wrote that hash over the real one.
+
+This only affects buffers from v0.1.0, which have no schema section. Register every component of such a buffer, with the ids it had when it was saved, before loading it.
+
+Before:
+
+```c
+MecsWorld* world = mecs_world_create(&world_desc);
+mecs_snapshot_load(world, buf, size); /* MECS_OK, with an unnamed component */
+```
+
+After:
+
+```c
+MecsWorld* world = mecs_world_create(&world_desc);
+mecs_register_component(world, &health_desc);
+mecs_snapshot_load(world, buf, size); /* MECS_ERR_SCHEMA_MISMATCH without the line above */
+```
+
+Snapshots from v0.2.0 on describe their components and load as before.
+
+### sim_runtime: ThirdPersonCameraRig and the Sanctum arena are gone
+
+`gameplay.SpringArmCamera` replaces `ThirdPersonCameraRig`, a second spring-arm camera. Projects from the v0.1 `third-person` template import the old one. The Sanctum arena (`SanctumDemoArena`, `sanctum_demo_*` and `GameplayStepReport`) has no replacement. `examples/sanctum_demo/` shows the same character and camera as a project.
+
+Before:
+
+```mojo
+from sim_runtime import ThirdPersonCameraRig
+
+var rig = ThirdPersonCameraRig.default()
+rig.add_orbit_input(inp.orbit_yaw, inp.orbit_pitch)
+controller.step(physics, rig.forward_xz(), rig.right_xz(), inp, dt)
+rig.update(physics, controller.body.position, dt)
+rig.sync_to_ecs_camera(world)
+```
+
+After:
+
+```mojo
+from gameplay import SpringArmCamera
+
+var camera = SpringArmCamera(position)
+camera.orbit(inp.orbit_yaw, inp.orbit_pitch)
+var s = sin(camera.yaw)
+var c = cos(camera.yaw)
+controller.step(physics, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt)
+camera.update(physics, controller.body.position, dt)
+var focus, distance = camera.orbit_view()
+scene_set_camera(world, camera.view_yaw, camera.view_pitch, distance, focus.x, focus.y, focus.z)
+```
+
+Keep the camera between ticks, as `malphas new --template third-person` does. It looks over the right shoulder. Set `cfg.shoulder_offset` to 0 for the centered view of the old one.
+
+### vfs: AssetServer and PakStreamCache are gone
+
+No product loaded anything through them. The package drops `vfs.asset_server` (`AssetServer`, `TypedAssetHandle`, `AnyAssetHandle`, `ASSET_TAG_ANY`, `AssetEvent`, `AssetEventKind`, `AssetInfo`, `LoadState`, `PendingLoad`) and `vfs.pak_stream` (`PakStreamCache` and the `Stream*` types of that file). A project that uses them has to change.
+
+Before:
+
+```mojo
+var server = AssetServer[64]()
+var h = server.load(vfs_fnv1a_64_span(path.as_bytes()), AssetKind.texture)
+```
+
+After:
+
+```mojo
+var slice = MpakSlice.empty()
+var rc = mpak_read_slice(reader, path, slice)  # Bytes of an entry in an open MPAK archive
+```
+
+A project that needs either type can copy `packages/vfs/asset_server.mojo` or `packages/vfs/pak_stream.mojo` from `v0.2.1`. `AssetKind`, the C ABI and `StreamTable` do not change. The schema hash of the Player changes, so restart a running Player instead of reloading its core.
+
+### Retire unconsumed ECS and Workbench modules
+
+Removed four Mojo modules that had zero consumers outside unit tests:
+
+- `runtime/workbench/splines.mojo`
+- `runtime/workbench/viewport_split.mojo`
+- `packages/ecs/signals.mojo`
+- `packages/ecs/reflect_ui.mojo`
+
+Their corresponding test files (`tests/test_workbench_splines_viewports.mojo`,
+`tests/test_ecs_signals.mojo`, and `tests/test_ecs_reflect_ui.mojo`) were also
+removed. Replace typed signal queues with ECS event channels (`EventWriter` /
+`EventReader`), and retrieve any historical code from Git history if needed.
+
+### Retire unconsumed render graph, Sirius copies, mixer buses, curve sync, and utility AI
+
+Removed ten unconsumed Mojo modules (reducing standalone packages from 17 to 16):
+
+- `packages/render_graph/` (`graph.mojo`, `__init__.mojo`) and `modules/renderer/graph.mojo`: the native renderer compiles its frame graph in `pal/vk_graph.c`.
+- `packages/sirius/{sirius,restir,sampling_bank,sdf_clipmap}.mojo`: `packages/sirius/light_guide.mojo` remains active and is re-exported directly from `packages/sirius/__init__.mojo`.
+- `modules/audio/mixer_buses.mojo`: audio mixing lives on `modules/audio/audio.mojo` over `phx_audio`.
+- `modules/anim_runtime/curve_sync.mojo`: unused transform curve helper.
+- `packages/behavior/utility.mojo`: unused utility selector; behavior trees and blackboards remain in `packages/behavior/`.
+
+Tests `tests/test_render_graph.mojo`, `tests/test_render_graph_standalone.mojo`, and
+`tests/test_audio_mixer_buses.mojo` were removed alongside the modules.
+
+### Project systems boundary takes owned `World`
+
+Project `systems.tick` entrypoints now receive `mut world: World` (`from ecs import World`) instead of raw `EcsWorld`.
+
+- `malphas_system_tick` receives the address of the `World` that the host keeps, so its identity, epoch and job pool last from tick to tick. `project_layout_hash()` covers the size and the fields of `World` and of the joints, hulls and meshes of the level. Build the systems again with the host.
+- The host rotates the events after each tick. Remove `world.swap_events()` from project systems: with two rotations, an event is gone before the next tick can read it.
+- `par_each_slab` and `Schedule.run` now use the threads of the host. They ran on one thread in project systems, so check kernels that write shared state.
+- `World.observe` keeps one entry when the same callback observes the same component and trigger again. Call it in every tick, because a reload drops the observers and hooks of the previous build. `docs/HOT_RELOAD.md` has the rules.
+- The functions of `scene`, `renderer`, `anim_runtime` and `sim_runtime` that took an `EcsWorld` now take the `World`. Pass `world`, not `world.raw()` or `world.raw_mut()`.
+- External project templates (`blank`, `third-person`), `examples/project`, `examples/sanctum_demo`, and `samples/playable_slice` have been updated to `tick(mut world: World, keys: InputActionMap, dt: Float32)`.
+
 ## v0.1 to v0.2
 
 Everything from `v0.1.0` that needs a change in a project, a tool or a C client. The [changelog](../CHANGELOG.md) has the rest.

@@ -39,7 +39,7 @@ There is no prebuilt Windows download. From a source checkout, [build the Win64 
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -ZipPath .\dist\malphas-player-0.3.0-win64-x86_64.zip -AddToPath
+  -ZipPath .\dist\malphas-player-0.4.0-win64-x86_64.zip -AddToPath
 ```
 
 To uninstall:

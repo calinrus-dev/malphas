@@ -1,2 +1,0 @@
-- Packaging: the launcher of a packed game keeps saved games in the data folder of the user. Set `MALPHAS_SAVE_DIR` to choose another folder.
-- Host files: every host refuses NTFS short names such as `GIT~1`, the console names `CONIN$` and `CONOUT$`, and device names with spaces before the dot. Rename any project file that uses one.
