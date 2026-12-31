@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -90,10 +90,20 @@ BLOCK_LAYOUTS = {
         "RESOURCE_DROP", "RESOURCE_HASH", "RESOURCE_SAVE",  # A slot keeps the `op_fn` of the build that wrote its value
         "WAVE_CHAIN", "WAVE_SAME_PARENT", "WAVE_FANOUT_1", "WAVE_FANOUT_2", "WAVE_ROOT_COPY", "WAVE_ROOT_CHAIN",
         "WAVE_FANOUT_K",
-        "CMD_NONE", "CMD_DESPAWN", "CMD_ADD_COMP", "CMD_REMOVE_COMP", "CMD_SET_POS", "CMD_SPAWN", "CMD_REPARENT",
+        "CMD_DESPAWN", "CMD_ADD_COMP", "CMD_REMOVE_COMP", "CMD_SET_POS", "CMD_SPAWN", "CMD_REPARENT",
         "CMD_DESPAWN_RECURSIVE", "CMD_SET_BLOB", "CMD_SET_SPARSE", "CMD_ADD_RELATION", "CMD_REMOVE_RELATION",
         "CMD_SEND_EVENT",
         "ENTITY_FLAG_QUEUED", "ENTITY_FLAG_POSITION_SYNCED",
+        "REL_FLAG_EXCLUSIVE", "REL_FLAG_ON_DELETE_REMOVE", "REL_FLAG_ON_DELETE_CASCADE",
+        "DTYPE_F32", "DTYPE_F64", "DTYPE_I32", "DTYPE_U32", "DTYPE_I64", "DTYPE_U64", "DTYPE_I16", "DTYPE_U16", "DTYPE_I8",
+        "DTYPE_U8", "DTYPE_OPAQUE_POD", "DTYPE_BOOL",
+        "FIELD_FLAG_COLD", "FIELD_FLAG_GPU_POD", "FIELD_FLAG_PLANAR_SOA", "FIELD_FLAG_UI_SLIDER", "FIELD_FLAG_UI_COLOR",
+        "FIELD_FLAG_UI_ANGLE", "FIELD_FLAG_UI_READONLY", "FIELD_FLAG_UI_VEC3_GROUP", "FIELD_FLAG_UI_CHECKBOX",
+        "FIELD_LEAF_SHIFT",
+        "ARCH_FLAG_ADAPTIVE_PLANAR", "OBS_ON_ADD", "OBS_ON_REMOVE", "OBS_ON_SET", "RESIDENCY_CPU_HOT",
+        "HOOK_MASK_DYN_SENTINEL", "ENTITY_GEN_MASK", "INVALID_GPU_SLOT", "INVALID_SPARSE_SLOT",
+        "MAX_COMPONENTS",  # Bounds the component IDs that the new library accepts
+        "MAX_PLANAR_SOA_LEAVES",  # Decides whether the columns of a component are planar
     ),
 }
 
@@ -212,6 +222,16 @@ def layout_of(name: str, defs: dict[str, set[str]], stop: frozenset[str]) -> dic
     return layout
 
 
+def definitions_by_owner(files: dict[str, str]) -> defaultdict[str, dict[str, set[str]]]:
+    """Maps a guard or block owner to the definitions it can use. The Workbench reuses names of ECS commands, so EcsWorld
+    only sees packages/."""
+    packages = layout_definitions({path: text for path, text in files.items() if path.startswith("packages/")})
+    everywhere = layout_definitions({path: text for path, text in files.items() if not path.startswith("packages/")})
+    for name, bodies in packages.items():
+        everywhere.setdefault(name, set()).update(bodies)
+    return defaultdict(lambda: everywhere, EcsWorld=packages)
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
@@ -248,14 +268,14 @@ def _schema_files(root: Path) -> dict[str, str]:
 def derived_schema_hashes(root: Path) -> dict[str, tuple[str, str, str]]:
     """Derives each SCHEMA_GUARDS constant from its layout and returns struct -> (constant, declared, derived)."""
     files = _schema_files(root)
-    defs = layout_definitions(files)
+    defs = definitions_by_owner(files)
     stop = frozenset(SCHEMA_GUARDS) - {"PhysicsWorld"}
     constants = set(SCHEMA_GUARDS.values())
     out: dict[str, tuple[str, str, str]] = {}
     for struct, constant in SCHEMA_GUARDS.items():
-        if struct not in defs:
+        if struct not in defs[struct]:
             continue
-        layout = {k: sorted(v) for k, v in layout_of(struct, defs, stop).items() if k not in constants}
+        layout = {k: sorted(v) for k, v in layout_of(struct, defs[struct], stop).items() if k not in constants}
         want = "0x" + hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest()[:16].upper()
         pattern = re.compile(rf"^comptime {constant}\b[^=\n]*=\s*(?:UInt64\()?(0x[0-9A-Fa-f]+)", re.MULTILINE)
         have = next((m[1] for text in files.values() if (m := pattern.search(text))), "missing")
@@ -265,10 +285,10 @@ def derived_schema_hashes(root: Path) -> dict[str, tuple[str, str, str]]:
 
 def missing_block_symbols(root: Path) -> list[str]:
     """Names each BLOCK_LAYOUTS symbol without a definition. A hash derived without it would leave its block out."""
-    defs = layout_definitions(_schema_files(root))
+    defs = definitions_by_owner(_schema_files(root))
     return [
         f"ABI-001 {owner}: BLOCK_LAYOUTS names {symbol}, which is not defined. Update BLOCK_LAYOUTS in {Path(__file__).name}."
-        for owner, symbols in BLOCK_LAYOUTS.items() for symbol in (owner, *symbols) if symbol not in defs
+        for owner, symbols in BLOCK_LAYOUTS.items() for symbol in (owner, *symbols) if symbol not in defs[owner]
     ]
 
 
