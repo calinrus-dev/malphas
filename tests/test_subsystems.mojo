@@ -6,7 +6,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_false, assert_
 from std.utils import StaticTuple
 from anim_runtime.skin_runtime import SkinRuntime
 from input import InputActionMap
-from abi.host import FrameState, GlbImport, GlbInstance, GlbMesh, HostRenderTable
+from abi.host import FileTable, FrameState, GlbImport, GlbInstance, GlbMesh, HostIoTable, HostRenderTable
 from math.vec import PI, TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
@@ -81,10 +81,10 @@ from animation.curves import (
     eval_transform_curve,
     verify_curve_layouts,
 )
-from ecs import Entity, World
+from ecs import Entity, StateWriter, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_meta import resource_name_hash, schema_hash_of
-from ecs.registry import FIELD_FLAG_UI_READONLY, MAX_RESOURCES
+from ecs.registry import FIELD_FLAG_UI_READONLY, MAX_RESOURCES, CompMask256
 from ecs.slab import (
     COL_PACKED_META, COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB,
     COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32, slab_col_u32, unpack_material_id,
@@ -202,11 +202,14 @@ from sim_runtime import (
     sim_bind_motion_resource,
     sim_body_of,
     sim_build_physics,
+    sim_change_scene,
     sim_cues,
+    sim_enter_scene,
     sim_joint_travel,
     sim_joints_destroy,
     sim_joints_refused,
     sim_level_colliders_destroy,
+    sim_load_game,
     sim_load_mesh_assets,
     sim_motions,
     sim_motions_overflowed,
@@ -224,9 +227,12 @@ from sim_runtime import (
     sim_world_destroy,
     translate,
 )
+from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address, sim_level_shape
+from sim_runtime.project_manifest import scene_name
+from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, scene_schema_table
 from vfs.archive import vfs_fnv1a_64_span
-from vfs.scene_fmt import MsceneCamera
+from vfs.scene_fmt import MSCENE_FLAG_STATE, MSCENE_STATE_MAGIC, MsceneCamera, MsceneSchemaEntry, mscene_save_io
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -2556,10 +2562,178 @@ def test_scene_loads_its_mesh_files_together() raises:
         assert_equal(Int(result.lost.value().object) if result.lost else -1, lost, label)
         assert_equal(result.lacks_memory, starved, label)
         var note = LogText("a.mscene")
-        for _ in range(2):  # A saved game loads the .glb files twice.
-            result.add_to(note)
+        result.add_to(note)
         assert_equal(note.view(), "a.mscene; Out of memory for .glb files, whose objects show as cubes" if starved else "a.mscene", label)
         w^.destroy()
+
+
+def _alloc_some_keys(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Fails for the keys of three objects if word 3 of the tracker, shifted by one at each of them, is odd."""
+    var fails = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_tracker_get_addr() + 24)
+    if bytes == 24:
+        fails[] >>= 1
+        if (fails[] & 1) != 0: return None
+    return _tracked_alloc(bytes, align)
+
+
+def test_scene_tells_lost_objects_from_lost_memory() raises:
+    var track = _tracker_begin()
+    var host = _MeshHost()
+    host.publish()
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var paths: List[StaticString] = ["assets/a.glb", "assets/b.glb"]
+    # The file without memory for its keys, and the one that lacks the object, or -1.
+    for run in [(0, 1), (1, 0), (0, -1)]:
+        var label = String(run[0], " ", run[1])
+        var w = World.empty()
+        assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+        _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+        var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+        var objects = List[UInt64]()
+        for i in range(2):
+            objects.append(ecs_spawn_archetype(
+                w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+            ))
+            var asset = _asset(paths[i], UInt32(9 if i == run[1] else 1), 40)
+            assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[i], cid, asset))
+        track[unsafe_offset=3] = UInt64(2 << run[0])
+        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _alloc_some_keys, _tracked_free)
+        assert_true(result.lacks_memory, label)
+        assert_equal(Bool(result.lost), run[1] >= 0, label)
+        if result.lost: assert_true(bytes_equal(result.lost.value().file(), paths[run[1]]), label)
+        for i in range(2):
+            var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
+            var meta = slab_col_u32(rec.slab_ptr, COL_PACKED_META)[unsafe_offset=Int(rec.row_in_slab)]
+            assert_equal(Int(unpack_mesh_asset_id(meta)), 0 if i == run[0] or i == run[1] else 6, label)
+        w^.destroy()
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+    keep(host.loads)
+
+
+struct _Disk:
+    """A project with the scene `alpha` and the saved game `slot`, at word 4 of the tracker."""
+    var files: List[List[UInt8]]  # The manifest, the scene and the save
+
+    def __init__(out self):
+        var manifest = List[UInt8]()
+        manifest.extend(StaticString("schema=1\nscenes=alpha\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n").as_bytes())
+        self.files = [manifest^, List[UInt8](), List[UInt8]()]
+
+
+def _disk_file(path: Pointer[UInt8, ImmAnyOrigin]) -> Pointer[List[UInt8], MutUntrackedOrigin]:
+    var n = 0
+    while path[unsafe_offset=n] != 0: n += 1
+    var place = 0 if path[unsafe_offset=n - 1] == 116 else 1 if path[unsafe_offset=n - 4] == 99 else 2  # .project, .mscene or .msave
+    var word = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_tracker_get_addr() + 32)
+    ref disk = Pointer[_Disk, MutUntrackedOrigin](unsafe_from_address=Int(word[]))[]
+    return Pointer(to=disk.files[place]).unsafe_origin_cast[MutUntrackedOrigin]()
+
+
+def _disk_read(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    ref file = _disk_file(path)[]
+    size[] = UInt64(len(file))
+    if size[] > cap: return -2
+    for i in range(len(file)): dst.unsafe_bitcast[UInt8]()[unsafe_offset=i] = file[i]
+    return 0
+
+
+def _disk_write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:
+    ref file = _disk_file(path)[]
+    file.clear()
+    file.extend(Span(unsafe_ptr=data.unsafe_bitcast[UInt8](), length=Int(size)))
+    return 0
+
+
+def _write_scene(w: World, physics: PhysicsWorld, path: StaticString, flags: UInt32, damaged: Bool) raises:
+    """Writes a scene, or a saved game with `MSCENE_FLAG_STATE`. If it is damaged, no record of the engine fits."""
+    comptime BYTES = SCENE_SCHEMA_BYTES + 1048576
+    var pages = _tracked_alloc(BYTES, 64).value()
+    var entries = pages.unsafe_bitcast[MsceneSchemaEntry]()
+    var payload = pages.unsafe_bitcast[UInt8]().unsafe_offset(Int(SCENE_SCHEMA_BYTES))
+    var state = StateWriter(payload, 524288, 0)
+    if flags == MSCENE_FLAG_STATE:
+        state.write(MSCENE_STATE_MAGIC); state.write(UInt64(0)); state.write(scene_name(StaticString("alpha").as_bytes()))
+        var count = sim_save_engine_state(w, physics, SkinRuntime.empty(), SimClock(), state)
+        state.pad(16)
+        payload.unsafe_bitcast[UInt32]()[unsafe_offset=2] = UInt32(state.size)
+        payload.unsafe_bitcast[UInt32]()[unsafe_offset=3] = count
+        for i in range(48, state.size if damaged else 0, 8):
+            if bytes_equal(Span(unsafe_ptr=payload.unsafe_offset(i), length=8), "malphas."): payload[unsafe_offset=i + 40] = 9  # Its layout
+    var snapshot = ecs_world_snapshot_save(w.raw(), UInt64(Int(payload) + state.size), 524288, True)
+    assert_true(snapshot != 0)
+    var table = scene_schema_table(w, CompMask256.zero(), entries)
+    assert_equal(mscene_save_io(
+        _disk_write, _tracked_alloc, _tracked_free, path.unsafe_ptr(), MsceneCamera.default(), 0, 0,
+        entries.as_imm().unsafe_origin_cast[ImmAnyOrigin](), table[0], payload.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+        UInt64(state.size) + snapshot, fields=table[1], flags=flags,
+    ), Int32(0))
+    _tracked_free(pages, BYTES)
+
+
+@fieldwise_init
+struct _EnterCase(Copyable, Movable):
+    var load: Bool  # The saved game, not the scene
+    var fails: UInt64  # 2 for the keys of the scene, and 4 for those of the save
+    var optional: UInt32  # Flags of the scene
+    var damaged: Bool
+    var note: StaticString
+
+
+def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
+    var cases = [
+        _EnterCase(False, 2, 0, False, "Out of memory for .glb files, whose objects show as cubes"),
+        _EnterCase(True, 2, 0, False, ""),
+        _EnterCase(True, 4, 0, False, "Out of memory for .glb files, whose objects show as cubes"),
+        _EnterCase(True, 2, 65536, False, "alpha.mscene has optional data 0x00010000 that a save drops"),
+        _EnterCase(True, 2, 0, True, "slot.msave has records that do not fit and start anew: entities physics clock"),
+        # The end is cut, but not the records.
+        _EnterCase(True, 4, 0, True, "slot.msave has records that do not fit and start anew: entities physics clock; Out of memory for .glb files, whose objects show "),
+    ]
+    var track = _tracker_begin()
+    var disk = _Disk()
+    track[unsafe_offset=4] = UInt64(Int(Pointer(to=disk)))
+    var host = _MeshHost()
+    host.publish()
+    var table = _table_of(Pointer(to=host).unsafe_origin_cast[MutUntrackedOrigin]())
+    var root = StaticString("/game\0").unsafe_ptr()
+    var words = Array[UInt64, 4](fill=UInt64(Int(root)))  # Only `save_root` may be used.
+    var io = HostIoTable(_disk_read, _disk_write, 0, UInt64(Int(Pointer(to=table))), 0, UInt64(Int(Pointer(to=words))))
+    var frame = FrameState(
+        0, 0.0, 0.0, 0, 0, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    )
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var skin = SkinRuntime.empty()
+    skin.attached = 1  # The table describes no skins.
+    skin.generation = table.skin_generation
+    for run in cases:
+        var w = World.empty()
+        var spare = _start_with_hook(w)
+        var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+        var eid = ecs_spawn_archetype(w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0)
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, eid, cid, _asset("a.glb", 1, 40)))
+        assert_true(w.despawn(Entity.from_raw(spare)))  # Gives the save a record of the free entities.
+        var physics = PhysicsWorld.empty()
+        assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+        _write_scene(w, physics, "/game/alpha.mscene\0", run.optional, False)
+        _write_scene(w, physics, "/game/slot.msave\0", MSCENE_FLAG_STATE, run.damaged)
+        assert_true(sim_load_game(w, "slot") if run.load else sim_change_scene(w, "alpha"))
+        var audio = MalphasAudioWorld.empty(); var keys = InputActionMap.empty(); var clock = SimClock(); var note = LogText()
+        assert_true(clock.blend.reserve(_tracked_alloc))
+        track[unsafe_offset=3] = run.fails
+        var entered = sim_enter_scene(w, physics, audio, skin, keys, clock, frame, root, _alloc_some_keys, _tracked_free, note)
+        assert_equal(note.view(), run.note)
+        assert_true(Bool(entered))
+        _tracked_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(entered.value().ptr)), entered.value().cap)
+        clock.blend.release(_tracked_free)
+        physics_world_destroy(physics, _tracked_free)
+        sim_world_destroy(w, _tracked_free)
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+    keep(disk.files); keep(host.loads); keep(table); keep(words); keep(io)
 
 
 def test_scene_keeps_a_chosen_material_while_its_object_is_missing() raises:

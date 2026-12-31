@@ -28,8 +28,8 @@ struct MeshAssetLoad(Copyable, Movable):
     var lacks_memory: Bool  # Some objects have no mesh because `alloc_fn` failed. `lost` leaves them out.
 
     def add_to(self, mut note: LogText):
-        """Adds the lack of memory to what the host logs, once."""
-        if self.lacks_memory and not note.view().endswith(MESHES_OUT_OF_MEMORY):
+        """Adds the lack of memory to what the host logs."""
+        if self.lacks_memory:
             if note.view(): note.append("; ")
             note.append(MESHES_OUT_OF_MEMORY)
 

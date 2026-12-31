@@ -717,9 +717,12 @@ def sim_read_mscene(
 def sim_load_mscene(
     mut ecs: World, io_addr: UInt64, path_cstr: Pointer[UInt8, ImmAnyOrigin], alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     mut out_cam: MsceneCamera, mut out_sirius_flags: UInt32, mut out_snap_ptr: UInt64, mut out_snap_cap: UInt64,
-    mut out_snap_len: UInt64, mut out_note: LogText,
+    mut out_snap_len: UInt64, mut out_note: LogText, restart_only: Bool = False,
 ) -> Int32:
-    """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart."""
+    """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart.
+
+    With `restart_only` the caller plays another world, so `out_note` does not tell of meshes without memory.
+    """
     var io = HostIoTable.at(io_addr); var incoming = World.empty()
     var view = MsceneView.empty(); var alloc_ptr = UInt64(0); var alloc_bytes = UInt64(0)
     var rc = sim_read_mscene(incoming, io, path_cstr, False, alloc_fn, free_fn, view, alloc_ptr, alloc_bytes, out_note)
@@ -750,7 +753,7 @@ def sim_load_mscene(
     sim_world_destroy(ecs, free_fn)
     ecs = incoming^
     free_pages(free_fn, alloc_ptr, alloc_bytes)
-    meshes.add_to(out_note)  # After a failure the note only tells why.
+    if not restart_only: meshes.add_to(out_note)  # After a failure the note only tells why.
     return VFS_OK
 
 
