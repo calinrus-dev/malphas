@@ -46,8 +46,9 @@ struct MeshAssetRef(Copyable, Movable, TrivialRegisterPassable, PersistedCompone
     var object: UInt32
     """Index among the objects of the file. Loading the scene updates it when `node` has another place."""
     var material: UInt32
-    """The material slot that the file gave. Another one in COL_PACKED_META is a later choice of the user. While the object
-    is missing, this is 0 if the user chose a slot, which can be 1, and 1 if COL_PACKED_META just has the default slot 1."""
+    """The material slot that the file gave. Another one in COL_PACKED_META is a later choice of the user. When a
+    load does not find the object, it sets this to 0 if the user chose a slot, which can be 1, and to 1 if COL_PACKED_META
+    just has the default slot 1."""
     var node: UInt64
     """Key of the object from `glb_object_keys`. Zero if its node has no name or an older scene stored it."""
 

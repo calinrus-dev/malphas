@@ -2301,7 +2301,7 @@ def test_scene_finds_its_mesh_files() raises:
         assert_equal(result[0], 4)
         assert_equal(result[1].value().object, 3)
         assert_equal(host.stages, again + 1)
-        assert_equal(host.queries, again + 1)
+        assert_equal(host.queries, 2 * (again + 1))
         assert_equal(host.loads, 0)
         assert_true(bytes_equal(Span(host.path), "/home/me/game/assets/ramp.glb\0"))
         for i in range(6):
@@ -2472,7 +2472,12 @@ struct _PoolCase(Copyable, Movable):
     var queries: Int
     var loads: Int
     var meshes: List[Int]
-    var materials: List[Int]
+    var materials: List[Int]  # The user chose the last one.
+
+
+def _alloc_keys_only(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Has no room for the table of the files, only for the keys of three objects."""
+    return _tracked_alloc(bytes, align) if bytes <= 24 else None
 
 
 def test_scene_loads_its_mesh_files_together() raises:
@@ -2480,17 +2485,21 @@ def test_scene_loads_its_mesh_files_together() raises:
     comptime C = StaticString("/home/me/game/assets/c.glb\0")
     comptime X = StaticString("/home/me/game/assets/x.glb\0")  # No object shows it.
     var cases = [
-        _PoolCase("all fit", [], (5, 10), (100, 100), 9, 3, 0, [5, 9, 13], [11, 15, 40]),
-        _PoolCase("two are pooled", [A, C], (5, 10), (100, 100), 9, 3, 0, [5, 12, 10], [11, 18, 40]),
-        _PoolCase("the rebuild fails", [], (5, 10), (100, 100), 2, 1, 3, [5, 9, 0], [11, 15, 40]),
+        _PoolCase("all fit", [], (5, 10), (100, 100), 9, 6, 0, [5, 9, 13], [11, 15, 40]),
+        _PoolCase("two are pooled", [A, C], (5, 10), (100, 100), 9, 6, 0, [5, 12, 10], [11, 18, 40]),
+        _PoolCase("the rebuild fails", [], (5, 10), (100, 100), 2, 5, 3, [5, 9, 0], [11, 15, 40]),
         _PoolCase("no valid path", [], (5, 10), (100, 100), 9, 0, 0, [0, 0, 0], [1, 1, 40]),
         # Each provisional mesh then belongs to the file before.
-        _PoolCase("meshes move", [X], (8, 10), (100, 100), 9, 1, 3, [11, 15, 19], [14, 18, 40]),
-        _PoolCase("meshes move and c is left out", [X], (8, 10), (17, 100), 9, 1, 3, [11, 15, 0], [14, 18, 40]),
-        _PoolCase("materials move", [], (5, 13), (100, 100), 9, 1, 3, [5, 9, 13], [14, 18, 40]),
-        _PoolCase("materials move and b is left out", [A, C], (5, 11), (100, 19), 9, 1, 3, [5, 0, 10], [12, 1, 40]),
+        _PoolCase("meshes move", [X], (8, 10), (100, 100), 9, 7, 3, [11, 15, 19], [14, 18, 40]),
+        _PoolCase("meshes move and c is left out", [X], (8, 10), (17, 100), 9, 5, 3, [11, 15, 0], [14, 18, 40]),
+        _PoolCase("materials move", [], (5, 13), (100, 100), 9, 7, 3, [5, 9, 13], [14, 18, 40]),
+        _PoolCase("the chosen slot is the provisional one", [], (5, 13), (100, 100), 9, 7, 3, [5, 9, 13], [14, 18, 19]),
+        _PoolCase("materials move and b is left out", [A, C], (5, 11), (100, 19), 9, 5, 3, [5, 0, 10], [12, 1, 40]),
         # A failed reload of the pack left no pool, so the staged files count from 0.
-        _PoolCase("the pool was lost", [A], (5, 10), (100, 100), 9, 2, 3, [5, 9, 13], [11, 15, 40]),
+        _PoolCase("the pool was lost", [A], (5, 10), (100, 100), 9, 8, 3, [5, 9, 13], [11, 15, 40]),
+        # Loading b moves a, which was loaded before it.
+        _PoolCase("the rebuild fails and a moves later", [A], (8, 10), (100, 100), 2, 6, 5, [8, 12, 0], [11, 15, 40]),
+        _PoolCase("no memory for the table", [A], (8, 10), (100, 100), 9, 0, 0, [0, 0, 0], [1, 1, 40]),
     ]
     for run in cases:
         var label = String(run.label)
@@ -2515,12 +2524,17 @@ def test_scene_loads_its_mesh_files_together() raises:
         if outside:
             assets = [_asset("../a.glb", 0, 40), _asset("../b.glb", 1, 40), _asset("../c.glb", 2, 39)]
         var objects = List[UInt64]()
-        for asset in assets:
+        for i in range(3):
             objects.append(ecs_spawn_archetype(
-                w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 40, 0, 30,
+                w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0,
+                UInt32(run.materials[2]) if i == 2 else 40, 0, 30,
             ))
-            assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[len(objects) - 1], cid, asset))
-        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), _tracked_alloc, _tracked_free)
+            assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, objects[len(objects) - 1], cid, assets[i]))
+        var full = run.label == "no memory for the table"
+        var alloc_fn: AllocPagesFn = _tracked_alloc
+        if full:
+            alloc_fn = _alloc_keys_only
+        var result = sim_load_mesh_assets(w, table, StaticString("/home/me/game/level.mscene\0").unsafe_ptr(), alloc_fn, _tracked_free)
         keep(pool.live)
         for i in range(3):
             var rec = w.raw().entities()[unsafe_offset=Int(entity_index(objects[i]))]
@@ -2528,7 +2542,7 @@ def test_scene_loads_its_mesh_files_together() raises:
             assert_equal(Int(unpack_mesh_asset_id(meta)), run.meshes[i], label)
             assert_equal(Int(unpack_material_id(meta)), run.materials[i], label)
         assert_equal(result[0], 3, label)
-        assert_equal(pool.stages, 0 if outside else 3, label)
+        assert_equal(pool.stages, 0 if outside or full else 3, label)
         assert_equal(pool.queries, run.queries, label)
         assert_equal(pool.loads, run.loads, label)
         var lost = -1

@@ -126,39 +126,76 @@ def _object_place(asset: MeshAssetRef, keys: Span[UInt64, _]) -> Int:
 
 @fieldwise_init
 struct _FileSlots(TrivialRegisterPassable):
-    """Where the host put a file, whose objects keep their address until the renderer is destroyed."""
+    """Where the host put a file, whose objects keep their address until the renderer is destroyed. Zeros if it did not."""
     var objects: UInt64
     var first_mesh: UInt32
     var first_material: UInt32
 
 
+def _take_files(
+    world: World, host: HostRenderTable, scene: Pointer[UInt8, ImmAnyOrigin], cid: Int,
+    files: Span[_FileSlots, MutUntrackedOrigin], attempt: Int,
+):
+    """Hands each file to the host, and keeps its slots at the first entity slot that shows it.
+
+    Attempt 0 stages the files for one rebuild of the pools. Attempt 1 loads them one by one, and each rebuild can move
+    those before it. Attempt 2 asks again for those that loaded, which are in the pools and need no rebuild.
+    """
+    for first in range(1, len(files)):
+        if attempt == 2 and files[first].objects == 0:
+            continue
+        files[first] = _FileSlots(0, 0, 0)
+        var found = _shown_asset(world, first, cid)
+        if not found or _shown_before(world, first, found.value(), cid):
+            continue
+        var asset = found.value()
+        if not mesh_asset_path_valid(asset.file()):
+            continue
+        var path = _beside(scene, asset.file())
+        var c_path = path.unsafe_ptr().as_imm()
+        var taken = host.stage_glb(c_path) if attempt == 0 else host.load_glb(c_path)
+        _ = path[0]
+        if taken[0] == 0:
+            files[first] = _FileSlots(taken[1].instances_ptr, taken[1].first_mesh_id, taken[1].first_material_id)
+
+
+def _live_file(host: HostRenderTable, slots: _FileSlots) -> Optional[GlbImport]:
+    """The file if the live pools have it in these slots. The first call rebuilds them with the staged files.
+
+    A rebuild can succeed and still leave out a new file, or move the files because the pack has another size. A
+    recorded slot can then belong to another file.
+    """
+    if slots.objects == 0:
+        return None
+    var found = host.glb_of(slots.first_mesh)
+    if not found or found.value().instances_ptr != slots.objects:
+        return None
+    if found.value().first_mesh_id != slots.first_mesh or found.value().first_material_id != slots.first_material:
+        return None
+    return found
+
+
+def _files_live(host: HostRenderTable, files: Span[_FileSlots, _]) -> Bool:
+    for slots in files:
+        if slots.objects != 0 and not _live_file(host, slots):
+            return False
+    return True
+
+
 def _bind_mesh_assets(
-    mut world: World, host: HostRenderTable, scene: Pointer[UInt8, ImmAnyOrigin], cid: Int,
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-    staged: Optional[Span[_FileSlots, MutUntrackedOrigin]],
-) -> Tuple[Int, Optional[MeshAssetRef], Int]:
-    """The results of `sim_load_mesh_assets`, and how many files the host took. With `staged`, which has room for one per
-    entity slot, the files wait for one rebuild of the pools and their provisional slots go there."""
+    mut world: World, host: HostRenderTable, cid: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    files: Span[_FileSlots, _],
+) -> Tuple[Int, Optional[MeshAssetRef]]:
+    """The results of `sim_load_mesh_assets`. Without `files`, every object is missing."""
     var shown = 0
     var lost = Optional[MeshAssetRef](None)
-    var count = 0
     var limit = Int(world.raw().next_entity_index)
     for first in range(1, limit):
         var found = _shown_asset(world, first, cid)
         if not found or _shown_before(world, first, found.value(), cid):
             continue
         var asset = found.value()
-        var file = GlbImport.empty()
-        if mesh_asset_path_valid(asset.file()):
-            var path = _beside(scene, asset.file())
-            var c_path = path.unsafe_ptr().as_imm()
-            var taken = host.stage_glb(c_path) if staged else host.load_glb(c_path)
-            _ = path[0]
-            file = taken[1]
-            if taken[0] == 0:
-                if staged:
-                    staged.value()[count] = _FileSlots(file.instances_ptr, file.first_mesh_id, file.first_material_id)
-                count += 1
+        var file = (_live_file(host, files[first]) if len(files) != 0 else None).or_else(GlbImport.empty())
         var pages = glb_object_keys(file, alloc_fn)
         var keys = pages.or_else(Span[UInt64, MutUntrackedOrigin]())
         for idx in range(first, limit):
@@ -187,22 +224,7 @@ def _bind_mesh_assets(
             shown += 1
         if pages:
             free_fn(keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(keys) * 8))
-    return (shown, lost, count)
-
-
-def _batch_fits(host: HostRenderTable, staged: Span[_FileSlots, _]) -> Bool:
-    """Rebuilds the pools, and tells whether each staged file has the slots that its objects are bound to.
-
-    A rebuild can succeed and still leave out a new file, or move the files because the pack has another size. A
-    provisional slot can then belong to another file.
-    """
-    for file in staged:
-        var found = host.glb_of(file.first_mesh)
-        if not found or found.value().instances_ptr != file.objects:
-            return False
-        if found.value().first_mesh_id != file.first_mesh or found.value().first_material_id != file.first_material:
-            return False
-    return True
+    return (shown, lost)
 
 
 def sim_load_mesh_assets(
@@ -219,14 +241,16 @@ def sim_load_mesh_assets(
         return (Int(0), Optional[MeshAssetRef](None))
     var limit = Int(world.raw().next_entity_index)
     var bytes = UInt64(limit * size_of[_FileSlots]())
-    var staged = Optional[Span[_FileSlots, MutUntrackedOrigin]](None)
     var pages = alloc_fn(bytes, 64)
+    var files = Span[_FileSlots, MutUntrackedOrigin]()
     if pages:
-        staged = Span(unsafe_ptr=pages.value().unsafe_bitcast[_FileSlots](), length=limit)
-    var bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, staged)
-    if staged and not _batch_fits(host.value(), staged.value()[:bound[2]]):
-        # The files do not fit together or have moved. One by one, those that fit get the slots of the live pools.
-        bound = _bind_mesh_assets(world, host.value(), scene, cid, alloc_fn, free_fn, None)
+        files = Span(unsafe_ptr=pages.value().unsafe_bitcast[_FileSlots](), length=limit)
+        for attempt in range(3):
+            _take_files(world, host.value(), scene, cid, files, attempt)
+            if _files_live(host.value(), files[1:]):
+                break
+    # The slots that the user chose are told apart by the saved ones, so the world is written only once.
+    var bound = _bind_mesh_assets(world, host.value(), cid, alloc_fn, free_fn, files)
     if pages:
         free_fn(pages.value(), bytes)
-    return (bound[0], bound[1])
+    return bound
