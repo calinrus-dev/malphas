@@ -90,8 +90,14 @@ def _declared_spv_files(shaders_dir: Path) -> list[Path]:
     return [shaders_dir / name for name in declared]
 
 
+def _ui_atlas() -> Path | None:
+    """The font atlas of a release or of a checkout. None in a checkout without its submodules."""
+    places = (ROOT / "assets" / "ui_atlas.mui", ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui")
+    return next((path for path in places if path.is_file()), None)
+
+
 def _stage_engine_assets(share_dir: Path) -> None:
-    """Copies the acoustic banks and sampling tables that the host reads from `assets/` at startup."""
+    """Copies the acoustic banks, sampling tables and font atlas that the engine reads from `assets/`."""
     dst = share_dir / "assets" / "acoustics"
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
@@ -100,6 +106,8 @@ def _stage_engine_assets(share_dir: Path) -> None:
     luts.mkdir()  # copytree would keep the mode of a read-only release, and the next pack could not delete the folder.
     for table in (ROOT / "assets" / "luts").iterdir():
         shutil.copy2(table, luts / table.name)
+    if atlas := _ui_atlas():
+        shutil.copy2(atlas, share_dir / "assets" / atlas.name)
 
 
 def _make_executable(path: Path) -> None:

@@ -17,7 +17,7 @@ Malphas provides a zero-Python, strict C11 filesystem watcher and live reload su
 `malphas_watcher_classify_path()` maps filenames (case-insensitively) to portable `<stdint.h>` category constants:
 
 - `MALPHAS_WATCH_KIND_SHADER` (`2u`): `.spv`, `.slang`
-- `MALPHAS_WATCH_KIND_ASSET` (`3u`): `.mpak`, `.mscene`, `.glb`, `.gltf`, `.png`, `.ktx2`, `.hdr`, `.exr`, `.wav`, `.ogg`, `.mui`
+- `MALPHAS_WATCH_KIND_ASSET` (`3u`): `.mpak`, `.mscene`, `.glb`, `.gltf`, `.png`, `.ktx2`, `.hdr`, `.exr`, `.wav`, `.ogg`, `.mui`. A changed `.mui` wakes the core, but the font atlas is not read again until the host restarts.
 - `MALPHAS_WATCH_KIND_SYSTEM` (`1u`): `.mojo`
 - `MALPHAS_WATCH_KIND_OTHER` (`0u`): unrecognized files (ignored by reload dispatchers)
 

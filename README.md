@@ -199,7 +199,7 @@ All 16 packages build independently with zero engine ABI or editor imports (`pix
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |
 | `foley` | [`packages/foley/`](packages/foley/README.md) | `math` | Zero-heap 64-voice mono procedural foley synthesizer with wall-occlusion filtering |
-| `hud` | [`packages/hud/`](packages/hud/README.md) | `math` | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and 5x7 ASCII and Latin-1 text quad list |
+| `hud` | [`packages/hud/`](packages/hud/README.md) | `math` | Renderer-agnostic anchored HUD layout, bars, minimap, world markers and proportional ASCII and Latin-1 text quad list |
 | `sirius` | [`packages/sirius/`](packages/sirius/) | `math` | Light-guide cell layout and spatial key helpers |
 | `ui` | [Stolas](https://github.com/calinrus-dev/stolas) | - | GPU-agnostic SDF UI primitives, layout, clipping and editor widgets (submodule) |
 | `phx_audio` | [Phoenix](https://github.com/calinrus-dev/phoenix) | - | FOA/HRTF spatial audio, modal synth, FDTD room response and true-peak limiter (submodule) |

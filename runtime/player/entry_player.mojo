@@ -39,7 +39,7 @@ from audio import (
 )
 from physics import PhysicsWorld, physics_world_destroy, verify_constraint_layouts, verify_physics_layouts
 from renderer.planner import SceneView, rhi_sync_frame_inputs, rhi_sync_scene, verify_rhi_layouts
-from hud_overlay import hud_draw_frame, verify_hud_layouts
+from hud_overlay import HudFont, HudFontState, hud_draw_frame, verify_hud_layouts
 from anim_runtime.skin_runtime import (
     SkinRuntime, skin_runtime_release, skin_runtime_rewind, skin_runtime_show, skin_runtime_sync,
     verify_skin_runtime_layouts,
@@ -62,7 +62,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xD0DF7E75D3086346
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x8CF7C8A67CB2C571
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -110,6 +110,7 @@ struct PlayerWorldState(Movable):
     var pointer_held: Bool
     var hud_buffer: HudBuffer
     var live_files: LiveFiles
+    var hud_font: HudFont
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -355,7 +356,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), clock^,
         0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, False, 0, 0, 0, 0, False, HudBuffer(),
-        LiveFiles(),
+        LiveFiles(), HudFont(),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
@@ -540,8 +541,12 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     fp[].ui_primitive_count = 0
     var hud = sim_hud(wp[].ecs)
-    if hud:
-        hud_draw_frame(hud.value()[].view(), fp[])
+    if hud and fp[].ui_primitives_ptr != 0:
+        var unread = wp[].hud_font.state == HudFontState.unread
+        var atlas = wp[].hud_font.prepare(fp[], h[].alloc_pages_fn, h[].free_pages_fn)
+        if unread and wp[].hud_font.state == HudFontState.missing:
+            _log_error(h, "Cannot load assets/ui_atlas.mui. The HUD draws its text with the built-in 5x7 font", LOG_LEVEL_WARN)
+        hud_draw_frame(hud.value()[].view(), fp[], atlas)
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (
@@ -591,6 +596,7 @@ def malphas_shutdown(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi
         free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
         free_pages(h[].free_pages_fn, wp[].contact_scratch_ptr, wp[].contact_scratch_cap)
         wp[].hud_buffer.release(h[].free_pages_fn)
+        wp[].hud_font.release(h[].frame_state[], h[].free_pages_fn)
         wp[].clock.blend.release(h[].free_pages_fn)
         sim_world_destroy(wp[].ecs, h[].free_pages_fn)
         free_pages(h[].free_pages_fn, ptr, PLAYER_PAGE_BYTES)

@@ -1,0 +1,1 @@
+- HUD: the Player and Workbench Play draw HUD text from the font atlas with proportional letters, and packed games ship `assets/ui_atlas.mui`. Text widths and the line pitch change, so size panels with `measure_text_ascii` and rebuild project systems with the engine.

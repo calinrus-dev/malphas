@@ -4,6 +4,7 @@ from std.math import nan
 from std.memory import bitcast
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 from hud import (
+    HUD_GLYPH_CELL,
     HUD_SHAPE_ARROW,
     HUD_SHAPE_DIAMOND,
     HUD_SHAPE_DISC,
@@ -27,6 +28,7 @@ from hud import (
     draw_text_ascii,
     draw_world_marker,
     ease_bar_fill,
+    hud_glyph_advance,
     hud_glyph_bits,
     measure_text_ascii,
     mix_rgba8,
@@ -213,24 +215,38 @@ def test_world_markers() raises:
     assert_false(quads[1].covers(0.95, 0.1) or quads[1].covers(0.05, 0.5))
 
 
+def assert_bits(glyph: HudQuad, rows: List[String]) raises:
+    """The 5 by 7 cells fill the middle of the quad: the advance less a font pixel, by the height of a capital."""
+    var width = (hud_glyph_advance(glyph.glyph) - 1.0) / HUD_GLYPH_CELL
+    for row in range(7):
+        for column in range(5):
+            var u = 0.5 + (Float32(column) - 2.0) * width / 5.0
+            var v = 0.5 + (Float32(row) - 3.0) / HUD_GLYPH_CELL
+            assert_equal(glyph.covers(u, v), rows[row].as_bytes()[column] == 35)
+    for edge in [Float32(-1.0), Float32(1.0)]:
+        assert_false(glyph.covers(0.5 + edge * (width * 0.5 + 0.01), 0.5))
+        assert_false(glyph.covers(0.5, 0.5 + edge * 0.26))
+
+
 def test_text_quads() raises:
     var quads = storage()
     var list = HudDrawList(Span(quads), SCREEN)
     draw_text_ascii(list, "A g\n\u00e9", 10.0, 20.0, 2.0, WHITE)
     assert_equal(list.count, 3)
-    assert_rect(rect_of(quads[0]), 10.0, 20.0, 10.0, 14.0)
-    assert_rect(rect_of(quads[1]), 34.0, 20.0, 10.0, 14.0)
-    assert_rect(rect_of(quads[2]), 10.0, 38.0, 10.0, 14.0)
+    # Advances of 96, 45, 89 and 91 sixteenths. The cell of 28 pixels is centered on each and on the capitals.
+    assert_rect(rect_of(quads[0]), 2.0, 13.0, 28.0, 28.0)
+    assert_rect(rect_of(quads[1]), 19.1875, 13.0, 28.0, 28.0)
+    assert_rect(rect_of(quads[2]), 1.6875, 37.0, 28.0, 28.0)
     assert_equal(quads[2].glyph, UInt8(0xE9))
     var size = measure_text_ascii("A g\n\u00e9", 2.0)
-    assert_equal(size.x, Float32(34.0))
-    assert_equal(size.y, Float32(32.0))
+    assert_equal(size.x, Float32(28.75))
+    assert_equal(size.y, Float32(38.0))
+    assert_equal(measure_text_ascii("WIDE", 1.0).x, Float32(23.875))  # 137, 50, 107 and 88 sixteenths
+    assert_equal(measure_text_ascii("", 2.0).y, Float32(0.0))
 
-    var rows = [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"]
-    for row in range(7):
-        for column in range(5):
-            var ink = quads[0].covers((Float32(column) + 0.5) / 5.0, (Float32(row) + 0.5) / 7.0)
-            assert_equal(ink, rows[row].as_bytes()[column] == 35)
+    assert_bits(quads[0], [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"])
+    assert_equal(hud_glyph_advance(31), Float32(0.0))
+    assert_equal(hud_glyph_advance(127), Float32(0.0))
     var label = HudText("FPS ")
     label.append_int(0)
     label.append(" ")
@@ -264,21 +280,21 @@ def test_latin1_text() raises:
     assert_equal(String(label.view()), text)
     draw_text_ascii(list, label.view(), 10.0, 20.0, 2.0, WHITE)
     assert_equal(list.count, len(codes))
+    var sixteenths = [90, 91, 47, 96, 94, 95, 78, 41, 96, 88, 50, 114, 108, 111, 108, 94]
+    var pen = 0
     for i in range(len(codes)):
         assert_equal(quads[i].glyph, codes[i])
-        assert_rect(rect_of(quads[i]), 10.0 + 12.0 * Float32(i), 20.0, 10.0, 14.0)
-    assert_equal(measure_text_ascii(text, 2.0).x, Float32(16 * 12 - 2))
-    var rows = ["...#.", "..#..", ".###.", "....#", ".####", "#...#", ".####"]
-    for row in range(7):
-        for column in range(5):
-            var ink = quads[0].covers((Float32(column) + 0.5) / 5.0, (Float32(row) + 0.5) / 7.0)
-            assert_equal(ink, rows[row].as_bytes()[column] == 35)
+        var x = 10.0 + Float32(pen) / 8.0 + Float32(sixteenths[i]) / 16.0 - 14.0
+        assert_rect(rect_of(quads[i]), x, 13.0, 28.0, 28.0)
+        pen += sixteenths[i]
+    assert_equal(measure_text_ascii(text, 2.0).x, Float32(175.125))
+    assert_bits(quads[0], ["...#.", "..#..", ".###.", "....#", ".####", "#...#", ".####"])
 
     # A space that does not break advances like the other one, and the ends of the range are not `?`.
     list.count = 0
     draw_text_ascii(list, "\u00a0\u00ff\u0100\u007f", 10.0, 20.0, 2.0, WHITE)
     assert_equal(list.count, 3)
-    assert_equal(quads[0].x, Float32(22.0))
+    assert_equal(quads[0].x, Float32(6.875))
     assert_equal(quads[0].glyph, UInt8(0xFF))
     assert_equal(quads[1].glyph, UInt8(ord("?")))
     assert_equal(quads[2].glyph, UInt8(ord("?")))
@@ -335,7 +351,7 @@ def test_build_is_deterministic() raises:
                 hash = (hash ^ word) * 0x100000001B3
         hashes.append(hash)
     assert_equal(hashes[0], hashes[1])
-    assert_equal(hashes[0], 6435848619118973405)  # The same bits at -O0 and -O3
+    assert_equal(hashes[0], 10056511410762038060)  # The same bits at -O0 and -O3
 
 
 
@@ -462,7 +478,8 @@ def test_button_drawing() raises:
         assert_equal(list.count, 7 if state > 2 else 3)
         assert_true(quads[0].color not in fills)
         fills.append(quads[0].color)
-        assert_rect(rect_of(quads[list.count - 2]), 49.0, 13.0, 10.0, 14.0)  # The O of a label of 22 by 14 pixels
+        # The O of a label of 26.875 by 14 pixels, which starts at (47, 13)
+        assert_rect(rect_of(quads[list.count - 2]), 40.125, 6.0, 28.0, 28.0)
 
 
 def main() raises:

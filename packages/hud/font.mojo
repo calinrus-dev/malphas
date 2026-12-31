@@ -46,10 +46,44 @@ comptime _GLYPHS: Array[UInt64, 191] = [
     0x3A1E8C40A,  # FF
 ]
 
+# Side of the quad of a glyph in font pixels: its cell in the font atlas, with an em of 10.
+comptime HUD_GLYPH_CELL: Float32 = 14.0
+
+# Advances of the same glyphs in sixteenths of a font pixel, from the header of `ui_atlas.mui`. Latin-1 takes those of its
+# base letters. tests/test_text_latin1.py compares them.
+comptime _ADVANCES: Array[UInt8, 191] = [
+    45, 41, 70, 89, 89, 138, 122, 39, 55, 55, 74, 95, 41, 95, 41, 86,  # 20
+    95, 95, 95, 95, 95, 95, 95, 95, 95, 95, 41, 41, 85, 85, 85, 78,  # 30
+    167, 96, 101, 94, 107, 88, 81, 105, 111, 50, 53, 101, 84, 128, 111, 114,  # 40
+    98, 114, 101, 93, 88, 108, 93, 137, 93, 95, 88, 54, 86, 54, 91, 86,  # 50
+    54, 90, 97, 79, 98, 91, 58, 89, 95, 47, 47, 88, 50, 138, 95, 96,  # 60
+    97, 98, 66, 79, 63, 94, 84, 121, 83, 84, 74, 54, 65, 54, 83,  # 70
+    45, 41, 79, 95, 95, 95, 65, 79, 54, 167, 74, 85, 95, 95, 167, 54,  # A0
+    74, 95, 74, 74, 54, 94, 95, 41, 54, 74, 74, 85, 138, 138, 138, 78,  # B0
+    96, 96, 96, 96, 96, 96, 137, 94, 88, 88, 88, 88, 50, 50, 50, 50,  # C0
+    107, 111, 114, 114, 114, 114, 114, 95, 114, 108, 108, 108, 108, 95, 98, 97,  # D0
+    90, 90, 90, 90, 90, 90, 121, 79, 91, 91, 91, 91, 47, 47, 47, 47,  # E0
+    96, 95, 96, 96, 96, 96, 96, 95, 96, 94, 94, 94, 94, 84, 97, 84,  # F0
+]
+
+
+@always_inline
+def _glyph_index(code: UInt8) -> Int:
+    """Place of a glyph in the tables, or -1 for a control code."""
+    if code < 32 or (code > 126 and code < 160):
+        return -1
+    return Int(code) - (32 if code < 127 else 65)
+
 
 @always_inline
 def hud_glyph_bits(code: UInt8) -> UInt64:
     """The 35 bits of a glyph, row by row from the top left. No bits for a control code."""
-    if code < 32 or (code > 126 and code < 160):
-        return 0
-    return global_constant[_GLYPHS]()[Int(code) - (32 if code < 127 else 65)]
+    var index = _glyph_index(code)
+    return global_constant[_GLYPHS]()[index] if index >= 0 else 0
+
+
+@always_inline
+def hud_glyph_advance(code: UInt8) -> Float32:
+    """Distance to the next glyph in font pixels. 0 for a control code."""
+    var index = _glyph_index(code)
+    return Float32(global_constant[_ADVANCES]()[index]) / 16.0 if index >= 0 else Float32(0.0)

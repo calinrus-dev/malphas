@@ -59,7 +59,7 @@ build/playable_slice/bin/malphas-project-player --headless-render --max-frames 9
 
 [`sound.mojo`](playable_slice/systems/sound.mojo) plays the WAV files of `assets/` with `sim_play_music` and `sim_play_clip`, and turns the music bus down during a chase. [`build_sounds.py`](playable_slice/build_sounds.py) writes both files. Run it after an edit.
 
-[`readout.mojo`](playable_slice/systems/readout.mojo) draws the HUD with `malphas_hud` into `sim_hud(world)`, which holds up to 512 quads. Each filled pixel run of a letter costs the host one rectangle, since the Player uploads no font atlas.
+[`readout.mojo`](playable_slice/systems/readout.mojo) draws the HUD with `malphas_hud` into `sim_hud(world)`, which holds up to 512 quads. Each letter costs the host one primitive, which samples the font atlas `assets/ui_atlas.mui`. Without that file the Player logs a warning and draws each filled pixel run of a letter as a rectangle.
 
 [`menu.mojo`](playable_slice/systems/menu.mojo) passes its buttons to `HudOverlay.choose` and draws them. While it has the tick, the systems after it do not run. **NEW GAME** loads `main.mscene` again with [`sim_change_scene`](../docs/WORKBENCH.md#change-the-scene).
 

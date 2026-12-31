@@ -41,7 +41,8 @@ POSTS = ((-4.1, -3.0), (0.0, -2.9), (4.1, -2.8))  # systems/drone.mojo, as (x, z
 DRONE_RADIUS, FOLLOW_DISTANCE, TOO_CLOSE = 0.29, 1.8, 1.2
 PILLARS = ((-3.1, -3.4, -2.1, -2.4), (1.4, -3.0, 2.2, -2.2))  # build_scene.py, as (x0, z0, x1, z1).
 SCORE, RESPAWN, STAMINA = (12, 12, 180, 56), (12, 290, 180, 314), (12, 328, 180, 348)  # HUD areas, as (x0, y0, x1, y1).
-RESPAWN_BUTTON, RESPAWN_FILL = (320, 180), (248, 170, 276, 190)  # systems/menu.mojo: its middle, and left of its label.
+SCORE_TEXT = (12, 14, 180, 34)  # The first line of the score.
+RESPAWN_BUTTON, RESPAWN_FILL = (320, 180), (248, 170, 270, 190)  # systems/menu.mojo: its middle, and left of its label.
 TIMEOUT = 40.0  # For all the waits of one test, so the four tests stay under 160 s.
 
 
@@ -155,7 +156,7 @@ class Player:
     def __init__(self, launcher: Path, display: int) -> None:
         env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
         env |= {"DISPLAY": f":{display}", "MALPHAS_BACKEND": "xcb", "MALPHAS_AUDIO_BACKEND": "null",
-                "MALPHAS_STRICT": "1", "MALPHAS_SAVE_DIR": str(launcher.parents[2] / "saves")}
+                "MALPHAS_SAVE_DIR": str(launcher.parents[2] / "saves"), "MALPHAS_STRICT": "1"}  # A leaked page fails the exit.
         self.process = subprocess.Popen(
             [launcher, "--width", str(WIDTH), "--height", str(HEIGHT)],
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -331,9 +332,9 @@ class PlayableSliceTest(unittest.TestCase):
         for s in self.player.samples:
             self.assertTrue(all(map(math.isfinite, s[1:4] + s[6:13])))
         self.assertIn("theme", self.player.cues)
-        # The host logs a clip that the bundle lacks or that it cannot decode.
+        # The host logs a clip or a font atlas that the bundle lacks or that it cannot decode.
         log = [*self.player.log, *iter(self.player.unread.get, None)]
-        self.assertEqual([line for line in log if "sound clip" in line], [])
+        self.assertEqual([line for line in log if "sound clip" in line or "ui_atlas" in line], [])
 
     def test_collect_beacon_hit_wall_and_jump(self) -> None:
         x11, player = self.x11, self.player
@@ -396,6 +397,11 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertEqual({"footstep", "takeoff", "landing", "pickup", "checkpoint"}, set(player.bursts))
         self.assertEqual((player.bursts.count("pickup"), player.bursts.count("checkpoint")), (1, 1))
         self.assertLessEqual({"footstep", "jump", "land", "wall_thud", "pickup_chime", "pad"}, set(player.cues))
+
+        # The letters of the font atlas have soft edges. The 5x7 cells lie on whole pixels: 214 or the panel, below 74.
+        soft = len(pixels(crop(idle, SCORE_TEXT), lambda r, g, b: 110 < min(r, g, b) < 190))
+        print(f"HUD soft edge pixels {soft}")
+        self.assertGreater(soft, 100)
 
         # The HUD counts the beacon and names the pad once each of them is reached.
         pips = [amber(crop(image, SCORE)) for image in (idle, after, wall)]
