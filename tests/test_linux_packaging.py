@@ -615,7 +615,8 @@ class ExtractedReleaseTests(unittest.TestCase):
                 self.assertEqual((manifest["git_sha"], manifest["systems_compiled"]), ("abc1234", True))
                 for packed, source in (("libexec/malphas_pal", self.release / "libexec/malphas_pal"),
                                        ("share/malphas/assets/acoustics/phoenix_fem_modal_72.bin",
-                                        share / "assets/acoustics/phoenix_fem_modal_72.bin")):
+                                        share / "assets/acoustics/phoenix_fem_modal_72.bin"),
+                                       ("share/malphas/assets/ui_atlas.mui", ROOT / "deps/stolas/assets/ui_atlas.mui")):
                     self.assertEqual((out / packed).read_bytes(), source.read_bytes())
                 self.assertEqual({spv.name for spv in (out / "share/malphas/shaders").iterdir()},
                                  {spv.name for spv in (share / "shaders").iterdir()})

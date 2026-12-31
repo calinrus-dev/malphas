@@ -289,9 +289,6 @@ def build_release_bundle() -> tuple[Path, Path]:
     shutil.copy2(required_files["editor_lib"], stage / "lib" / f"libmalphas_editor{lib_ext}")
     shutil.copy2(required_files["player_lib"], stage / "lib" / f"libmalphas_player{lib_ext}")
     shutil.copy2(required_files["showcase_pak"], stage / "share" / "malphas" / "assets" / "showcase.mpak")
-    ui_atlas_src = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
-    if ui_atlas_src.is_file():
-        shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
     spv_files = _declared_spv_files(required_files["shaders_dir"])
     for spv in spv_files:
@@ -458,10 +455,6 @@ def build_player_shipping_bundle() -> tuple[Path, Path]:
     spv_files = _declared_spv_files(shaders_dir)
     for spv in spv_files:
         shutil.copy2(spv, stage / "share" / "malphas" / "shaders" / spv.name)
-
-    ui_atlas_src = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
-    if ui_atlas_src.is_file():
-        shutil.copy2(ui_atlas_src, stage / "share" / "malphas" / "assets" / "ui_atlas.mui")
 
     zst_dst = stage / "share" / "malphas" / "assets" / "showcase.mpak.zst"
     raw_sz, cmp_sz, codec = compress_mpak_zstd(showcase_pak, zst_dst)

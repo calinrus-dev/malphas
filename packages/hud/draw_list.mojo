@@ -2,7 +2,7 @@
 
 from std.math import fma
 from std.sys import size_of
-from .font import hud_glyph_bits
+from .font import HUD_GLYPH_CELL, hud_glyph_advance, hud_glyph_bits
 from .layout import HudRect
 
 comptime HUD_SHAPE_RECT: UInt8 = 0
@@ -32,7 +32,10 @@ def mix_rgba8(a: UInt32, b: UInt32, t: Float32) -> UInt32:
 
 @fieldwise_init
 struct HudQuad(TrivialRegisterPassable):
-    """GPU instance: pixel rect, unorm16 UV corners, color, and the shape to cut out of it."""
+    """GPU instance: pixel rect, unorm16 UV corners, color, and the shape to cut out of it.
+
+    The rect of a glyph is its cell of the font atlas, `HUD_GLYPH_CELL` font pixels wide and high.
+    """
 
     var x: Float32
     var y: Float32
@@ -53,11 +56,17 @@ struct HudQuad(TrivialRegisterPassable):
     comptime EMPTY: Self = Self(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     def covers(self, u: Float32, v: Float32) -> Bool:
-        """Whether the shape contains a UV in [0, 1). It defines the shapes for a shader or a software rasterizer."""
+        """Whether the shape contains a UV in [0, 1). It defines the shapes for a shader or a software rasterizer.
+
+        The UV of a glyph spans its cell of the font atlas. Without the atlas, the 5x7 bits fill a box in the middle of the
+        cell, as wide as the advance less one font pixel and as high as a capital.
+        """
         if self.shape == HUD_SHAPE_GLYPH:
-            if not (u >= 0.0 and u < 1.0 and v >= 0.0 and v < 1.0):
+            var column = fma((u - 0.5) * HUD_GLYPH_CELL / (hud_glyph_advance(self.glyph) - 1.0), 5.0, 2.5)
+            var row = fma(v - 0.5, HUD_GLYPH_CELL, 3.5)
+            if not (column >= 0.0 and column < 5.0 and row >= 0.0 and row < 7.0):
                 return False
-            return (hud_glyph_bits(self.glyph) >> UInt64(Int(v * 7.0) * 5 + Int(u * 5.0))) & 1 == 1
+            return (hud_glyph_bits(self.glyph) >> UInt64(Int(row) * 5 + Int(column))) & 1 == 1
         var px = fma(u, 2.0, -1.0)
         var py = fma(v, 2.0, -1.0)
         if self.shape == HUD_SHAPE_DISC:

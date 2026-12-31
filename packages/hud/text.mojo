@@ -1,8 +1,12 @@
 """Text in the built-in font, and a fixed-size buffer to compose it."""
 
 from .draw_list import HUD_SHAPE_GLYPH, HudDrawList
+from .font import HUD_GLYPH_CELL, hud_glyph_advance
 from .layout import HudRect, snap_px
 from math import Vec2f
+
+comptime _LINE: Float32 = 12.0  # From one line to the next in font pixels, so that no accent meets a descender
+comptime _CAPITAL: Float32 = 7.0  # Height of a capital
 
 
 @always_inline
@@ -23,45 +27,46 @@ def _font_code(bytes: Span[UInt8, _], at: Int) -> UInt8:
 
 
 def measure_text_ascii(text: StringSpan, pixel: Float32) -> Vec2f:
-    """Size of the ink box of `draw_text_ascii`."""
-    var columns = 0
-    var widest = 0
+    """Size of the text of `draw_text_ascii`: its widest line, and from the top of the first capital to the last baseline."""
+    var pen = Float32(0.0)
+    var widest = Float32(0.0)
     var lines = 1
-    for byte in text.as_bytes():
-        if byte == 10:
-            lines += 1
-            columns = 0
-        elif not _is_continuation(byte):
-            columns += 1
-            widest = max(widest, columns)
-    if widest == 0:
-        return Vec2f(0.0, 0.0)
-    return Vec2f(Float32(widest * 6 - 1) * pixel, Float32(lines * 9 - 2) * pixel)
-
-
-def draw_text_ascii(mut list: HudDrawList, text: StringSpan, x: Float32, y: Float32, pixel: Float32, color: UInt32):
-    """Draws one quad per visible character, with its top left at (x, y).
-
-    `pixel` is the size of a font pixel; `HudCanvas.px` gives a whole number, which keeps the glyphs sharp. A newline
-    starts a line. Other characters outside printable ASCII and Latin-1 become `?`.
-    """
-    var left = snap_px(x)
-    var pen_x = left
-    var pen_y = snap_px(y)
-    var advance = 6.0 * pixel
-    var line = 9.0 * pixel
-    var w = 5.0 * pixel
-    var h = 7.0 * pixel
     var bytes = text.as_bytes()
     for i in range(len(bytes)):
         if bytes[i] == 10:
-            pen_x = left
-            pen_y += line
+            lines += 1
+            pen = 0.0
+        elif not _is_continuation(bytes[i]):
+            pen += hud_glyph_advance(_font_code(bytes, i))
+            widest = max(widest, pen)
+    if widest == 0.0:
+        return Vec2f(0.0, 0.0)
+    return Vec2f(widest * pixel, (Float32(lines - 1) * _LINE + _CAPITAL) * pixel)
+
+
+def draw_text_ascii(mut list: HudDrawList, text: StringSpan, x: Float32, y: Float32, pixel: Float32, color: UInt32):
+    """Draws one quad per visible character. The pen starts at `x`, and `y` is the top of the capitals of the first line.
+
+    `pixel` is the size of a font pixel, a tenth of the em. A whole number, as `HudCanvas.px` gives, keeps the positions
+    exact. A quad is the atlas cell of its glyph, so it reaches beyond the box of `measure_text_ascii`. A newline starts a
+    line. Other characters outside printable ASCII and Latin-1 become `?`.
+    """
+    var left = snap_px(x)
+    var top = snap_px(y) + (_CAPITAL - HUD_GLYPH_CELL) * 0.5 * pixel
+    var side = HUD_GLYPH_CELL * pixel
+    var pen = Float32(0.0)
+    var bytes = text.as_bytes()
+    for i in range(len(bytes)):
+        if bytes[i] == 10:
+            pen = 0.0
+            top += _LINE * pixel
         elif not _is_continuation(bytes[i]):
             var code = _font_code(bytes, i)
+            var advance = hud_glyph_advance(code)
             if code != 32 and code != 160:
-                list.push(HudRect(pen_x, pen_y, w, h), color, HUD_SHAPE_GLYPH, code)
-            pen_x += advance
+                var cell_x = left + (pen + (advance - HUD_GLYPH_CELL) * 0.5) * pixel
+                list.push(HudRect(cell_x, top, side, side), color, HUD_SHAPE_GLYPH, code)
+            pen += advance
 
 
 struct HudText[capacity: Int = 64](Copyable, Movable):

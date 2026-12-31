@@ -1,13 +1,13 @@
 """HUD of the slice: beacons collected, stamina and where the player respawns."""
 
+from std.math import ceil
 from ecs import World
 from hud import (
     HUD_SHAPE_DIAMOND, HudAnchor, HudBarStyle, HudCanvas, HudDrawList, HudRect, HudText, draw_bar, draw_text_ascii,
-    mix_rgba8, rgba8,
+    measure_text_ascii, mix_rgba8, rgba8,
 )
 from sim_runtime import sim_hud
 
-comptime COLUMNS: Float32 = 13.0  # Characters in the longest line, RESPAWN START.
 comptime PANEL: UInt32 = rgba8(10, 14, 24, 190)
 comptime TEXT: UInt32 = rgba8(214, 226, 255)
 comptime DIM: UInt32 = rgba8(70, 80, 104)
@@ -36,7 +36,7 @@ def draw_readout(mut world: World, readout: Readout):
     var pixel = canvas.px(5.0)
     var pad = canvas.px(18.0)
     var line = canvas.px(56.0)
-    var width = COLUMNS * 6.0 * pixel + 2.0 * pad
+    var width = ceil(measure_text_ascii("RESPAWN START", pixel).x) + 2.0 * pad  # The longest line
     var margin = canvas.px(36.0)
 
     var score = canvas.area.place(HudAnchor.TOP_LEFT, width, 2.0 * line + pad, margin, margin)

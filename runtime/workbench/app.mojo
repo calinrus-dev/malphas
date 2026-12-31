@@ -49,6 +49,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import sim_sync_skins, sim_world_destroy
+from hud_overlay import load_font_atlas
 from ui.ui import (
     UI_ATLAS_BYTES,
     UI_ATLAS_H, UiRect,
@@ -65,7 +66,6 @@ from ui.ui import (
 from workbench.ai_bridge import ai_poll_and_sync
 from workbench.ai_panel import draw_ai_panel
 from workbench.asset_browser import asset_drag_interact_and_draw, asset_import_tick
-from workbench.font_atlas import _try_upgrade_baked_ui_atlas
 from workbench.window_close import FILE_CLOSE, FILE_CLOSE_FAILED, draw_close_dialog, handle_close
 from workbench.documents import run_file_action, FILE_SAVE_AS, FILE_OPEN, begin_file_dialog, draw_file_dialog
 from workbench.command_palette import (
@@ -465,7 +465,15 @@ def step_workbench_world(
     if state.atlas_uploaded == 0 and state.ui_atlas_ptr != 0:
         var aw: UInt32 = UInt32(UI_ATLAS_W)
         var ah: UInt32 = UInt32(UI_ATLAS_H)
-        _try_upgrade_baked_ui_atlas(state, frame, alloc_fn, free_fn, aw, ah)
+        var io = frame.io_table()
+        if io:
+            var baked = load_font_atlas(io.value(), state.ui_ctx.font_metrics, alloc_fn, free_fn)
+            if baked:
+                free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
+                state.ui_atlas_ptr = UInt64(Int(baked.value().pages))
+                state.ui_atlas_bytes = baked.value().bytes
+                aw = baked.value().width
+                ah = baked.value().height
         frame.ui_atlas_rgba_ptr = state.ui_atlas_ptr
         frame.ui_atlas_dirty = (ah << 16) | aw
         state.atlas_uploaded = 1

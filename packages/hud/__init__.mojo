@@ -24,7 +24,7 @@ from .draw_list import (
     rgba8,
     verify_hud_layouts,
 )
-from .font import hud_glyph_bits
+from .font import HUD_GLYPH_CELL, hud_glyph_advance, hud_glyph_bits
 from .layout import HudAnchor, HudCanvas, HudRect
 from .marker import HudMarker, draw_world_marker, project_world_marker
 from .text import HudText, draw_text_ascii, measure_text_ascii

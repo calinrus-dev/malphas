@@ -10,7 +10,7 @@ from ecs.registry import ResourceSlot
 from ecs.saved_state import SavedRecord, StateWriter
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from ecs.world_layout import OFF_FIELD_DEFAULTS
-from hud import HudFocus, HudInput, HudQuad
+from hud import HUD_GLYPH_CELL, HudFocus, HudInput, HudQuad
 from input import InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
 from physics.joint_bank import JointState
@@ -65,6 +65,7 @@ def _shared_types() -> UInt64:
     hash = _fold[HudInput](hash)
     hash = _fold[HudFocus](hash)
     hash = _fold[HudQuad](hash)
+    hash = _fnv_u64(hash, UInt64(HUD_GLYPH_CELL))  # The rect of a glyph, which its fields do not show
     hash = _fold[MotionQueue](hash)
     hash = _fold[BodyMotion](hash)
     hash = _fold[SceneRequest](hash)

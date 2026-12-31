@@ -509,10 +509,7 @@ engine="$PWD"
 scratch="$(mktemp -d)"
 cp examples/scenes/*.mscene "$scratch/"
 cd "$scratch"
-if [ -f "$engine/deps/stolas/assets/ui_atlas.mui" ]; then
-    ln -s "$engine/deps/stolas/assets/ui_atlas.mui" ui_atlas.mui
-fi
-"$engine/build/verify/pal_posix" --core "$engine/build/host-editor/libmalphas_core.so" \
+MALPHAS_RESOURCE_DIR="$engine" "$engine/build/verify/pal_posix" --core "$engine/build/host-editor/libmalphas_core.so" \
     --shaders "$engine/build/shaders" --pak @builtin --width 1440 --height 900
 ```
 

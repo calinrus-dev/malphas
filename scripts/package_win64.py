@@ -16,7 +16,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from package_common import ENGINE_VERSION, ROOT, _capture, _sha256_file, _stage_engine_assets  # noqa: E402
+from package_common import ENGINE_VERSION, ROOT, _capture, _sha256_file, _stage_engine_assets, _ui_atlas  # noqa: E402
 
 
 def _required_win64_shaders() -> tuple[str, ...]:
@@ -112,6 +112,7 @@ def verify_win64_player_zip(
             "assets/acoustics/phoenix_fem_modal_72.bin",
             "assets/acoustics/phoenix_early_reflections.bin",
             *(f"assets/luts/{table.name}" for table in (ROOT / "assets" / "luts").iterdir()),
+            *(["assets/ui_atlas.mui"] if _ui_atlas() else []),
             "manifest.json",
             *(f"shaders/{name}" for name in req_shaders),
         ]
@@ -208,9 +209,6 @@ def build_win64_player_zip(
     for name in required_shaders:
         shutil.copy2(shaders_dir / name, stage / "shaders" / name)
 
-    ui_atlas = root / "deps" / "stolas" / "assets" / "ui_atlas.mui"
-    if ui_atlas.is_file():
-        shutil.copy2(ui_atlas, stage / "assets" / "ui_atlas.mui")
     shutil.copy2(showcase, stage / "assets" / "showcase.mpak")
     _stage_engine_assets(stage)
 

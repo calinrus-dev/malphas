@@ -80,6 +80,7 @@ from test_physics_threads import on_threads
 from test_skin_runtime import (
     OFF_CLIPS, OFF_MORPH_CALLS, OFF_MORPH_W, OFF_ROWS, OFF_TAKES, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
 )
+from ui.primitive import UI_KIND_GLYPH_MTSDF
 from ui.ui import UIPrimitive, rgba8
 from vfs.scene_fmt import MsceneCamera
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
@@ -780,8 +781,10 @@ struct Rig(Movable):
     var wb: EditorWorldState
     var page: Int  # FrameState, then VkCaps at 256, HostTable at 512 and the events at 1024
     var player: Bool
+    var uploads: Bool  # Whether the host copies the font atlas after each frame
 
-    def __init__(out self, stage: Stage, player: Bool, has_project: Bool = True) raises:
+    def __init__(out self, stage: Stage, player: Bool, has_project: Bool = True, uploads: Bool = True) raises:
+        self.uploads = uploads
         self.wb = EditorWorldState()
         self.page = Int(_test_alloc_pages(4096, 64).value())
         self.player = player
@@ -868,11 +871,13 @@ struct Rig(Movable):
             assert_equal(malphas_tick(self.at[HostTable](512)), Int32(0))
         else:
             var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
-            _ = step_workbench_world(
+            f.ui_primitive_count = step_workbench_world(
                 self.wb, f, self.at[VkCaps](256)[], prims, 16384, _test_alloc_pages, _test_free_pages, None, False
             )
         f.frame_index += 1
         f.input_count = 0
+        if self.uploads:
+            f.ui_atlas_dirty = 0
 
     def run(mut self, frames: Int, seconds: Float32) raises:
         for _ in range(frames):
@@ -1199,6 +1204,95 @@ def check_hud_buttons(mut pio: ProjectIo, stage: Stage) raises:
                 if not player:
                     assert_equal(rig.wb.mode, EDITOR_MODE_PLAY)
                 rig.close()
+
+
+def _read_without_atlas(
+    path: Pointer[UInt8, ImmAnyOrigin],
+    out_buf: OpaquePointer[MutUntrackedOrigin],
+    cap: UInt64,
+    out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    var name = String("ui_atlas.mui\0")
+    var found = external_call["strstr", Int](path, name.as_bytes().unsafe_ptr())
+    keep(name)
+    if found != 0:
+        out_size[] = 0
+        return -1
+    return _posix_read_file(path, out_buf, cap, out_size)
+
+
+def _letters(rig: Rig) -> List[UIPrimitive]:
+    """What the labels of `_offer` became, from the corner of the view."""
+    ref f = rig.frame()[]
+    var prims = Pointer[UIPrimitive, MutUntrackedOrigin](unsafe_from_address=Int(f.ui_primitives_ptr))
+    var color = rgba8(214, 226, 255)
+    var found = List[UIPrimitive]()
+    for i in range(Int(f.ui_primitive_count)):
+        var p = prims[unsafe_offset=i]
+        if (p.fg_rgba8 if p.kind == UI_KIND_GLYPH_MTSDF else p.bg_rgba8) != color:
+            continue
+        p.x0 -= Float32(f.vp_x); p.x1 -= Float32(f.vp_x)
+        p.y0 -= Float32(f.vp_y); p.y1 -= Float32(f.vp_y)
+        found.append(p)
+    return found^
+
+
+def _live_bytes() -> UInt64:
+    var tracker = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
+    return tracker[unsafe_offset=2] - tracker[unsafe_offset=3]
+
+
+def check_hud_letters(mut pio: ProjectIo, stage: Stage) raises:
+    """Play and the Player draw the same letters, from the font atlas or, without the file, from the 5x7 cells."""
+    comptime ATLAS_BYTES: UInt64 = 1024 * 1024 * 4
+    _use(pio, _offer_free)
+    for has_atlas in [True, False]:
+        if not has_atlas:
+            pio.base.read_file_fn = _read_without_atlas
+            keep(pio)
+        var play = Rig(stage, False)
+        play.run(2, FIXED_DT)
+        var expected = _letters(play)
+        var width = play.frame()[].vp_w
+        var height = play.frame()[].vp_h
+        play.close()
+        _logged()[] = 0
+        var rig = Rig(stage, True)
+        rig.frame()[].fb_width = width
+        rig.frame()[].fb_height = height
+        for frame in range(3):  # The atlas on offer, then the copied one
+            rig.draw(FIXED_DT)
+            var shown = _letters(rig)
+            assert_equal(len(shown), len(expected))
+            assert_equal(len(shown) == 6, has_atlas)  # GO on three buttons
+            for i in range(len(shown)):
+                assert_equal((shown[i].kind, shown[i].glyph_or_tex_id), (expected[i].kind, expected[i].glyph_or_tex_id))
+                assert_almost_equal(shown[i].x0, expected[i].x0, atol=1e-3)
+                assert_almost_equal(shown[i].y0, expected[i].y0, atol=1e-3)
+                assert_almost_equal(shown[i].x1, expected[i].x1, atol=1e-3)
+                assert_almost_equal(shown[i].y1, expected[i].y1, atol=1e-3)
+            assert_equal(_logged()[], UInt64(Int(not has_atlas)), String("frame ", frame))
+        rig.close()
+    pio.base.read_file_fn = _posix_read_file
+    _logged()[] = 0
+
+    # The pages wait for a host that has not copied them. They go in the first tick after it, or at shutdown.
+    for uploads in [True, False]:
+        var before = _live_bytes()
+        var rig = Rig(stage, True, uploads=False)
+        rig.draw(FIXED_DT)
+        assert_equal(len(_letters(rig)), 6)
+        rig.draw(0.0)
+        assert_true(len(_letters(rig)) > 6)
+        var held = _live_bytes()
+        if uploads:
+            rig.frame()[].ui_atlas_dirty = 0
+            rig.draw(0.0)
+            assert_equal(held - _live_bytes(), ATLAS_BYTES)
+            assert_equal(rig.frame()[].ui_atlas_rgba_ptr, UInt64(0))
+            assert_equal(len(_letters(rig)), 6)
+        rig.close()
+        assert_equal(_live_bytes(), before)
 
 
 def check_hosts_blend(mut pio: ProjectIo, stage: Stage) raises:
@@ -1759,6 +1853,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_hosts_blend(pio, stage)
     check_input(pio, stage)
     check_hud_buttons(pio, stage)
+    check_hud_letters(pio, stage)
     check_clock(pio, stage)
     check_clip_queue(pio, stage)
     check_project_state(pio, stage)

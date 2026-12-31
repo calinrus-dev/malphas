@@ -19,7 +19,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | SoA rigid bodies, sleeping islands, sub-stepped soft contacts, raycasts. |
 | `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
 | `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, terrain heights, dynamic obstacles, A* paths, crowd steering. |
-| `malphas_hud` | `packages/hud/` | **Game HUD** | `draw_*`, `hud_*` / type-led | Anchored 2D layout, bars, minimap, world markers, 5x7 ASCII and Latin-1 text. |
+| `malphas_hud` | `packages/hud/` | **Game HUD** | `draw_*`, `hud_*` / type-led | Anchored 2D layout, bars, minimap, world markers, proportional ASCII and Latin-1 text. |
 | `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
 | `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees** | *(type-led: `Bt*`, `Blackboard`)* | Shared behavior trees and per-agent state with typed blackboards. |
@@ -30,7 +30,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `scene` | `modules/scene/` | Scene Module | `scene_*`, `rhi_*` (component registration), `ecs_*` (role and mesh references) | Lights, materials, cameras, environment and prefabs on the ECS. |
 | `anim_runtime` | `modules/anim_runtime/` | Anim Runtime Module | `skin_*` | Skin slots, animation graph, `SceneAnimator` sync. |
 | `sim_runtime` | `modules/sim_runtime/` | Sim Runtime Module | `sim_*`, `replay_*`, plain verbs in `project_api.mojo` (`find_role`, `set_position`) | Project lifecycle of Play and the Player, project API, HUD and sound queues, replay. |
-| `hud_overlay` | `modules/hud_overlay/` | HUD Overlay Module | `hud_draw_*` | `HudQuad` lists drawn with the UI pass. |
+| `hud_overlay` | `modules/hud_overlay/` | HUD Overlay Module | `hud_draw_*` | `HudQuad` lists drawn with the UI pass, font atlas loader of the Player and Workbench. |
 | `gameplay` | `modules/gameplay/` | Gameplay Module | *(type-led: `SpringArm*`, `Trigger*`)* | Camera rig, trigger volumes, checkpoints, collectibles. |
 | `malphas_pal` | `pal/` | Malphas PAL | `malphas_*` (exported ABI), `pal_*`, `vk_*` (internal) | OS windowing, input, threads, file I/O, Vulkan backend. |
 | — | `runtime/workbench/` | **Malphas Workbench** | `editor_*`, `undo_*`, `pie_*` | Editor shell; never linked into player builds. |

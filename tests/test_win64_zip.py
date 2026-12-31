@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,8 @@ import build_shaders  # noqa: E402
 import new_project  # noqa: E402
 import pack_project  # noqa: E402
 import package_dist  # noqa: E402
+
+ATLAS = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"  # Contribution checks run without the submodules.
 
 
 def _stage_complete_win64_inputs(root: Path) -> None:
@@ -55,6 +58,8 @@ class Win64ZipPackagingTest(unittest.TestCase):
                 tables = json.loads(zf.read(f"{prefix}/assets/luts/sampling_energy_manifest.json"))["assets"]
                 for name, table in tables.items():
                     self.assertIn(f"{table['sha256']}  assets/luts/{name}", sums)
+                if ATLAS.is_file():
+                    self.assertIn(f"{hashlib.sha256(ATLAS.read_bytes()).hexdigest()}  assets/ui_atlas.mui", sums)
                 self.assertIn(f"{prefix}/shaders/visibility_resolve.frag.spv", names)
                 self.assertIn(f"{prefix}/SHA256SUMS", names)
 
@@ -194,6 +199,7 @@ class Win64ProjectBundleTest(unittest.TestCase):
                     "share/malphas/project/assets/level.mpak", "share/malphas/shaders/visibility_resolve.frag.spv",
                     "share/malphas/assets/acoustics/phoenix_fem_modal_72.bin",
                 }, files)
+                self.assertEqual("share/malphas/assets/ui_atlas.mui" in files, ATLAS.is_file())
                 self.assertFalse([name for name in files if name.endswith((".so", ".dylib", "/malphas_pal"))])
 
                 raw = (self.out / "bin" / "malphas-project-player.bat").read_bytes()

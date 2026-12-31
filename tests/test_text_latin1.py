@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,7 +25,9 @@ HOST, SHADERS = BUILD / "verify" / "pal_posix", BUILD / "shaders"
 PLAYER, WORKBENCH = (BUILD / f"host-{kind}" / "libmalphas_core.so" for kind in ("player", "editor"))
 MISSING = [str(p.relative_to(ROOT)) for p in (HOST, SHADERS, PLAYER, WORKBENCH) if not p.exists()]
 TEXT = "áéíóúñ¿¡"
+ATLAS = ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui"
 WIDTH, HEIGHT, PIXEL = 640, 360, 8  # PIXEL is the size of a font pixel in the HUD.
+LEFT, TOP, LINE, CELL = 16, 32, 12 * PIXEL, 14 * PIXEL  # Start of the text, its line pitch and the quad of a letter.
 STATUS_BAR = 27  # Rows at the bottom of the Workbench, with the folder of the project.
 HUD_SYSTEMS = f'''"""Draws two lines of text on black."""
 
@@ -41,24 +45,53 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
     var area = HudRect(0.0, 0.0, overlay.width, overlay.height)
     var list = HudDrawList(overlay.storage(), area)
     list.push(area, rgba8(0, 0, 0))
-    draw_text_ascii(list, "{TEXT}\\n{"?" * len(TEXT)}", 0.0, 0.0, {PIXEL}.0, rgba8(255, 255, 255))
+    draw_text_ascii(list, "{TEXT}\\n{"?" * len(TEXT)}", {LEFT}.0, {TOP}.0, {PIXEL}.0, rgba8(255, 255, 255))
     overlay.count = list.count
 '''
 
 
-def font() -> dict[str, int]:
-    """The bitmaps of packages/hud/font.mojo by character."""
+def font(table: str) -> dict[str, int]:
+    """A table of packages/hud/font.mojo by character."""
     source = (ROOT / "packages" / "hud" / "font.mojo").read_text(encoding="utf-8")
-    table = source.partition("] = [")[2].partition("\n]")[0]
-    return dict(zip(map(chr, (*range(32, 127), *range(160, 256))), (int(bits, 16) for bits in re.findall("0x[0-9A-F]+", table))))
+    rows = source.partition(f"comptime {table}:")[2].partition("] = [")[2].partition("\n]")[0].splitlines()
+    values = [int(word, 0) for row in rows for word in re.findall(r"\w+", row.partition("#")[0])]
+    return dict(zip(map(chr, (*range(32, 127), *range(160, 256))), values, strict=True))
+
+
+def atlas_ink(atlas: bytes, letter: str, u: float, v: float) -> bool:
+    """Whether a letter covers more than half of a pixel in `fs_ui`, from (u, v) in its quad. For the pinned R8 atlas."""
+    side = struct.unpack_from("<I", atlas, 12)[0]
+    code = ord(letter)
+    cell = code - 32 if code < 127 else code
+    # A UV stays half a texel of the 512-texel layout inside of its cell. The sampler blends the four nearest texels.
+    x = (cell % 16 + (0.5 + 31.0 * u) / 32.0) * side / 16 - 0.5
+    y = (cell // 16 + (0.5 + 31.0 * v) / 32.0) * side / 16 - 0.5
+    column, row = int(x), int(y)
+    fx, fy = x - column, y - row
+    at = 416 + row * side + column
+    upper = atlas[at] * (1.0 - fx) + atlas[at + 1] * fx
+    lower = atlas[at + side] * (1.0 - fx) + atlas[at + side + 1] * fx
+    return upper * (1.0 - fy) + lower * fy > 0.492 * 255.0
 
 
 class FontTests(unittest.TestCase):
     def test_every_latin1_character_has_its_own_bitmap(self) -> None:
-        glyphs = font()
-        self.assertEqual(len(glyphs), 95 + 96)
+        glyphs = font("_GLYPHS")
         self.assertEqual(glyphs.pop("\xa0"), glyphs[" "])
         self.assertEqual(len(set(glyphs.values())), len(glyphs))
+
+    def test_advances_are_those_of_the_font_atlas(self) -> None:
+        if not ATLAS.is_file():
+            unavailable("no deps/stolas/assets/ui_atlas.mui")
+        header = ATLAS.read_bytes()[:416]
+        self.assertEqual((header[:8], *struct.unpack_from("<5I", header, 8)), (b"MUIA0001", 1, 1024, 1024, 64, 1))
+        baked = struct.unpack_from("<96f", header, 32)
+        latin1 = (ROOT / "deps" / "stolas" / "src" / "ui" / "latin1.mojo").read_text(encoding="utf-8")
+        bases = re.search(r'def latin1_base.*?_byte_at\("([^"]+)"', latin1, re.DOTALL)[1]
+        self.assertEqual(len(bases), 96)
+        letters = [*map(chr, range(32, 127)), *bases]
+        expected = [round(baked[ord(letter) - 32] * 160.0) for letter in letters]
+        self.assertEqual(list(font("_ADVANCES").values()), expected)
 
 
 class LiveTextTests(unittest.TestCase):
@@ -88,22 +121,29 @@ class LiveTextTests(unittest.TestCase):
         create_project(project)
         (project / "systems" / "__init__.mojo").write_text('"""HUD text."""\n\nfrom .gameplay import tick\n', encoding="utf-8")
         (project / "systems" / "gameplay.mojo").write_text(HUD_SYSTEMS, encoding="utf-8")
+        # The Player runs in `self.dir`, so it finds the atlas of the checkout only through the resource folder.
         image = self.render(sys.executable, str(ROOT / "scripts" / "malphas_cli.py"), "play", str(project), "--")
+        atlas, advances = ATLAS.read_bytes(), font("_ADVANCES")
 
-        def shown(line: int, column: int) -> int:
-            """The bits of a glyph, from the centers of its cells."""
-            bits = 0
-            for cell in range(35):
-                x = (column * 6 + cell % 5) * PIXEL + PIXEL // 2
-                y = (line * 9 + cell // 5) * PIXEL + PIXEL // 2
-                bits |= (image.data[(y * WIDTH + x) * 3] > 128) << cell
-            return bits
+        def differences(line: int, pen: float, width: float) -> dict[str, float]:
+            """By letter, the share of pixels between two pen positions that differ from its atlas cell."""
+            left, top = LEFT + pen + (width - CELL) / 2, TOP + line * LINE - CELL / 4
+            pixels = [(x, y) for y in range(TOP + line * LINE - 3 * PIXEL, TOP + line * LINE + 9 * PIXEL)
+                      for x in range(math.ceil(LEFT + pen), int(LEFT + pen + width))]
+            lit = [image.data[(y * WIDTH + x) * 3] > 128 for x, y in pixels]
+            places = [((x + 0.5 - left) / CELL, (y + 0.5 - top) / CELL) for x, y in pixels]
+            return {letter: sum(atlas_ink(atlas, letter, u, v) != on for (u, v), on in zip(places, lit)) / len(lit)
+                    for letter in f"{TEXT}?"}
 
-        accents, marks = ([shown(line, i) for i in range(len(TEXT))] for line in range(2))
-        glyphs = font()
-        self.assertEqual(marks, [glyphs["?"]] * len(TEXT))
-        self.assertNotIn(glyphs["?"], accents)
-        self.assertEqual(accents, [glyphs[c] for c in TEXT])
+        for line, text in enumerate((TEXT, "?" * len(TEXT))):
+            pen = 0.0
+            for letter in text:
+                width = advances[letter] / 16 * PIXEL
+                by_letter = differences(line, pen, width)
+                with self.subTest(line=line, letter=letter):
+                    self.assertLess(by_letter[letter], 0.03)
+                    self.assertEqual(min(by_letter, key=by_letter.get), letter)
+                pen += width
 
     def test_workbench_draws_the_name_of_a_folder(self) -> None:
         def bar(name: str) -> bytes:

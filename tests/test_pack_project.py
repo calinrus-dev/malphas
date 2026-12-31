@@ -284,6 +284,8 @@ class TestPackProject(unittest.TestCase):
         for name in names:
             digest = hashlib.sha256((ROOT / "assets" / name).read_bytes()).hexdigest()
             self.assertEqual(sums.get(f"share/malphas/assets/{name}"), digest, name)
+        atlas = hashlib.sha256((ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui").read_bytes()).hexdigest()
+        self.assertEqual(sums.get("share/malphas/assets/ui_atlas.mui"), atlas)
 
     def test_packers_ship_engine_assets_and_the_named_scene_pack(self) -> None:
         manifest = self.project_dir / "malphas.project"
