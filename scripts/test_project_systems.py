@@ -9,11 +9,14 @@ from build_core import build_project_systems
 from new_project import TEMPLATES, create_project
 from project_editor import ROOT, build, fingerprint, staged_library
 
-# A type that the host and the systems read in place, by its file, and two of its fields that have one size.
+# A type that the host and the systems read in place, by its file, and two of its fields that have one size,
+# or two cases of an enum in it.
 SHARED_FIELDS = (
     ("packages/ecs/api.mojo", "var _alloc: AllocPagesFn", "var _free: FreePagesFn"),
+    ("packages/ecs/archetype.mojo", "var self_slab: UInt64", "var parent_slab: UInt64"),
     ("packages/ecs/registry.mojo", "var address: UInt64", "var op_fn: UInt64"),
     ("packages/ecs/saved_state.mojo", "var capacity: Int", "var size: Int"),
+    ("packages/foley/foley.mojo", "case footstep\n", "case jump\n"),
     ("packages/hud/button.mojo", "var focused: UInt32", "var hovered: UInt32"),
     ("packages/physics/hull.mojo", "var nx: Array", "var ny: Array"),
     ("packages/physics/mesh.mojo", "var triangle_count: Int", "var node_count: Int"),
@@ -22,12 +25,16 @@ SHARED_FIELDS = (
     ("packages/physics/joint_bank.mojo", "var joints_ptr: Int", "var events_ptr: Int"),
     ("modules/sim_runtime/clip_resource.mojo", "var music: ClipPlay", "var plays: UInt32"),
     ("modules/sim_runtime/clip_resource.mojo", "var gain: Float32", "var pan: Float32"),
+    ("modules/sim_runtime/cue_resource.mojo", "var level: Float32", "var occlusion: Float32"),
     ("modules/sim_runtime/joint_resource.mojo", "var refused: Bool", "var reported: Bool"),
     ("modules/sim_runtime/joint_resource.mojo", "var owners: Pointer[UInt64", "var slots: Pointer[UInt32"),
     ("modules/sim_runtime/level_colliders.mojo", "var point_count: UInt32", "var triangle_count: UInt32"),
     ("modules/sim_runtime/motion_resource.mojo", "var count: Int", "var dropped: Int"),
     ("modules/sim_runtime/motion_resource.mojo", "var x: Float32", "var y: Float32"),
+    ("modules/scene/scene_state.mojo", "var cam_yaw: Float32", "var cam_pitch: Float32"),
 )
+# A field that compiles with another type of the same size.
+RETYPED_FIELD = ("modules/scene/scene_state.mojo", "var orbit_leads: UInt32", "var orbit_leads: Int32")
 PRINT_LAYOUT = """from sim_runtime.project_layout import project_layout_hash
 
 
@@ -91,7 +98,7 @@ def play_world(stage: Path) -> None:
 
 
 def check_layout_hash(stage: Path) -> None:
-    """Prints the hash from engine sources in which two fields of a shared type traded places. It has to change."""
+    """Prints the hash from engine sources in which a shared type has other fields or cases. It has to change."""
     for folder in ("packages", "modules"):
         shutil.copytree(ROOT / folder, stage / folder)
     program = stage / "print_layout.mojo"
@@ -103,14 +110,15 @@ def check_layout_hash(stage: Path) -> None:
                               cwd=stage, check=True, stdout=subprocess.PIPE, text=True).stdout
 
     ours = layout()
-    for path, first, second in SHARED_FIELDS:
+    for path, first, second in (*SHARED_FIELDS, RETYPED_FIELD):
         source = stage / path
         code = source.read_text(encoding="utf-8")
-        if code.count(first) != 1 or code.count(second) != 1:
-            raise AssertionError(f"{path} no longer has one {first!r} and one {second!r}. Update SHARED_FIELDS")
+        in_place = 0 if (path, first, second) == RETYPED_FIELD else 1
+        if code.count(first) != 1 or code.count(second) != in_place:
+            raise AssertionError(f"{path} no longer has one {first!r} and {in_place} {second!r}. Update the edits above")
         source.write_text(code.replace(first, "\0").replace(second, first).replace("\0", second), encoding="utf-8")
         if layout() == ours:
-            raise AssertionError(f"project_layout_hash() accepts {path} with {first!r} and {second!r} swapped")
+            raise AssertionError(f"project_layout_hash() accepts {path} with {first!r} and {second!r} exchanged")
         source.write_text(code, encoding="utf-8")
 
 
