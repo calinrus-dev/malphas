@@ -347,24 +347,29 @@ class GlbPersistTests(unittest.TestCase):
         command = _with_systems(self.command(PLAYER, "--headless-render", *SIZE, "--max-frames", "4294967295"), library)
         env = {**os.environ, "XDG_RUNTIME_DIR": str(self.folder), "MALPHAS_AUDIO_BACKEND": "null", "MALPHAS_STRICT": "1"}
         log = self.folder / "player.log"
-        with log.open("wb") as out, subprocess.Popen(command, cwd=self.folder, env=env, stdout=out, stderr=out) as host:
-            self.addCleanup(host.kill)
+        with log.open("wb") as out:
+            host = subprocess.Popen(command, cwd=self.folder, env=env, stdout=out, stderr=out)
+            try:
+                def logged(text: str) -> bool:
+                    self.assertIsNone(host.poll(), log.read_text(errors="replace"))
+                    return text in log.read_text(errors="replace")
 
-            def logged(text: str) -> bool:
-                self.assertIsNone(host.poll(), log.read_text(errors="replace"))
-                return text in log.read_text(errors="replace")
-
-            self.wait_for(lambda: logged("MESH POOL |"), "the first pool")
-            time.sleep(10)  # Lavapipe compiles shaders before the frame that plays the clip and takes its first stamp.
-            data = wave_file(48)
-            tone.write_bytes(data[: len(data) // 2])
-            self.wait_for(lambda: logged("assets/tone.wav keeps its last version"), "the refusal of the sound")
-            tone.write_bytes(data)
-            self.wait_for(lambda: logged("Reloaded assets/tone.wav"), "the sound")
-            (self.game / "assets" / "My_model.glb").write_bytes(model(BLUE, BLUE, BLUE, BLUE, names=NAMES, width=6))
-            self.wait_for(lambda: logged("Reloaded assets/My_model.glb"), "the model")
-            host.terminate()
-            self.assertEqual(host.wait(20), 0, log.read_text(errors="replace"))
+                self.wait_for(lambda: logged("MESH POOL |"), "the first pool")
+                time.sleep(10)  # Lavapipe compiles shaders before the frame that plays the clip and takes its first stamp.
+                data = wave_file(48)
+                tone.write_bytes(data[: len(data) // 2])
+                self.wait_for(lambda: logged("assets/tone.wav keeps its last version"), "the refusal of the sound")
+                tone.write_bytes(data)
+                self.wait_for(lambda: logged("Reloaded assets/tone.wav"), "the sound")
+                (self.game / "assets" / "My_model.glb").write_bytes(model(BLUE, BLUE, BLUE, BLUE, names=NAMES, width=6))
+                self.wait_for(lambda: logged("Reloaded assets/My_model.glb"), "the model")
+                host.terminate()
+                self.assertEqual(host.wait(20), 0, log.read_text(errors="replace"))
+            finally:
+                # Kill before leaving the block so a failed wait does not hang on `--max-frames 4294967295`.
+                if host.poll() is None:
+                    host.kill()
+                host.wait()
         self.assertEqual(log.read_text(errors="replace").count("keeps its last version"), 1)
 
     def names(self, ask: Ask) -> dict[int, str]:
