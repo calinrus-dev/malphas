@@ -234,9 +234,16 @@ def _stage_project_build(share: Path) -> None:
         "playtest_runner.py", "malphas_ctl.py", "pack_project.py", "package_common.py", "malphas_baker.py",
     ):
         shutil.copy2(ROOT / "scripts" / script, share / "scripts" / script)
-    shim = share / "deps" / "stolas" / "pal" / "stolas_kgen_shim.c"  # `malphas pack --target win64` links it.
-    shim.parent.mkdir()
-    shutil.copy2(ROOT / "deps" / "stolas" / "pal" / shim.name, shim)
+    shutil.copytree(
+        ROOT / "scripts" / "baker",
+        share / "scripts" / "baker",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    shim_src = ROOT / "deps" / "stolas" / "pal" / "stolas_kgen_shim.c"  # `malphas pack --target win64` links it.
+    if shim_src.is_file():
+        shim = share / "deps" / "stolas" / "pal" / shim_src.name
+        shim.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(shim_src, shim)
     for name in ("pixi.toml", "pixi.lock"):  # Pixi installs the pinned compiler from these if PATH has none.
         shutil.copy2(ROOT / name, share / name)
 
@@ -356,13 +363,7 @@ def build_release_bundle() -> tuple[Path, Path]:
     # Stage the project generator, builder, engine sources and blank template so the CLI works in installed bundles.
     tpl_dst = stage / "share" / "malphas" / "templates" / "blank"
     shutil.copytree(ROOT / "examples" / "project", tpl_dst)
-    scripts_stage = stage / "share" / "malphas" / "scripts"
     _stage_project_build(stage / "share" / "malphas")
-    shutil.copytree(
-        ROOT / "scripts" / "baker",
-        scripts_stage / "baker",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
 
     # Standard pkg-config descriptor for C ABI consumers
     pc_file = stage / "lib" / "pkgconfig" / "malphas-abi.pc"

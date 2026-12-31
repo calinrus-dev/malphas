@@ -864,14 +864,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--json", action="store_true", help="Print the result as JSON")
 
     p_pack = sub.add_parser("pack", help="Package a project into a zero-editor debug or release Player bundle")
-    p_pack.add_argument("project_dir", type=Path, help="Project directory containing malphas.project")
+    p_pack.add_argument("project_dir", **here)
     p_pack.add_argument(
         "--profile",
         choices=PROFILES,
         default="release",
         help="Build profile: debug (loose assets, O1) or release (compressed .mpak, O3)",
     )
-    p_pack.add_argument("-o", "--out", type=Path, default=None, help="Output bundle directory")
+    p_pack.add_argument("-o", "--out", type=Path, default=None,
+                        help="Output bundle directory (default: dist/<project>-<profile> in the project)")
     p_pack.add_argument("--build-dir", type=Path, default=None, help="Override engine build directory")
     p_pack.add_argument("--target", choices=("host", "win64"), default=None, help="Platform of the bundle (default: this one)")
     p_pack.add_argument(

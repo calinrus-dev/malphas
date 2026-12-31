@@ -21,6 +21,7 @@ INSTALL_SH = SCRIPTS_DIR / "install.sh"
 INSTALL_PS1 = SCRIPTS_DIR / "install.ps1"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import package_dist  # noqa: E402
 from package_common import LAUNCHER_PROLOGUE  # noqa: E402
 
 
@@ -414,6 +415,53 @@ class TestMalphasCLI(unittest.TestCase):
         res = self._run_cli("pack", str(proj), "--target", "win64", "--build-dir", str(fake_build), "--skip-systems-build")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue((proj / "dist" / "pack_game-release-win64" / "libexec" / "pal_win32.exe").is_file())
+
+    @unittest.skipIf(os.name == "nt", "shell stubs need a POSIX host")
+    @unittest.skipUnless(shutil.which("cc") and (shutil.which("llvm-nm") or shutil.which("nm")), "needs cc and nm")
+    def test_new_check_build_and_pack_from_a_release_without_a_checkout(self) -> None:
+        bundle = _make_fake_release_bundle(self.tmp.resolve() / "apps")
+        share, ext = bundle / "share" / "malphas", _lib_ext()
+        shutil.rmtree(share / "scripts")
+        try:
+            package_dist._stage_project_build(share)
+        except FileNotFoundError as exc:
+            self.fail(f"_stage_project_build failed without submodules: {exc}")
+        package_dist._stage_engine_assets(share)
+        _build_stub_shared_lib(bundle / "lib" / f"libmalphas_player{ext}", "malphas_player_stub")
+        (bundle / "manifest.json").write_text(json.dumps({"git_sha": "abc1234", "mojo_version": "Mojo stub"}), encoding="utf-8")
+        tools, home = self.tmp / "tools", self.tmp / "home"
+        tools.mkdir()
+        home.mkdir()
+        _build_stub_shared_lib(tools / "systems", "malphas_systems_stub")
+        mojo = tools / "mojo"
+        mojo.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Mojo stub" && exit\nfor out; do :; done\n'
+                        f'cp "{tools / "systems"}" "$out"\n', encoding="utf-8")
+        mojo.chmod(0o755)
+        nm = Path(shutil.which("llvm-nm") or shutil.which("nm"))
+        (tools / nm.name).symlink_to(nm)
+        env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home)}
+
+        def malphas(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, str(bundle / "bin" / "malphas"), *args], cwd=cwd, env=env,
+                                  capture_output=True, text=True, check=False)
+
+        game = self.tmp / "my game"
+        for cwd, *args in ((self.tmp, "new", "my game"), (game, "check"), (game, "build"), (game, "pack"),
+                           (game, "pack", "--profile", "debug"), (game, "pack", "--profile", "release", ".")):
+            job = malphas(cwd, *args)
+            self.assertEqual(job.returncode, 0, f"{args}\n{job.stdout}{job.stderr}")
+        win64 = malphas(game, "pack", "--target", "win64")
+        self.assertEqual(win64.returncode, 1)
+        self.assertIn(str(share / "cross" / "pal_win32.exe"), win64.stderr)  # It read the project in the current folder.
+        self.assertEqual({path.name for path in (game / "dist").iterdir()}, {"my game-release", "my game-debug"})
+
+        packed = self.tmp / "packed"
+        shutil.move(game / "dist" / "my game-release", packed)
+        shutil.rmtree(bundle)
+        run = subprocess.run([str(packed / "bin" / "malphas-project-player"), "--max-frames", "1"], cwd=home,
+                             env={"PATH": "/usr/bin:/bin", "HOME": str(home)}, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f"--systems-lib {packed.resolve()}/lib/libmalphas_project_systems{ext}", run.stdout)
 
     @unittest.skipIf(os.name == "nt", "POSIX shell installer test")
     def test_install_sh_install_and_uninstall_roundtrip(self) -> None:

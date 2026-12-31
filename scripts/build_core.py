@@ -107,7 +107,13 @@ def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
             pixi = str(candidate)
     if pixi:
         return [pixi, "run", "--manifest-path", str(root / "pixi.toml"), "mojo"]
-    raise FileNotFoundError(f"{release_mojo_version() or 'mojo compiler'} not found in PATH and pixi is unavailable")
+    version = release_mojo_version()
+    if version:
+        raise FileNotFoundError(f"this release compiles the systems of a project with {version}, but found neither mojo nor pixi "
+                                "on PATH. Install Pixi from https://pixi.sh, which downloads that version on the first build, "
+                                "or put that mojo on PATH.")
+    raise FileNotFoundError("found neither mojo nor pixi on PATH. Install Pixi from https://pixi.sh and run "
+                            f"`pixi install --locked` in {root}.")
 
 
 def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:

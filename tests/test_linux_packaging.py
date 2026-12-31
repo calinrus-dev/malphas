@@ -529,9 +529,10 @@ class ExtractedReleaseTests(unittest.TestCase):
         self.trace = self.work / "trace"
         self.trace.mkdir()
 
-    def malphas(self, *args: str, version: str = RELEASE_MOJO, error: str = "", host: str = "") -> subprocess.CompletedProcess[str]:
+    def malphas(self, *args: str, version: str = RELEASE_MOJO, error: str = "", host: str = "",
+                path: str = "") -> subprocess.CompletedProcess[str]:
         env = _isolated_env(self.work / "home", {
-            "PATH": f"{self.tools}:/usr/bin:/bin", "PYTHONPATH": str(self.tools), "PYTHONDONTWRITEBYTECODE": "1",
+            "PATH": path or f"{self.tools}:/usr/bin:/bin", "PYTHONPATH": str(self.tools), "PYTHONDONTWRITEBYTECODE": "1",
             "TRACE": str(self.trace), "MOJO_VERSION": version, "MOJO_ERROR": error, "MOCK_HOST": host,
         })
         return subprocess.run([sys.executable, str(self.release / "bin" / "malphas"), *args], cwd=self.work, env=env,
@@ -645,6 +646,28 @@ class ExtractedReleaseTests(unittest.TestCase):
                 self.assertIn(hint, job.stderr)
                 self.assertNotIn("pixi run", job.stderr)
         self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
+
+    def test_missing_windows_host_and_compiler_say_where_to_get_them(self) -> None:
+        self.assertEqual(self.malphas("new", "game").returncode, 0)
+        job = self.malphas("pack", "game", "--target", "win64")
+        self.assertEqual((job.returncode, job.stdout), (1, ""))
+        self.assertRegex(job.stderr, r"\AFAIL PACK PROJECT \| [^\n]+\n\Z")
+        for hint in (str(self.release / "share/malphas/cross/pal_win32.exe"),
+                     f"malphas-player-{package_dist.ENGINE_VERSION}-win64-x86_64.zip", "--build-dir"):
+            self.assertIn(hint, job.stderr)
+
+        bare = self.work / "bare"  # Without mojo and Pixi. The symbol gate of `pack` runs before the compiler.
+        bare.mkdir()
+        (bare / "llvm-nm").symlink_to(self.tools / "llvm-nm")
+        for command in ("check", "build", "play", "pack"):
+            with self.subTest(command=command):
+                job = self.malphas(command, "game", path=str(bare))
+                self.assertEqual((job.returncode, job.stdout), (1, ""))
+                self.assertRegex(job.stderr, r"\A(error:|FAIL PACK PROJECT \|) [^\n]+\n\Z")
+                for hint in (RELEASE_MOJO, "neither mojo nor pixi", "https://pixi.sh"):
+                    self.assertIn(hint, job.stderr)
+        self.assertEqual((self.logged("mojo"), self.logged("pal")), ([], []))
+        self.assertFalse((self.work / "game" / "dist").exists())
 
     def test_another_mojo_version_stops_before_the_compiler_and_the_host(self) -> None:
         self.assertEqual(self.malphas("new", "game").returncode, 0)

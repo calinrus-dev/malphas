@@ -361,6 +361,23 @@ def verify_packed_bundle(out_dir: Path) -> dict[str, object]:
     return manifest
 
 
+def _how_to_get(label: str, win64: bool, in_release: bool) -> str:
+    """Where a missing input of `pack_project` comes from. Only MSVC on Windows builds the Windows host."""
+    if win64 and label == "pal":
+        archive = f"malphas-player-{ENGINE_VERSION}-win64-x86_64.zip"
+        if in_release:
+            return (f"This archive has no Windows host. Copy pal_win32.exe to that path from {archive} of the same release "
+                    "(https://github.com/calinrus-dev/malphas/releases). If the release has no such file, build pal_win32.exe on "
+                    f"Windows from the v{ENGINE_VERSION} tag with `python3 scripts/verify_abi.py --compile-pal`. You can also pass "
+                    "--build-dir with a folder that holds verify/pal_win32.exe, win64-player/malphas_core.dll and shaders/.")
+        return ("Build it on Windows with `python3 scripts/verify_abi.py --compile-pal`, or copy pal_win32.exe from "
+                f"{archive} if it has the same revision as the core.")
+    if in_release:
+        return "The release is incomplete: extract its archive again."
+    task = {"pal": "build-pal", "player_lib": "build-win64-player" if win64 else "build-player", "shaders": "build-shaders"}[label]
+    return f"Build it with `pixi run {task}` in a source checkout."
+
+
 def pack_project(
     project_dir: Path,
     profile: str,
@@ -383,8 +400,8 @@ def pack_project(
     arch = "x86_64" if win64 else platform.machine().lower()
     lib_ext = ".dll" if win64 else ".dylib" if sys_name == "darwin" else ".so"
     pal_name = "pal_win32.exe" if win64 else "malphas_pal"
-    release = release_root()
-    if release and build_dir is None:
+    release = release_root() if build_dir is None else None
+    if release:
         pal_bin = ROOT / "cross" / pal_name if win64 else release / "libexec" / pal_name
         player_lib = ROOT / "cross" / "malphas_core_win64_player.dll" if win64 else \
             release / "lib" / f"libmalphas_player{lib_ext}"
@@ -396,7 +413,8 @@ def pack_project(
         shaders_dir = art_root / "shaders"
     for label, path in (("pal", pal_bin), ("player_lib", player_lib), ("shaders", shaders_dir)):
         if not path.exists():
-            raise FileNotFoundError(f"Missing required runtime artifact '{label}' at {path}")
+            raise FileNotFoundError(f"Missing required runtime artifact '{label}' at {path}. "
+                                    f"{_how_to_get(label, win64, release is not None)}")
     if pal_bin.stat().st_size == 0:
         raise RuntimeError(f"PAL binary is empty: {pal_bin}")
     if player_lib.stat().st_size == 0:

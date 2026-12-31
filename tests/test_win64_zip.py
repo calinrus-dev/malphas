@@ -248,7 +248,7 @@ class Win64ProjectBundleTest(unittest.TestCase):
         with patch.object(pack_project, "ROOT", share), \
                 patch.object(pack_project, "release_root", lambda: self.tmp / "release"), \
                 patch.object(pack_project, "release_manifest", lambda: {"git_sha": "abc1234"}):
-            with self.assertRaisesRegex(FileNotFoundError, "cross.pal_win32.exe"):
+            with self.assertRaisesRegex(FileNotFoundError, "cross.pal_win32.exe.*malphas-player-.*-win64-x86_64.zip.*--build-dir"):
                 self._pack(build_dir=None)
             (self.build / "verify" / "pal_win32.exe").rename(share / "cross" / "pal_win32.exe")
             self.assertEqual(self._pack(build_dir=None)["git_sha"], "abc1234")
