@@ -287,6 +287,7 @@ class InvariantTest(unittest.TestCase):
             ("ResourceSlot type", registry, "    var misread: UInt32", "    var misread: Int32"),
             ("EntityRecord type", archetype, "    var _pad_u16: UInt16", "    var _pad_u16: Int16"),
             ("Archetype type", archetype, "    var gpu_swarm_pool_idx: Int32", "    var gpu_swarm_pool_idx: UInt32"),
+            ("HierarchyNode field order", archetype, "    var self_slab: UInt64\n    var parent_slab: UInt64\n", "    var parent_slab: UInt64\n    var self_slab: UInt64\n"),
             ("SparsePoolHeader type", relations, "    var elem_bytes: UInt16", "    var elem_bytes: Int16"),
             ("RelationEdge type", relations, "    var next_tgt_edge: Int32", "    var next_tgt_edge: UInt32"),
             ("RelationTypeDesc field order", relations, "    var flags: UInt32\n    var rel_id: UInt32\n", "    var rel_id: UInt32\n    var flags: UInt32\n"),
@@ -305,6 +306,8 @@ class InvariantTest(unittest.TestCase):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 if path in (registry, relations, offsets) or name in ("EntityRecord type", "Archetype type"):
                     covered = ["EcsWorld"]  # Both hosts compare the hash of the world apart from their own
+                if name.startswith("HierarchyNode"):
+                    covered = ["HierarchyNode"]
                 stale = [f"ABI-001 {guard}: {gate.SCHEMA_GUARDS[guard]} is" for guard in covered]
                 self.assertEqual([error.split(" 0x")[0] for error in errors], stale, errors)
 

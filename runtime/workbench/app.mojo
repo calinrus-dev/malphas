@@ -30,6 +30,7 @@ from audio import (
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
+from ecs.world_layout import HIERARCHY_SCHEMA_HASH
 from ecs.world_memory import free_pages
 from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_any_dirty_channel, ecs_clear_dirty_channel
 from scene.scene_prefabs import scene_populate_default_scene
@@ -137,7 +138,6 @@ from workbench.state import (
     GIZMO_MODE_MOVE,
     GIZMO_MODE_ROTATE,
     GIZMO_MODE_SCALE,
-    HIERARCHY_SCHEMA_HASH,
     VIEW_MODE_2D,
     VIEW_MODE_3D,
     ViewportDrag,
