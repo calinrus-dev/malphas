@@ -353,6 +353,8 @@ class InvariantTest(unittest.TestCase):
             ("residency class", archetype, "RESIDENCY_CPU_HOT: UInt8 = 0", "RESIDENCY_CPU_HOT: UInt8 = 2"),
             ("dynamic hook bit", archetype, "HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 63", "HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 62"),
             ("generation bits", archetype, "ENTITY_GEN_MASK: UInt32 = 0x7FFFFFFF", "ENTITY_GEN_MASK: UInt32 = 0x3FFFFFFF"),
+            ("schema pair flag", archetype, "ENTITY_PAIR_FLAG: UInt64 = UInt64(1) << 63", "ENTITY_PAIR_FLAG: UInt64 = UInt64(1) << 62"),
+            ("IsA relation", archetype, "REL_ISA: UInt32 = 1", "REL_ISA: UInt32 = 2"),
             ("empty GPU slot", slab, "INVALID_GPU_SLOT: UInt32 = 0xFFFFFFFF", "INVALID_GPU_SLOT: UInt32 = 0"),
             ("empty sparse slot", relations, "INVALID_SPARSE_SLOT: Int32 = -1", "INVALID_SPARSE_SLOT: Int32 = -2"),
             ("component capacity", registry, "MAX_COMPONENTS: Int = 256", "MAX_COMPONENTS: Int = 128"),

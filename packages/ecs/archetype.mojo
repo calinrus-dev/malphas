@@ -70,7 +70,7 @@ def entity_index(entity_id: UInt64) -> UInt32:
 
 @always_inline
 def entity_generation(entity_id: UInt64) -> UInt32:
-    return UInt32((entity_id >> 32) & 0x7FFFFFFF)
+    return UInt32((entity_id >> 32) & UInt64(ENTITY_GEN_MASK))
 
 
 @always_inline
