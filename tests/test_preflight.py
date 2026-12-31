@@ -239,10 +239,27 @@ class PreflightOracleTest(unittest.TestCase):
             ("\"/tmp/o'brien/scripts/test_d/x.py\"", False),
             ("\"/tmp/obrien/scripts/test_app.py'", False),
             ("'/tmp/obrien/scripts/test_app.py\"", False),
+            ("'/tmp/a' and '/tmp/scripts/test_foo.py'", False),
         ):
             with self.subTest(quoted):
                 line = f"python3: can't open file {quoted}: [Errno 2] No such file or directory"
                 run = preflight.OracleRun(2, f"{line}\n")
+                self.assertEqual(preflight.broken_environment(run, ROOT, "HEAD"), line if broken else "")
+
+    def test_missing_tool_or_dependency_is_recognized_with_either_quote(self):
+        for quoted, broken in (
+            ("'clang'", True),
+            ("'/tmp/obrien/deps/stolas/src/ui.mojo'", True),
+            ("\"/tmp/o'brien/deps/stolas/src/ui.mojo\"", True),
+            ("\"/tmp/obrien/deps/stolas/src/ui.mojo'", False),
+            ("'/tmp/obrien/deps/stolas/src/ui.mojo\"", False),
+            ("'/tmp/a' -> '/tmp/deps/stolas/src/ui.mojo'", False),
+            ("\"/tmp/o'brien/a\" -> \"/tmp/o'brien/deps/stolas/src/ui.mojo\"", False),
+            ("\"/tmp/o'brien/src/app.py\"", False),
+        ):
+            with self.subTest(quoted):
+                line = f"FileNotFoundError: [Errno 2] No such file or directory: {quoted}"
+                run = preflight.OracleRun(1, f"{line}\n")
                 self.assertEqual(preflight.broken_environment(run, ROOT, "HEAD"), line if broken else "")
 
     def test_a_nested_file_under_scripts_is_present_on_the_base(self):
