@@ -1,5 +1,6 @@
 """Hash of the types that a host shares with the systems module of a project."""
 
+from std.builtin._enum import EnumLike
 from std.reflection import reflect
 from std.sys import size_of
 from ecs import World
@@ -25,13 +26,22 @@ from .scene_request import SceneRequest
 
 
 def _fold[T: AnyType](seed: UInt64) -> UInt64:
-    """Adds the size of `T`, and the name and offset of each field: two fields of one size can trade places."""
+    """Adds the size of `T`, and the name, offset and type of each field, with the cases of an enum in order."""
     var hash = _fnv_u64(seed, UInt64(size_of[T]()))
     comptime names = reflect[T].field_names()
     comptime for i in range(reflect[T].field_count()):
         comptime name = names[i]
         comptime offset = reflect[T].field_offset[index=i]()
         hash = _fnv_u64(_fnv_slice(hash, name), UInt64(offset))
+        comptime Field = reflect[T].field_types()[i]
+        comptime if reflect[Field].is_struct():  # A function type has no name
+            comptime type_name = reflect[Field].name()
+            hash = _fnv_slice(hash, type_name)
+        comptime if conforms_to(Field, EnumLike):
+            comptime cases = ParameterList[Field._enum_case_names]()  # `reflect` does not list them
+            comptime for c in range(len(cases)):
+                comptime case_name = StringLiteral[cases[c]]()
+                hash = _fnv_slice(hash, case_name)
     return hash
 
 
