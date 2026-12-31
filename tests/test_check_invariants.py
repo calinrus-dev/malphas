@@ -244,7 +244,7 @@ class InvariantTest(unittest.TestCase):
         joints, levels = (f"modules/sim_runtime/{name}.mojo" for name in ("joint_resource", "level_colliders"))
         registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
         slab, waves, saved = (f"packages/ecs/{name}.mojo" for name in ("slab", "world_wave_plan", "saved_state"))
-        vectors = "packages/math/vec.mojo"
+        query, leaves, vectors = "packages/ecs/query.mojo", "packages/ecs/planar_meta.mojo", "packages/math/vec.mojo"
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -333,6 +333,30 @@ class InvariantTest(unittest.TestCase):
             ("slab header", slab, "SLAB_HEADER_BYTES: Int = 128", "SLAB_HEADER_BYTES: Int = 192"),
             ("slab tier", slab, "SLAB_SMALL_2K_BYTES: Int = 2048", "SLAB_SMALL_2K_BYTES: Int = 3072"),
             ("slab column", slab, "COL_YAW: Int = 12", "COL_YAW: Int = 13"),
+            ("IntegrateJobCtx size", query, "    var pad4: UInt64\n", "    var pad4: UInt64\n    var pad5: UInt64\n"),
+            ("archetype capacity", archetype, "MAX_ARCHETYPES: Int = 1024", "MAX_ARCHETYPES: Int = 512"),
+            ("slab flag", slab, "SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 0", "SLAB_FLAG_DIRECT_PAL: UInt16 = 1 << 5"),
+            ("component mask", slab, "COMP_DATA: UInt64 = UInt64(1) << 7", "COMP_DATA: UInt64 = UInt64(1) << 8"),
+            ("component flag", registry, "COMP_FLAG_UNBOUND: UInt8 = 1 << 0", "COMP_FLAG_UNBOUND: UInt8 = 1 << 1"),
+            ("storage kind", registry, "STORAGE_TABLE_COLD: UInt8 = 4", "STORAGE_TABLE_COLD: UInt8 = 6"),
+            ("resource flag", registry, "RESOURCE_HELD: UInt32 = 1 << 0", "RESOURCE_HELD: UInt32 = 1 << 3"),
+            ("resource operation", registry, "RESOURCE_DROP: UInt64 = 0", "RESOURCE_DROP: UInt64 = 3"),
+            ("wave mode", waves, "WAVE_CHAIN: UInt32 = 0", "WAVE_CHAIN: UInt32 = 7"),
+            ("command code", archetype, "CMD_DESPAWN: UInt32 = 1", "CMD_DESPAWN: UInt32 = 13"),
+            ("entity flag", archetype, "ENTITY_FLAG_QUEUED: UInt8 = 0x40", "ENTITY_FLAG_QUEUED: UInt8 = 0x20"),
+            ("relation flag", relations, "REL_FLAG_EXCLUSIVE: UInt32 = 1 << 0", "REL_FLAG_EXCLUSIVE: UInt32 = 1 << 3"),
+            ("field type code", registry, "DTYPE_F32: UInt8 = 1", "DTYPE_F32: UInt8 = 13"),
+            ("field flag", registry, "FIELD_FLAG_COLD: UInt32 = 1 << 0", "FIELD_FLAG_COLD: UInt32 = 1 << 9"),
+            ("field leaf bits", registry, "FIELD_LEAF_SHIFT: UInt32 = 16", "FIELD_LEAF_SHIFT: UInt32 = 24"),
+            ("archetype flag", archetype, "ARCH_FLAG_ADAPTIVE_PLANAR: UInt8 = 1 << 0", "ARCH_FLAG_ADAPTIVE_PLANAR: UInt8 = 1 << 1"),
+            ("observer kind", archetype, "OBS_ON_SET: UInt32 = 2", "OBS_ON_SET: UInt32 = 4"),
+            ("residency class", archetype, "RESIDENCY_CPU_HOT: UInt8 = 0", "RESIDENCY_CPU_HOT: UInt8 = 2"),
+            ("dynamic hook bit", archetype, "HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 63", "HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 62"),
+            ("generation bits", archetype, "ENTITY_GEN_MASK: UInt32 = 0x7FFFFFFF", "ENTITY_GEN_MASK: UInt32 = 0x3FFFFFFF"),
+            ("empty GPU slot", slab, "INVALID_GPU_SLOT: UInt32 = 0xFFFFFFFF", "INVALID_GPU_SLOT: UInt32 = 0"),
+            ("empty sparse slot", relations, "INVALID_SPARSE_SLOT: Int32 = -1", "INVALID_SPARSE_SLOT: Int32 = -2"),
+            ("component capacity", registry, "MAX_COMPONENTS: Int = 256", "MAX_COMPONENTS: Int = 128"),
+            ("planar leaf limit", leaves, "MAX_PLANAR_SOA_LEAVES: Int = 16", "MAX_PLANAR_SOA_LEAVES: Int = 8"),
             ("tile width", vectors, "TILE_WIDTH: Int = 8", "TILE_WIDTH: Int = 16"),
         ]
         for name, path, old, new in cases:
@@ -348,12 +372,28 @@ class InvariantTest(unittest.TestCase):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 if path == vectors:
                     covered = hosts + ["EcsWorld", "PhysicsWorld"]
-                if path in (registry, relations, offsets, slab, waves, saved) or path == archetype and name != "entity capacity":
+                if path in (registry, relations, offsets, slab, waves, saved, query, leaves) or path == archetype and name != "entity capacity":
                     covered = ["EcsWorld"]  # Both hosts compare the hash of the world apart from their own
                 if name.startswith("HierarchyNode"):
                     covered = ["HierarchyNode"]
                 stale = [f"ABI-001 {guard}: {gate.SCHEMA_GUARDS[guard]} is" for guard in covered]
                 self.assertEqual([error.split(" 0x")[0] for error in errors], stale, errors)
+
+    def test_workbench_commands_stay_out_of_the_world_hash(self):
+        """The Workbench and the ECS both define CMD_SPAWN and CMD_REPARENT. Only the ECS ones are in the blocks of a world."""
+        files = gate._schema_files(ROOT)
+        editor, archetype = "runtime/workbench/command_types.mojo", "packages/ecs/archetype.mojo"
+        for name, code in (("CMD_SPAWN", 1), ("CMD_REPARENT", 42)):
+            old = f"comptime {name}: UInt16 = {code}\n"
+            self.assertEqual(files[editor].count(old), 1)
+            renumbered = files | {editor: files[editor].replace(old, f"comptime {name}: UInt16 = 99\n")}
+            removed = files | {archetype: files[archetype].replace(f"comptime {name}:", f"comptime ECS_{name}:")}
+            with self.subTest(name):
+                with mock.patch.object(gate, "_schema_files", return_value=renumbered):
+                    self.assertEqual(gate.check_derived_schema_hashes(ROOT), [])
+                with mock.patch.object(gate, "_schema_files", return_value=removed):
+                    errors = gate.missing_block_symbols(ROOT)
+                self.assertEqual([error.split(",")[0] for error in errors], [f"ABI-001 EcsWorld: BLOCK_LAYOUTS names {name}"])
 
     @mock.patch.object(gate, "BLOCK_LAYOUTS", {})
     def test_union_cases_change_the_hash(self):
