@@ -22,6 +22,7 @@ from .clip_playback import (
     audio_find_clip,
     audio_load_wav_clip,
     audio_play_clip,
+    audio_replace_wav_clip,
     audio_set_bus_gain,
     audio_set_bus_mute,
     audio_stop_clip,

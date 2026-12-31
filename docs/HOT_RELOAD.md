@@ -50,7 +50,32 @@ The host loads results and compiles nothing:
 - A new version of the `--pak` archive replaces the loaded pack.
 - Project systems reload once `malphas dev` or `pixi run project-editor` has compiled them.
 
-A change to a scene or a source asset wakes the editor and does nothing else. Open the scene again, or bake the pack.
+- A `.glb` or `.wav` of the project that the open scene shows or plays reloads in Workbench and the Player, as described below.
+
+A change to a scene or another source asset wakes the editor and does nothing else. Open the scene again, or bake the pack.
+
+## Live `.glb` and `.wav` Files
+
+The host only wakes the core, which finds the file itself: it lists the folders in use and compares the size and time of each file. Workbench does this after a wake, after a scene load or an import, and every 0.5 s while it draws. The Player does it after a wake, a new scene or a new sound. A version loads once two checks 0.1 s apart see the same file. The Console and the log then say `Reloaded assets/model.glb`.
+
+- The new version of a `.glb` takes the slots of the last one, in a single rebuild of the mesh pool, and the old meshes and textures are freed. Objects find their nodes as when a scene opens. They follow the size and place of the node on top of what you did to them.
+- The change is no step of its own in Undo. Every Undo step, checkpoint and restart shows the new version. If an object changed its size or place, the scene counts as unsaved.
+- During Play the running scene and the one behind it both change. Bodies that took their shape from the mesh are built again and keep their velocity.
+- Voices of a `.wav` go on at the same second. A clip in an `.mpak` follows the pack.
+- A damaged or half-written file is refused before anything changes. One error, such as `assets/model.glb keeps its last version`, gives the reason, and the file is not tried again until it changes. The same holds if the mesh pool cannot be rebuilt. An empty or locked file waits, and a deleted one stays live.
+
+Known limits:
+
+- A node that the file gains gets no object. New color factors, a new alpha mode, skins and animations are not followed.
+- Children that inherit the scale of an object scale with it when its size changes in the file.
+- An object whose flat mesh became a box collider keeps that box until Play starts again.
+- A mesh slot that project code stores can belong to another mesh after the mesh count changes.
+- The rebuild restarts the clips of skinned meshes from the scene pack.
+- The old version of a `.glb` stays in the pool until exit while another file with the same bytes, or an entity without a file, shows it.
+- Folders reached through a link do not reload, and `malphas playtest` uses links. A check sees the first 4096 files of a folder by name, and up to 256 files of a project, with paths of at most 63 bytes.
+- The Player does not see changes in subfolders, or any on macOS. Workbench sees both while it draws.
+- A file saved while its scene is still loading needs one more save.
+- Each change of a sound between two sample rates other than that of the mixer (for example 44.1 and 48 kHz) leaves a filter of 8 KiB in the clip memory until Stop when no other clip uses it.
 
 ## Observers and Hooks of Project Systems
 

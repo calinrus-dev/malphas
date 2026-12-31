@@ -86,7 +86,7 @@ from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_meta import resource_name_hash, schema_hash_of
 from ecs.registry import FIELD_FLAG_UI_READONLY, MAX_RESOURCES, CompMask256
 from ecs.slab import (
-    COL_PACKED_META, COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB,
+    COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_YAW, COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB,
     COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, slab_col_f32, slab_col_u32, unpack_material_id,
     unpack_mesh_asset_id,
 )
@@ -193,6 +193,7 @@ from sim_runtime import (
     SystemsTick,
     find_role,
     get_position,
+    glb_object_keys,
     mesh_asset_path_valid,
     rotate_y,
     set_position,
@@ -223,6 +224,7 @@ from sim_runtime import (
     sim_state_refused,
     sim_step_frame,
     sim_step_physics_with_audio,
+    sim_swap_snapshot,
     sim_sync_joints,
     sim_tick_project_systems,
     sim_world_destroy,
@@ -230,7 +232,9 @@ from sim_runtime import (
 )
 from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address, sim_level_shape
+from sim_runtime.mesh_assets import sim_load_mesh_swap
 from sim_runtime.project_manifest import scene_name
+from sim_runtime.project_runtime import sim_load_snapshot
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, scene_schema_table
 from vfs.archive import vfs_fnv1a_64_span
 from vfs.scene_fmt import MSCENE_FLAG_STATE, MSCENE_STATE_MAGIC, MsceneCamera, MsceneSchemaEntry, mscene_save_io
@@ -2564,6 +2568,203 @@ def test_scene_loads_its_mesh_files_together() raises:
         assert_equal(Int(result.lost.value().object) if result.lost else -1, lost, label)
         assert_equal(result.lacks_memory, starved, label)
         w^.destroy()
+
+
+struct _SwapHost:
+    """A pool with two files: `assets/a.glb`, which the next stage replaces, and `assets/b.glb` after it."""
+    var live: List[GlbImport]
+    var staged: Optional[GlbImport]
+    var next: GlbImport  # What `assets/a.glb` holds on disk
+    var fails: Bool  # The next rebuild
+
+    def __init__(out self):
+        self.live = List[GlbImport]()
+        self.staged = None
+        self.next = GlbImport.empty()
+        self.fails = False
+
+
+def _import_swap(
+    ctx: OpaquePointer[MutUntrackedOrigin], path: Optional[Pointer[UInt8, ImmAnyOrigin]], mesh: UInt32,
+    result: OpaquePointer[MutUntrackedOrigin],
+) abi("C") -> Int32:
+    ref host = ctx.unsafe_bitcast[_SwapHost]()[]
+    ref answer = result.unsafe_bitcast[GlbImport]()[]
+    if path:
+        if host.next.instance_count == 0:
+            answer.message[0] = 78  # "N"
+            return -1
+        answer = host.next
+        if host.next.instances_ptr != host.live[0].instances_ptr:
+            answer.first_mesh_id = host.live[0].first_mesh_id
+            answer.first_material_id = host.live[0].first_material_id
+            host.staged = answer
+        return 0
+    if host.staged:
+        var file = host.staged.value()
+        host.staged = None
+        if host.fails:
+            return -1
+        host.live[0] = file
+        host.live[1].first_mesh_id = file.first_mesh_id + file.mesh_count
+        host.live[1].first_material_id = file.first_material_id + file.mesh_count
+    for file in host.live:
+        if mesh - file.first_mesh_id < file.mesh_count:
+            answer = file
+            return 0
+    return -1
+
+
+def _swap_object(mesh: UInt32, size: Float32, x: Float32, name: UInt32) -> GlbInstance:
+    """`name` is its place in "walltile". Each mesh has its own material."""
+    return GlbInstance(
+        StaticTuple[Float32, 3](x, 0, 0), size, StaticTuple[Float32, 4](fill=1), StaticTuple[Float32, 3](fill=0), 1, 1, 0, 0, 0,
+        mesh, mesh, name, 4,
+    )
+
+
+def _check_swapped(world: World, ids: List[UInt64], grown: Bool, label: String) raises:
+    """The slots, the place and the size that the objects have with a version of three meshes, or of one."""
+    assert_equal(_shown_mesh(world, ids[0]), 7 if grown else 5, label)
+    assert_equal(_shown_mesh(world, ids[1]), 5 if grown else 0, label)
+    assert_equal(_shown_mesh(world, ids[2]), 8 if grown else 6, label)
+    # The wall was scaled by 2 and faces the other way, so the meter that its node moved is 2 m to the left.
+    assert_true(get_position(world, Entity.from_raw(ids[0])).value().distance(Vec3f(8, 0, 0)) < 1e-4, label)
+    for sample in [(0, Float32(12)), (1, Float32(1)), (2, Float32(2))]:
+        var rec = world.raw().entities()[unsafe_offset=Int(entity_index(ids[sample[0]]))]
+        var scale = slab_col_f32(rec.slab_ptr, COL_SCALE_X)[unsafe_offset=Int(rec.row_in_slab)]
+        assert_almost_equal(scale, sample[1], atol=1e-4)
+
+
+def _swap_file(objects: List[GlbInstance], meshes: List[GlbMesh], names: StaticString) -> GlbImport:
+    var file = GlbImport.empty()
+    file.instances_ptr = UInt64(Int(objects.unsafe_ptr()))
+    file.instance_count = UInt32(len(objects))
+    file.meshes_ptr = UInt64(Int(meshes.unsafe_ptr()))
+    file.mesh_count = UInt32(len(objects))
+    file.names_ptr = UInt64(Int(names.unsafe_ptr()))
+    return file
+
+
+def test_a_new_version_of_a_mesh_file_keeps_what_the_user_did() raises:
+    var track = _tracker_begin()
+    var host = _SwapHost()
+    var points = _corners(Vec3f(0.5, 0.1, 0.5), 1.0)
+    points.extend(_corners(Vec3f(0.5, 0.5, 0.5), 1.0))
+    var triangles = _box_triangles()
+    var corners = points.unsafe_ptr().unsafe_bitcast[Float32]().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+    var indices = triangles.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+    # Version 1 has slabs and version 2 cubes. Version 3 has the addresses of version 1 again, as after a free.
+    var slabs = List[GlbMesh]()
+    var cubes = List[GlbMesh]()
+    for _ in range(3):
+        slabs.append(GlbMesh(corners, indices, 8, 36))
+        cubes.append(GlbMesh(corners.unsafe_offset(24), indices, 8, 36))
+    var names = StaticString("walltilenew_")
+    var v1: List[GlbInstance] = [_swap_object(0, 4, 0, 0), _swap_object(1, 1, 3, 4)]
+    var v2: List[GlbInstance] = [_swap_object(0, 1, 3, 4), _swap_object(1, 2, 9, 8), _swap_object(2, 6, 1, 0)]  # Another order
+    var v3: List[GlbInstance] = [_swap_object(0, 6, 1, 0)]  # The tile is gone.
+    var alone: List[GlbInstance] = [_swap_object(0, 2, 0, 0)]
+    host.live.append(_swap_file(v1, slabs, names))
+    host.live[0].first_mesh_id = 5; host.live[0].first_material_id = 11
+    host.live.append(_swap_file(alone, cubes, names))
+    host.live[1].first_mesh_id = 7; host.live[1].first_material_id = 13
+    var words = Array[UInt64, 8](fill=UInt64(Int(Pointer(to=host))))
+    var table = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    table.import_glb = _import_swap
+
+    var w = World.empty(); var none = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 256, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    # The user made the wall twice as big, moved it to x = 10 and turned it, and gave the tile another material.
+    var spawns = [(Float32(10), Float32(8), 5, 11), (Float32(3), Float32(1), 6, 14), (Float32(30), Float32(2), 7, 13)]
+    var keys = glb_object_keys(host.live[0], _tracked_alloc).value()
+    var assets = [
+        _asset("assets/a.glb", 0, 11, keys[0]), _asset("assets/a.glb", 1, 12, keys[1]), _asset("assets/b.glb", 0, 13),
+    ]
+    _tracked_free(keys.unsafe_ptr().unsafe_bitcast[NoneType](), 16)
+    var ids = List[UInt64]()
+    for i in range(3):
+        var at = spawns[i]
+        ids.append(ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, at[0], 0, 0, 0, 0, 0, at[1], at[1], at[1], 0,
+            UInt32(at[3]), 0, UInt32(at[2]),
+        ))
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, ids[i], cid, assets[i]))
+    assert_true(ecs_set_rotation(
+        w.raw_mut(), _tracked_alloc, _tracked_free, ids[0], Quat.from_axis_angle(Vec3f(0, 1, 0), Float32(3.14159265))))
+    var path = StaticString("/game/assets/a.glb\0").unsafe_ptr()
+    var asset = _asset("assets/a.glb", 0, 0)
+
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free, table))
+    _settle(w, physics, 1)
+    var cap = UInt64(65536)
+    var snap = UInt64(Int(_tracked_alloc(cap, 64).value()))
+    var size = ecs_world_snapshot_save(w.raw(), snap, cap, True)
+
+    # The same bytes, a damaged file and a rebuild that fails leave every slot as it was.
+    var reasons: List[StaticString] = ["", "N", "The mesh pool could not be rebuilt"]
+    for step in range(3):
+        host.next = host.live[0]
+        if step == 1: host.next = GlbImport.empty()
+        if step == 2: host.next = _swap_file(v2, cubes, names)
+        host.fails = step == 2
+        var problem = LogText()
+        assert_true(not sim_load_mesh_swap(w, none, table, path, asset, _tracked_alloc, _tracked_free, problem))
+        assert_equal(problem.view(), reasons[step])
+        _settle(w, physics, 1)
+        for i in range(3):
+            assert_equal(_shown_mesh(w, ids[i]), 5 + i)
+            assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=_body_of(physics, ids[i])], SHAPE_MESH)
+    host.fails = False
+
+    var bank = 0
+    var bytes = UInt64(0)
+    for version in range(2, 7):  # Version 3 has the addresses of version 1 again.
+        var grown = version % 2 == 0
+        host.next = _swap_file(v2, cubes, names) if grown else _swap_file(v3, slabs, names)
+        var problem = LogText()
+        var found = sim_load_mesh_swap(w, none, table, path, asset, _tracked_alloc, _tracked_free, problem)
+        assert_true(Bool(found))
+        var swap = found.value().copy()
+        swap.apply(w, _tracked_alloc, _tracked_free)
+        assert_true(sim_swap_snapshot(swap, w, snap, cap, size, _tracked_alloc, _tracked_free))
+        assert_equal(swap.changed, version == 2)
+        assert_equal(swap.lost, not grown)
+        swap.release(_tracked_free)
+
+        var copy = World.empty()
+        assert_true(sim_load_snapshot(w, copy, snap, size, _tracked_alloc, _tracked_free))
+        _check_swapped(w, ids, grown, String("version ", version))
+        _check_swapped(copy, ids, grown, String("version ", version, " in the snapshot"))
+        copy^.destroy()
+
+        _settle(w, physics, 2)
+        var wall = _body_of(physics, ids[0])
+        assert_equal(physics.u32_col(physics.off_shape)[unsafe_offset=wall], SHAPE_MESH)
+        # Half a cube of 12 m, or half a slab a fifth as thick
+        var top = physics.f32_col(physics.off_max_y)[unsafe_offset=wall]
+        assert_almost_equal(top, Float32(6.0) if grown else Float32(1.2), atol=0.1)
+        if version == 4:
+            bank = Int(track[] - track[unsafe_offset=1]); bytes = size
+        elif version == 6:  # The pages in use do not grow from one version to the next.
+            assert_equal(Int(track[] - track[unsafe_offset=1]), bank)
+            assert_equal(size, bytes)
+
+    # A restart finds the slots of the live pool in the snapshot.
+    var audio = MalphasAudioWorld.empty()
+    assert_true(sim_restart_authored(w, physics, audio, snap, size, MsceneCamera.default(), _tracked_alloc, _tracked_free, table))
+    assert_equal(_shown_mesh(w, ids[0]), 7)
+    assert_equal(_shown_mesh(w, ids[2]), 8)
+    _tracked_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
+    physics_world_destroy(physics, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
+    assert_equal(track[], track[unsafe_offset=1])
+    _tracker_end(track)
+    keep(host.fails); keep(words); keep(len(points) + len(triangles))
+    keep(len(v1) + len(v2) + len(v3) + len(alone) + len(slabs) + len(cubes))
 
 
 def _alloc_some_keys(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:

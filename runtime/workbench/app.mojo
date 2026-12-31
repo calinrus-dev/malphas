@@ -110,6 +110,7 @@ from workbench.gizmos import (
     viewport_update_camera,
 )
 from workbench.inspector import draw_inspector_panel
+from workbench.live_reload import live_reload_tick
 from workbench.color_dialog import draw_color_dialog
 from workbench.profiler_overlay import draw_profiler_overlay
 from workbench.viewport_icons import draw_viewport_icons
@@ -492,6 +493,7 @@ def step_workbench_world(
     _update_held_keys_and_resize(state, frame)
     state.now_s = frame.time_seconds
     asset_import_tick(state, frame, alloc_fn, free_fn)
+    live_reload_tick(state, frame, alloc_fn, free_fn)
     var ai_active = ai_poll_and_sync(state, frame, alloc_fn, free_fn)
     var console_before = _console_h(state)
 
@@ -542,6 +544,7 @@ def step_workbench_world(
         and state.gizmo_drag_axis == GIZMO_AXIS_NONE
         and state.vp_drag_mode == ViewportDrag.none
         and state.asset_drag_active == 0
+        and not state.live_files.settling
         and not ecs_any_dirty_channel(state.ecs.raw(), 3)
         and frame.frame_index > 1
     )

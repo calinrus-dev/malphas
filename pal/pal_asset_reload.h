@@ -33,13 +33,11 @@
 
 typedef int32_t (*MalphasReloadShadersFn)(void* user, const char* shader_dir, const char* changed_file);
 typedef int32_t (*MalphasReloadPakFn)(void* user, const char* pak_path);
-typedef void    (*MalphasReloadEventFn)(void* user, uint32_t kind, uint32_t mask, const char* full_path);
 
 typedef struct MalphasAssetReloadCallbacks {
     void*                  user;
     MalphasReloadShadersFn reload_shaders;
     MalphasReloadPakFn     reload_pak;
-    MalphasReloadEventFn   on_event;
 } MalphasAssetReloadCallbacks;
 
 typedef struct MalphasAssetReloaderConfig {
@@ -388,10 +386,6 @@ static inline uint32_t malphas_reloader_poll_at(MalphasAssetReloader* r, uint64_
             r->stats.system_notices += 1u;
             actions |= MALPHAS_RELOAD_SYSTEM;
             snprintf(r->last_action, sizeof(r->last_action), "system:%s", ev->name);
-        }
-
-        if (r->callbacks.on_event) {
-            r->callbacks.on_event(r->callbacks.user, ev->kind, ev->mask, full);
         }
     }
 

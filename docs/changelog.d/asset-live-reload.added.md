@@ -1,0 +1,1 @@
+- Assets: reload changed `.glb` and `.wav` files in the open scene in Workbench and Player without reopening the scene.

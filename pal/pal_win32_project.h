@@ -68,7 +68,6 @@ static inline MalphasAssetReloadCallbacks win32_asset_reload_callbacks(Win32Asse
     cbs.user           = ctx;
     cbs.reload_shaders = win32_reload_shaders_cb;
     cbs.reload_pak     = win32_reload_pak_cb;
-    cbs.on_event       = NULL;
     return cbs;
 }
 

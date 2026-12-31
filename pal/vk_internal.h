@@ -245,6 +245,7 @@ typedef struct ImportMaterial {
  * outlive those loads. */
 typedef struct MeshImport {
     struct MeshImport* next;
+    struct MeshImport* replaces; /* while staged: the live import whose place it takes, or NULL */
     uint64_t           content_hash;
     uint32_t           mesh_count;
     uint32_t           material_count;

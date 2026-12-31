@@ -779,6 +779,14 @@ def sim_start_world(mut incoming: World, cam: MsceneCamera, capture_pointer: UIn
     ecs_mark_all_sim_dirty(incoming.raw_mut())
 
 
+def sim_load_snapshot(like: World, mut fresh: World, snap_ptr: UInt64, snap_len: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
+    """Reads a snapshot of this session into a new World with the registrations of `like`, since a snapshot has no names."""
+    if scene_world_init(fresh, alloc_fn, 1, Int(like.raw().max_entities), free_fn) != 0: return False
+    if not ecs_copy_registrations(like.raw(), fresh.raw_mut(), alloc_fn, free_fn): return False
+    _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
+    return ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) > 0 and migrate_scene(fresh, alloc_fn, free_fn)
+
+
 def sim_restart_authored(
     mut ecs: World,
     mut physics: PhysicsWorld,
@@ -798,11 +806,7 @@ def sim_restart_authored(
     guard snap_ptr != 0 and snap_len > 0 else:
         return False
     var fresh = World.empty()
-    guard scene_world_init(fresh, alloc_fn, 1, 4096, free_fn) == 0 else:
-        return False
-    if not ecs_copy_registrations(ecs.raw(), fresh.raw_mut(), alloc_fn, free_fn): return False  # The snapshot has no names
-    _ = rhi_register_scene_components(fresh, alloc_fn, free_fn)
-    if ecs_world_snapshot_load(fresh.raw_mut(), alloc_fn, free_fn, snap_ptr, snap_len) <= 0 or not migrate_scene(fresh, alloc_fn, free_fn):
+    guard sim_load_snapshot(ecs, fresh, snap_ptr, snap_len, alloc_fn, free_fn) else:
         return False
     sim_start_world(fresh, cam, scene_state_get(ecs).capture_pointer)  # The player does not have to click again.
     var bodies = PhysicsWorld.empty()

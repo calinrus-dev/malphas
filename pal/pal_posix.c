@@ -379,7 +379,7 @@ int main(int argc, char** argv) {
             shader_dir, resource_dir, g_resources.pak, project.io.root, NULL, MALPHAS_WATCH_DEFAULT_DEBOUNCE_MS, 1u
         };
         const MalphasAssetReloadCallbacks reload_cbs = {
-            &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb, NULL
+            &reload_ctx, posix_reload_shaders_cb, posix_reload_pak_cb
         };
         (void)malphas_reloader_init(&asset_reloader, &reload_cfg, &reload_cbs);
         malphas_reloader_watch_project_stage(&asset_reloader, project.stage, project.systems_lib);

@@ -1,16 +1,23 @@
 """Loads the .glb files whose objects a scene shows."""
 
 from std.sys import size_of
-from abi.host import GlbImport, HostRenderTable
-from ecs import World
+from abi.host import GlbImport, GlbInstance, HostRenderTable
+from ecs import Entity, World
 from ecs.archetype import make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_col, slab_header, unpack_material_id
+from ecs.slab import COL_SCALE_X, unpack_mesh_asset_id
 from ecs.types import AllocPagesFn, FreePagesFn
-from ecs.world import ecs_get_typed, ecs_set_typed
+from ecs.world import ecs_get_typed, ecs_propagate_waves, ecs_set_typed
+from ecs.world_memory import free_pages
+from ecs.world_rotation import _own_turn, _vec3_at
 from ecs.world_storage import ecs_find_component_by_hash
 from input import fnv1a_64_mix_u32
+from math.vec import Vec3f
 from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_get_authored_mesh
+from sim_runtime.level_colliders import sim_drop_mesh_geometries
+from sim_runtime.project_api import _mark, set_scale, translate
+from sim_runtime.scene_ids import LogText
 from vfs.archive import vfs_fnv1a_64_span
 
 comptime HOST_PATH_BYTES: Int = 304  # The folder of a project, at most 240 bytes, a slash, a path in it and a zero
@@ -266,3 +273,130 @@ def sim_load_mesh_assets(
     if pages:
         free_fn(pages.value(), bytes)
     return bound^
+
+
+def _follow_place(mut world: World, eid: UInt64, was: GlbInstance, now: GlbInstance) -> Bool:
+    """Gives an entity the new size and center of its node, on top of what the user did to it. The host fits each mesh in
+    a unit cube, so both are in the entity. Returns whether they changed."""
+    var step = Vec3f(now.position[0] - was.position[0], now.position[1] - was.position[1], now.position[2] - was.position[2])
+    if now.size == was.size and step.dot(step) == 0.0: return False
+    var unit = _vec3_at(world.raw(), eid, COL_SCALE_X, 1.0) / was.size  # The scale of the entity for a meter of the file
+    step = _own_turn(world.raw(), eid).rotate_vec3(Vec3f(step.x * unit.x, step.y * unit.y, step.z * unit.z))
+    translate(world, Entity.from_raw(eid), step)
+    set_scale(world, Entity.from_raw(eid), unit * now.size)
+    return True
+
+
+def _material_end(file: GlbImport) -> UInt32:
+    """The slot after the materials of a file. Each of them has an object."""
+    var end = file.first_material_id
+    for item in file.instances():
+        end = max(end, file.first_material_id + item.material + 1)
+    return end
+
+
+def _find_version(world: World, host: HostRenderTable, asset: MeshAssetRef, mut old: GlbImport, mut shared: Bool):
+    """Finds the import that the objects of a file show, and whether an entity of another file, or of none, shows it too."""
+    var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
+    for idx in range(1, Int(world.raw().next_entity_index)):
+        if not world.raw().entities()[unsafe_offset=idx].is_alive() or not _packed_slots(world, idx): continue
+        var mesh = unpack_mesh_asset_id(_packed_slots(world, idx).value()[])
+        var shown = _shown_asset(world, idx, cid)
+        var ours = Bool(shown) and _same_file(shown.value(), asset)
+        if ours and old.mesh_count == 0: old = host.glb_of(mesh).or_else(old)
+        shared = shared or (not ours and mesh - old.first_mesh_id < old.mesh_count)
+
+
+def sim_load_mesh_swap(
+    mut world: World, authored: World, host: HostRenderTable, path: Pointer[UInt8, ImmAnyOrigin], asset: MeshAssetRef,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut problem: LogText,
+) -> Optional[MeshSwap]:
+    """Puts the new version of a file at a C string path in the pool. Without a result the pool is as it was, and
+    `problem` is empty if the file has the bytes of the last version. `authored` is the scene behind Play, or empty."""
+    var old = GlbImport.empty(); var shared = False
+    for _ in range(2):  # What comes before the first object of the file can share it as well.
+        _find_version(world, host, asset, old, shared); _find_version(authored, host, asset, old, shared)
+    var replaces = old.mesh_count != 0 and not shared
+    var bytes = UInt64(Int(old.instance_count + 1) * size_of[GlbInstance]())
+    var pages = alloc_fn(bytes, 64)
+    if not pages: problem = LogText("Out of memory"); return None
+    var copy = pages.value().unsafe_bitcast[GlbInstance]()
+    for i in range(Int(old.instance_count)): copy[unsafe_offset=i] = old.instances()[i]
+
+    var staged = host.replace_glb(path, old.first_mesh_id if replaces else 1)
+    if staged[0] == 0 and staged[1].instances_ptr != old.instances_ptr:
+        sim_drop_mesh_geometries(world, old)  # The rebuild frees the triangles that they came from.
+        var found = host.glb_of(staged[1].first_mesh_id)
+        if found and found.value().instances_ptr == staged[1].instances_ptr:
+            # A file with the bytes of another import takes that one, and an older host adds the new version at the end.
+            replaces = replaces and found.value().first_mesh_id == old.first_mesh_id
+            old.instances_ptr = UInt64(Int(copy))
+            var keys = glb_object_keys(found.value(), alloc_fn).or_else(Span[UInt64, MutUntrackedOrigin]())
+            return MeshSwap(asset, old, found.value(), keys, bytes, replaces, False, False)
+        problem = LogText("The mesh pool could not be rebuilt")
+    elif staged[0] != 0:
+        var length = 0
+        while length < len(staged[1].message) - 1 and staged[1].message[length] != 0: length += 1
+        var text = Span(unsafe_ptr=Pointer(to=staged[1].message).unsafe_bitcast[UInt8](), length=length)
+        problem = LogText(StringSpan(unsafe_from_utf8=text))
+    free_fn(pages.value(), bytes); return None
+
+
+@fieldwise_init
+struct MeshSwap(Copyable, Movable):
+    """The new version of a .glb and the last one. Every world and snapshot that is kept has to go through `apply`."""
+
+    var asset: MeshAssetRef  # Only its path counts
+    var old: GlbImport  # The host may have freed it, so its objects are a copy
+    var file: GlbImport
+    var keys: Span[UInt64, MutUntrackedOrigin]  # Of the objects of `file`
+    var copy_bytes: UInt64
+    var replaced: Bool  # The new version has the slots of the last one, and later files moved
+    var lost: Bool  # The node of an object is missing, so that it shows a cube
+    var changed: Bool  # So did the size or the place of an object
+
+    def apply(mut self, mut world: World, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+        """Takes a world to the slots of the live pool, and its objects of the file to their nodes in the new version."""
+        var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
+        var objects = self.old.instances()
+        var mesh_end = self.old.first_mesh_id + self.old.mesh_count
+        var material_end = _material_end(self.old)
+        # A file that got smaller moves the later ones down, which wraps around.
+        var mesh_step = self.file.first_mesh_id + self.file.mesh_count - mesh_end if self.replaced else 0
+        var material_step = _material_end(self.file) - material_end if self.replaced else 0
+        for idx in range(1, Int(world.raw().next_entity_index)):
+            var slots = _packed_slots(world, idx) if world.raw().entities()[unsafe_offset=idx].is_alive() else None
+            if not slots: continue
+            var meta = slots.value()[]
+            var mesh = unpack_mesh_asset_id(meta); var chosen = unpack_material_id(meta)
+            var moved = mesh + mesh_step if mesh >= mesh_end else mesh
+            var material = chosen + material_step if chosen >= material_end else chosen
+            var eid = make_entity_id(UInt32(idx), world.raw().generation_of(idx))
+            var asset = MeshAssetRef.empty()
+            var from_file = ecs_get_typed[MeshAssetRef](world.raw(), eid, cid, asset)
+            var inside = mesh - self.old.first_mesh_id < self.old.mesh_count
+            var follows = (self.replaced and inside) or (_same_file(asset, self.asset) and (inside or mesh == 0))
+            if from_file and follows and ecs_get_authored_mesh(world, eid) == 0:
+                var place = _object_place(asset, self.keys)
+                self.lost = self.lost or place < 0
+                var own = chosen == asset.material
+                asset.material = 1 if own else 0; moved = 0  # As when a scene loads without the object
+                if place >= 0:
+                    var now = self.file.instances()[place]
+                    var before = Int(asset.object)
+                    if inside and before < len(objects) and self.old.first_mesh_id + objects[before].mesh == mesh:
+                        self.changed = _follow_place(world, eid, objects[before], now) or self.changed
+                    asset.object = UInt32(place); asset.node = self.keys[place]
+                    asset.material = self.file.first_material_id + now.material
+                    moved = self.file.first_mesh_id + now.mesh
+                if own: material = asset.material
+            elif moved == mesh and material == chosen: continue
+            elif asset.material >= material_end: asset.material += material_step
+            _packed_slots(world, idx).value()[] = (meta & RENDER_FLAGS) | pack_render_meta(material, moved)
+            if from_file: _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, asset)
+            _mark(world, world.raw().entities()[unsafe_offset=idx])
+        _ = ecs_propagate_waves(world.raw_mut(), True)
+
+    def release(self, free_fn: FreePagesFn):
+        free_pages(free_fn, self.old.instances_ptr, self.copy_bytes)
+        if len(self.keys) != 0: free_fn(self.keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(self.keys) * 8))
