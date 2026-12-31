@@ -477,6 +477,8 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_re
     if vfs_rd_u32_le(buf_ptr, 8) != MPAK_VERSION:
         return VFS_ERR_VERSION
     var flags = vfs_rd_u32_le(buf_ptr, 12)
+    if flags != 0:
+        return VFS_ERR_CORRUPT
     var entry_count = vfs_rd_u32_le(buf_ptr, 16)
     var toc_offset = vfs_rd_u64_le(buf_ptr, 24)
     var data_offset = vfs_rd_u64_le(buf_ptr, 32)
@@ -502,6 +504,8 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_re
         if i > 0 and e.path_hash <= prev_hash:
             return VFS_ERR_CORRUPT
         prev_hash = e.path_hash
+        if e.flags != 0:  # compressed payloads included: nothing here can unpack them
+            return VFS_ERR_CORRUPT
         if e.data_offset < data_offset or e.data_offset > total_size:
             return VFS_ERR_OVERFLOW
         if (e.data_offset & 7) != 0:  # parsers cast payloads, and both writers align them
