@@ -647,7 +647,7 @@ def check_refused(mut f: FrameState, dir: String) raises:
     assert_true(not run(s, f, CMD_LOAD_SCENE))
     var lines = _warnings(s)
     assert_equal(lines[len(lines) - 1], "Cannot read none.mscene")
-    disk_write(dir + "/none.mscene", List[UInt8](length=16 << 20, fill=0))
+    disk_write(dir + "/none.mscene", List[UInt8](length=66 << 20, fill=0))
     assert_true(not run(s, f, CMD_LOAD_SCENE))
     lines = _warnings(s)
     assert_equal(lines[len(lines) - 1], "none.mscene is too large")

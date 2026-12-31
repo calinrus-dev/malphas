@@ -28,7 +28,7 @@ from audio import (
     audio_tick_host, audio_world_destroy, audio_world_init,
 )
 from ecs import Entity, World
-from ecs.archetype import INVALID_ENTITY, HierarchyNode, entity_index
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, HierarchyNode, entity_index
 from math.vec import Vec3f
 from ecs.world_layout import HIERARCHY_SCHEMA_HASH
 from ecs.world_memory import free_pages
@@ -170,7 +170,7 @@ def editor_world_init(
 ) -> Int32:
     """Initializes EditorWorldState, World, UiContext, 256x128 SDF atlas, and Undo baseline (0 leaks on fail)."""
     state = EditorWorldState()
-    if scene_world_init(state.ecs, alloc_fn, 0, 4096, free_fn) != 0:
+    if scene_world_init(state.ecs, alloc_fn, 0, DEFAULT_MAX_ENTITIES, free_fn) != 0:
         return -4
 
     var e1 = scene_populate_default_scene(state.ecs, alloc_fn, free_fn, extra_ring_count)

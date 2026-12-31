@@ -2,7 +2,7 @@ from std.benchmark import keep
 from std.math import cos, sin, sqrt
 from std.memory import OpaquePointer
 from std.ffi import external_call
-from std.sys import size_of
+from std.sys import CompilationTarget, size_of
 from std.testing import assert_equal, assert_true, assert_almost_equal, TestSuite
 from ecs import World
 from ecs.types import DispatchJobsFn
@@ -3003,6 +3003,89 @@ def test_scene_rebind_replaces_stale_scene_hooks() raises:
     assert_equal(scene_gpu_slot_count(w), UInt32(0))
     assert_equal(scene_root(w), INVALID_ENTITY)
     w^.destroy()
+
+
+def _map_pages(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Pages that take memory once they are used, as in the hosts. The bodies of a full world reserve 483 MiB."""
+    var flags = Int32(0x1002 if CompilationTarget.is_macos() else 0x22)
+    var at = external_call["mmap", Int](Int(0), Int(size_bytes), Int32(3), flags, Int32(-1), Int(0))
+    if at == -1: return None
+    return OpaquePointer[MutUntrackedOrigin](unsafe_from_address=at)
+
+
+def _unmap_pages(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C"):
+    _ = external_call["munmap", Int32](Int(ptr), Int(size_bytes))
+
+
+def test_world_capacity() raises:
+    """65,535 entities spawn, survive a snapshot, collide and reach the GPU. The next one is refused, and said once."""
+    from audio import MalphasAudioWorld
+    from ecs.archetype import DEFAULT_MAX_ENTITIES
+    from physics import INVALID_BODY, PhysicsWorld, physics_world_destroy
+    from renderer.planner import rhi_keep_poses
+    from scene.scene_components import PbrMaterial, rhi_register_scene_components
+    from sim_runtime import SimClock, sim_body_of, sim_build_physics, sim_step_physics_with_audio, sim_world_destroy, sim_world_full
+    from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
+    from sim_runtime.replay import ecs_world_state_hash_fnv64
+
+    def spawn(mut w: World, cid: Int, i: Int) -> UInt64:
+        """A box in a grid, so that the bodies do not overlap."""
+        comptime BOX = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
+        var e = ecs_spawn_archetype(
+            w.raw_mut(), _map_pages, _unmap_pages, BOX, 0, INVALID_ENTITY, Float32(i % 256) * 2.0, 1.0, Float32(i // 256) * 2.0,
+        )
+        if e != INVALID_ENTITY: _ = ecs_set_typed(w.raw_mut(), _map_pages, _unmap_pages, e, cid, PbrMaterial.default_dielectric())
+        return e
+
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _map_pages, 0, DEFAULT_MAX_ENTITIES, _unmap_pages), Int32(0))
+    var cid = rhi_register_scene_components(w, _map_pages, _unmap_pages).material_cid
+    var clock = SimClock()
+    assert_true(clock.blend.reserve(_map_pages))
+    var last = INVALID_ENTITY
+    for i in range(65535):
+        assert_true(not sim_world_full(w, clock))
+        last = spawn(w, cid, i)
+    assert_equal((entity_index(last), w.entity_count()), (UInt32(65535), 65535))
+    assert_equal(spawn(w, cid, 0), INVALID_ENTITY)
+    assert_true(sim_world_full(w, clock) and not sim_world_full(w, clock))
+    _ = ecs_propagate_waves(w.raw_mut(), True)
+
+    var pages = _map_pages(SIM_MAX_SNAP_BYTES, 64).value()
+    var size = ecs_world_snapshot_save(w.raw(), UInt64(Int(pages)), SIM_MAX_SNAP_BYTES, True)
+    assert_true(size > 4 * 1024 * 1024)
+    var copy = World.empty()
+    assert_equal(scene_world_init(copy, _map_pages, 0, DEFAULT_MAX_ENTITIES, _unmap_pages), Int32(0))
+    _ = rhi_register_scene_components(copy, _map_pages, _unmap_pages)
+    assert_true(ecs_world_snapshot_load(copy.raw_mut(), _map_pages, _unmap_pages, UInt64(Int(pages)), size) > 0)
+    assert_equal(copy.entity_count(), 65535)
+    assert_equal(ecs_world_state_hash_fnv64(copy), ecs_world_state_hash_fnv64(w))
+    sim_world_destroy(copy, _unmap_pages)
+    _unmap_pages(pages, SIM_MAX_SNAP_BYTES)
+
+    # The last slot gets a body in the step after its entity.
+    assert_true(ecs_despawn(w.raw_mut(), last))
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _map_pages, _unmap_pages))
+    last = spawn(w, cid, 65534)
+    assert_equal(entity_index(last), UInt32(65535))
+    assert_equal(sim_body_of(physics, last), INVALID_BODY)
+    var audio = MalphasAudioWorld.empty()
+    var scratch = List[UInt8](length=DEFAULT_MAX_ENTITIES // 8, fill=0)
+    _ = sim_step_physics_with_audio(w, physics, audio, UInt64(Int(scratch.unsafe_ptr())), UInt64(len(scratch)), Float32(1.0 / 60.0))
+    keep(scratch)
+    assert_true(sim_body_of(physics, last) != INVALID_BODY)
+
+    ecs_mark_all_sim_dirty(w.raw_mut())
+    rhi_keep_poses(w, clock.blend)
+    comptime RING_BYTES = UInt64(DEFAULT_MAX_ENTITIES * size_of[DirtyXformPacket]())
+    var ring = _map_pages(RING_BYTES, 64).value()
+    var packets = Span(unsafe_ptr=ring.unsafe_bitcast[DirtyXformPacket](), length=DEFAULT_MAX_ENTITIES)
+    assert_equal(clock.blend.show(w.raw(), packets, 1.0), UInt32(65535))
+    _unmap_pages(ring, RING_BYTES)
+    clock.blend.release(_unmap_pages)
+    physics_world_destroy(physics, _unmap_pages)
+    sim_world_destroy(w, _unmap_pages)
 
 
 def main() raises:

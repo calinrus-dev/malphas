@@ -29,6 +29,20 @@ bool guide_march(float3 ro, float3 rd, float t_end, out float t) {
     return sdf_trace(spc.bda_sdf_clipmap, ro, rd, t_end, t);
 }
 
+// Only packs have an index. Past this many slots a full scan per ray costs more than a march of the clipmap, which blurs
+// walls thinner than a voxel. tests/test_guide_bvh.c scans 4,097 slots as its reference.
+static const uint GUIDE_SCAN_SLOTS = 8192u;
+
+bool guide_marches(uint inst_cap) {
+    return uint64_t(spc.guide_nodes) == 0ULL && inst_cap > GUIDE_SCAN_SLOTS && spc.bda_sdf_clipmap != 0ULL;
+}
+
+// Closest surface that the clipmap shows. An exact shape does not end its own rays. Other origins start past their voxel.
+bool guide_field(SdfScene s, float3 ro, float3 rd, uint ignore_inst, out float t, out uint slot, out float3 n) {
+    t = instance_is_exact(s, ignore_inst) ? 0.0f : 1.65f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, ro);
+    return field_trace(s, ro, rd, 64.0f, t, slot, n);
+}
+
 // Moves p onto the surface of the closest instance and gives its normal. False if its box stands for it, or if it is not
 // there.
 bool guide_volume_surface(uint j, inout float3 p, out float3 out_n) {
@@ -71,6 +85,8 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
     bool volumes = false; // Needs the march. From then on, other volumes along the ray change nothing.
     float t;
     float3 n;
+    uint slot;
+    if (guide_marches(inst_cap)) return guide_field(scene, ro, rd, ignore_inst, t, slot, n);
     GuideRay ray = guide_ray(rd, inst_cap);
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, 1e20f);
@@ -143,6 +159,31 @@ bool trace_scene_ray(
     float3 n;
     bool volumes = false;
     GuideRay ray = guide_ray(rd, inst_cap);
+    bool marches = guide_marches(inst_cap);
+    float3 field_p = ro;
+    if (marches) {
+        uint slot;
+        if (!guide_field(scene, ro, rd, ignore_inst, t, slot, n)) return false;
+        field_p = ro + rd * t;
+        if (slot == BVH_NONE) {
+            // The field is a voxel off. Ask the instance there for the exact point.
+            slot = sdf_instance(scene.clipmap, field_p);
+            if (slot >= inst_cap) return false;
+            float at;
+            if (!guide_volume_surface(slot, field_p, n)) {
+                if (exact_shape(scene, slot, ro, rd, at, n) == SHAPE_MET && abs(at - t) < 2.0f * sdf_voxel_size((SdfClipmapHeader64*)scene.clipmap, field_p)) {
+                    field_p = ro + rd * at;
+                } else {
+                    n = sample_sdf_normal(scene.clipmap, field_p);
+                }
+            }
+            if (dot(n, rd) > 0.0f) n = -n;
+        }
+        best_t = t;
+        out_hit_inst = slot;
+        out_hit_n = n;
+        ray.cursor = ray.end;
+    }
     while (ray.cursor < ray.end) {
         uint j = guide_candidate(ray, ro, best_t);
         if (j >= inst_cap || (volumes && instance_needs_volume(scene, j)) || !guide_reaches(j, ro, rd, best_t)) continue;
@@ -156,7 +197,7 @@ bool trace_scene_ray(
         }
     }
     bool found = best_t < 1e20f;
-    out_hit_p = ro + rd * (found ? best_t : 0.0f);
+    out_hit_p = marches ? field_p : ro + rd * (found ? best_t : 0.0f);
     // Boxes are exact above. For meshes with rooms, the distance field tells how far the ray gets.
     if (volumes && guide_march(ro, rd, min(best_t, 64.0f), t)) {
         float3 p = ro + rd * t;

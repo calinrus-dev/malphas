@@ -7,7 +7,7 @@ from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
 )
 from ecs import World
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
     COL_VEL_X, COL_VEL_Y, COL_VEL_Z, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z, COL_YAW,
@@ -67,10 +67,10 @@ from vfs.vfs import (
 )
 
 comptime SystemsTick = def(UInt64, UInt64, UInt32, UInt64) thin abi("C") -> Int32
-comptime SIM_MAX_SNAP_BYTES: UInt64 = 4 * 1024 * 1024
-comptime SIM_MAX_STATE_BYTES: UInt64 = 4 * 1024 * 1024  # State in a saved game: of the project, then of the engine
+comptime SIM_MAX_SNAP_BYTES: UInt64 = 64 * 1024 * 1024  # Of a scene, a step of history or Play. 1,024 per entity
+comptime SIM_MAX_STATE_BYTES: UInt64 = 64 * 1024 * 1024  # State in a saved game: of the project, then of the engine
 comptime SIM_MAX_PROJECT_STATE_BYTES: UInt64 = 1024 * 1024  # The share of the project
-comptime SNAP_EXACT_GROWTH: UInt64 = 64 * 1024  # Handles and generations of 4096 entities that a file can leave out
+comptime SNAP_EXACT_GROWTH: UInt64 = UInt64(DEFAULT_MAX_ENTITIES * 16)  # Handles and generations that a file can leave out
 
 
 def _sim_parent(world: World, eid: UInt64) -> UInt64:
@@ -694,7 +694,7 @@ def sim_read_mscene(
         out_note = scene_note(VFS_ERR_OVERFLOW, view, path_cstr)
         return VFS_ERR_OVERFLOW
 
-    if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
+    if scene_world_init(incoming, alloc_fn, 1, DEFAULT_MAX_ENTITIES, free_fn) != 0:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         out_note = LogText()
         return VFS_ERR_ALLOC

@@ -147,7 +147,7 @@ typedef struct SiriusGlobalsGPU {
 MALPHAS_STATIC_ASSERT(sizeof(SiriusGlobalsGPU) == 128, "SiriusGlobalsGPU must be 128 bytes");
 
 /* Entity indices use the same domain as the editor and Player worlds. */
-#define SURFACE_CAPACITY 4096u
+#define SURFACE_CAPACITY 65536u
 #define SCENE_HAS_SURFACES 4u
 #define SCENE_HAS_ENTITY_SLOTS 8u
 typedef struct SurfaceDraw {
@@ -159,7 +159,9 @@ typedef struct InstanceSurfaces {
     float pbr[SURFACE_CAPACITY][12];
     SurfaceDraw draws[SURFACE_CAPACITY];
 } InstanceSurfaces;
-MALPHAS_STATIC_ASSERT(sizeof(InstanceSurfaces) == 512u + 4096u * (48u + 24u), "Surface upload layout");
+MALPHAS_STATIC_ASSERT(sizeof(InstanceSurfaces) == 8192u + 65536u * (48u + 24u), "Surface upload layout");
+MALPHAS_STATIC_ASSERT(MALPHAS_SWARM_CPU_RESERVE == SURFACE_CAPACITY, "The swarm starts after the slots of the ECS");
+MALPHAS_STATIC_ASSERT(MALPHAS_RT_MAX_TLAS_INSTANCES == SURFACE_CAPACITY, "Every ECS slot has a TLAS row");
 
 typedef struct FramePushConstants128GPU {
     uint64_t bda_camera;
@@ -274,8 +276,9 @@ typedef struct MeshImport {
 #define MAX_MESH_ASSETS      2048u
 #define FIRST_POSED_MESH     (MAX_MESH_ASSETS - MALPHAS_SKIN_MAX_INSTANCES) /* imports end here; a pack may not */
 #define MAX_IMPORT_BYTES     (2048ULL * 1024ULL * 1024ULL) /* sum of MeshImport.bytes */
-#define UPLOAD_RING_CAPACITY 4096u
-#define DIRTY_AABB_CAPACITY  (UPLOAD_RING_CAPACITY * 2u)
+#define UPLOAD_RING_CAPACITY 65536u
+MALPHAS_STATIC_ASSERT(UPLOAD_RING_CAPACITY == SURFACE_CAPACITY, "One frame can move the whole world");
+#define DIRTY_AABB_CAPACITY  8192u /* cs_sirius_invalidate takes more boxes than these as the whole scene */
 #define UI_ATLAS_DEFAULT_W   256u
 #define UI_ATLAS_DEFAULT_H   128u
 

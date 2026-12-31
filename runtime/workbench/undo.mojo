@@ -1,5 +1,6 @@
 from std.benchmark import keep
 from std.utils import StaticTuple
+from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
 from sim_runtime.scene_ids import match_scene_components, migrate_scene
 from vfs.vfs import VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK, MsceneCamera, MsceneView
 from abi.host import AllocPagesFn, FreePagesFn
@@ -14,8 +15,8 @@ from scene.scene_state import scene_root, scene_set_camera, scene_set_root, scen
 from workbench.state import (
     CHECKPOINT_MAX_SLOTS,
     UNDO_DEFAULT_SNAP_BYTES,
+    UNDO_MAX_HELD_BYTES,
     UNDO_MAX_SLOTS,
-    UNDO_MAX_SNAP_BYTES,
     CheckpointBank,
     CheckpointEntry,
     EditorWorldState, LOG_ERR, editor_set_status,
@@ -116,7 +117,7 @@ def _capture_snapshot_into(
 ) -> Bool:
     """Publish only complete snapshots. A short write can already have changed the header."""
     var cap = max(UNDO_DEFAULT_SNAP_BYTES, buf_cap)
-    while cap <= UNDO_MAX_SNAP_BYTES:
+    while cap <= SIM_MAX_SNAP_BYTES:
         var mem = alloc_fn(cap, 64)
         if not mem:
             return False
@@ -203,6 +204,23 @@ def _discard_redo(mut stack: UndoStack, free_fn: FreePagesFn):
     stack.count = stack.cursor + 1
 
 
+def undo_held_bytes(stack: UndoStack) -> UInt64:
+    var held = UInt64(0)
+    for i in range(Int(stack.count)):
+        held += stack.entries[i].buf_cap
+    return held
+
+
+def _drop_oldest(mut stack: UndoStack, free_fn: FreePagesFn):
+    var first = stack.entries[0]
+    _free_undo_entry(first, free_fn)
+    stack.count -= 1
+    stack.cursor -= 1
+    for j in range(Int(stack.count)):
+        stack.entries[j] = stack.entries[j + 1]
+    stack.entries[Int(stack.count)] = UndoEntry.empty()
+
+
 def undo_push(
     mut stack: UndoStack,
     world: World,
@@ -212,7 +230,7 @@ def undo_push(
     merge_key: UInt64 = 0,
     action: UInt16 = 0,
 ) -> Bool:
-    """Capture before discarding redo or rotating the oldest slot."""
+    """Capture before discarding redo or the oldest steps, which go when the slots or `UNDO_MAX_HELD_BYTES` run out."""
     if stack.cursor < 0:
         if not undo_capture_baseline(stack, world, selected_eid, alloc_fn, free_fn):
             return False
@@ -234,10 +252,7 @@ def undo_push(
     if not merge:
         _discard_redo(stack, free_fn)
         if i + 1 == UNDO_MAX_SLOTS:
-            var first = stack.entries[0]
-            _free_undo_entry(first, free_fn)
-            for j in range(i):
-                stack.entries[j] = stack.entries[j + 1]
+            _drop_oldest(stack, free_fn)
         else:
             i += 1
     var src = stack.active_source
@@ -252,6 +267,8 @@ def undo_push(
     stack.cursor = Int32(i)
     stack.count = stack.cursor + 1
     stack.failed = False
+    while stack.count > 2 and undo_held_bytes(stack) > UNDO_MAX_HELD_BYTES:  # Always one step to go back to
+        _drop_oldest(stack, free_fn)
     return True
 
 

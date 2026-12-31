@@ -20,6 +20,7 @@ from math.mat4 import verify_mat4_layout
 from math.vec import TileF32, Vec3f
 from math.xform import verify_xform_layouts
 from ecs import World
+from ecs.archetype import DEFAULT_MAX_ENTITIES
 from ecs.planar_meta import _fnv_u64
 from ecs.query import sincos_tile
 from ecs.world import ECS_WORLD_SCHEMA_HASH, ecs_mark_all_sim_dirty, verify_ecs_layouts
@@ -53,7 +54,7 @@ from sim_runtime import (
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
-    sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy,
+    WORLD_FULL, sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy, sim_world_full,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY
 from sim_runtime.replay import verify_replay_layouts
@@ -61,9 +62,9 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xB0BBACA33EA604AB
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x0CBCFA5FE3377189
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
-comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
+comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
 comptime LOG_LEVEL_WARN: UInt32 = 1
 comptime LOG_LEVEL_ERROR: UInt32 = 2
@@ -231,6 +232,8 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
     if sim_state_refused(wp.ecs):
         _log_error(h, "No room for a resource: out of memory, or over 64 types. What a system keeps in it starts anew each tick")
+    if sim_world_full(wp.ecs, wp.clock):
+        _log_error(h, WORLD_FULL)
     var misread = sim_misread_note(wp.ecs)
     if misread:
         _log_error(h, misread, LOG_LEVEL_WARN)
@@ -338,7 +341,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var ecs = World.empty()
     var clock = SimClock()
     var ready = clock.blend.reserve(h[].alloc_pages_fn)
-    if not ready or scene_world_init(ecs, h[].alloc_pages_fn, 1, 4096, h[].free_pages_fn) != 0:
+    if not ready or scene_world_init(ecs, h[].alloc_pages_fn, 1, DEFAULT_MAX_ENTITIES, h[].free_pages_fn) != 0:
         clock.blend.release(h[].free_pages_fn)
         h[].free_pages_fn(mem.value(), PLAYER_PAGE_BYTES)
         return -4

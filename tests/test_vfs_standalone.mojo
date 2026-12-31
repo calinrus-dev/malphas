@@ -888,6 +888,10 @@ def test_mscene_load_io_errors() raises:
     blk[unsafe_offset=6] = 4000
     assert_equal(mscene_load_io(_mock_read, _mock_alloc, _mock_free, path, 1024, view, ptr, size), VFS_ERR_OVERFLOW)
     assert_equal(mscene_load_io(_missing, _mock_alloc, _mock_free, path, 1024, view, ptr, size), VFS_ERR_IO)
+    assert_equal(blk[unsafe_offset=0], UInt64(0))
+    # The limit of a scene does not decide how much a small file takes. These zeros are none.
+    assert_true(mscene_load_io(_mock_read, _mock_alloc, _mock_free, path, 1 << 26, view, ptr, size) != VFS_OK)
+    assert_equal((blk[unsafe_offset=0], blk[unsafe_offset=2]), (UInt64(1), UInt64(4096)))
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     keep(file)
     _tracker_end(blk)

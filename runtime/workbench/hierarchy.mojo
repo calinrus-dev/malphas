@@ -1,7 +1,6 @@
 """Scene traversal, filtering and keyboard selection for the Workbench."""
 
 from std.sys import size_of
-from std.utils import StaticTuple
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostRenderTable
 from ecs import Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id, pair_target_id
@@ -155,7 +154,7 @@ def reveal_tree_ancestors(mut state: EditorWorldState):
 
 def build_scene_tree_dfs(
     world: World,
-    collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS],
+    collapsed_bits: Array[UInt64, EXPANDED_WORDS],
     search_ptr: Pointer[UInt8, ImmAnyOrigin],
     search_len: Int,
     out_rows: Pointer[TreeRow, MutUntrackedOrigin],

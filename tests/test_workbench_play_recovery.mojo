@@ -2,9 +2,10 @@
 
 from std.benchmark import keep
 from std.math import exp
+from std.memory import OpaquePointer
 from std.testing import assert_almost_equal, assert_equal, assert_true
 from std.utils import StaticTuple
-from abi.host import FRAME_FLAG_PROJECT, FrameState, VkCaps, VK_CAP_REBAR
+from abi.host import AllocPagesFn, FRAME_FLAG_PROJECT, FrameState, VkCaps, VK_CAP_REBAR
 from audio import audio_render_block, audio_trigger_modal_impact, AUDIO_MAT_METAL
 from ecs.archetype import entity_index
 from ecs.slab import (
@@ -12,7 +13,7 @@ from ecs.slab import (
 )
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos, ecs_spawn_archetype
 from math.vec import Vec3f
-from physics import SHAPE_HULL, body_handle_index
+from physics import SHAPE_HULL, body_handle_index, physics_world_required_bytes
 from renderer.planner import DirtyXformPacket
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count
 from scene.scene_components import COLLIDER_HULL, Joint
@@ -289,6 +290,12 @@ def check_play_frees_banks(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
     assert_equal(track[], track[unsafe_offset=1])
 
 
+def _alloc_but_bodies(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Without memory for the bodies of a small scene, which take less than the relations of its world."""
+    if size == physics_world_required_bytes(256): return None
+    return _test_alloc_pages(size, align)
+
+
 def check_failed_restart(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
     """A restart that fails returns False. The game keeps its world, bodies, hull, joint and voices, and goes on."""
     var state = EditorWorldState()
@@ -307,13 +314,14 @@ def check_failed_restart(track: Pointer[UInt64, MutUntrackedOrigin]) raises:
     for attempt in range(4):
         var damage = UInt8(1) if attempt == 0 else UInt8(0)
         snapshot[] ^= damage
+        var alloc_fn: AllocPagesFn = _test_alloc_pages
         if attempt == 2:
-            track[unsafe_offset=5] = state.physics.storage_bytes  # Larger than any allocation of the ECS.
+            assert_equal(UInt64(state.physics.storage_bytes), physics_world_required_bytes(256))
+            alloc_fn = _alloc_but_bodies
         var restarted = sim_restart_authored(
             state.ecs, state.physics, state.audio, UInt64(Int(pages)), size // 2 if attempt == 1 else size,
-            MsceneCamera.default(), _test_alloc_pages, _test_free_pages,
+            MsceneCamera.default(), alloc_fn, _test_free_pages,
         )
-        track[unsafe_offset=5] = 0
         snapshot[] ^= damage
         assert_equal(restarted, attempt == 3)
         if not restarted:

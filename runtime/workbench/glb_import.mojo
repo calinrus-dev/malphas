@@ -208,7 +208,7 @@ def import_glb(mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPa
     var asset = MeshAssetRef.empty()
     for i in range(file.length):
         asset.path[i] = file.bytes[i]
-    var keys = glb_object_keys(res, alloc_fn)
+    var keys = glb_object_keys(res, alloc_fn, free_fn)
     ok = ok and Bool(keys)
     for item in res.instances():
         asset.material = res.first_material_id + item.material

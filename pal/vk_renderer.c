@@ -175,9 +175,6 @@ static void pack_frame_constants(
     uint32_t                  vp_h,
     FramePushConstants128GPU* out_pc
 ) {
-    uint32_t dirty_aabb_count = dirty_count * 2u;
-    if (dirty_aabb_count > DIRTY_AABB_CAPACITY) dirty_aabb_count = DIRTY_AABB_CAPACITY;
-
     SiriusGlobalsGPU* sg = (SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
     memset(sg, 0, sizeof(*sg));
     sg->bda_dirty_aabbs         = r->buf_dirty_aabbs.bda;
@@ -188,7 +185,7 @@ static void pack_frame_constants(
     sg->inv_base_cell_size      = 1.0f / 0.45f;
     sg->ema_min_alpha           = 0.04f;
     sg->defensive_bsdf_prob     = 0.25f;
-    sg->dirty_aabb_count        = dirty_aabb_count;
+    sg->dirty_aabb_count        = dirty_count * 2u; /* may exceed DIRTY_AABB_CAPACITY */
     sg->staging_count           = frame->sirius_guiding_enabled ? malphas_vk_sirius_denoised_slot(r) : MALPHAS_BINDLESS_INVALID_SLOT;
     sg->active_instance_count   = draw_instances;
     sg->total_cell_count        = GUIDE_BUFFER_CAP;

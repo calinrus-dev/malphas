@@ -241,7 +241,7 @@ int main(void) {
     malphas_stream_destroy(q);
 
     /* Verify host bridge attach/submit/poll/wait/detach through MalphasHostIoTable. */
-    CHECK(MALPHAS_ABI_VERSION == 5u, "MALPHAS_ABI_VERSION must be 5");
+    CHECK(MALPHAS_ABI_VERSION == 6u, "MALPHAS_ABI_VERSION must be 6");
     MalphasHostIoTable io_table;
     memset(&io_table, 0, sizeof(io_table));
     MalphasStreamHost* sh = pal_stream_attach(&io_table);

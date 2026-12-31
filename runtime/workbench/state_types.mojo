@@ -2,7 +2,7 @@
 
 from std.utils import StaticTuple
 from abi.host import AiStatus
-from ecs.archetype import INVALID_ENTITY
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY
 from ui.ui import UiScrollState
 from vfs.vfs import MsceneCamera, MSCENE_SIRIUS_GUIDING, MSCENE_SIRIUS_SHOW_LOBES
 from workbench.project import ProjectSpec
@@ -28,9 +28,9 @@ comptime AI_MSG_CAP: Int = 192
 comptime UNDO_MAX_SLOTS: Int = 32
 comptime CHECKPOINT_MAX_SLOTS: Int = 8
 comptime UNDO_DEFAULT_SNAP_BYTES: UInt64 = 65536
-comptime UNDO_MAX_SNAP_BYTES: UInt64 = 4194304
+comptime UNDO_MAX_HELD_BYTES: UInt64 = 512 * 1024 * 1024  # All steps of the history
 comptime PIE_DEFAULT_SNAP_BYTES: UInt64 = 131072
-comptime EXPANDED_WORDS: Int = 64
+comptime EXPANDED_WORDS: Int = DEFAULT_MAX_ENTITIES // 64
 
 comptime LOG_INFO: UInt8 = 0
 comptime LOG_WARN: UInt8 = 1

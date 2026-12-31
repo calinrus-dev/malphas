@@ -3,11 +3,10 @@
 from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import Entity, World
-from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.world_memory import free_pages
 
 comptime EDITOR_ID_INVALID: UInt64 = 0
-comptime EDITOR_ID_SLOTS: Int = 4096
 
 
 @fieldwise_init
@@ -37,7 +36,7 @@ struct EditorIdTable(Copyable, Movable):
         self.next_id = 1
         self.high_water = 1
 
-    def init(mut self, alloc_fn: AllocPagesFn, cap: Int = EDITOR_ID_SLOTS) -> Bool:
+    def init(mut self, alloc_fn: AllocPagesFn, cap: Int = DEFAULT_MAX_ENTITIES) -> Bool:
         guard cap > 1 else:
             return False
         var need = (UInt64(cap * size_of[EditorIdSlot]()) + 4095) & ~UInt64(4095)

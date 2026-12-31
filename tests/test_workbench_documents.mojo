@@ -10,7 +10,7 @@ from abi.host import (
     HostIoTable, InputEvent, VkCaps,
 )
 from ecs import World
-from ecs.archetype import INVALID_ENTITY, make_entity_id
+from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, make_entity_id
 from ecs.slab import COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD, COMP_DATA, COMP_HIERARCHY
 from ecs.world import ecs_get_telemetry, ecs_set_local_pos
 from scene.gpu_slots import _gpu_slots, scene_gpu_slot_count, world_from_hook
@@ -47,30 +47,46 @@ from workbench.project_updates import (
     ProjectUpdateIo, PROJECT_UPDATES_FLAG, UPDATE_CHECK, UPDATE_APPLY, request_update, sync_updates,
 )
 from workbench.play_session import document_path, scene_path
-from workbench.undo import undo_apply_undo, undo_apply_redo, undo_push, undo_can_redo, stage_snapshot
-from ecs.world import ecs_spawn_archetype, ecs_world_snapshot_save, ecs_register_component, ecs_get_typed, ecs_set_typed
-from workbench.state import CheckpointBank, UNDO_MAX_SNAP_BYTES
+from workbench.undo import (
+    stage_snapshot, undo_apply_redo, undo_apply_undo, undo_can_redo, undo_destroy, undo_held_bytes, undo_push,
+)
+from ecs.world import (
+    ecs_get_typed, ecs_register_component, ecs_set_typed, ecs_spawn_archetype, ecs_spawn_dynamic_archetype_256, ecs_world_snapshot_save,
+)
+from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
+from workbench.state import CheckpointBank, UNDO_MAX_HELD_BYTES, UndoStack
 from workbench.undo import checkpoint_save_pre_agent, checkpoint_restore_slot, checkpoint_bank_destroy
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EDITOR_MODE_PAUSED, EditorWorldState
 
 
 def check_checkpoint_capacity() raises:
-    # Use a larger ECS fixture than the native editor to exercise the actual 4 MiB limit.
+    # Rows of 1,104 bytes take a full world past the 64 MiB of a snapshot.
     var world = World.empty()
-    assert_equal(scene_world_init(world, _test_alloc_pages, 0, 100000, _test_free_pages), Int32(0))
+    assert_equal(scene_world_init(world, _test_alloc_pages, 0, DEFAULT_MAX_ENTITIES, _test_free_pages), Int32(0))
     var bank = CheckpointBank()
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY | COMP_DATA
-    var first = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, -7, 0, 0)
+    assert_equal(ecs_register_component(world.raw_mut(), _test_alloc_pages, 0xAA01, 1056, 16), 64)
+    var first = ecs_spawn_dynamic_archetype_256(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
     assert_true(first != INVALID_ENTITY)
+    ecs_set_local_pos(world.raw_mut(), first, -7, 0, 0)
     assert_true(checkpoint_save_pre_agent(bank, world, first, 3, 0, _test_alloc_pages, _test_free_pages) != 0)
     var saved = bank.slots[0]
-    for _ in range(90000):
-        _ = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 0, INVALID_ENTITY, 1, 0, 0)
-    assert_equal(world.entity_count(), 90001)
-    var probe = _test_alloc_pages(UNDO_MAX_SNAP_BYTES * 2, 64).value()
-    var size = ecs_world_snapshot_save(world.raw(), UInt64(Int(probe)), UNDO_MAX_SNAP_BYTES * 2, True)
-    _test_free_pages(probe, UNDO_MAX_SNAP_BYTES * 2)
-    assert_true(size > UNDO_MAX_SNAP_BYTES)
+    for _ in range(33000):
+        _ = ecs_spawn_dynamic_archetype_256(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
+    # A step of this world takes a buffer of 64 MiB, so the history holds eight.
+    var history = UndoStack()
+    for _ in range(10):
+        assert_true(undo_push(history, world, first, _test_alloc_pages, _test_free_pages))
+        assert_true(undo_held_bytes(history) <= UNDO_MAX_HELD_BYTES)
+    assert_equal((history.count, history.cursor), (Int32(8), Int32(7)))
+    undo_destroy(history, _test_free_pages)
+    for _ in range(65535 - 33001):
+        _ = ecs_spawn_dynamic_archetype_256(world.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
+    assert_equal(world.entity_count(), 65535)
+    var probe = _test_alloc_pages(SIM_MAX_SNAP_BYTES * 2, 64).value()
+    var size = ecs_world_snapshot_save(world.raw(), UInt64(Int(probe)), SIM_MAX_SNAP_BYTES * 2, True)
+    _test_free_pages(probe, SIM_MAX_SNAP_BYTES * 2)
+    assert_true(size > SIM_MAX_SNAP_BYTES)
     assert_equal(checkpoint_save_pre_agent(bank, world, first, 1, 1, _test_alloc_pages, _test_free_pages), UInt32(0))
     assert_equal(bank.slots[0].id, saved.id)
     assert_equal(bank.slots[0].buf_ptr, saved.buf_ptr)
@@ -121,13 +137,15 @@ def read_mem(
 ) abi("C") -> Int32:
     var b = bank(path[])
     var size = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=b)[]
-    if (path[] != 65 and path[] != 66) or size == 0 or size > cap:
+    if (path[] != 65 and path[] != 66) or size == 0:
         return -1
+    n[] = size
+    if size > cap:
+        return -2
     var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=b+8)
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(data))
     for i in range(Int(size)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
-    n[] = size
     return 0
 
 def command(mut s: EditorWorldState, mut f: FrameState, kind: UInt16, x: Float32 = 0) -> Bool:

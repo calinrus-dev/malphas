@@ -111,8 +111,8 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         resolve = self.shader.visible_slot
         resolve.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
         resolve.restype = ctypes.c_uint32
-        draws = 128 + 512 + 4096 * 48
-        data = ctypes.create_string_buffer(draws + 4096 * 24)
+        draws = 128 + 8192 + 65536 * 48
+        data = ctypes.create_string_buffer(draws + 65536 * 24)
         metas = ctypes.create_string_buffer(80 * 16)
         invalid = 0xFFFFFFFF
         struct.pack_into("<I", data, 52, 80)  # includes the swarm range
@@ -129,7 +129,7 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         for slot in (67, 1, invalid):
             struct.pack_into("<I", data, draws + 68 * 24 + 4, slot)
             self.assertEqual(resolve(data, metas, 68), invalid)
-        for entity in (0, 4096, 0x40000002):
+        for entity in (0, 65536, 0x40000002):
             self.assertEqual(resolve(data, metas, entity), invalid)
         swarm = 0x8000004F
         struct.pack_into("<II", metas, 16 * 79 + 8, swarm, 1)
@@ -143,13 +143,13 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         tint = self.shader.tint
         tint.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         tint.restype = ctypes.c_float
-        data = ctypes.create_string_buffer(128 + 512 + 4096 * 48)
+        data = ctypes.create_string_buffer(128 + 8192 + 65536 * 48)
         struct.pack_into("<I", data, 104, 4)
-        for entity in (7, 4095):
+        for entity in (7, 65535):
             struct.pack_into("<I", data, 128 + (entity // 32) * 4, 1 << (entity % 32))
-            struct.pack_into("<f", data, 128 + 512 + 48 * entity, 0.125)
+            struct.pack_into("<f", data, 128 + 8192 + 48 * entity, 0.125)
             self.assertEqual(tint(data, entity), 0.0625)
-        for other in (0, 6, 8, 4096, 0x80000007):
+        for other in (0, 6, 8, 65536, 0x80000007):
             self.assertEqual(tint(data, other), 0.5)
         struct.pack_into("<I", data, 104, 0)
         self.assertEqual(tint(data, 7), 0.5)
@@ -159,10 +159,10 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         field = self.shader.surface_value
         field.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
         field.restype = ctypes.c_float
-        data = ctypes.create_string_buffer(128 + 512 + 4096 * 48)
+        data = ctypes.create_string_buffer(128 + 8192 + 65536 * 48)
         struct.pack_into("<I", data, 104, 4)
         struct.pack_into("<I", data, 128, 1 << 2)
-        struct.pack_into("<12f", data, 128 + 512 + 48 * 2,
+        struct.pack_into("<12f", data, 128 + 8192 + 48 * 2,
                          1, 1, 1, 0.25, 0.75, 1, 0, 0.5, 0, 8, 0, 2)
         self.assertEqual([field(data, 2, i) for i in range(4)], [0.25, 0.75, 4, 2])
         self.assertEqual([field(data, 1, i) for i in range(4)], [0, 0, 0, 1])
@@ -171,15 +171,15 @@ export __extern_cpp uint covered(uint flags, uint slot, float texel) {
         field = self.shader.authored_flags
         field.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         field.restype = ctypes.c_uint32
-        offset = 128 + 512 + 4096 * 48
-        data = ctypes.create_string_buffer(offset + 4096 * 24)
+        offset = 128 + 8192 + 65536 * 48
+        data = ctypes.create_string_buffer(offset + 65536 * 24)
         struct.pack_into("<I", data, 104, 4)
         struct.pack_into("<I", data, 128, 1 << 2)
         for flags in (0x00204005, 0x00804011, 0x60204041):
             struct.pack_into("<I", data, offset + 2 * 24, flags)
             self.assertEqual(field(data, 2), flags & ~1)
             self.assertEqual(field(data, 1), 0)
-            self.assertEqual(field(data, 4096), 0)
+            self.assertEqual(field(data, 65536), 0)
         self.assertEqual(field(None, 2), 0)
 
     def test_alpha_mask(self):

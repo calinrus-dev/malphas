@@ -385,7 +385,7 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
         (entities + 60, vfs_rd_u32_span(Span(good), entities + 56).value(), StaticString(" entities")),
         (motions + 32, UInt32(28), StaticString(" motions")), (motions + 40, UInt32(0), StaticString(" motions")),
         (motions + 44, UInt32(2), StaticString(" motions")), (motions + 44, UInt32(0xFFFFFFFF), StaticString(" motions")),
-        (motions + 48, UInt32(4096), StaticString(" motions")), (motions + 60, NAN_BITS, StaticString(" motions")),
+        (motions + 48, UInt32(65536), StaticString(" motions")), (motions + 60, NAN_BITS, StaticString(" motions")),
         (motions + 68, UInt32(2), StaticString(" motions")),
         (skins + 32, UInt32(220), StaticString(" skins")), (skins + 40, UInt32(0), StaticString(" skins")),
         (skins + 44, UInt32(81), StaticString(" skins")), (first, UInt32(1), StaticString(" skins")),
@@ -435,17 +435,17 @@ def check_damaged_physics(bench: Bench, game: String, saves: String) raises:
     var cases: List[Tuple[Int, UInt32]] = [
         (record + 32, _word(good, record + 32) - 1), (record + 40, UInt32(2)), (record + 44, _word(good, record + 44) + 1),
         (record + 44, UInt32(0xFFFFFFFF)), (head, UInt32(1)), (head + 8, UInt32(rows + 1)), (head + 8, UInt32(0xFFFFFFFF)),
-        (head + 12, UInt32(0)), (head + 12, _word(good, head + 12) + 4), (head + 12, UInt32(4168)),
+        (head + 12, UInt32(0)), (head + 12, _word(good, head + 12) + 4), (head + 12, UInt32(65608)),
         (head + 16, UInt32(free + 1)), (head + 20, UInt32(0xFFFFFFFF)), (head + 24, UInt32(0xFFFFFFFF)),
         (head + 28, UInt32(joints + 1)), (head + 28, UInt32(0xFFFFFFFF)), (head + 32, UInt32(0)), (head + 32, UInt32(257)),
         (head + 36, UInt32(2)), (head + 44, NAN_BITS), (head + 68, UInt32(0x7F800000)),
-        (bodies + 8 * hull, UInt32(4096)), (columns + 4 * hull, NAN_BITS), (flags + 4 * hull, UInt32(0x103)), (flags, UInt32(3)),
+        (bodies + 8 * hull, UInt32(65536)), (columns + 4 * hull, NAN_BITS), (flags + 4 * hull, UInt32(0x103)), (flags, UInt32(3)),
         (flags + 4 * hull, UInt32(2)), (flags + 4 * hull, UInt32(0)), (columns + 4 * (35 * rows + hull), UInt32(6)),
         (columns + 4 * (37 * rows + hull), UInt32(hull + 1)), (stack, UInt32(rows)), (stack, UInt32(hull)),
         (stack, _word(good, stack + 4)), (joint, UInt32(4)), (joint + 24, NAN_BITS), (joint + 132, UInt32(4)),
         (joint + 136, UInt32(6)), (joint + 140, NAN_BITS), (patch, UInt32(rows)), (patch + 4, UInt32(rows)),
         (patch + 8, UInt32(5)), (patch + 16, NAN_BITS), (patch + 52, UInt32(0x7F800000)), (patch + 108, NAN_BITS),
-        (owner, UInt32(4096)), (shape, UInt32(rows)), (shape + 4, NAN_BITS),
+        (owner, UInt32(65536)), (shape, UInt32(rows)), (shape + 4, NAN_BITS),
         (columns + 4 * hull, UInt32(0x7E967699)), (columns + 4 * (6 * rows + hull), UInt32(0x7149F2CA)),  # 1e38 and 1e30
         (columns + 4 * (13 * rows + hull), UInt32(0xBF800000)), (columns + 4 * (16 * rows + hull), UInt32(0xBF800000)),
         (columns + 4 * (17 * rows + hull), UInt32(0xBF800000)),
@@ -463,12 +463,12 @@ def check_damaged_physics(bench: Bench, game: String, saves: String) raises:
 
     # There is memory for the bodies of the entities, but not for a saved world of the largest capacity.
     var track = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
-    var large = _sealed(good, head + 12, 4160)
+    var large = _sealed(good, head + 12, 65600)
     for player in [False, True]:
         var rig = bench.open(game, player)
         var without = _play_bad(rig, saves, _sealed(good, record + 8, 0x78636F6C), STACK_TICK, STACK_TICK)
         assert_equal(len(_lines(rig)), 0)
-        track[unsafe_offset=5] = physics_world_required_bytes(4160)
+        track[unsafe_offset=5] = physics_world_required_bytes(65600)
         var notes = _play_bad(rig, saves, large, STACK_TICK, STACK_TICK)
         track[unsafe_offset=5] = 0
         assert_equal(notes, without)

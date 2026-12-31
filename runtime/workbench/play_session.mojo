@@ -31,6 +31,7 @@ from sim_runtime import (
     sim_unbind_project_components, sim_world_destroy,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY, MeshAssetLoad
+from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, migrate_scene, scene_schema_table, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -66,7 +67,6 @@ from workbench.state import (
     LOG_INFO,
     LOG_WARN,
     PIE_DEFAULT_SNAP_BYTES,
-    UNDO_MAX_SNAP_BYTES,
     WORKBENCH_MAX_OVERRIDE_BYTES,
     EditorWorldState, SceneDocument, SceneOverrideBuffer,
     editor_overrides_clear,
@@ -181,7 +181,7 @@ def pie_enter(
         return False
     var cap = state.pie_snapshot_cap if state.pie_snapshot_cap >= PIE_DEFAULT_SNAP_BYTES else PIE_DEFAULT_SNAP_BYTES
     var written: UInt64 = 0
-    while cap <= UNDO_MAX_SNAP_BYTES:
+    while cap <= SIM_MAX_SNAP_BYTES:
         if state.pie_snapshot_ptr == 0 or state.pie_snapshot_cap < cap:
             pie_destroy(state, free_fn)
             var mem = alloc_fn(cap, 64)
@@ -366,7 +366,10 @@ def read_file_hash(
     var io = HostIoTable.at(io_addr)
     if not io:
         return 0
-    var cap = (mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES) + MSCENE_MAX_TABLE_BYTES + 4095) & ~UInt64(4095)
+    var length = io.value().file_size(path_cstr)
+    if length == 0 or length > mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES) + MSCENE_MAX_TABLE_BYTES:
+        return 0
+    var cap = (length + 4095) & ~UInt64(4095)
     var mem = alloc_fn(cap, 64)
     if not mem:
         return 0
@@ -462,7 +465,7 @@ def scene_save_mscene_path(
     var snap_cap: UInt64 = PIE_DEFAULT_SNAP_BYTES
     var snap: Optional[OpaquePointer[MutUntrackedOrigin]] = None
     var snap_len: UInt64 = 0
-    while snap_cap <= UNDO_MAX_SNAP_BYTES:
+    while snap_cap <= SIM_MAX_SNAP_BYTES:
         snap = alloc_fn(snap_cap, 64)
         if not snap:
             editor_set_status(state, "Save failed: OOM", LOG_ERR)
@@ -534,7 +537,7 @@ def scene_load_mscene_path(
     var alloc_bytes: UInt64 = 0
     var rc = mscene_load_io(
         io.value().read_file_fn, alloc_fn, free_fn, path_cstr,
-        mscene_required_size(MSCENE_MAX_SCHEMAS, UNDO_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES) + MSCENE_MAX_TABLE_BYTES,
+        mscene_required_size(MSCENE_MAX_SCHEMAS, SIM_MAX_SNAP_BYTES, WORKBENCH_MAX_OVERRIDE_BYTES) + MSCENE_MAX_TABLE_BYTES,
         view, alloc_ptr, alloc_bytes,
     )
     if rc != VFS_OK:
@@ -545,7 +548,7 @@ def scene_load_mscene_path(
         editor_set_status(state, scene_note(VFS_ERR_MAGIC, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_MAGIC
     # The scene container also holds the camera, component schemas, and optional prefab overrides.
-    if view.payload_size > UNDO_MAX_SNAP_BYTES:
+    if view.payload_size > SIM_MAX_SNAP_BYTES:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
         editor_set_status(state, scene_note(VFS_ERR_OVERFLOW, view, path_cstr).view(), LOG_ERR)
         return VFS_ERR_OVERFLOW

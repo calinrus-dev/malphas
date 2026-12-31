@@ -192,7 +192,7 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     uint64_t total = 0u;
     for (uint32_t n = 0u; n < s->node_count; ++n)
         if (s->nodes[n].in_scene && s->nodes[n].mesh_index >= 0) total += s->meshes[s->nodes[n].mesh_index].primitive_count;
-    if (total > 4096u) return "The file has more than 4096 objects"; /* entity capacity of the Workbench world */
+    if (total > 65535u) return "The file has more than 65535 objects"; /* entities that fit in the Workbench world */
     ImportSource* src  = (ImportSource*)calloc((size_t)total + 1u, sizeof(*src));
     ImportMaps*   maps = (ImportMaps*)calloc(1u, sizeof(*maps));
     ImportMap*    list = (ImportMap*)calloc((size_t)total * 4u + 1u, sizeof(*list)); /* a material has up to four */

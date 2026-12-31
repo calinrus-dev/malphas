@@ -11,7 +11,7 @@ from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_st
 from sim_runtime import (
     FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
     LogText, sim_misread_note, sim_motions_overflowed, sim_save_requested, sim_scene_requested,
-    sim_state_refused, sim_step_frame, sim_take_quit_request, sim_write_save,
+    WORLD_FULL, sim_state_refused, sim_step_frame, sim_take_quit_request, sim_world_full, sim_write_save,
 )
 from ui.ui import UI_BTN_LEFT, UiRect
 from workbench.commands import CMD_OPEN_PROJECT, CMD_PLAY_STOP, CMD_SRC_HUMAN, EditorCommand, editor_dispatch_command
@@ -170,6 +170,7 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         editor_set_status(state, "A Joint was not applied: a value is out of range or memory ran out", LOG_ERR)
     if sim_state_refused(state.ecs):
         editor_set_status(state, "No room for a resource: out of memory, or over 64 types", LOG_ERR)
+    if sim_world_full(state.ecs, state.clock): editor_set_status(state, WORLD_FULL, LOG_ERR)
     if not game.service: return
     var misread = sim_misread_note(state.ecs)
     if misread: editor_set_status(state, misread, LOG_WARN)
