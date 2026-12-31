@@ -14,7 +14,7 @@ from physics import PhysicsWorld, physics_world_destroy
 from scene.scene_state import scene_state_get
 from sim_runtime.engine_state import sim_restore_clocks, sim_restore_world
 from sim_runtime.frame_step import SimClock, sim_sync_skins
-from sim_runtime.mesh_assets import sim_load_mesh_assets
+from sim_runtime.mesh_assets import MeshAssetLoad, sim_load_mesh_assets
 from sim_runtime.project_manifest import project_file_path, running_scene_path, scene_name
 from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_read_mscene, sim_start_world, sim_world_destroy
 from sim_runtime.savegame import name_text, sim_save_root
@@ -73,13 +73,14 @@ def sim_enter_scene(
         free_pages(free_fn, pages, page_bytes)
         return None
 
+    var meshes = MeshAssetLoad(0, None, False)  # Those of the save. `sim_load_mscene` notes those of a scene.
     var rc = sim_load_mscene(
         next, frame.io_table_ptr, path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn, authored.cam, sirius_flags,
-        authored.ptr, authored.cap, authored.len, note,
+        authored.ptr, authored.cap, authored.len, note, restart_only=is_save,
     )
     if rc == VFS_OK and is_save:  # The scene is only for a restart.
         next = saved^; sirius_flags = view.header.sirius_flags
-        sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn).add_to(note)
+        meshes = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
         sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
     var bodies = PhysicsWorld.empty(); var refused = LogText(); var built = rc == VFS_OK
     if built and section:
@@ -111,6 +112,7 @@ def sim_enter_scene(
             note.append(name_text(request[0], ".msave").view())
             note.append(" has records that do not fit and start anew:")
             note.append(refused.view())
+        meshes.add_to(note)  # Last, since `note` cuts what does not fit.
         free_pages(free_fn, pages, page_bytes)
     # The host draws this frame without another tick.
     sim_sync_skins(world, skin, clock.blend, take_triggers=False)
