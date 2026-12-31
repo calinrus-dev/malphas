@@ -3,7 +3,7 @@ from std.math import cos, sin, sqrt
 from std.memory import bitcast
 from std.sys import size_of
 from ecs import World
-from ecs.archetype import Archetype, EntityRecord, INVALID_ENTITY, entity_index, make_entity_id
+from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, EntityRecord, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_GPU_SLOT, COL_PACKED_META, COL_WORLD_X, COL_WORLD_Y, COL_WORLD_Z,
     COMP_DISABLED, COMP_HIERARCHY, COMP_PREFAB, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD,
@@ -783,7 +783,7 @@ def rhi_sync_lights_and_env_counts(
     return SceneLightCounts(UInt32(requested), UInt32(packed), UInt32(requested - packed))
 
 
-comptime SURFACE_CAPACITY = 4096
+comptime SURFACE_CAPACITY = 65536
 comptime SURFACE_MASK_BYTES = SURFACE_CAPACITY // 8
 comptime SURFACE_DRAW_OFFSET = SURFACE_MASK_BYTES + SURFACE_CAPACITY * size_of[PbrMaterial]()
 comptime SURFACE_BYTES = SURFACE_DRAW_OFFSET + SURFACE_CAPACITY * size_of[SurfaceDraw]()
@@ -802,7 +802,8 @@ def rhi_sync_world_lights_and_env(world: World, camera_gpu_ptr: UInt64, surfaces
 def verify_scene_component_layouts():
     comptime assert size_of[SceneLight]() == 48, "SceneLight must be 48 bytes"
     comptime assert size_of[SurfaceDraw]() == 24
-    comptime assert size_of[InstanceSurfaces]() == SURFACE_BYTES == 512 + 4096 * (48 + 24), "Surface upload layout"
+    comptime assert size_of[InstanceSurfaces]() == SURFACE_BYTES == 8192 + 65536 * (48 + 24), "Surface upload layout"
+    comptime assert SURFACE_CAPACITY == DEFAULT_MAX_ENTITIES, "Every entity has a surface"
     comptime assert size_of[PbrMaterial]() == 48, "PbrMaterial must be 48 bytes"
     comptime assert size_of[SceneCamera]() == 48, "SceneCamera must be 48 bytes"
     comptime assert size_of[SceneEnvironment]() == 48, "SceneEnvironment must be 48 bytes"

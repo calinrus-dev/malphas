@@ -1,7 +1,7 @@
 {
-  "version": 5,
+  "version": 6,
   "released": 5,
-  "hash": "0xB099BAE510450876",
+  "hash": "0x82329188B2F6F29B",
   "submodules": {"deps/stolas": "bdcae602e7a6485823cf808509457cf44b492da7"},
   "structs": {
     "MalphasAiStatus": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:AiStatus"], "size": 64, "fields": "state:u4@0 queued_count:u4@4 response_seq:u4@8 text_len:u4@12 prompt_tokens:u4@16 completion_tokens:u4@20 total_tokens:u4@24 est_cost_microusd:u4@28 provider_id:u4@32 ipc_clients:u4@36 active_tool_count:u4@40 error_code:u4@44 reserved0:u8@48 reserved1:u8@56"},
@@ -33,7 +33,7 @@
     "MalphasStreamCompletion": {"c": "pal/pal_stream.h", "mojo": ["runtime/abi/host.mojo:StreamCompletion"], "size": 24, "fields": "user_tag:u8@0 bytes_read:u8@8 status:i4@16 reserved:u4@20"},
     "ProjectIo": {"c": "pal/pal_project.h", "mojo": ["runtime/workbench/project_updates.mojo:ProjectUpdateIo"], "size": 560, "fields": "base:u8[6]@0 root:u8@48 tick:u8@56 generation:u4@64 status:i4@68 message:u1[80]@72 request:u1@152 busy:u1@153 changed:u1@154 updates:u1[402]@155"},
     "Win32ProjectIo": {"c": "pal/pal_win32_project.h", "mojo": ["runtime/workbench/project_updates.mojo:ProjectUpdateIo"], "size": 560, "fields": "base:u8[6]@0 root:u8@48 tick:u8@56 generation:u4@64 status:i4@68 message:u1[80]@72 request:u1@152 busy:u1@153 changed:u1@154 updates:u1[402]@155"},
-    "InstanceSurfaces": {"c": "pal/vk_internal.h", "mojo": ["modules/scene/scene_components.mojo:InstanceSurfaces"], "size": 295424, "fields": "mask:u4[128]@0 pbr:f4[49152]@512 draws:SurfaceDraw[24576]@197120"},
+    "InstanceSurfaces": {"c": "pal/vk_internal.h", "mojo": ["modules/scene/scene_components.mojo:InstanceSurfaces"], "size": 4726784, "fields": "mask:u4[2048]@0 pbr:f4[786432]@8192 draws:SurfaceDraw[393216]@3153920"},
     "SurfaceDraw": {"c": "pal/vk_internal.h", "mojo": ["modules/scene/scene_components.mojo:SurfaceDraw"], "size": 24, "fields": "flags:u4@0 slot:u4@4 mesh:u4@8 x:f4@12 y:f4@16 z:f4@20"},
     "DirtyXformPacket": {"c": "pal/vk_internal.h", "mojo": ["modules/renderer/pose_blend.mojo:DirtyXformPacket"], "size": 80, "fields": "world_rel_cam:f4[12]@0 bound_sphere:f4[4]@48 gpu_slot:u4@64 mesh_asset_id:u4@68 material_id:u4@72 entity_id:u4@76"},
     "CameraDataGPU": {"c": "pal/vk_internal.h", "mojo": ["modules/renderer/planner.mojo:CameraDataGPU"], "size": 96, "fields": "view_proj:f4[16]@0 cam_sector_km:i4[3]@64 sun_azimuth_deg:f4@76 cam_local_m:f4[3]@80 sun_elevation_deg:f4@92"},
@@ -86,7 +86,7 @@
     "MalphasListFilesFn": {"c": "pal/malphas_abi.h", "type": "i4(u8,u8,u8,u4)", "mojo": ["runtime/abi/host.mojo:ListFilesFn"], "thread": "tick", "memory": "call"}
   },
   "constants": {
-    "MALPHAS_ABI_VERSION": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:MALPHAS_ABI_VERSION"], "value": 5},
+    "MALPHAS_ABI_VERSION": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:MALPHAS_ABI_VERSION"], "value": 6},
     "MALPHAS_PLATFORM_WIN64": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_WIN64"], "value": 1},
     "MALPHAS_PLATFORM_LINUX": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_LINUX"], "value": 2},
     "MALPHAS_PLATFORM_MACOS": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_MACOS"], "value": 3},

@@ -543,9 +543,9 @@ void cs_sirius_invalidate(uint3 tid : SV_DispatchThreadID) {
     float3 cell_max = cell_min + float3(cell_size, cell_size, cell_size);
 
     DirtyWorldAabbGPU* dirty = (DirtyWorldAabbGPU*)g.bda_dirty_aabbs;
-    uint scan_count = min(dirty_count, 8192u);
-    bool hit = false;
-    for (uint i = 0u; i < scan_count; ++i) {
+    // The buffer holds DIRTY_AABB_CAPACITY boxes. When more changed, some are missing, so every cell counts as hit.
+    bool hit = dirty_count > 8192u;
+    for (uint i = 0u; !hit && i < dirty_count; ++i) {
         DirtyWorldAabbGPU aabb = dirty[i];
         if (aabb.flags == 0u) continue;
         // Expand dirty AABB by 1.5m bounce radius so nearby floor/wall bounce cells re-converge cleanly

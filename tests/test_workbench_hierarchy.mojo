@@ -238,6 +238,13 @@ def main() raises:
     assert_true(state.tree_scroll.scroll_y > 80000)
     var large = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(state.tree_rows_ptr))
     assert_equal(large[unsafe_offset=3071].entity_id, last)
+    while entity_index(last) <= 4096:
+        last = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+    _ = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, last, 0, 0, 0)
+    assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 16384), 4098)
+    editor_set_expanded(state, last, False)
+    assert_true(not editor_is_expanded(state, last))
+    assert_equal(build_scene_tree_dfs(state.ecs, state.collapsed_bits, search, 0, rows, 16384), 4097)
     editor_world_destroy(state, _test_free_pages)
     # Move a real row by drag. The command carries both halves of a generation handle.
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))

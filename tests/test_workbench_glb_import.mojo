@@ -29,7 +29,7 @@ from workbench.play_session import scene_load_mscene_path, scene_save_mscene_pat
 from workbench.state import EDITOR_MODE_EDIT, EDITOR_MODE_PLAY, EditorWorldState
 from workbench.state_fmt import text_span
 
-comptime ITEMS_BYTES: UInt64 = UInt64(size_of[GlbInstance]() * 5000)
+comptime ITEMS_BYTES: UInt64 = UInt64(size_of[GlbInstance]() * 65536)
 
 
 struct Host(Movable):
@@ -185,7 +185,7 @@ def main() raises:
     run(s, f, CMD_IMPORT_GLB, False, before)  # No renderer
     var item = GlbInstance(StaticTuple[Float32, 3](1, 2, 3), 4, StaticTuple[Float32, 4](fill=0.5), StaticTuple[Float32, 3](fill=0.25), 6, 0.375, 0.75, 0.125, 2, 1, 3, 0, 0)
     var items = _test_alloc_pages(ITEMS_BYTES, 64).value().unsafe_bitcast[GlbInstance]()
-    for i in range(5000):
+    for i in range(65536):
         items[unsafe_offset=i] = item
     var host = _test_alloc_pages(UInt64(size_of[Host]()), 64).value().unsafe_bitcast[Host]()
     host.unsafe_write(Host(GlbImport(UInt64(Int(items)), 0, 0, 2, 0, 7, 11, StaticTuple[UInt8, 96](fill=0))))
@@ -219,7 +219,7 @@ def main() raises:
     s.mode = EDITOR_MODE_EDIT
     host[].file.instance_count = 0
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
-    host[].file.instance_count = 5000  # More than the world holds: what did spawn is taken back
+    host[].file.instance_count = 65536  # More than the world holds: what did spawn is taken back
     run(s, f, CMD_IMPORT_GLB, False, before + 3)
     host[].file.instance_count = 2
     editor_world_destroy(s, _test_free_pages)

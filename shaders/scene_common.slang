@@ -21,6 +21,7 @@ static const uint SIRIUS_FLAG_OUTDOOR_SKY  = 2u;
 static const uint MAX_MESH_ASSETS_GPU   = 2048u;
 static const uint MAX_GPU_MATERIALS_GPU = 512u;
 static const uint MAX_GPU_LIGHTS_GPU    = 1024u;
+static const uint SURFACE_CAPACITY_GPU  = 65536u;
 
 static const uint LIGHT_KIND_DIRECTIONAL = 0u;
 static const uint LIGHT_KIND_POINT       = 1u;
@@ -214,11 +215,11 @@ SurfaceOverride load_surface(SiriusGlobalsGPU* scene, uint entity_id) {
     out_s.active = false;
     if (scene == nullptr) return out_s;
     uint64_t base = uint64_t(scene);
-    bool in_range = (entity_id < 4096u) && ((scene[0].flags & 4u) != 0u);
+    bool in_range = (entity_id < SURFACE_CAPACITY_GPU) && ((scene[0].flags & 4u) != 0u);
     uint64_t mask_addr = in_range ? (base + 128ULL + uint64_t(entity_id >> 5u) * 4ULL) : base;
     uint mask_word = ((uint*)mask_addr)[0];
     bool ok = in_range && ((mask_word & (1u << (entity_id & 31u))) != 0u);
-    uint64_t surf_addr = ok ? (base + 128ULL + 512ULL + uint64_t(entity_id) * 48ULL) : base;
+    uint64_t surf_addr = ok ? (base + 128ULL + uint64_t(SURFACE_CAPACITY_GPU / 8u) + uint64_t(entity_id) * 48ULL) : base;
     out_s.data = ((InstanceSurface*)surf_addr)[0];
     out_s.active = ok;
     return out_s;
@@ -253,15 +254,14 @@ GpuMaterialTexInfo16 mask_material(SiriusGlobalsGPU* scene, uint material_id) {
 }
 
 uint* surface_draw_words(SiriusGlobalsGPU* scene) {
-    return (uint*)(uint64_t(scene) + 128ULL + 512ULL + 4096ULL * 48ULL);
+    return (uint*)(uint64_t(scene) + 128ULL + uint64_t(SURFACE_CAPACITY_GPU / 8u + SURFACE_CAPACITY_GPU * 48u));
 }
 
 uint surface_draw_flags(SiriusGlobalsGPU* scene, uint entity_id) {
     if (scene == nullptr) return 0u;
     SurfaceOverride surface = load_surface(scene, entity_id);
-    uint64_t base = uint64_t(scene);
-    uint64_t flag_addr = surface.active
-        ? (base + 128ULL + 512ULL + 4096ULL * 48ULL + uint64_t(entity_id) * 24ULL) : base;
+    uint64_t draws = uint64_t(surface_draw_words(scene));
+    uint64_t flag_addr = surface.active ? (draws + uint64_t(entity_id) * 24ULL) : uint64_t(scene);
     uint word = ((uint*)flag_addr)[0];
     return surface.active ? word : 0u;
 }
@@ -276,7 +276,7 @@ bool visibility_slot(SiriusGlobalsGPU* scene, GpuInstanceMeta* metas, uint entit
     if ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) != 0u) {
         slot = entity_id & VIS_ENTITY_ID_MASK;
     } else if (scene != nullptr && (scene[0].flags & 8u) != 0u) {
-        if (entity_id >= 4096u) return false;
+        if (entity_id >= SURFACE_CAPACITY_GPU) return false;
         uint* draws = surface_draw_words(scene);
         limit = min(limit, draws[1]); // SurfaceDraw[0].slot holds the ECS count, excluding swarm.
         slot = draws[entity_id * 6u + 1u];

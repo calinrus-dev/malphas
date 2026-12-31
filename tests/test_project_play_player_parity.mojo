@@ -108,7 +108,7 @@ def _posix_read_file(
     _ = external_call["fseek", Int32](fp, Int64(0), Int32(0))
     if sz < 0 or UInt64(sz) > cap:
         _ = external_call["fclose", Int32](fp)
-        out_size[] = 0
+        out_size[] = UInt64(max(sz, 0))
         return -2
     var rd = external_call["fread", UInt64](out_buf, UInt64(1), UInt64(sz), fp)
     _ = external_call["fclose", Int32](fp)

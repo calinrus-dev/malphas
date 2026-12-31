@@ -744,6 +744,7 @@ static int test_voxel_gpu_swarm_hooks(void) {
 
     /* Non-voxel mode (orbit) rejects voxel writes cleanly */
     CHECK(malphas_vk_swarm_configure(r, 128u, MALPHAS_SWARM_MODE_ORBIT) == 0, "configure orbit mode");
+    CHECK(r->swarm_base_slot == 65536u && r->instance_capacity >= 65536u + 128u, "a small swarm grows the table past the ECS slots");
     CHECK(malphas_vk_swarm_write_voxels(r, 0u, v, 1u) < 0, "orbit mode rejects voxel write");
 
     /* External voxel mode via MalphasSwarmTable skips unused orbit SOA buffers */

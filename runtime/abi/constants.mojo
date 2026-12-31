@@ -1,6 +1,6 @@
 """Host ABI integer constants mirrored from `pal/malphas_abi.h`."""
 
-comptime MALPHAS_ABI_VERSION: UInt32 = 5
+comptime MALPHAS_ABI_VERSION: UInt32 = 6
 comptime MESH_POOL_BUILTIN: UInt32 = 1  # GpuTelemetry.reserved0, independent of telemetry_valid
 comptime PLATFORM_WIN64: UInt32 = 1
 comptime PLATFORM_LINUX: UInt32 = 2

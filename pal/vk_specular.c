@@ -50,6 +50,7 @@ struct MalphasVkSpecular {
     uint32_t         forward_count;
     MeshDrawRange    ranges[MAX_MESH_ASSETS]; /* index_count is zero until the first use */
     SurfaceDraw      surfaces[SURFACE_CAPACITY]; /* only the entries drawn this frame */
+    AlphaSortItem    sorted[SURFACE_CAPACITY];   /* back to front, for the entries above */
 };
 
 static struct MalphasVkSpecular* spec_ensure(MalphasVkRenderer* r) {
@@ -505,9 +506,8 @@ void malphas_vk_spec_record_forward_alpha(
 
     const SiriusGlobalsGPU* scene = (const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped;
     const InstanceSurfaces* surfaces = NULL;
-    AlphaSortItem local[SURFACE_CAPACITY];
-    AlphaSortItem* items = local;
     struct MalphasVkSpecular* sp = r->specular;
+    AlphaSortItem* items = sp->sorted;
     if (r->pak_inst_count && r->pak_insts) {
         items = (AlphaSortItem*)(r->pak_insts + r->pak_inst_count);
     } else if (scene && (scene->flags & SCENE_HAS_SURFACES)) {

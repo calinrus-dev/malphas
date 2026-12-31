@@ -450,7 +450,7 @@ def check_refused(bench: Bench, game: String, saves: String) raises:
             assert_equal((rig.world()[].raw().entities_ptr, rig.physics()[].storage_ptr), (world, bodies))
         disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/full.msave", good)
         var track = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_trk_addr())
-        track[unsafe_offset=5] = 1 << 20
+        track[unsafe_offset=5] = UInt64((len(good) + 4095) & ~4095)  # The pages of the file
         _ask(rig, LOAD, "full")
         track[unsafe_offset=5] = 0
         assert_equal(_lines(rig)[len(_lines(rig)) - 1], "Cannot read full.msave")

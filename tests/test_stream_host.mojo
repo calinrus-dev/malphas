@@ -31,7 +31,7 @@ def _noop_write(
 
 def main() raises:
     verify_abi_sizes()
-    assert_equal(MALPHAS_ABI_VERSION, UInt32(5))
+    assert_equal(MALPHAS_ABI_VERSION, UInt32(6))
 
     var path_str = String("build/test_stream_fixture.bin")
     var path_c = path_str + "\0"

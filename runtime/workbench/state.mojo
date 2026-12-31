@@ -63,8 +63,8 @@ from workbench.state_types import (
     LOG_WARN,
     PIE_DEFAULT_SNAP_BYTES,
     UNDO_DEFAULT_SNAP_BYTES,
+    UNDO_MAX_HELD_BYTES,
     UNDO_MAX_SLOTS,
-    UNDO_MAX_SNAP_BYTES,
     AiChatMessage,
     AiUiState,
     CheckpointBank,
@@ -88,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x558F11C5335889FB
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x9932BB32F0B427DF
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 
@@ -255,7 +255,7 @@ struct EditorWorldState(Movable):
     var insp_scroll: UiScrollState
     var tree_search_buf: StaticTuple[UInt8, 64]
     var tree_search_len: Int32
-    var collapsed_bits: StaticTuple[UInt64, EXPANDED_WORDS]
+    var collapsed_bits: Array[UInt64, EXPANDED_WORDS]
     var comp_collapsed_mask: UInt64
 
     var gizmo_mode: UInt32
@@ -435,7 +435,7 @@ struct EditorWorldState(Movable):
         self.insp_scroll = UiScrollState.init()
         self.tree_search_buf = StaticTuple[UInt8, 64](fill=0)
         self.tree_search_len = 0
-        self.collapsed_bits = StaticTuple[UInt64, EXPANDED_WORDS](fill=0)
+        self.collapsed_bits = Array[UInt64, EXPANDED_WORDS](fill=0)
         self.comp_collapsed_mask = 0
         self.gizmo_mode = GIZMO_MODE_MOVE
         self.gizmo_hover_axis = GIZMO_AXIS_NONE

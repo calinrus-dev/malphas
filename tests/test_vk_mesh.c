@@ -379,17 +379,39 @@ static int check_glb_textures(void) {
     return remove(path);
 }
 
-/* A triangle whose nodes differ in their scale, so each takes a mesh of 144 bytes. `z` tells files apart. */
-static int write_triangle(const char* path, float z, uint32_t nodes) {
-    static char json[1u << 18];
+/* A triangle whose nodes differ in their scale up to `sizes`, so each size takes a mesh of 144 bytes. `z` tells files apart. */
+static int write_triangles(const char* path, float z, uint32_t nodes, uint32_t sizes) {
+    static char json[1u << 21];
     uint8_t bin[40];
     memcpy(bin, (const float[9]){ 0, 0, 0, 1, 0, 0, 0, 1, z }, 36u);
     int at = snprintf(json, sizeof(json), "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],\"bufferViews\":[{\"buffer\":0,"
         "\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
         "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[");
-    for (uint32_t i = 1u; i <= nodes; ++i) at += snprintf(json + at, sizeof(json) - (size_t)at, "%s{\"mesh\":0,\"scale\":[%u,1,1]}", i > 1u ? "," : "", i);
+    for (uint32_t i = 1u; i <= nodes; ++i) at += snprintf(json + at, sizeof(json) - (size_t)at, "%s{\"mesh\":0,\"scale\":[%u,1,1]}", i > 1u ? "," : "", i < sizes ? i : sizes);
     snprintf(json + at, sizeof(json) - (size_t)at, "]}");
     return write_glb(path, json, bin, 36u);
+}
+
+static int write_triangle(const char* path, float z, uint32_t nodes) { return write_triangles(path, z, nodes, nodes); }
+
+/* A file may have as many objects as a world has entities, 65,535. */
+static int check_object_limit(void) {
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .buf_mesh_assets.mapped = assets, .mesh_bounds = bounds };
+    const char* path = "build/test_objects.glb";
+    MalphasGlbImport got;
+    g_backed = 1;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0);
+    CHECK(write_triangles(path, 0.0f, 65536u, 1u));
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == -1 && strstr(got.message, "more than 65535 objects") && !r.imports);
+    CHECK(write_triangles(path, 0.0f, 4097u, 1u));
+    CHECK(malphas_vk_renderer_import_glb(&r, path, 0u, &got) == 0 && got.instance_count == 4097u && r.mesh_count == 5u);
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    g_backed = 0;
+    return remove(path);
 }
 
 /* Files join in one rebuild, a file past a limit is refused, and a failed rebuild leaves the pool as it was. */
@@ -784,6 +806,7 @@ int main(void) {
     CHECK(check_solid_tree() == 0);
     CHECK(check_glb_import() == 0);
     CHECK(check_glb_textures() == 0);
+    CHECK(check_object_limit() == 0);
     CHECK(check_import_batch() == 0);
     CHECK(check_import_replacement() == 0);
     CHECK(check_pack_import() == 0);

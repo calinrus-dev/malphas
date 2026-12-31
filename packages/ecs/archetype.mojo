@@ -15,7 +15,7 @@ comptime HOOK_MASK_DYN_SENTINEL: UInt64 = UInt64(1) << 63
 comptime RESIDENCY_CPU_HOT: UInt8 = 0
 comptime RESIDENCY_GPU_SWARM: UInt8 = 1
 
-comptime DEFAULT_MAX_ENTITIES: Int = 4096
+comptime DEFAULT_MAX_ENTITIES: Int = 65536  # The SDF clipmap names GPU slots in 16 bits, with 0xFFFF for none
 comptime MAX_ARCHETYPES: Int = 1024
 comptime ARCH_HASH_SLOTS: Int = 2048      # Power-of-two O(1) open-addressing archetype table
 comptime MAX_WORLD_HOOKS: Int = 16

@@ -640,17 +640,24 @@ def mscene_load_io(
     out_alloc_bytes = 0
     if UInt64(Int(path_cstr)) == 0 or max_bytes < MSCENE_HEADER_BYTES:
         return VFS_ERR_NULL
-    var alloc_bytes = vfs_round_page_4k(max_bytes)
+    var read_size: UInt64 = 0
+    var size_ptr = Pointer(to=read_size).unsafe_origin_cast[MutUntrackedOrigin]()
+    # With room for no bytes, a host answers -2 and the length of the file.
+    var read_rc = read_fn(path_cstr, size_ptr.unsafe_bitcast[NoneType](), 0, size_ptr)
+    keep(read_size)
+    if read_size > max_bytes:
+        return VFS_ERR_OVERFLOW
+    if read_rc != 0 and read_rc != -2:
+        return VFS_ERR_IO
+    var alloc_bytes = vfs_round_page_4k(max(read_size, MSCENE_HEADER_BYTES))
     var mem = alloc_fn(alloc_bytes, 64)
     if not mem:
         return VFS_ERR_ALLOC
-    var read_size: UInt64 = 0
-    var size_ptr = Pointer(to=read_size).unsafe_origin_cast[MutUntrackedOrigin]()
-    var read_rc = read_fn(path_cstr, mem.value(), max_bytes, size_ptr)
+    read_rc = read_fn(path_cstr, mem.value(), alloc_bytes, size_ptr)
     keep(read_size)
-    if read_rc != 0 or read_size > max_bytes:
+    if read_rc != 0:
         free_fn(mem.value(), alloc_bytes)
-        return VFS_ERR_OVERFLOW if read_size > max_bytes else VFS_ERR_IO
+        return VFS_ERR_IO
     var im_ptr = mem.value().unsafe_bitcast[UInt8]().as_imm()
     var rc = mscene_load(im_ptr, read_size, out_view)
     if rc != VFS_OK:

@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 5u
+#define MALPHAS_ABI_VERSION 6u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u

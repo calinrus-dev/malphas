@@ -105,7 +105,7 @@ def _shown_before(world: World, idx: Int, asset: MeshAssetRef, cid: Int) -> Bool
     return False
 
 
-def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn) -> Optional[Span[UInt64, MutUntrackedOrigin]]:
+def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Optional[Span[UInt64, MutUntrackedOrigin]]:
     """A key per object of a file that survives a new order of its nodes, in pages that the caller frees.
 
     It is the FNV-1a 64 of the node name and of how many objects before it have that name, as a little-endian `uint32`.
@@ -115,17 +115,28 @@ def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn) -> Optional[Span[UI
     var pages = alloc_fn(UInt64(len(objects) * 8), 64) if len(objects) != 0 else None
     if not pages:
         return None
+    # The hash of each name and how many objects have had it, by open addressing. No name hashes to 0.
+    var slots = 2
+    while slots < 2 * len(objects): slots *= 2
+    var table = alloc_fn(UInt64(slots * 16), 64)
+    if not table:
+        free_fn(pages.value(), UInt64(len(objects) * 8))
+        return None
+    var seen = Span(unsafe_ptr=table.value().unsafe_bitcast[UInt64](), length=2 * slots)
+    seen.fill(0)
     var keys = Span(unsafe_ptr=pages.value().unsafe_bitcast[UInt64](), length=len(objects))
     for i in range(len(objects)):
         var name = file.name_of(objects[i])
         keys[i] = vfs_fnv1a_64_span(name) if len(name) != 0 else 0
-    for i in reversed(range(len(objects))):  # Those before it still hold the hash of their name alone.
         if keys[i] == 0:
             continue
-        var same = UInt32(0)
-        for k in range(i):
-            same += UInt32(keys[k] == keys[i])
-        keys[i] = max(fnv1a_64_mix_u32(keys[i], same), 1)
+        var at = Int(keys[i]) & (slots - 1)
+        while seen[2 * at] != 0 and seen[2 * at] != keys[i]:
+            at = (at + 1) & (slots - 1)
+        seen[2 * at] = keys[i]
+        keys[i] = max(fnv1a_64_mix_u32(keys[i], UInt32(seen[2 * at + 1])), 1)
+        seen[2 * at + 1] += 1
+    free_fn(table.value(), UInt64(slots * 16))
     return keys
 
 
@@ -214,7 +225,7 @@ def _bind_mesh_assets(
             continue
         var asset = found.value()
         var file = (_live_file(host, files[first]) if len(files) != 0 else None).or_else(GlbImport.empty())
-        var pages = glb_object_keys(file, alloc_fn)
+        var pages = glb_object_keys(file, alloc_fn, free_fn)
         var keys = pages.or_else(Span[UInt64, MutUntrackedOrigin]())
         var starved = len(files) == 0 or (not pages and len(file.instances()) != 0)
         lacks_memory = lacks_memory or starved

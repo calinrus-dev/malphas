@@ -554,8 +554,7 @@ def system_flush_dirty_tiles_to_gpu_bda(
     frame.dirty_packet_count = 0
     if frame.upload_ring_ptr != 0:
         var ring_ptr = Pointer[DirtyXformPacket, origin_of(frame)](unsafe_from_address=Int(frame.upload_ring_ptr))
-        var ring_cap = frame.upload_ring_capacity if frame.upload_ring_capacity != 0 else world.max_entities
-        frame.dirty_packet_count = blend.show(world, Span(unsafe_ptr=ring_ptr, length=Int(ring_cap)), alpha)
+        frame.dirty_packet_count = blend.show(world, Span(unsafe_ptr=ring_ptr, length=Int(frame.upload_ring_capacity)), alpha)
 
     if frame.camera_gpu_ptr != 0:
         var cam_ptr = Pointer[CameraDataGPU, origin_of(frame)](unsafe_from_address=Int(frame.camera_gpu_ptr))

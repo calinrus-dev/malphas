@@ -311,9 +311,7 @@ def _test_alloc_pages(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optio
     var align = max(UInt64(align_bytes), UInt64(64))
     var eff_size = (size_bytes + align - 1) & ~(align - 1)
     var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](align, eff_size)
-    var bp = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(p))
-    for i in range(Int(eff_size)):
-        bp[unsafe_offset=i] = 0
+    _ = external_call["memset", OpaquePointer[MutUntrackedOrigin]](p, Int32(0), eff_size)
     var tr = _trk_addr()
     if tr != 0:
         var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
@@ -412,13 +410,13 @@ def _mock_read_file(
         return -1
     var blk = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tr)
     var n = blk[unsafe_offset=4]
+    out_size[] = n
     if n == 0 or n > max_bytes:
         return -2
     var src = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=tr + 64)
     var dst = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(out_buf))
     for i in range(Int(n)):
         dst[unsafe_offset=i] = src[unsafe_offset=i]
-    out_size[] = n
     _ = path_cstr[unsafe_offset=0]
     return 0
 

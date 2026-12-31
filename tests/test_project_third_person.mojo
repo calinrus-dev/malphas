@@ -47,10 +47,11 @@ def _read(
     out_size: Pointer[UInt64, MutUntrackedOrigin],
 ) abi("C") -> Int32:
     var fd = external_call["openat", Int32](Int32(0), path, Int32(0))
-    var got = external_call["read", Int](fd, dst, Int(cap))
+    out_size[] = UInt64(max(external_call["lseek", Int](fd, Int(0), Int32(2)), 0))
+    _ = external_call["lseek", Int](fd, Int(0), Int32(0))
+    var got = external_call["read", Int](fd, dst, Int(cap)) if out_size[] <= cap else -2
     _ = external_call["close", Int32](fd)
-    out_size[] = UInt64(max(got, 0))
-    return 0 if got > 0 else -1
+    return 0 if got > 0 else Int32(min(got, -1))
 
 
 def _write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:

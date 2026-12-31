@@ -43,6 +43,7 @@ struct SimClock(Movable):
     var keys_read: Bool  # A tick has read the input map since the last `open_input`
     var keys_held: UInt32  # `action_down_mask` that the last tick saw
     var refused: Bool  # The project library was built with other shared types. The host logs it once
+    var told_full: Bool  # `sim_world_full` has told the host in this scene
     var failed_clips: Array[StaticString, CLIP_CAPACITY]  # Text of the project library, to log in the same frame
     var failed_clip_count: Int
 
@@ -56,6 +57,7 @@ struct SimClock(Movable):
         self.keys_read = False
         self.keys_held = 0
         self.refused = False
+        self.told_full = False
         self.failed_clips = Array[StaticString, CLIP_CAPACITY](fill="")
         self.failed_clip_count = 0
 
@@ -78,6 +80,7 @@ struct SimClock(Movable):
         self.ticks = 0
         self.awaiting_first_tick = True
         self.rewind_poses = True
+        self.told_full = False
         self.debt = 0.0
         self.blend.forget()
 
@@ -94,6 +97,17 @@ struct SimClock(Movable):
         keys.release_all()
         keys.action_edge_released_mask = self.keys_held
         self.keys_read = False
+
+
+comptime WORLD_FULL: StaticString = "The scene is full: 65,535 entities. New ones are not created"
+
+
+def sim_world_full(world: World, mut clock: SimClock) -> Bool:
+    """Whether the world has no slot for another entity. True once per scene, so that the host logs `WORLD_FULL` once."""
+    if clock.told_full or world.entity_count() + 1 < Int(world.raw().max_entities):  # Slot 0 holds none
+        return False
+    clock.told_full = True
+    return True
 
 
 @fieldwise_init

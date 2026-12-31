@@ -1,0 +1,1 @@
+- Scenes: a scene holds 65,535 entities instead of 4,095, and its snapshot 64 MiB instead of 4 MiB. A `.glb` file can have 65,535 objects. The Player and Workbench log when a running scene is full. History keeps up to 32 steps within 512 MiB. Rebuild hosts, cores and project systems together, because the host ABI is now version 6.

@@ -11,16 +11,16 @@ Every limit below is verified directly against the current C11 PAL and Slang sha
 | Subsystem | Symbol / Location | Verified Capacity / Value | Notes |
 | --- | --- | --- | --- |
 | GPU Swarm entity cap | `MALPHAS_SWARM_MAX_ENTITIES` (`pal/vk_swarm.h`) | **1,048,576** slots | Clamped safely in `malphas_vk_swarm_configure()` |
-| CPU-hot ECS reserve | `MALPHAS_SWARM_CPU_RESERVE` (`pal/vk_swarm.h`) | **4,096** slots (`0..4095`) | Swarm occupies `[4096, 4096 + count)` |
+| CPU-hot ECS reserve | `MALPHAS_SWARM_CPU_RESERVE` (`pal/vk_swarm.h`) | **65,536** slots (`0..65535`) | One per entity of a world. Swarm occupies `[65536, 65536 + count)` |
 | Initial GPU instance table | `MAX_SCENE_INSTANCES` (`pal/vk_internal.h`) | **65,536** slots | Reported at startup in `MalphasVkCaps.max_gpu_instances` |
-| Dynamic instance table growth | `grow_instance_buffers()` (`pal/vk_swarm.c`) | Up to **1,052,672** slots | Automatically reallocates `buf_inst_xform`, `buf_inst_meta`, `buf_indirect_p1`, `buf_indirect_p2`, and `buf_vis_flags` when `4096 + count > instance_capacity` |
+| Dynamic instance table growth | `grow_instance_buffers()` (`pal/vk_swarm.c`) | Up to **1,114,112** slots | Automatically reallocates `buf_inst_xform`, `buf_inst_meta`, `buf_indirect_p1`, `buf_indirect_p2`, and `buf_vis_flags` when `65536 + count > instance_capacity`, so any swarm grows the initial table |
 | Indirect-count draw cap | `vk_graph.c` (`max_draws`) & `vk_renderer.c` (`maxDrawCount`) | `r->instance_capacity` | Both cull phases and both `vkCmdDrawIndexedIndirectCount` passes use grown capacity |
 | Mesh asset pool | `MAX_MESH_ASSETS` (`pal/vk_internal.h`) | **2,048** meshes | Slot `0` is the built-in unit cube (`[-0.5, 0.5]^3`) |
 | Swarm event ring | `MALPHAS_SWARM_EVENT_RING_CAP` (`pal/vk_swarm.h`) | **1,024** events/frame | Host-cached coherent RAM (`GpuSwarmEvent32`, zero WC BAR reads) |
 | Inactive swarm tax | `swarm_count == 0` (`pal/vk_swarm.c`) | **0 bytes VRAM / 0 dispatches** | Strictly opt-in; zero overhead for non-voxel projects |
 
 > **Hardware Limit Check (`65,536` vs `1,048,576`):**
-> Malphas already grows all five GPU instance and indirect-draw buffers beyond `65,536` up to `1,052,672` slots when `malphas_vk_swarm_configure(r, count, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL)` is invoked. However, note two practical hardware details:
+> Malphas already grows all five GPU instance and indirect-draw buffers beyond `65,536` up to `1,114,112` slots when `malphas_vk_swarm_configure(r, count, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL)` is invoked. However, note two practical hardware details:
 > 1. `MalphasVkCaps.max_gpu_instances` reflects the initial `65,536` allocation at device init (before swarm configuration).
 > 2. `vkCmdDrawIndexedIndirectCount` is subject to the GPU driver's `VkPhysicalDeviceLimits::maxDrawIndirectCount` (typically `>= 2^30` on desktop Vulkan 1.3 drivers, though some mobile/integrated GPUs cap it lower). With 6-neighbor surface culling + 2-phase Hi-Z occlusion culling, visible surface voxel draws per frame typically stay well below `100,000`.
 
