@@ -291,8 +291,10 @@ MECS_API int32_t mecs_update_world_positions(MecsWorld* world);
 /* ---- Snapshots --------------------------------------------------------- */
 
 /* Exact-handle binary snapshots. save returns the bytes written, or 0 when the
- * buffer is too small. load leaves the world unchanged on failure, and needs the
- * same component registrations. Queued commands are dropped. */
+ * buffer is too small or the scratch block that orders relation edges cannot be
+ * allocated (4 bytes per edge slot ever used, freed ones included, rounded up to
+ * 4 KiB). load leaves the world unchanged on failure, and needs the same
+ * component registrations. Queued commands are dropped. */
 MECS_API uint64_t mecs_snapshot_bytes(MecsWorld* world);
 MECS_API uint64_t mecs_snapshot_save(const MecsWorld* world, void* out_buf, uint64_t buf_bytes);
 MECS_API int32_t  mecs_snapshot_load(MecsWorld* world, const void* in_buf, uint64_t buf_bytes);
