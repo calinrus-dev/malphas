@@ -5,7 +5,7 @@ from std.ffi import external_call
 from std.math import cos, isfinite, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
-from animation import AnimClipAsset, PoseBuffer
+from animation import ANIM_TRIGGER_NONE, AnimClipAsset, PoseBuffer
 from ecs import Entity, World
 from ecs.slab import COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
@@ -709,8 +709,12 @@ def test_skin_runtime_fsm_layer_and_ik() raises:
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.05)), 1)
     assert_equal(_graph_at(rt, 0)[].fsm.current_state, 1)
 
-    # 2. Partial-body BoneMask layer (root_bone=1) leaves root bone 0 identity
+    # Turning the FSM off drops a trigger that no step has taken
+    skin_runtime_fsm_trigger(rt, 0, 0)
     skin_runtime_enable_fsm(rt, 0, False)
+    assert_equal(_graph_at(rt, 0)[].fsm.pending_trigger, ANIM_TRIGGER_NONE)
+
+    # 2. Partial-body BoneMask layer (root_bone=1) leaves root bone 0 identity
     skin_runtime_set_layer(rt, 0, 1, 1, Float32(1.0), False)
     assert_equal(skin_runtime_tick(rt, frame, Float32(0.25)), 1)
     var r = _f32p(state, OFF_ROWS)

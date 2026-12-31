@@ -23,7 +23,7 @@ from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
 from math.vec import TileF32, Vec3f
 from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues, MorphWeights
-from scene.scene_components import ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
+from scene.scene_components import ANIM_COMP_FLAG_FSM, ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime import sim_sync_skins
 from ui.ui import ui_set_theme
@@ -116,6 +116,10 @@ def _cmd_set_anim(
 ) -> CommandResult:
     guard finite_value(cmd.f0) and finite_value(cmd.f1) else:
         return CommandResult.fail(CMD_ERR_NON_FINITE)
+    guard (cmd.arg1 != 5 and cmd.arg1 != 6) or finite_value(cmd.f2) else:
+        return CommandResult.fail(CMD_ERR_NON_FINITE)
+    guard cmd.arg1 != 6 or (finite_value(cmd.f3) and finite_value(cmd.f4) and finite_value(cmd.f5)) else:
+        return CommandResult.fail(CMD_ERR_NON_FINITE)
     var slot = _edited_pose(state, cmd)
     guard slot >= 0 else:
         if cmd.entity_id == INVALID_ENTITY: return _refuse(state, "Animation: No such slot")
@@ -138,6 +142,12 @@ def _cmd_set_anim(
     elif cmd.arg1 == 3:
         return _cmd_set_morph(state, slot, cmd, alloc_fn, free_fn)
     elif cmd.arg1 == 4:
+        var driver = _edited_object(state, cmd)
+        var cid = rhi_lookup_scene_comp_ids(state.ecs).animator_cid
+        var a = SceneAnimator.default(0)
+        if driver != INVALID_ENTITY and ecs_get_typed[SceneAnimator](state.ecs.raw(), driver, cid, a):
+            guard (a.flags & ANIM_COMP_FLAG_FSM) != 0 else:
+                return _refuse(state, "Animation: FSM is disabled")
         skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
         editor_set_status(state, "Animation: FSM trigger fired")
     elif cmd.arg1 == 5:

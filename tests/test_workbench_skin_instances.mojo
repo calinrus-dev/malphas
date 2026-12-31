@@ -8,8 +8,10 @@ from std.utils import StaticTuple
 from abi.host import EVENT_KEY, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE, FRAME_FLAG_PROJECT, FrameState, GpuTelemetry, MESH_POOL_BUILTIN
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose, skin_runtime_posed
 from anim_runtime.skin_runtime import (
-    SKIN_RUNTIME_MAX_INSTANCES, _graph_at, skin_runtime_get_slot, skin_runtime_release, skin_runtime_state,
+    SKIN_RUNTIME_MAX_INSTANCES, _graph_at, skin_runtime_fsm_trigger, skin_runtime_get_slot, skin_runtime_release,
+    skin_runtime_state,
 )
+from animation import ANIM_TRIGGER_NONE
 from animation.cues import CueKind
 from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index
@@ -236,6 +238,10 @@ def check_refusals(mut s: EditorWorldState, mut f: FrameState, instance: UInt64,
             reply(s, f, object_arg(eid) + ',"action":1,"value":9'), refused("Clip rejected (unknown clip, or FSM in control)"))
     assert_equal(reply(s, f, '"slot":5,"action":1,"value":1'), refused("No such slot"))
     assert_equal(reply(s, f, '"slot":0,"action":3,"value":9'), refused("Unknown morph target"))
+    for args in ['6,"bone"', '6,"x"', '6,"y"', '6,"z"', '5,"bone"']:  # 10000e35 is infinite as Float32
+        assert_equal(
+            reply(s, f, String('"slot":0,"value":1,"weight":0.5,"action":') + args + ":10000e35"),
+            '{"ok":false,"tool":"set_animation","error":"non_finite_value"}')
     assert_equal((clips(s), s.undo.cursor), before)
 
     assert_true(_tool(s, f, '{"tool":"spawn_primitive","kind":"first"}'))
@@ -298,14 +304,45 @@ def check_paused_trigger(mut s: EditorWorldState, mut f: FrameState, instance: U
         assert_true(run(s, f, CMD_PLAY_STOP))
         draw(s, f)
 
+    # An object with its FSM off refuses a trigger, and its component does not keep it.
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    var cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
+    for flags in [UInt32(0), ANIM_COMP_FLAG_FSM]:
+        var a = animator(s, instance)
+        a.flags = flags
+        assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, a))
+        var args = object_arg(instance) + ',"action":4,"value":1'
+        if flags == 0:
+            assert_equal(reply(s, f, args), refused("FSM is disabled"))
+        else:
+            assert_true(_tool(s, f, String('{"tool":"set_animation",') + args + "}"))
+        assert_equal(animator(s, instance).fsm_trigger, UInt32(1) if flags != 0 else ANIM_COMP_TRIGGER_NONE)
+
     # Without an object only the slot can hold the trigger.
-    assert_true(run(s, f, CMD_PLAY_TOGGLE))
-    assert_true(run(s, f, CMD_PLAY_TOGGLE))
     for eid in [instance, driver]: assert_true(s.ecs.remove[SceneAnimator](Entity.from_raw(eid)))
     assert_true(_tool(s, f, '{"tool":"set_animation","slot":0,"action":4,"value":1}'))
     assert_true(_tool(s, f, '{"tool":"play_step"}'))
     draw(s, f)
     assert_equal((s.clock.ticks, _graph_at(s.skin, 0)[].fsm.current_state), (UInt64(1), 1))
+    assert_true(run(s, f, CMD_PLAY_STOP))
+    draw(s, f)
+
+    # After tick 0, which rewinds the poses, a trigger queued with the FSM off does not fire once it is on.
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    for tick in range(3):
+        var a = animator(s, instance)
+        a.clip_index = 0  # The FSM starts in the state of this clip
+        a.flags = ANIM_COMP_FLAG_FSM if tick == 2 else UInt32(0)
+        assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, a))
+        if tick == 1: skin_runtime_fsm_trigger(s.skin, FIRST_INSTANCE, 1)  # As a gameplay cue does
+        assert_true(_tool(s, f, '{"tool":"play_step"}'))
+        draw(s, f)
+        assert_equal((s.clock.ticks, skin_runtime_pose(s.skin, instance)), (UInt64(tick + 1), FIRST_INSTANCE))
+    var graph = _graph_at(s.skin, FIRST_INSTANCE)
+    assert_equal((graph[].fsm_enabled, graph[].fsm.current_state), (UInt32(1), 0))
+    assert_equal(graph[].fsm.pending_trigger, ANIM_TRIGGER_NONE)
     assert_true(run(s, f, CMD_PLAY_STOP))
     draw(s, f)
 

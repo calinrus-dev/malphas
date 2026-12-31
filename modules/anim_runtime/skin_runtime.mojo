@@ -15,6 +15,7 @@ from abi.host import AllocPagesFn, AnimClipDesc, FreePagesFn, FrameState, HostIo
 from ecs.archetype import INVALID_ENTITY
 from math import Mat3x4, TileF32, Vec3f
 from animation import (
+    ANIM_TRIGGER_NONE,
     MAX_ANIM_BONES,
     PoseBuffer,
     SkeletonAsset,
@@ -376,6 +377,7 @@ def skin_runtime_enable_fsm(mut rt: SkinRuntime, slot: Int, enabled: Bool):
     var gp = _graph_at(rt, slot)
     _slots(rt)[slot].moved_s = 0.0
     gp[].fsm_enabled = 0
+    gp[].fsm.pending_trigger = ANIM_TRIGGER_NONE
     gp[].fsm.inertia_pending = False
 
 
