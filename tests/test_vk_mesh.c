@@ -540,7 +540,7 @@ static int check_pack_versions_and_flags(void) {
         { MALPHAS_MBAK_MAGIC_U64 ^ 1u, MALPHAS_ASSET_VERSION_U32,      8u },
     };
     static const struct { uint32_t head, entry; int32_t rc; } flags[] = {
-        { 0u, 0u, 0 }, { 1u, 0u, -8 }, { 1u << 31, 0u, -8 }, { 0u, 1u /* MPAK_ENTRY_FLAG_COMPRESSED */, -8 }, { 0u, 2u, -8 },
+        { 0u, 0u, 0 }, { 1u, 0u, -8 }, { 1u << 31, 0u, -8 }, { 0u, 1u, -8 } /* MPAK_ENTRY_FLAG_COMPRESSED */, { 0u, 2u, -8 },
     };
     const char* path = "build/test_versions.mpak";
     CHECK(write_full_pack(path, 8u, 0u));
