@@ -7,7 +7,7 @@ from vfs.vfs import (
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
     VFS_ERR_DUPLICATE, VFS_ERR_IO,
     VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode, AssetKind,
-    MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW,
+    MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW, MPAK_ENTRY_FLAG_COMPRESSED,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
     vfs_fnv1a_64, vfs_fnv1a_64_span, vfs_rd_u16_span, vfs_rd_u32_span, vfs_rd_u64_span,
     vfs_wr_u16_span, vfs_wr_u32_span, vfs_wr_u64_span,
@@ -336,6 +336,23 @@ def test_mpak_corrupt_and_fuzz_rejection() raises:
     toc_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
     vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
     assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
+
+    # 9. Nonzero header flags, which the TOC checksum does not cover
+    copy = buf.copy()
+    cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+    vfs_wr_u32_le(cp_mut, 12, 1)
+    assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
+
+    # 10. Forged checksum with nonzero entry flags: compressed, then an unknown bit
+    for entry_flags in [MPAK_ENTRY_FLAG_COMPRESSED, UInt32(2)]:
+        copy = buf.copy()
+        cp_mut = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+        cp_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()))
+        vfs_wr_u32_le(cp_mut, Int(valid_r.toc_offset) + 28, entry_flags)
+        toc_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(copy.unsafe_ptr()) + Int(valid_r.toc_offset))
+        vfs_wr_u64_le(cp_mut, 48, vfs_fnv1a_64_bytes(toc_im, Int(valid_r.entry_count) * 32))
+        assert_equal(mpak_open(cp_im, sz, r), VFS_ERR_CORRUPT)
 
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
