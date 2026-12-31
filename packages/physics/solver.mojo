@@ -31,9 +31,11 @@ from .jobs import (
     DispatchJobsFn, LoopArgs, StepCrew, block_end, dismiss, flush_subnormals, gather, jobs_worth, run_loop,
     set_float_mode,
 )
-from .joint_bank import PhysicsJointBank, drop_joined_pairs, joint_bodies, wake_joined_bodies
-from .joint_tiles import keep_tile_impulses
-from .joints import joints_prepare, joints_solve, joints_warm_start
+from .joint_bank import PhysicsJointBank, drop_joined_pairs, wake_joined_bodies
+from .joint_tiles import (
+    count_loop_jobs, follow_tile_turns, is_tile_body, keep_tile_impulses, load_joint_tiles, tile_bodies_of,
+)
+from .joints import JOINT_GRAIN, joints_prepare, joints_solve, joints_warm_start, set_up_joints
 from .mesh_contact import MeshContacts, repeat_mesh_pairs
 from .narrowphase import collide_bodies
 from .storage import CONTACT_TILE_ROWS
@@ -270,20 +272,31 @@ def _build_patches(crew: CrewPtr, pairs: Int, dt: Float32, scale: Float32, wake:
     return count
 
 
+@always_inline
+def _is_round(world: PhysicsWorld, body: Int) -> Bool:
+    var moments = body_inv_inertia(world, body)
+    return moments.x == moments.y and moments.y == moments.z
+
+
 def _list_active(world: PhysicsWorld, bank: PhysicsJointBank) -> Int:
     """Lists the constrained bodies but those of free trees, padded with the massless one to whole tiles.
-    Those with three equal moments come last: a tile of them turns without `turn_free`."""
+    Those with three equal moments come last: a tile of them turns without `turn_free`. If threads share the joints of
+    loops, their bodies come first in both parts, in the order of the tiles, so that each stays with one thread."""
     var mark = world.u32_col(world.arrays.mark)
     var active = world.u32_col(world.arrays.active)
     var trees = bank.loose_trees > 0
+    var tiled = bank.tile_bodies * TILE_WIDTH if bank.loop_jobs > 1 else 0
     var n = 0
     for last in range(2):
+        for i in range(tiled):
+            var body = Int(tile_bodies_of(world)[unsafe_offset=i])
+            if body != world.capacity and _is_round(world, body) == (last == 1):
+                active[unsafe_offset=n] = UInt32(body)
+                n += 1
         for i in range(world.high_water):
-            if mark[unsafe_offset=i] == 0:
+            if mark[unsafe_offset=i] == 0 or (tiled > 0 and is_tile_body(world, i)):
                 continue
-            var moments = body_inv_inertia(world, i)
-            var round_body = moments.x == moments.y and moments.y == moments.z
-            if round_body == (last == 1) and not (trees and is_in_free_tree(world, bank, i)):
+            if _is_round(world, i) == (last == 1) and not (trees and is_in_free_tree(world, bank, i)):
                 active[unsafe_offset=n] = UInt32(i)
                 n += 1
     return fill_tile(world, n, UInt32(world.capacity))
@@ -295,6 +308,7 @@ def _find_pairs(crew: CrewPtr):
     wake_joined_bodies(world, crew[].bank()[])
     plan.moving = run_loop[stretch_bounds](crew, world, body_tiles(world), BODY_GRAIN, LoopArgs.of(plan.dt))
     if plan.moving == 0:
+        crew[].bank()[].loop_jobs = 0
         plan.stage = STEP_DONE
         return
     var dropped = UInt32(0)
@@ -336,18 +350,23 @@ def _order_solve(crew: CrewPtr):
     for i in range(world.high_water):
         mark[unsafe_offset=i] = 0
     mark[unsafe_offset=world.capacity] = 0  # The massless body in the unused lanes of a tile
+    var args = LoopArgs.of(plan.h, 0, Int(crew[].bank_address))
     var joints = 0
+    if bank.joint_count > 0:
+        joints = run_loop[set_up_joints](crew, world, bank.joint_count, JOINT_GRAIN, args)
     for k in range(bank.joint_count):
-        var a, b, moves = joint_bodies(world, bank, k)
-        if moves and ((world.u32_col(world.off_flags)[unsafe_offset=a] | world.u32_col(world.off_flags)[unsafe_offset=b]) & BODY_FLAG_SLEEPING) == 0:
-            mark[unsafe_offset=a] |= MARK_CONSTRAINED
-            mark[unsafe_offset=b] |= MARK_CONSTRAINED
-            joints += 1
+        ref s = bank.states()[unsafe_offset=k]
+        if s.active:
+            mark[unsafe_offset=Int(s.a)] |= MARK_CONSTRAINED
+            mark[unsafe_offset=Int(s.b)] |= MARK_CONSTRAINED
     if joints > 0:
         joints_prepare(world, bank, plan.h)
+        _ = run_loop[load_joint_tiles](crew, world, bank.tile_count, TILE_GRAIN, args)
     else:
         bank.loose_trees = 0
         bank.tile_link = 0
+        bank.tile_count = 0
+    var lone_tiles = count_loop_jobs(bank)
     color_patches(world, bank, patches_at(world, world.arrays.cache_b), plan.patches, plan.starts)
     var free_joints = find_free_trees(world, bank)
     plan.joined = joints > free_joints
@@ -361,10 +380,13 @@ def _order_solve(crew: CrewPtr):
     var width = (widest + plan.starts[SERIAL_GROUP] // max(colors, 1)) // 2
     var sweep_jobs = min(_contact_jobs(plan.patches), (width + TILE_GRAIN - 1) // TILE_GRAIN)
     # In contacts, which take one thread half a microsecond each in a step
-    var shared = plan.starts[SERIAL_GROUP] * TILE_WIDTH + 16 * free_joints + plan.moving // 8
-    var alone = (joints - bank.tile_link) // 2 + 20 * (bank.tile_link - free_joints)
+    var loops = joints - bank.tile_link
+    var split = (loops - bank.single_joints) * (bank.tile_count - lone_tiles) // max(bank.tile_count, 1)
+    var shared = plan.starts[SERIAL_GROUP] * TILE_WIDTH + 16 * free_joints + plan.moving // 8 + split // 2
+    var alone = (loops - split) // 2 + 20 * (bank.tile_link - free_joints)
     plan.jobs = min(
-        max(sweep_jobs, free_joints // JOINTS_PER_JOB, plan.moving // BODIES_PER_JOB), jobs_worth(shared, alone)
+        max(sweep_jobs, bank.loop_jobs, free_joints // JOINTS_PER_JOB, plan.moving // BODIES_PER_JOB),
+        jobs_worth(shared, alone),
     )
     dismiss(crew, plan.jobs)
     plan.stage = MOVE
@@ -388,27 +410,29 @@ def _move(crew: CrewPtr):
     var listed = world.u32_col(world.arrays.active)
     for i in range(active * TILE_WIDTH):
         mark[unsafe_offset=Int(listed[unsafe_offset=i])] = 1
-    var free_jobs = max(runs, max(plan.moving - all * TILE_WIDTH, 0) // BODIES_PER_JOB)
+    var free_jobs = max(runs, bank.loop_jobs, max(plan.moving - all * TILE_WIDTH, 0) // BODIES_PER_JOB)
     var clock = UInt32(1)
     for _ in range(plan.substeps if active > 0 else 0):
         if bouncy:
             resolve_impacts(crew, world, bank, plan.starts, active, h, joined, clock, free_jobs)
         _ = run_loop[integrate_velocities](crew, world, active, BODY_GRAIN, args)
         if joined:
-            joints_warm_start(world, bank, h)
+            joints_warm_start(crew, world, bank, h)
         warm_start_contacts(crew, world, plan.starts, h)
         if joined:
-            joints_solve(world, bank, h, True)
+            joints_solve(crew, world, bank, h, True)
         solve_contacts[True](crew, world, plan.starts, h)
         solve_tree_contacts[True](world, bank, plan.starts, h)
         _ = run_loop[integrate_positions](crew, world, active, BODY_GRAIN, args)
         if joined:
-            joints_solve(world, bank, h, False)
+            joints_solve(crew, world, bank, h, False)
         solve_contacts[False](crew, world, plan.starts, h)
         solve_tree_contacts[False](world, bank, plan.starts, h)
-    if joined:
-        keep_tile_impulses(bank)
-    _ = run_loop[step_free_trees](crew, world, runs, 1, LoopArgs.of(h, plan.substeps, Int(crew[].bank_address)))
+    var bank_args = LoopArgs.of(h, plan.substeps, Int(crew[].bank_address))
+    if bank.tile_count > 0:
+        _ = run_loop[follow_tile_turns](crew, world, bank.tile_bodies, BODY_GRAIN, args)
+        _ = run_loop[keep_tile_impulses](crew, world, bank.tile_count, TILE_GRAIN, bank_args)
+    _ = run_loop[step_free_trees](crew, world, runs, 1, bank_args)
     world.stats.contact_count = UInt32(run_loop[store_patches](crew, world, plan.patches, PATCH_GRAIN, LoopArgs.of()))
     plan.contact_end = block_end(crew, plan.patches)
     _ = run_loop[store_bodies](crew, world, all, BODY_GRAIN, args)
@@ -472,9 +496,10 @@ def _advance(crew: CrewPtr, step: Float32):
     plan.dt = step
     plan.substeps = max(Int(ceil(step * Float32(60 * world.solver_substeps) - Float32(0.01))), 1)
     plan.h = step / Float32(plan.substeps)
-    # Until the contacts are known, those of the last step tell how much there is to do.
+    # Until the contacts and the loops are known, those of the last step tell how much there is to do.
     plan.jobs = max(
-        _contact_jobs(world.arrays.patch_count), world.body_count // BODIES_PER_JOB, bank.tile_link // JOINTS_PER_JOB
+        _contact_jobs(world.arrays.patch_count), bank.loop_jobs, world.body_count // BODIES_PER_JOB,
+        bank.tile_link // JOINTS_PER_JOB,
     )
     while plan.stage < LOOPS_DONE:
         gather[_run_stages](crew, 1 if _is_long(crew) else plan.jobs)
