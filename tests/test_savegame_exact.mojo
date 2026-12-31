@@ -407,6 +407,19 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
     why.append(" clock skins")
     _check_refused(bench, game, saves, good, files, why, [clock, entities, motions, skins], SAVE_TICK)
 
+    # Without the clock the ticks start anew, but the saved poses go on, also in the first tick.
+    disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/bad.msave", files[1])
+    for player in [False, True]:
+        var rig = bench.open(game, player)
+        _ask(rig, LOAD, "bad")
+        assert_equal(rig.clock()[].ticks, UInt64(0))
+        for tick in range(2):
+            _reach(rig, UInt64(tick))
+            for i in range(2):  # Clip 1, and the blend space, whose clock runs faster
+                var time_s = skin_runtime_get_slot(rig.skin()[], SKIN_RUNTIME_MAX_SLOTS + i).time_s
+                assert_true(time_s > (Float32(SAVE_TICK) + Float32(tick) - 0.5) * FIXED_DT, String("tick ", tick, " pose ", i))
+        rig.close()
+
 
 def check_damaged_physics(bench: Bench, game: String, saves: String) raises:
     var good = _file(saves, "stack-play.msave")

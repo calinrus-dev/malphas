@@ -119,7 +119,6 @@ def _check_symbols() raises:
         if name == "Trough":
             send(state, frame, CMD_REPLACE_MESH, PRIM_SPHERE)
     assert_true(not matches(state, "trough", render))
-    frame.io_table_ptr = 0
     _ = (items[0].size, host.file.instance_count, words[0], render.ctx, io.render_table_ptr)  # The core reads them by address
     editor_world_destroy(state, _test_free_pages)
     assert_equal(track[], track[unsafe_offset=1])
