@@ -57,6 +57,9 @@ BLOCK_LAYOUTS = {
         "LevelColliderBank",
     ),
     "JointBankHandle": ("SceneJoints",),
+    "PhysicsJointBank": (
+        "PhysicsJoint", "JointState", "JointDrive", "TreeLink", "TreeSpan", "PhysicsEvent", "Row", "TREE_ROWS", "NODE_ROWS",
+    ),
     "EcsWorld": (
         "EntityRecord", "Archetype", "SparsePoolHeader", "ResourceSlot", "RelationEdge", "RelationTypeDesc",
         "OFF_ARCHETYPES", "OFF_ARCH_HASH", "OFF_WORLD_HOOKS", "OFF_OBSERVERS", "OFF_COMP_REGISTRY", "OFF_SPARSE_POOLS",

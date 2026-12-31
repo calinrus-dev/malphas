@@ -233,7 +233,7 @@ class InvariantTest(unittest.TestCase):
         hosts = ["EditorWorldState", "PlayerWorldState"]
         runtime, graph = (f"modules/anim_runtime/{name}.mojo" for name in ("skin_runtime", "skin_anim_graph"))
         contact, storage, world = (f"packages/physics/{name}.mojo" for name in ("contact", "storage", "world"))
-        hull, mesh = (f"packages/physics/{name}.mojo" for name in ("hull", "mesh"))
+        hull, mesh, types = (f"packages/physics/{name}.mojo" for name in ("hull", "mesh", "types"))
         ids, tree = (f"runtime/workbench/{name}.mojo" for name in ("editor_ids", "hierarchy"))
         buffer, quads, button = "modules/sim_runtime/hud_resource.mojo", "packages/hud/draw_list.mojo", "packages/hud/button.mojo"
         blend, archetype = "modules/renderer/pose_blend.mojo", "packages/ecs/archetype.mojo"
@@ -281,6 +281,14 @@ class InvariantTest(unittest.TestCase):
             ("JointBankHandle type", joints, "    var bytes: UInt64", "    var bytes: Int64"),
             ("SceneJoints type", joints, "    var slots: Pointer[UInt32,", "    var slots: Pointer[Int32,"),
             ("PhysicsJointBank type", bank, "    var refreshed: Bool", "    var refreshed: UInt32"),
+            ("PhysicsJoint type", bank, "    var rest_length: Float32", "    var rest_length: UInt32"),
+            ("JointState type", bank, "    var captured: Bool", "    var captured: UInt32"),
+            ("JointDrive type", bank, "    var swing: Float32", "    var swing: UInt32"),
+            ("TreeLink type", bank, "    var rows: Int32", "    var rows: UInt32"),
+            ("TreeSpan type", bank, "    var folded: Bool", "    var folded: UInt32"),
+            ("PhysicsEvent type", types, "    var began: UInt32", "    var began: Int32"),
+            ("rows of a link", bank, "TREE_ROWS: Int = 31", "TREE_ROWS: Int = 32"),
+            ("rows of a node", bank, "NODE_ROWS: Int = 15", "NODE_ROWS: Int = 16"),
             ("LevelColliderBank field order", levels, "    var capacity: UInt32\n    var count: UInt32\n", "    var count: UInt32\n    var capacity: UInt32\n"),
             ("LevelGeometry type", levels, "    var bytes: UInt64", "    var bytes: Int64"),
             ("LevelShape type", levels, "    var built: Bool", "    var built: UInt32"),
@@ -300,8 +308,8 @@ class InvariantTest(unittest.TestCase):
                 with mock.patch.object(gate, "_schema_files", return_value=edited):
                     errors = gate.check_derived_schema_hashes(ROOT)
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
-                if path == bank:
-                    covered = hosts  # PhysicsWorld does not hold the joints
+                if path in (bank, types):
+                    covered = hosts  # PhysicsWorld does not hold the joints or their events
                 if path in (ids, tree):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 if path in (registry, relations, offsets) or name in ("EntityRecord type", "Archetype type"):
