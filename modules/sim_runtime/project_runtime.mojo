@@ -673,7 +673,8 @@ def sim_read_mscene(
     free_fn: FreePagesFn, mut view: MsceneView, mut alloc_ptr: UInt64, mut alloc_bytes: UInt64, mut out_note: LogText,
 ) -> Int32:
     """Loads a scene, or a saved game with the state that waits for its types, into a fresh World. Its .glb files are still
-    to load. After VFS_OK, `view` lies in the pages at `alloc_ptr`, which the caller frees."""
+    to load. After VFS_OK, `view` lies in the pages at `alloc_ptr`, which the caller frees. If memory runs out after
+    the read, `out_note` is empty: what a save would drop is not why it failed."""
     guard io else:
         return VFS_ERR_NULL
     var state_cap = SIM_MAX_STATE_BYTES if is_save else UInt64(0)
@@ -695,6 +696,7 @@ def sim_read_mscene(
 
     if scene_world_init(incoming, alloc_fn, 1, 4096, free_fn) != 0:
         free_pages(free_fn, alloc_ptr, alloc_bytes)
+        out_note = LogText()
         return VFS_ERR_ALLOC
     _ = rhi_register_scene_components(incoming, alloc_fn, free_fn)
 
@@ -711,6 +713,7 @@ def sim_read_mscene(
         ready = ecs_restore_resources(incoming.raw_mut(), section.unsafe_offset(MSCENE_STATE_HEADER_BYTES), section.unsafe_bitcast[UInt32]()[unsafe_offset=3])
     if ready: return VFS_OK
     free_pages(free_fn, alloc_ptr, alloc_bytes)
+    out_note = LogText()
     return VFS_ERR_ALLOC
 
 
@@ -721,8 +724,9 @@ def sim_load_mscene(
 ) -> Int32:
     """Loads a .mscene into a fresh World and retains a clean authored snapshot for restart.
 
-    `out_lacks_meshes` tells whether objects of both show as cubes for lack of memory.
+    `out_lacks_meshes` tells whether objects of both show as cubes for lack of memory. It is False after a failure.
     """
+    out_lacks_meshes = False
     var io = HostIoTable.at(io_addr); var incoming = World.empty()
     var view = MsceneView.empty(); var alloc_ptr = UInt64(0); var alloc_bytes = UInt64(0)
     var rc = sim_read_mscene(incoming, io, path_cstr, False, alloc_fn, free_fn, view, alloc_ptr, alloc_bytes, out_note)
@@ -739,6 +743,7 @@ def sim_load_mscene(
         if copy_mem:
             free_fn(copy_mem.value(), copy_cap)
         free_pages(free_fn, alloc_ptr, alloc_bytes)
+        out_note = LogText()
         return VFS_ERR_ALLOC
 
     free_pages(free_fn, out_snap_ptr, out_snap_cap)

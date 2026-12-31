@@ -54,11 +54,13 @@ def sim_enter_scene(
     the game is as it was. Keys that are down stay down, but their presses belong to the old scene. The caller owns the
     snapshot, which is the scene of its file also for a saved game. `root` is the folder of the project as a C string.
     `save_note` names the records of a saved game that do not fit. It is a line of its own, since a `LogText` cuts its end.
+    If both the saved game and its scene have optional data, `note` only names the scene.
     """
     var request = sim_take_scene_request(world); var name = request[0]; var is_save = request[1]
     var next = World.empty(); var authored = AuthoredScene(); var sirius_flags = UInt32(0)
     var saved = World.empty(); var view = MsceneView.empty(); var pages = UInt64(0); var page_bytes = UInt64(0)
     var section: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None  # In `pages`
+    var msave_note = LogText()  # `sim_load_mscene` overwrites `note`.
     if is_save:
         var folder = sim_save_root(frame, note)
         if not folder: return None
@@ -68,6 +70,7 @@ def sim_enter_scene(
         keep(file)
         if not note.view() and rc != VFS_OK: note = LogText("Out of memory for the saved game")
         if rc != VFS_OK: return None
+        msave_note = note.copy(); note = LogText()
         section = Pointer(to=view.state_ptr).unsafe_bitcast[Pointer[UInt8, MutUntrackedOrigin]]()[]
         name = scene_name(Span(unsafe_ptr=section.value().unsafe_offset(16), length=32))  # The .glb files lie next to that scene.
     var text = name_text(name)
@@ -84,6 +87,7 @@ def sim_enter_scene(
     )
     authored.world_lacks_meshes = authored.lacks_meshes
     if rc == VFS_OK and is_save:  # The scene is only for a restart.
+        if not note.view(): note = msave_note^
         next = saved^; sirius_flags = view.header.sirius_flags
         var meshes = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
         authored.world_lacks_meshes = meshes.lacks_memory

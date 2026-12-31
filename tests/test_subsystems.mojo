@@ -211,6 +211,7 @@ from sim_runtime import (
     sim_level_colliders_destroy,
     sim_load_game,
     sim_load_mesh_assets,
+    sim_load_mscene,
     sim_motions,
     sim_motions_overflowed,
     sim_register_level_hull,
@@ -233,6 +234,7 @@ from sim_runtime.project_manifest import scene_name
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, scene_schema_table
 from vfs.archive import vfs_fnv1a_64_span
 from vfs.scene_fmt import MSCENE_FLAG_STATE, MSCENE_STATE_MAGIC, MsceneCamera, MsceneSchemaEntry, mscene_save_io
+from vfs.vfs import VFS_ERR_ALLOC
 
 
 # --- Exact PAL allocation/free leak tracker (works across abi("C") callbacks) ---
@@ -2573,6 +2575,14 @@ def _alloc_some_keys(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePo
     return _tracked_alloc(bytes, align)
 
 
+def _alloc_only_the_file(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    """Fails once word 5 of the tracker, the allocations left, is 0. The first one of a scene is for its file."""
+    var left = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_tracker_get_addr() + 40)
+    if left[] == 0: return None
+    left[] -= 1
+    return _tracked_alloc(bytes, align)
+
+
 def test_scene_tells_lost_objects_from_lost_memory() raises:
     var track = _tracker_begin()
     var host = _MeshHost()
@@ -2651,7 +2661,7 @@ def _write_scene(w: World, physics: PhysicsWorld, path: StaticString, flags: UIn
     var entries = pages.unsafe_bitcast[MsceneSchemaEntry]()
     var payload = pages.unsafe_bitcast[UInt8]().unsafe_offset(Int(SCENE_SCHEMA_BYTES))
     var state = StateWriter(payload, 524288, 0)
-    if flags == MSCENE_FLAG_STATE:
+    if (flags & MSCENE_FLAG_STATE) != 0:
         state.write(MSCENE_STATE_MAGIC); state.write(UInt64(0)); state.write(scene_name(StaticString("alpha").as_bytes()))
         var count = sim_save_engine_state(w, physics, SkinRuntime.empty(), SimClock(), state)
         state.pad(16)
@@ -2675,6 +2685,7 @@ struct _EnterCase(Copyable, Movable):
     var load: Bool  # The saved game, not the scene
     var fails: UInt64  # 2 for the keys of the scene, and 4 for those of the save
     var optional: UInt32  # Flags of the scene
+    var save_optional: UInt32
     var damaged: Bool
     var note: StaticString
     var save_note: StaticString
@@ -2689,13 +2700,14 @@ def _shown_mesh(w: World, eid: UInt64) -> Int:
 
 def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
     var cases = [
-        _EnterCase(False, 2, 0, False, "", "", True, True),
-        _EnterCase(True, 2, 0, False, "", "", False, True),
-        _EnterCase(True, 4, 0, False, "", "", True, False),
-        _EnterCase(True, 6, 0, False, "", "", True, True),
-        # One `LogText` could not hold both notes.
+        _EnterCase(False, 2, 0, 65536, False, "", "", True, True),
+        _EnterCase(True, 2, 0, 0, False, "", "", False, True),
+        _EnterCase(True, 4, 0, 0, False, "", "", True, False),
+        _EnterCase(True, 6, 0, 0, False, "", "", True, True),
+        _EnterCase(True, 0, 0, 65536, False, "slot.msave has optional data 0x00010000 that a save drops", "", False, False),
+        # One `LogText` could not hold both notes. The optional data of the scene hides that of the save.
         _EnterCase(
-            True, 4, 65536, True, "alpha.mscene has optional data 0x00010000 that a save drops",
+            True, 4, 65536, 131072, True, "alpha.mscene has optional data 0x00010000 that a save drops",
             "slot.msave has records that do not fit and start anew: entities physics clock", True, False,
         ),
     ]
@@ -2726,11 +2738,19 @@ def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
         var physics = PhysicsWorld.empty()
         assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
         _write_scene(w, physics, "/game/alpha.mscene\0", run.optional, False)
-        _write_scene(w, physics, "/game/slot.msave\0", MSCENE_FLAG_STATE, run.damaged)
-        assert_true(sim_load_game(w, "slot") if run.load else sim_change_scene(w, "alpha"))
+        _write_scene(w, physics, "/game/slot.msave\0", MSCENE_FLAG_STATE | run.save_optional, run.damaged)
         var audio = MalphasAudioWorld.empty(); var keys = InputActionMap.empty(); var clock = SimClock()
-        var note = LogText(); var save_note = LogText()
         assert_true(clock.blend.reserve(_tracked_alloc))
+        # First the other file, without memory for its world. This world could not ask for the same one twice.
+        assert_true(sim_change_scene(w, "alpha") if run.load else sim_load_game(w, "slot"))
+        var failure = LogText(); var no_records = LogText()
+        track[unsafe_offset=5] = 1
+        assert_false(Bool(sim_enter_scene(
+            w, physics, audio, skin, keys, clock, frame, root, _alloc_only_the_file, _tracked_free, failure, no_records,
+        )))
+        assert_equal(failure.view(), "Out of memory for alpha" if run.load else "Out of memory for the saved game")
+        assert_true(sim_load_game(w, "slot") if run.load else sim_change_scene(w, "alpha"))
+        var note = LogText(); var save_note = LogText()
         track[unsafe_offset=3] = run.fails
         var entered = sim_enter_scene(
             w, physics, audio, skin, keys, clock, frame, root, _alloc_some_keys, _tracked_free, note, save_note=save_note,
@@ -2750,6 +2770,17 @@ def test_entered_scene_notes_the_memory_of_its_own_meshes() raises:
         clock.blend.release(_tracked_free)
         physics_world_destroy(physics, _tracked_free)
         sim_world_destroy(w, _tracked_free)
+
+    # The scene of the last case has optional data.
+    var unread = World.empty(); var cam = MsceneCamera.default(); var sirius_flags = UInt32(0)
+    var snap = UInt64(0); var cap = UInt64(0); var size = UInt64(0); var reason = LogText(); var cubes = True
+    track[unsafe_offset=5] = 1
+    assert_equal(sim_load_mscene(
+        unread, frame.io_table_ptr, StaticString("/game/alpha.mscene\0").unsafe_ptr(), _alloc_only_the_file, _tracked_free,
+        cam, sirius_flags, snap, cap, size, reason, cubes,
+    ), VFS_ERR_ALLOC)
+    assert_false(cubes)
+    assert_equal(reason.view(), "")
     assert_equal(track[], track[unsafe_offset=1])
     _tracker_end(track)
     keep(disk.files); keep(host.loads); keep(table); keep(words); keep(io)
