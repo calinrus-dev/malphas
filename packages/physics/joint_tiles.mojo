@@ -1,9 +1,9 @@
 """Ball joints of loops, eight at a time, with the steps of `joints.mojo`.
 
-A joint goes into the first tile with a free lane after the last one that moves a body of it. So no tile
-moves a body twice, and joints that share one keep their order: a sweep over the tiles, forwards or
-backwards, gives what a sweep over the joints would. Taking them by color would fill the lanes better, but
-then a net carries its weight up one color at a time and is left with a larger error.
+A joint goes into the first tile of its strip, or of its seam color, with a free lane after the last one that
+moves a body of it. So no tile moves a body twice, and joints that share one keep the order of `joint_strips.mojo`:
+a sweep over the tiles, forwards or backwards, gives what a sweep over the joints would. Threads share the
+strips, then the tiles of each seam color. One thread solves the rest.
 """
 
 from std.math import sqrt
@@ -12,11 +12,13 @@ from math.vec import TILE_WIDTH, TileF32, Vec3Tile, Vec3f
 from math.xform import QuatTile, TileBool, TileU32
 from .bounds import scratch_column
 from .contact_solver import _get, _get3, _get_inertia, _get_u32, _put, _put3, _turned
-from .dynamics import WARM_ERROR, RowBlock, RowPtr, _exp_quat, _gather_quat, _rotate, gather_row, scatter_motion, scatter_row, turned_by
+from .dynamics import WARM_ERROR, RowBlock, RowPtr, _exp_quat, _gather_quat, _rotate, gather_row, scatter_motion, scatter_moving, turned_by
 from .inertia import SymMat3Tile
-from .joint_bank import JOINT_DISTANCE, TREE_ROWS, PhysicsJointBank
+from .jobs import BODY_GRAIN, TILE_GRAIN, CrewPtr, LoopArgs, LoopBody, run_loop
+from .joint_bank import TREE_ROWS, PhysicsJointBank, joints_at
+from .joint_strips import STRIP_KEYS, joint_sequence, part_starts
 from .joint_tree import ARC_TURN2, JOINT_MAX_PUSH
-from .tree_order import BRANCH_COLUMN, UNDER_COLUMN
+from .tree_order import BRANCH_COLUMN, UNDER_COLUMN, _is_free
 from .world import PhysicsWorld
 
 comptime SPIN_KEPT2: Float32 = 1e-14  # A smaller turn (squared, rad) changes the spin by less than its rounding
@@ -48,6 +50,9 @@ comptime NEXT_WORD: Int = SIZE_WORD + 1          # The tile itself, or one to tr
 # Scratch columns that the trees have left
 comptime LAST_COLUMN: Int = UNDER_COLUMN    # One past the last tile that moves a body
 comptime LISTED_COLUMN: Int = BRANCH_COLUMN  # The bodies that tiles move, padded with the massless one
+
+comptime TILES_PER_JOB: Int = 32
+comptime MAX_LOOP_JOBS: Int = 8  # More would wait for each other at the end of loops this short
 
 
 @always_inline
@@ -88,39 +93,42 @@ def _open_tile(bank: PhysicsJointBank, after: Int) -> Int:
     return tile
 
 
-def fill_joint_tiles(world: PhysicsWorld, mut bank: PhysicsJointBank):
-    """Gives every ball joint that no tree solves a lane. Needs the order of the trees."""
-    var ss = bank.states()
+def fill_joint_tiles(world: PhysicsWorld, mut bank: PhysicsJointBank, count: Int):
+    """Gives the `count` joints that `cut_strips` put in order a lane each. `load_joint_tiles` fills in the rest."""
     var last = world.u32_col(scratch_column(world, LAST_COLUMN))
     var listed = world.u32_col(scratch_column(world, LISTED_COLUMN))
-    var inv_m = world.f32_col(world.off_inv_mass)
     var bodies = 0
     for i in range(world.high_water):
         last[unsafe_offset=i] = 0
-    bank.tile_link = Int(bank.trees()[unsafe_offset=bank.tree_count - 1].link_end) if bank.tree_count > 0 else 0
     bank.tile_count = 0
-    bank.single_joints = 0
-    for k in range(bank.joint_count):
-        ref s = ss[unsafe_offset=k]
-        if not s.active or s.direct:
-            continue
-        ref j = bank.joints()[unsafe_offset=k]
-        s.tiled = j.kind == JOINT_DISTANCE and j.rest_length == Float32(0.0)
-        if not s.tiled:
-            bank.single_joints += 1
-            continue
+    bank.tile_bodies = 0
+    if count == 0:
+        return
+    var starts = part_starts(bank)
+    var parts = 0
+    var start = 0
+    var before = -1
+    for i in range(count):
+        var k = Int(joint_sequence(bank)[unsafe_offset=i])
+        # All keys of a strip are one part. After the strips each key is its own.
+        var part = Int(bank.node_lanes()[unsafe_offset=k])
+        if part < bank.strips * STRIP_KEYS:
+            part -= part % STRIP_KEYS
+        if part != before:
+            before = part
+            start = bank.tile_count
+            starts[unsafe_offset=parts] = UInt32(start)
+            parts += 1
+        ref s = bank.states()[unsafe_offset=k]
         var a = Int(s.a)
         var b = Int(s.b)
-        var free_a = inv_m[unsafe_offset=a] > Float32(0.0)
-        var free_b = inv_m[unsafe_offset=b] > Float32(0.0)
-        var tile = _open_tile(bank, Int(max(
+        var free_a = _is_free(world, s.a)
+        var free_b = _is_free(world, s.b)
+        var tile = _open_tile(bank, max(start, Int(max(
             last[unsafe_offset=a] if free_a else UInt32(0), last[unsafe_offset=b] if free_b else UInt32(0)
-        )))
+        ))))
         var words = _words(bank, tile)
-        var t = _joint_tile(bank, tile)
         if tile == bank.tile_count:
-            for row in range(ROW_ARM_A):
-                _put(t, row, TileF32(0.0))
             for lane in range(TILE_WIDTH):
                 words[unsafe_offset=ROW_A * TILE_WIDTH + lane] = UInt32(world.capacity)
                 words[unsafe_offset=ROW_B * TILE_WIDTH + lane] = UInt32(world.capacity)
@@ -141,26 +149,96 @@ def fill_joint_tiles(world: PhysicsWorld, mut bank: PhysicsJointBank):
         words[unsafe_offset=ROW_A * TILE_WIDTH + lane] = UInt32(a)
         words[unsafe_offset=ROW_B * TILE_WIDTH + lane] = UInt32(b)
         words[unsafe_offset=ROW_JOINT * TILE_WIDTH + lane] = UInt32(k)
-        _set3(t, ROW_ARM_A0, lane, s.arm_a0)
-        _set3(t, ROW_ARM_B0, lane, s.arm_b0)
-        _set3(t, ROW_GAP0, lane, s.gap0)
-        _set3(t, ROW_FORCE, lane, s.force)
-        t[unsafe_offset=ROW_RATE * TILE_WIDTH + lane] = s.rate
-        t[unsafe_offset=ROW_MASS_SCALE * TILE_WIDTH + lane] = s.mass_scale
-        t[unsafe_offset=ROW_IMPULSE_SCALE * TILE_WIDTH + lane] = s.impulse_scale
+    for part in range(parts, bank.strips + bank.seam_colors + 2):  # The rest, if it is empty, and the end
+        starts[unsafe_offset=part] = UInt32(bank.tile_count)
     bank.tile_bodies = (bodies + TILE_WIDTH - 1) // TILE_WIDTH
     for i in range(bodies, bank.tile_bodies * TILE_WIDTH):
         listed[unsafe_offset=i] = UInt32(world.capacity)
 
 
-def keep_tile_impulses(bank: PhysicsJointBank):
+def load_joint_tiles(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Copies what the substeps need of the joints into their lanes."""
+    ref bank = joints_at(args.at)[]
+    for tile in range(begin, end):
+        var words = _words(bank, tile)
+        var t = _joint_tile(bank, tile)
+        for row in range(ROW_ARM_A0, ROW_ARM_A):
+            _put(t, row, TileF32(0.0))
+        for lane in range(Int(words[unsafe_offset=SIZE_WORD])):
+            ref s = bank.states()[unsafe_offset=Int(words[unsafe_offset=ROW_JOINT * TILE_WIDTH + lane])]
+            _set3(t, ROW_ARM_A0, lane, s.arm_a0)
+            _set3(t, ROW_ARM_B0, lane, s.arm_b0)
+            _set3(t, ROW_GAP0, lane, s.gap0)
+            _set3(t, ROW_FORCE, lane, s.force)
+            t[unsafe_offset=ROW_RATE * TILE_WIDTH + lane] = s.rate
+            t[unsafe_offset=ROW_MASS_SCALE * TILE_WIDTH + lane] = s.mass_scale
+            t[unsafe_offset=ROW_IMPULSE_SCALE * TILE_WIDTH + lane] = s.impulse_scale
+    return 0
+
+
+def keep_tile_impulses(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Hands the impulses back to the joints, which carry them to the next step."""
-    for tile in range(bank.tile_count):
+    ref bank = joints_at(args.at)[]
+    for tile in range(begin, end):
         var words = _words(bank, tile)
         var f = _get3(_joint_tile(bank, tile), ROW_FORCE)
         for lane in range(Int(words[unsafe_offset=SIZE_WORD])):
             var k = Int(words[unsafe_offset=ROW_JOINT * TILE_WIDTH + lane])
             bank.states()[unsafe_offset=k].force = Vec3f(f.x[lane], f.y[lane], f.z[lane])
+    return 0
+
+
+def count_loop_jobs(mut bank: PhysicsJointBank) -> Int:
+    """Finds the number of threads that the tiles have work for. Returns the tiles that one thread solves while the others
+    wait: those of a strip without another one next to it, and the rest."""
+    bank.loop_jobs = 0
+    if bank.tile_count == 0:
+        return 0
+    var starts = part_starts(bank)
+    var seam_end = bank.strips + bank.seam_colors
+    var width = bank.strips
+    for part in range(bank.strips, seam_end):
+        var tiles = Int(starts[unsafe_offset=part + 1] - starts[unsafe_offset=part])
+        width = max(width, (tiles + TILE_GRAIN - 1) // TILE_GRAIN)
+    bank.loop_jobs = min(MAX_LOOP_JOBS, bank.tile_count // TILES_PER_JOB, width)
+    return bank.tile_count - Int(starts[unsafe_offset=seam_end]) + (Int(starts[unsafe_offset=1]) if bank.strips == 1 else 0)
+
+
+@always_inline
+def tile_bodies_of(world: PhysicsWorld) -> Pointer[UInt32, MutUntrackedOrigin]:
+    """The bodies that tiles move, in the order of the tiles. There are `bank.tile_bodies` tiles of them."""
+    return world.u32_col(scratch_column(world, LISTED_COLUMN))
+
+
+@always_inline
+def is_tile_body(world: PhysicsWorld, body: Int) -> Bool:
+    """Whether a tile moves the body. Only for a step with tiles, and until continuous collision."""
+    return world.u32_col(scratch_column(world, LAST_COLUMN))[unsafe_offset=body] != 0
+
+
+def _strip_block[body: LoopBody](world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    var starts = part_starts(joints_at(args.at)[])
+    return body(world, args, Int(starts[unsafe_offset=begin]), Int(starts[unsafe_offset=end]))
+
+
+def _sweep_tiles[body: LoopBody](crew: CrewPtr, world: PhysicsWorld, h: Float32 = 0.0, back: Bool = False):
+    """Runs `body` over all strips at once, then over one seam color after another and the rest, or the other way."""
+    ref bank = crew[].bank()[]
+    if bank.tile_count == 0:
+        return
+    var starts = part_starts(bank)
+    for i in range(bank.seam_colors + 2):
+        var p = bank.seam_colors + 1 - i if back else i
+        if p == 0:
+            _ = run_loop[_strip_block[body]](crew, world, bank.strips, 1, LoopArgs.of(h, 0, Int(crew[].bank_address)))
+            continue
+        var first = Int(starts[unsafe_offset=bank.strips + p - 1])
+        var count = Int(starts[unsafe_offset=bank.strips + p]) - first
+        var args = LoopArgs.of(h, first, Int(crew[].bank_address))
+        if p <= bank.seam_colors:
+            _ = run_loop[body](crew, world, count, TILE_GRAIN, args)
+        else:
+            _ = body(world, args, 0, count)
 
 
 @always_inline
@@ -261,11 +339,18 @@ def _gyro_acceleration(world: PhysicsWorld, idx: TileU32, i: SymMat3Tile, w: Vec
     return Vec3Tile(round_body.select(zero, g.x), round_body.select(zero, g.y), round_body.select(zero, g.z))
 
 
-def pose_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
+def pose_joint_tiles(crew: CrewPtr, world: PhysicsWorld, h: Float32):
     """First half of `joints_warm_start`: arms, masses, the bend of the paths and how much of the last impulse
     is left. Reads the velocities before any joint has changed them."""
+    var args = LoopArgs.of(h, 0, Int(crew[].bank_address))
+    _ = run_loop[_pose_block](crew, world, crew[].bank()[].tile_count, TILE_GRAIN, args)
+
+
+def _pose_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    var h = args.h
     var one = TileF32(1.0)
-    for tile in range(bank.tile_count):
+    for tile in range(begin, end):
         var t = _joint_tile(bank, tile)
         var a_idx = _get_u32(t, ROW_A)
         var b_idx = _get_u32(t, ROW_B)
@@ -299,6 +384,7 @@ def pose_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
         bend = bend + _gyro_acceleration(world, b_idx, ib, wb).cross(arms.b)
         bend = bend - _gyro_acceleration(world, a_idx, ia, wa).cross(arms.a)
         _put3(t, ROW_BEND, bend * half)
+    return 0
 
 
 @always_inline
@@ -310,9 +396,14 @@ def _push(mut a: RowBlock, mut b: RowBlock, f: Vec3Tile, turn_a: Vec3Tile, turn_
     b.e += turn_b.x; b.f += turn_b.y; b.g += turn_b.z
 
 
-def warm_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank):
+def warm_joint_tiles(crew: CrewPtr, world: PhysicsWorld):
     """Applies the impulses of the last substep."""
-    for tile in range(bank.tile_count):
+    _sweep_tiles[_warm_block](crew, world)
+
+
+def _warm_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    for tile in range(args.first + begin, args.first + end):
         var t = _joint_tile(bank, tile)
         var a_idx = _get_u32(t, ROW_A)
         var b_idx = _get_u32(t, ROW_B)
@@ -325,6 +416,7 @@ def warm_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank):
         )
         scatter_motion(world, a_idx, a)
         scatter_motion(world, b_idx, b)
+    return 0
 
 
 @always_inline
@@ -361,9 +453,14 @@ def _close(
     _push(a, b, f, turn_a, turn_b)
 
 
-def aim_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank):
+def aim_joint_tiles(crew: CrewPtr, world: PhysicsWorld):
     """The biased sweep of `joints_solve`."""
-    for tile in range(bank.tile_count):
+    _sweep_tiles[_aim_block](crew, world)
+
+
+def _aim_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    for tile in range(args.first + begin, args.first + end):
         var t = _joint_tile(bank, tile)
         var a_idx = _get_u32(t, ROW_A)
         var b_idx = _get_u32(t, ROW_B)
@@ -376,6 +473,7 @@ def aim_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank):
         )
         scatter_motion(world, a_idx, a)
         scatter_motion(world, b_idx, b)
+    return 0
 
 
 @always_inline
@@ -394,7 +492,7 @@ def _small_turn(v: Vec3Tile) -> QuatTile:
 @always_inline
 def _shift(world: PhysicsWorld, idx: TileU32, mut d: RowBlock, mut v: RowBlock, i: SymMat3Tile, move: Vec3Tile, turn: Vec3Tile):
     """Displaces the bodies that have mass. Their momentum and their energy stay, as in `joints.mojo`.
-    The orientation of round bodies waits for `_follow_turns`."""
+    The orientation of round bodies waits for `follow_tile_turns`."""
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
     var free = v.d.gt(zero)
@@ -402,7 +500,7 @@ def _shift(world: PhysicsWorld, idx: TileU32, mut d: RowBlock, mut v: RowBlock, 
     var p = turned_by(by, QuatTile(d.e, d.f, d.g, d.h))
     d.a = free.select(d.a + move.x, d.a); d.b = free.select(d.b + move.y, d.b); d.c = free.select(d.c + move.z, d.c)
     d.e = free.select(p.x, d.e); d.f = free.select(p.y, d.f); d.g = free.select(p.z, d.g); d.h = free.select(p.w, d.h)
-    scatter_row(world, idx, 1, d)
+    scatter_moving(world, idx, 1, d, free)
     var uneven = free & ~_is_round(i)
     if not uneven.reduce_or():
         return
@@ -422,13 +520,14 @@ def _shift(world: PhysicsWorld, idx: TileU32, mut d: RowBlock, mut v: RowBlock, 
     v.e = kept.select(r.x, v.e); v.f = kept.select(r.y, v.f); v.g = kept.select(r.z, v.g)
     o.a = uneven.select(q.x, o.a); o.b = uneven.select(q.y, o.b)
     o.c = uneven.select(q.z, o.c); o.d = uneven.select(q.w, o.d)
-    scatter_row(world, idx, 3, o)
+    scatter_moving(world, idx, 3, o, uneven)
 
 
-def _follow_turns(world: PhysicsWorld, bank: PhysicsJointBank):
-    """Gives the round bodies of the tiles the orientation that belongs to their turn since the step began."""
+def follow_tile_turns(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Gives the round bodies of the tiles the orientation that belongs to their turn since the step began. In a substep
+    only single joints and joints with a drive read it."""
     var listed = world.u32_col(scratch_column(world, LISTED_COLUMN))
-    for i in range(0, bank.tile_bodies * TILE_WIDTH, TILE_WIDTH):
+    for i in range(begin * TILE_WIDTH, end * TILE_WIDTH, TILE_WIDTH):
         var idx = listed.unsafe_load[width=TILE_WIDTH](i)
         var o = gather_row(world, idx, 3)
         var even = o.e.gt(TileF32(0.0)) & o.e.eq(o.f) & o.f.eq(o.g)
@@ -438,14 +537,24 @@ def _follow_turns(world: PhysicsWorld, bank: PhysicsJointBank):
         var q = turned_by(QuatTile(d.e, d.f, d.g, d.h), _gather_quat(world, idx))
         o.a = even.select(q.x, o.a); o.b = even.select(q.y, o.b)
         o.c = even.select(q.z, o.c); o.d = even.select(q.w, o.d)
-        scatter_row(world, idx, 3, o)
+        scatter_moving(world, idx, 3, o, even)
+    return 0
 
 
-def relax_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
+def relax_joint_tiles(crew: CrewPtr, world: PhysicsWorld, h: Float32):
     """The relaxation sweep of `joints_solve`, from the last tile to the first."""
+    _sweep_tiles[_relax_block](crew, world, h, True)
+    ref bank = crew[].bank()[]
+    if bank.single_joints > 0 or bank.tree_count > bank.loose_trees:
+        _ = run_loop[follow_tile_turns](crew, world, bank.tile_bodies, BODY_GRAIN, LoopArgs.of())
+
+
+def _relax_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    var h = args.h
     var zero = TileF32(0.0)
     var one = TileF32(1.0)
-    for tile in range(bank.tile_count - 1, -1, -1):
+    for tile in range(args.first + end - 1, args.first + begin - 1, -1):
         var t = _joint_tile(bank, tile)
         var a_idx = _get_u32(t, ROW_A)
         var b_idx = _get_u32(t, ROW_B)
@@ -466,4 +575,4 @@ def relax_joint_tiles(world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
         _close(t, a, b, arms.a, arms.b, ia, ib, _point_mass(m, ia, ib, arms.a, arms.b), _get3(t, ROW_BIAS))
         scatter_motion(world, a_idx, a)
         scatter_motion(world, b_idx, b)
-    _follow_turns(world, bank)
+    return 0

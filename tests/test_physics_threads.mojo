@@ -251,6 +251,66 @@ def test_joints_ask_for_threads_only_in_trees() raises:
                 assert_equal(calls_for_threads(w, bank), 0)
 
 
+def hang_net(mut w: PhysicsWorld, mut bank: PhysicsJointBank, side: Int, by_corner: Bool):
+    """The net of bench/physics/scenes.c, level and at rest. It hangs from its first row, or from one ball."""
+    _ = physics_world_init(w, alloc, side * side)
+    _ = physics_joint_bank_init(bank, alloc, 2 * side * side, 16)
+    var ids = List[UInt64]()
+    for i in range(side * side):
+        var column = i % side
+        var row = i // side
+        var p = Vec3f(Float32(column), 0, Float32(row))
+        var ball = BodyDesc.dynamic_sphere(p, 0.25, 1)
+        ball.linear_damping = 0
+        ball.angular_damping = 0
+        ids.append(physics_spawn_body(w, BodyDesc.static_sphere(p, 0.25) if i == 0 or (row == 0 and not by_corner) else ball))
+        if row > 0:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - side], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5))
+        if column > 0 and (row > 0 or by_corner):
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 1], ids[i], Vec3f(0.5, 0, 0), Vec3f(-0.5, 0, 0))
+
+
+def test_a_large_net_takes_threads_and_keeps_its_bits() raises:
+    """870 balls and 1711 joints, whose load goes down 30 paths, and 400 balls that all hang from one."""
+    var two: DispatchJobsFn = on_threads[2]
+    var eight: DispatchJobsFn = on_threads[8]
+    var sixteen: DispatchJobsFn = on_threads[16]
+    for by_corner in [False, True]:
+        var expected = UInt64(0)
+        for host in [Optional[DispatchJobsFn](None), Optional(two), Optional(eight), Optional(sixteen)]:
+            var w = PhysicsWorld.empty()
+            var bank = PhysicsJointBank.empty()
+            hang_net(w, bank, 20 if by_corner else 30, by_corner)
+            w.sleep_delay_sec = 1e9
+            for _ in range(60):
+                physics_step(w, bank, DT, host)
+            if host:
+                assert_equal(digest(w, bank), expected)
+            expected = digest(w, bank)
+            assert_equal(bank.strips, 1 if by_corner else 4)
+            assert_true(bank.loop_jobs > 0 and bank.seam_colors > 0)
+            assert_true(calls_for_threads(w, bank) > 0)
+            physics_joint_bank_destroy(bank, free)
+            physics_world_destroy(w, free)
+
+
+def test_a_net_that_sleeps_asks_for_no_threads() raises:
+    var w = PhysicsWorld.empty()
+    var bank = PhysicsJointBank.empty()
+    hang_net(w, bank, 30, False)
+    w.gravity_y = 0
+    w.sleep_delay_sec = 0.3
+    physics_step(w, bank, DT)
+    assert_true(calls_for_threads(w, bank) > 0)
+    for _ in range(60):
+        physics_step(w, bank, DT)
+    assert_equal(w.stats.sleeping_count, UInt32(870))
+    assert_equal(bank.loop_jobs, 0)
+    assert_equal(calls_for_threads(w, bank), 0)
+    physics_joint_bank_destroy(bank, free)
+    physics_world_destroy(w, free)
+
+
 def processor_time(clock: Int32) -> Int:
     var t = SIMD[DType.int64, 2](0)
     _ = external_call["clock_gettime", Int32](clock, Pointer(to=t))

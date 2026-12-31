@@ -6,6 +6,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_false, assert_
 
 from math import Quat, Vec3f
 from physics import *
+from physics.joint_strips import CLOSING_COLORS, part_starts
 from physics.world import body_inv_inertia
 
 
@@ -498,6 +499,114 @@ def test_star_17_and_tree_at_joint_cap_1t_eq_8t() raises:
         assert_true(_bits(v1.x) == _bits(v8.x) and _bits(v1.y) == _bits(v8.y) and _bits(v1.z) == _bits(v8.z))
         assert_true(_bits(o1.x) == _bits(o8.x) and _bits(o1.y) == _bits(o8.y) and _bits(o1.z) == _bits(o8.z) and _bits(o1.w) == _bits(o8.w))
         assert_true(_bits(a1.x) == _bits(a8.x) and _bits(a1.y) == _bits(a8.y) and _bits(a1.z) == _bits(a8.z))
+
+
+def _ball(p: Vec3f, r: Float32, m: Float32) -> BodyDesc:
+    var d = BodyDesc.dynamic_sphere(p, r, m)
+    d.linear_damping = 0.0
+    d.angular_damping = 0.0
+    return d
+
+
+def test_a_large_net_falls_with_closed_joints() raises:
+    """The net of bench/physics/scenes.c. Its joints by color alone would open by 0.85 mm."""
+    var w, bank = rig(-9.81, 1800)
+    var ids = List[UInt64]()
+    for i in range(900):
+        var p = Vec3f(Float32(i % 30), 0, Float32(i // 30))
+        ids.append(physics_spawn_body(w, BodyDesc.static_sphere(p, 0.25) if i < 30 else _ball(p, 0.25, 1)))
+        if i >= 30:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 30], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5))
+            if i % 30 > 0:
+                _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 1], ids[i], Vec3f(0.5, 0, 0), Vec3f(-0.5, 0, 0))
+    var worst = Float32(0)
+    for _ in range(120):
+        physics_step(w, bank, DT)
+        for k in range(bank.joint_count):
+            worst = max(worst, _gap(w, bank, k))
+    assert_true(worst < Float32(0.35e-3), String("worst joint in m: ", worst))
+
+
+def _spin_net_with_hub() -> Tuple[PhysicsWorld, PhysicsJointBank, List[UInt64]]:
+    """A free net of 17 by 19 balls that turns in its plane, and a hub above it that is tied to 41 of them. The first
+    of these joints carries the hub and 40 close loops, more than there are colors."""
+    var w, bank = rig(0, 800)
+    var ids = List[UInt64]()
+    var spin = Vec3f(0, 0.3, 0)
+    for i in range(324):
+        var p = Vec3f(Float32(i % 19) - 9, 0, Float32(i // 19) - 8) if i < 323 else Vec3f(0, 2, 0)
+        ids.append(physics_spawn_body(w, _ball(p, 0.25, 1 + Float32(i % 3))))
+        physics_set_velocity(w, ids[i], Vec3f(1, 0, 0) + spin.cross(p))
+        physics_set_angular_velocity(w, ids[i], spin)
+        if i < 323 and i >= 19:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 19], ids[i], Vec3f(0, 0, 0.5), Vec3f(0, 0, -0.5), 0.0, 1.0)
+        if i < 323 and i % 19 > 0:
+            _ = physics_joint_add(bank, JOINT_DISTANCE, ids[i - 1], ids[i], Vec3f(0.5, 0, 0), Vec3f(-0.5, 0, 0), 0.0, 1.0)
+    for i in range(41):
+        var x = i % 7 - 3
+        var z = i // 7 - 3
+        var arm = Vec3f(Float32(x), -2, Float32(z))
+        _ = physics_joint_add(bank, JOINT_DISTANCE, ids[323], ids[(z + 8) * 19 + x + 9], arm, Vec3f(0, 0, 0), 0.0, 1.0)
+    return (w^, bank^, ids^)
+
+
+def test_a_hub_with_more_joints_than_colors_stays_closed() raises:
+    var w1, b1, ids = _spin_net_with_hub()
+    var w8, b8, ids8 = _spin_net_with_hub()
+    assert_equal(len(ids), len(ids8))
+    var start = _net_totals(w1, ids)
+    var worst = Float32(0)
+    var place = String()
+    for step in range(120):
+        physics_step(w1, b1, DT)
+        physics_step(w8, b8, DT, _dispatch_8t)
+        for k in range(b1.joint_count):
+            var gap = _gap(w1, b1, k)
+            if gap > worst:
+                worst = gap
+                place = String("worst joint in m: ", gap, ", joint ", k, " in step ", step)
+    # The hub takes the 29 colors that its balls have left. The other 11 joints that close loops at it are the rest.
+    assert_equal(b1.strips, 1)
+    assert_equal(b1.seam_colors, CLOSING_COLORS)
+    assert_equal(b1.tile_count - Int(part_starts(b1)[unsafe_offset=b1.strips + b1.seam_colors]), 11)
+    assert_true(worst < Float32(3e-3), place)
+    var end = _net_totals(w1, ids)
+    assert_true((end[0] - start[0]).length() < start[0].length() * Float32(1e-4))
+    assert_true((end[1] - start[1]).length() < start[1].length() * Float32(1e-3))
+    for id in ids:
+        for d in [
+            physics_get_position(w1, id) - physics_get_position(w8, id),
+            physics_get_velocity(w1, id) - physics_get_velocity(w8, id),
+            physics_get_angular_velocity(w1, id) - physics_get_angular_velocity(w8, id),
+        ]:
+            assert_true(d.x == 0 and d.y == 0 and d.z == 0)
+
+
+def test_a_ring_of_balls_with_one_stiffer_joint_stays_closed() raises:
+    """A hinge or a fixed joint among ball joints. The fixed one reads the orientation of the balls in every substep."""
+    for kind in [JOINT_HINGE, JOINT_FIXED]:
+        var w, bank = rig(0)
+        var ids = List[UInt64]()
+        var at = List[Vec3f]()
+        for i in range(8):
+            var a = Float32(i) * Float32(6.2831853 / 8.0)
+            at.append(Vec3f(cos(a), sin(a), 0))
+            ids.append(physics_spawn_body(w, _ball(at[i], 0.2, 1)))
+            var spin = Vec3f(0, 0.5, 2)
+            physics_set_velocity(w, ids[i], spin.cross(at[i]) + Vec3f(0, 0, 0.3 if i == 2 else Float32(0)))
+            physics_set_angular_velocity(w, ids[i], spin)
+        for i in range(8):
+            var next = (i + 1) % 8
+            var arm = (at[next] - at[i]) * 0.5
+            _ = physics_joint_add(bank, kind if i == 0 else JOINT_DISTANCE, ids[i], ids[next], arm, arm * -1.0, 0.0, 1.0)
+        for _ in range(300):
+            physics_step(w, bank, DT)
+            for k in range(8):
+                assert_true(_gap(w, bank, k) < Float32(2e-3))
+            var qa = physics_get_orientation(w, ids[0])
+            var qb = physics_get_orientation(w, ids[1])
+            assert_true(qa.rotate_vec3(Vec3f(0, 0, 1)).dot(qb.rotate_vec3(Vec3f(0, 0, 1))) > Float32(0.9999))
+            assert_true(kind == JOINT_HINGE or abs(qa.dot(qb)) > Float32(0.9999))
 
 
 def test_soft_spring_loop_mixed_bodies_and_nonzero_rest_scalar() raises:

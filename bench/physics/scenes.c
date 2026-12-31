@@ -259,12 +259,21 @@ static double pit_worst_ms(void)
     return worst;
 }
 
-static double pit_same_bits(void)
+static void build_column(int count)
+{
+    open_world(G, 0.6f, 0);
+    ground();
+    for (int i = 0; i < count; i++) box(0, 0.25f + 0.5f * i, 0, 0.25f, 1);
+}
+
+static void build_column_40(void) { build_column(40); }
+
+static double same_bits(void (*build)(void))
 {
     uint64_t hash[2] = {0, 0};
     for (int k = 0; k < 2; k++) {
         threads = k == 0 ? 1 : 8;
-        build_pit();
+        build();
         run(120);
         for (int i = 0; i < bodies; i++) {
             BodyState s = state(i);
@@ -274,6 +283,12 @@ static double pit_same_bits(void)
     }
     return hash[0] == hash[1];
 }
+
+static double pit_same_bits(void) { return same_bits(build_pit); }
+static double net_same_bits(void) { return same_bits(build_net); }
+static double block_same_bits(void) { return same_bits(build_block); }
+static double pyramid_same_bits(void) { return same_bits(build_pyramid); }
+static double column_same_bits(void) { return same_bits(build_column_40); }
 
 /* Scenes with a known answer */
 
@@ -414,15 +429,33 @@ static double chain_1000(void) { return chain_stretch(100); }
 
 static double column_drift(int count)
 {
-    open_world(G, 0.6f, 0);
-    ground();
-    for (int i = 0; i < count; i++) box(0, 0.25f + 0.5f * i, 0, 0.25f, 1);
+    build_column(count);
     run(1200);
     return drift_mm();
 }
 
+/* 40 boxes of two kinds in turn, given by their half sizes and their mass */
+static double uneven_column_drift(Vec even, float even_mass, Vec odd, float odd_mass)
+{
+    open_world(G, 0.6f, 0);
+    ground();
+    float y = 0;
+    for (int i = 0; i < 40; i++) {
+        Vec half = i % 2 ? odd : even;
+        put(SHAPE_BOX, 0, y + half.y, 0, half.x, half.y, half.z, i % 2 ? odd_mass : even_mass);
+        y += 2 * half.y;
+    }
+    run(1200);
+    return drift_mm();
+}
+
+static const Vec cube = {0.25f, 0.25f, 0.25f}, slab = {0.4f, 0.1f, 0.25f}, pillar = {0.2f, 0.4f, 0.15f};
+
 static double column_20(void) { return column_drift(20); }
 static double column_40(void) { return column_drift(40); }
+static double column_slabs(void) { return uneven_column_drift(slab, 1, slab, 1); }
+static double column_pillars(void) { return uneven_column_drift(pillar, 1, pillar, 1); }
+static double column_masses(void) { return uneven_column_drift(cube, 5, cube, 1); }
 
 static double bullets_through(void)
 {
@@ -459,6 +492,10 @@ static const Row rows[] = {
     {"Drift of the pyramid in 5 s, mm", "0", pyramid_drift, 0},
     {"Worst joint of the net after 5 s, mm", "0", net_error, 0},
     {"Same bits in the pit with 1 and 8 threads", "1", pit_same_bits, 0},
+    {"Same bits in the net with 1 and 8 threads", "1", net_same_bits, 0},
+    {"Same bits in the block with 1 and 8 threads", "1", block_same_bits, 0},
+    {"Same bits in the pyramid with 1 and 8 threads", "1", pyramid_same_bits, 0},
+    {"Same bits in a column of 40 boxes with 1 and 8 threads", "1", column_same_bits, 0},
     {"Box at 10 m/s, mu 0.5, stops after, m", "10.19", slide, 0},
     {"Creep of a box on a 25 degree ramp in 10 s, mm", "0", creep, 0},
     {"Ball that rolls down a ramp, share of its speed", "1", roll, 0},
@@ -472,6 +509,9 @@ static const Row rows[] = {
     {"The same with 1000 times, mm", "0", chain_1000, 0},
     {"Drift of a column of 20 boxes in 20 s, mm", "0", column_20, 0},
     {"The same with 40 boxes, mm", "0", column_40, 0},
+    {"With 40 slabs of 0.8 x 0.2 x 0.5 m, mm", "0", column_slabs, 0},
+    {"With 40 pillars of 0.4 x 0.8 x 0.3 m, mm", "0", column_pillars, 0},
+    {"With 40 boxes of 5 kg and 1 kg in turn, mm", "0", column_masses, 0},
     {"Balls at 200 m/s that cross a 2 cm wall, %", "0", bullets_through, 0},
 };
 

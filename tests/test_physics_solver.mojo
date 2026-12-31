@@ -207,6 +207,76 @@ def test_columns_of_40_boxes_stand() raises:
         physics_world_destroy(w, free)
 
 
+def softness(h: Vec3f, x: Float32, z: Float32) -> Float32:
+    """Share of the four corners of a face of half sizes `x` and `z` in how far a body of half sizes `h` gives way."""
+    return 1 + 3 * z * z / (h.y * h.y + h.z * h.z) + 3 * x * x / (h.x * h.x + h.y * h.y)
+
+
+def expected_sag(half: List[Vec3f], mass: List[Float32]) -> Float32:
+    """How far the top of a column sinks on contact springs of 60 Hz, or 120 Hz against the fixed floor."""
+    var w2 = Float32(142122.3)  # (2 pi 60)^2
+    var load = Float32(0)
+    var sag = Float32(0)
+    for i in range(len(half) - 1, -1, -1):
+        load += mass[i] * G
+        if i == 0:
+            sag += load * softness(half[0], half[0].x, half[0].z) / mass[0] / (16 * w2)
+            continue
+        var x = min(half[i].x, half[i - 1].x)
+        var z = min(half[i].z, half[i - 1].z)
+        sag += load * (softness(half[i], x, z) / mass[i] + softness(half[i - 1], x, z) / mass[i - 1]) / (4 * w2)
+    return sag
+
+
+def test_uneven_columns_of_40_sag_by_their_springs() raises:
+    """Slabs, pillars, cubes and slabs in turn, cubes of 5 kg and 1 kg in turn, 40 kg on cubes of 1 kg, and cube hulls."""
+    var w = world(256, floor=False)
+    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, -1, 0), Vec3f(100, 1, 100), 0, 0.6))
+    var cube = Vec3f(0.25, 0.25, 0.25)
+    var slab = Vec3f(0.4, 0.1, 0.25)
+    var corners = List[Vec3f]()
+    for i in range(8):
+        corners.append(Vec3f(Float32(0.25) if i & 1 == 0 else Float32(-0.25), Float32(0.25) if i & 2 == 0 else Float32(-0.25), Float32(0.25) if i & 4 == 0 else Float32(-0.25)))
+    var hull = PhysicsHull()
+    assert_equal(physics_hull_build(hull, Pointer[Vec3f, ImmAnyOrigin](unsafe_from_address=Int(corners.unsafe_ptr())), 8), Int32(0))
+    var expected = List[Float32]()
+    var seed = UInt32(7)
+    for kind in range(6):
+        var half = List[Vec3f]()
+        var mass = List[Float32]()
+        var y = Float32(0)
+        for i in range(40):
+            half.append(slab if kind == 0 or (kind == 2 and i % 2 == 1) else (Vec3f(0.2, 0.4, 0.15) if kind == 1 else cube))
+            mass.append(Float32(5) if kind == 3 and i % 2 == 0 else (Float32(40) if kind == 4 and i == 39 else Float32(1)))
+            var out = Array[Float32, 2](fill=0)
+            for k in range(2):
+                seed = seed * 1664525 + 1013904223
+                out[k] = 0.005 * (Float32(Int(seed >> 8)) / 8388608 - 1)
+            var p = Vec3f(4 * Float32(kind) + out[0], y + half[i].y, out[1])
+            y += 2 * half[i].y
+            if kind == 5:
+                _ = physics_spawn_hull(w, hull, p, mass=1, restitution=0, friction=0.6)
+            else:
+                var body = BodyDesc.dynamic_box(p, half[i], mass[i], 0, 0.6)
+                body.linear_damping = 0
+                body.angular_damping = 0
+                _ = physics_spawn_body(w, body)
+        expected.append(expected_sag(half, mass))
+    var start = places(w)
+    for _ in range(600):
+        physics_step(w, DT)
+        assert_true(farthest(w, start, 0) < Float32(0.25))
+    var end = places(w)
+    for kind in range(6):
+        var top = 40 * (kind + 1)
+        var sag = start[top].y - end[top].y
+        assert_true(
+            abs(sag - expected[kind]) < 0.03 * expected[kind], String("column ", kind, " sank ", sag, ", expected ", expected[kind])
+        )
+    physics_world_destroy(w, free)
+    _ = (hull.vertex_count, len(corners))
+
+
 def test_columns_on_a_slope_fall_past_their_balance() raises:
     # The center of ten boxes leaves their base at 5.7 degrees
     for degrees, seconds in [(3, 20), (7, 2)]:

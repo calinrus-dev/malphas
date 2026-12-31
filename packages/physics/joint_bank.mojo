@@ -228,6 +228,9 @@ struct PhysicsJointBank(Movable):
     var tile_link: Int     # The link whose rows the first one takes
     var tile_bodies: Int   # Tiles of the bodies they move
     var single_joints: Int  # Joints of loops outside them
+    var strips: Int        # Parts of the tiles that share no moving body (see joint_strips.mojo)
+    var seam_colors: Int   # Parts after them, whose own joints share none
+    var loop_jobs: Int     # Threads for which the tiles of the last step had work
 
     @staticmethod
     def empty() -> Self:
@@ -260,6 +263,9 @@ struct PhysicsJointBank(Movable):
         self.tile_link = 0
         self.tile_bodies = 0
         self.single_joints = 0
+        self.strips = 0
+        self.seam_colors = 0
+        self.loop_jobs = 0
 
     @always_inline
     def joints(self) -> Pointer[PhysicsJoint, MutUntrackedOrigin]:
@@ -308,6 +314,12 @@ struct PhysicsJointBank(Movable):
     @always_inline
     def events(self) -> Pointer[PhysicsEvent, MutUntrackedOrigin]:
         return Pointer[PhysicsEvent, MutUntrackedOrigin](unsafe_from_address=self.events_ptr)
+
+
+@always_inline
+def joints_at(address: Int) -> Pointer[PhysicsJointBank, MutAnyOrigin]:
+    """The bank behind `LoopArgs.at`."""
+    return Pointer[PhysicsJointBank, MutAnyOrigin](unsafe_from_address=address)
 
 
 @always_inline
@@ -581,7 +593,7 @@ def physics_joint_remove(mut world: PhysicsWorld, mut bank: PhysicsJointBank, jo
 def drop_joined_pairs(world: PhysicsWorld, bank: PhysicsJointBank, count: Int) -> Int:
     """Removes the pairs held by an enabled joint from the first `count` sorted entries of
     `arrays.pairs`: joined bodies overlap at their joint and do not collide. Returns the new count."""
-    if bank.joint_count == 0:
+    if bank.joint_count == 0 or count == 0:
         return count
     var keys = world.u64_col(world.arrays.pairs)
     comptime JOINED = UInt64(1) << 31  # Above every body index, so marked entries stay in order

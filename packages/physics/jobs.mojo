@@ -1,7 +1,8 @@
 """Splits the loops of a step over the threads of the host.
 
 The caller of a step runs it and gathers other threads for phases: loops with little for one thread to do
-in between. The caller opens the loops one after another, and the others take blocks of the open one. They
+in between. The caller opens the loops one after another. Each thread has a run of neighboring blocks, the same
+share in every loop, so that what it works on stays in its cache, and then takes what the others have left. They
 go back to the host at the end of the phase, or before it if they would only wait for the caller. The host
 lets them sleep.
 
@@ -31,12 +32,15 @@ comptime PAIR_GRAIN: Int = 32
 comptime PATCH_GRAIN: Int = 32
 comptime TILE_GRAIN: Int = 4   # Even, because contact tiles are solved in twos
 
-# Parts of the ticket: the end of the phase, the threads that share it, the blocks of the open loop and the next one
+# Parts of the ticket: the end of the phase, the threads that share it and the number of the open loop
 comptime PHASE_OVER: UInt64 = 1 << 63
 comptime JOBS_SHIFT: UInt64 = 56
-comptime BLOCKS_SHIFT: UInt64 = 32
-comptime BLOCKS_MASK: UInt64 = 0xFFFFFF
-comptime NEXT_BLOCK: UInt64 = 0xFFFFFFFF
+
+# A run of blocks is one word: the next block, and above it the end of the run. So a thread that comes late from the
+# last loop takes a valid block of the open one, or none.
+comptime RUN_END_SHIFT: UInt64 = 32
+comptime RUN_NEXT: UInt64 = 0xFFFFFFFF
+comptime RUN_WORDS: Int = 8  # Each run has a cache line of its own
 
 
 comptime LoopBody = def(PhysicsWorld, LoopArgs, Int, Int) thin -> Int
@@ -49,6 +53,15 @@ struct _Line[dtype: DType]:
 
     def __init__(out self):
         self.value = Atomic[Scalar[Self.dtype]](Scalar[Self.dtype](0))
+
+
+@align(64)
+struct _Runs:
+    """The blocks of the open loop that each thread starts with."""
+    var words: Array[UInt64, MAX_JOBS * RUN_WORDS]
+
+    def __init__(out self):
+        self.words = Array[UInt64, MAX_JOBS * RUN_WORDS](fill=0)
 
 
 def _no_loop(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
@@ -110,6 +123,7 @@ struct StepCrew:
     var jobs: Int  # How many of them share its loops
     var split: Bool  # The last loop ran in blocks
     var loop: _OpenLoop
+    var runs: _Runs
     var ticket: _Line[DType.uint64]
     var done: _Line[DType.uint32]    # Blocks that the other threads have finished
     var sum: _Line[DType.int64]      # Of what the blocks return
@@ -123,6 +137,7 @@ struct StepCrew:
         self.jobs = 0
         self.split = False
         self.loop = _OpenLoop()
+        self.runs = _Runs()
         self.ticket = _Line[DType.uint64]()
         self.done = _Line[DType.uint32]()
         self.sum = _Line[DType.int64]()
@@ -187,6 +202,34 @@ def _run_block(crew: CrewPtr, block: Int):
 
 
 @always_inline
+def _run_of(crew: CrewPtr, job: Int) -> Pointer[Atomic[UInt64], MutAnyOrigin]:
+    return Pointer(to=crew[].runs.words[job * RUN_WORDS]).unsafe_bitcast[Atomic[UInt64]]()
+
+
+@always_inline
+def _take_block(crew: CrewPtr, job: Int) -> Int:
+    """The next block of a run, or -1. The load leaves the line of an empty run in the caches of the others."""
+    var word = _run_of(crew, job)[].load[ordering=Ordering.relaxed]()
+    if (word & RUN_NEXT) >= (word >> RUN_END_SHIFT):
+        return -1
+    # The loop can have changed since the load. What counts is the block that this call takes.
+    word = _run_of(crew, job)[].fetch_add[ordering=Ordering.acquire_release](1)
+    return Int(word & RUN_NEXT) if (word & RUN_NEXT) < (word >> RUN_END_SHIFT) else -1
+
+
+@always_inline
+def _finish_run(crew: CrewPtr, job: Int) -> Int:
+    """Works on a run until it is empty. Returns how many blocks this thread took."""
+    var count = 0
+    while True:
+        var block = _take_block(crew, job)
+        if block < 0:
+            return count
+        _run_block(crew, block)
+        count += 1
+
+
+@always_inline
 def can_share(crew: CrewPtr, jobs: Int) -> Bool:
     """Whether a loop with work for `jobs` threads gets more than one."""
     return crew[].jobs > 1 if crew[].gathered else jobs > 1 and Bool(crew[].host)
@@ -216,17 +259,21 @@ def run_loop[body: LoopBody](
 
 
 def _share_loop(crew: CrewPtr):
-    """Opens the loop, takes blocks like the others and waits for the last one."""
+    """Opens the loop, takes blocks like the others and waits for the last one. Every run is empty before, because all
+    blocks of the last loop are done. The one of this thread gets a block at least, and it can finish the loop alone."""
     var blocks = (crew[].loop.count + crew[].loop.grain - 1) // crew[].loop.grain
+    var jobs = crew[].jobs
     crew[].done.value.store[ordering=Ordering.relaxed](0)
-    crew[].ticket.value.store[ordering=Ordering.release](UInt64(crew[].jobs) << JOBS_SHIFT | UInt64(blocks) << BLOCKS_SHIFT)
-    var own = 0
-    while True:
-        var block = Int(crew[].ticket.value.fetch_add[ordering=Ordering.acquire_release](1) & NEXT_BLOCK)
-        if block >= blocks:
-            break
-        _run_block(crew, block)
-        own += 1
+    for job in range(jobs):
+        var first = (job * blocks + jobs - 1) // jobs
+        var end = ((job + 1) * blocks + jobs - 1) // jobs
+        _run_of(crew, job)[].store[ordering=Ordering.release](UInt64(end) << RUN_END_SHIFT | UInt64(first))
+    _ = crew[].ticket.value.fetch_add[ordering=Ordering.release](1)
+    var own = _finish_run(crew, 0)
+    for job in range(1, jobs):
+        if Int(crew[].done.value.load[ordering=Ordering.acquire]()) == blocks - own:
+            return
+        own += _finish_run(crew, job)
     while Int(crew[].done.value.load[ordering=Ordering.acquire]()) != blocks - own:
         _pause()
 
@@ -271,25 +318,24 @@ def _join[phase: Phase](address: UInt64, begin: UInt32, end: UInt32, worker: UIn
     set_float_mode(mode)
 
 
-@always_inline
-def _has_block(ticket: UInt64) -> Bool:
-    return ticket < PHASE_OVER and (ticket & NEXT_BLOCK) < ((ticket >> BLOCKS_SHIFT) & BLOCKS_MASK)
-
-
 def _help(crew: CrewPtr, worker: UInt64):
-    """Works on the loops that the leader opens until the phase is over or goes on without this worker."""
+    """Works on the loops that the leader opens until the phase is over or goes on without this worker. It reports its
+    blocks once it finds no more, and until then the loop stays open. Workers with the same number share a run."""
+    var seen = UInt64(0)
     while True:
         var t = crew[].ticket.value.load[ordering=Ordering.acquire]()
         if worker >= t >> JOBS_SHIFT or t >= PHASE_OVER:
             return
-        if not _has_block(t):
+        if t == seen:
             _pause()
             continue
-        # The loop can have changed since the load. What counts is the block that this call takes.
-        t = crew[].ticket.value.fetch_add[ordering=Ordering.acquire_release](1)
-        if _has_block(t):
-            _run_block(crew, Int(t & NEXT_BLOCK))
-            _ = crew[].done.value.fetch_add[ordering=Ordering.release](1)
+        seen = t
+        var jobs = Int(t >> JOBS_SHIFT)
+        var count = 0
+        for k in range(jobs):
+            count += _finish_run(crew, (Int(worker) + k) % jobs)
+        if count > 0:
+            _ = crew[].done.value.fetch_add[ordering=Ordering.release](UInt32(count))
 
 
 @always_inline
@@ -302,5 +348,5 @@ def jobs_worth(shared: Int, alone: Int) -> Int:
 def dismiss(crew: CrewPtr, jobs: Int):
     """Between two loops of a phase, sends all but `jobs` threads back to the host."""
     if crew[].gathered and jobs < crew[].jobs:
+        _ = crew[].ticket.value.fetch_sub[ordering=Ordering.release](UInt64(crew[].jobs - jobs) << JOBS_SHIFT)
         crew[].jobs = jobs
-        crew[].ticket.value.store[ordering=Ordering.release](UInt64(jobs) << JOBS_SHIFT)

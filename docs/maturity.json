@@ -104,7 +104,7 @@
         { "label": "examples/sim_batch", "path": "examples/sim_batch/README.md" },
         { "label": "bench/PHYSICS", "path": "bench/PHYSICS.md" }
       ],
-      "known_limit": "Unbraced 40-box columns sag 108 mm with sleep disabled; one thread solves joints in loops, so the 870-net takes as long at 8T as at 1T.",
+      "known_limit": "Unbraced 40-box columns sag 108 mm with sleep disabled; threads share ball joints in loops from 512 on, at most four of them in the 870-net, and other joints in loops stay on one.",
       "checks": {
         "file_exists": [
           "packages/physics/world.mojo",

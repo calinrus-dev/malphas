@@ -142,9 +142,9 @@ def gather_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W
 
 
 @always_inline
-def _store_row[only_moving: Bool](base: RowPtr, idx: UInt32, low: RowHalf, high: RowHalf):
-    comptime if only_moving:
-        if low[3] == Float32(0.0):
+def _store_row[some: Bool](base: RowPtr, idx: UInt32, chosen: Bool, low: RowHalf, high: RowHalf):
+    comptime if some:
+        if not chosen:
             return
     var row = base.unsafe_offset(Int(idx) * STATE_FLOATS)
     row.unsafe_store[width=4](0, low)
@@ -153,17 +153,30 @@ def _store_row[only_moving: Bool](base: RowPtr, idx: UInt32, low: RowHalf, high:
 
 @always_inline
 def scatter_motion[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W], block: RowLanes[W]):
-    """Stores the velocities of the bodies with mass. Every thread reads the fixed ones and the one
-    that stands in for an empty lane, so none writes them."""
-    if block.d.gt(SIMD[DType.float32, W](0.0)).reduce_and():
-        scatter_row(world, idx, 0, block)
-    else:
-        scatter_row[only_moving=True](world, idx, 0, block)
+    """Stores the velocities of the bodies with mass."""
+    scatter_moving(world, idx, 0, block, block.d.gt(SIMD[DType.float32, W](0.0)))
 
 
 @always_inline
-def scatter_row[W: SIMDLength, //, only_moving: Bool = False](
-    world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W]
+def scatter_moving[W: SIMDLength, //](
+    world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W], moving: SIMD[DType.bool, W]
+):
+    """Stores one state row of the bodies in `moving`, which have mass. Every thread reads the fixed ones and the one
+    that stands in for an empty lane, so none writes them."""
+    if moving.reduce_and():
+        _scatter_lanes[False](world, idx, row, block, moving)
+    else:
+        _scatter_lanes[True](world, idx, row, block, moving)
+
+
+@always_inline
+def scatter_row[W: SIMDLength, //](world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W]):
+    _scatter_lanes[False](world, idx, row, block, SIMD[DType.bool, W](fill=True))
+
+
+@always_inline
+def _scatter_lanes[W: SIMDLength, //, some: Bool](
+    world: PhysicsWorld, idx: SIMD[DType.uint32, W], row: Int, block: RowLanes[W], chosen: SIMD[DType.bool, W]
 ):
     var base = state_row(world, 0, row)
     comptime for i in range(0, W, TILE_WIDTH):
@@ -175,14 +188,14 @@ def scatter_row[W: SIMDLength, //, only_moving: Bool = False](
             block.e.slice[TILE_WIDTH, offset=i](), block.f.slice[TILE_WIDTH, offset=i](),
             block.g.slice[TILE_WIDTH, offset=i](), block.h.slice[TILE_WIDTH, offset=i](),
         )
-        _store_row[only_moving](base, idx[i + 0], p0.slice[4, offset=0](), q0.slice[4, offset=0]())
-        _store_row[only_moving](base, idx[i + 1], p1.slice[4, offset=0](), q1.slice[4, offset=0]())
-        _store_row[only_moving](base, idx[i + 2], p2.slice[4, offset=0](), q2.slice[4, offset=0]())
-        _store_row[only_moving](base, idx[i + 3], p3.slice[4, offset=0](), q3.slice[4, offset=0]())
-        _store_row[only_moving](base, idx[i + 4], p0.slice[4, offset=4](), q0.slice[4, offset=4]())
-        _store_row[only_moving](base, idx[i + 5], p1.slice[4, offset=4](), q1.slice[4, offset=4]())
-        _store_row[only_moving](base, idx[i + 6], p2.slice[4, offset=4](), q2.slice[4, offset=4]())
-        _store_row[only_moving](base, idx[i + 7], p3.slice[4, offset=4](), q3.slice[4, offset=4]())
+        _store_row[some](base, idx[i + 0], chosen[i + 0], p0.slice[4, offset=0](), q0.slice[4, offset=0]())
+        _store_row[some](base, idx[i + 1], chosen[i + 1], p1.slice[4, offset=0](), q1.slice[4, offset=0]())
+        _store_row[some](base, idx[i + 2], chosen[i + 2], p2.slice[4, offset=0](), q2.slice[4, offset=0]())
+        _store_row[some](base, idx[i + 3], chosen[i + 3], p3.slice[4, offset=0](), q3.slice[4, offset=0]())
+        _store_row[some](base, idx[i + 4], chosen[i + 4], p0.slice[4, offset=4](), q0.slice[4, offset=4]())
+        _store_row[some](base, idx[i + 5], chosen[i + 5], p1.slice[4, offset=4](), q1.slice[4, offset=4]())
+        _store_row[some](base, idx[i + 6], chosen[i + 6], p2.slice[4, offset=4](), q2.slice[4, offset=4]())
+        _store_row[some](base, idx[i + 7], chosen[i + 7], p3.slice[4, offset=4](), q3.slice[4, offset=4]())
 
 
 @always_inline

@@ -1,10 +1,9 @@
 """What the joints of a tree do in a substep, and the trees that touch nothing through all of them."""
 
-from std.memory import Pointer
 from math.vec import Vec3f
 from .dynamics import integrate_positions, integrate_velocities, load_motion
 from .jobs import LoopArgs
-from .joint_bank import JOINT_DISTANCE, JOINT_SLIDER, PhysicsJointBank, TreeSpan
+from .joint_bank import JOINT_DISTANCE, JOINT_SLIDER, PhysicsJointBank, TreeSpan, joints_at
 from .joint_tree import (
     AIM, CLOSE, NODE_MOTION, NODE_SENT, STOP, _row, fold_tree, is_line, move_tree, settle_drives, solve_tree,
 )
@@ -114,7 +113,7 @@ def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: Tree
 
 def step_free_trees(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
     """Takes some runs of free trees through all the substeps of the step."""
-    ref bank = Pointer[PhysicsJointBank, MutAnyOrigin](unsafe_from_address=args.at)[]
+    ref bank = joints_at(args.at)[]
     for i in range(begin, end):
         var run = tree_runs(world)[unsafe_offset=i]
         for substep in range(args.first):
