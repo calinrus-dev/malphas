@@ -229,6 +229,32 @@ class PreflightOracleTest(unittest.TestCase):
                 self.assertEqual((result["reason"], result["base_clean"]), ("base_environment_broken", 0), result)
                 self.assertEqual(result["overlaid_tests"], sorted([driver, renamed]))
 
+    def test_missing_driver_is_recognized_with_either_quote(self):
+        for quoted, broken in (
+            ("'/tmp/obrien/scripts/test_app.py'", True),
+            ("'scripts/test_my-app.v.py'", True),
+            ("\"/tmp/o'brien/scripts/test_app.py\"", True),
+            ("\"/tmp/o'brien/scripts/test_my-app.v.py\"", True),
+            ("\"/tmp/o'brien/scripts/other.py\"", False),
+            ("\"/tmp/o'brien/scripts/test_d/x.py\"", False),
+            ("\"/tmp/obrien/scripts/test_app.py'", False),
+            ("'/tmp/obrien/scripts/test_app.py\"", False),
+        ):
+            with self.subTest(quoted):
+                line = f"python3: can't open file {quoted}: [Errno 2] No such file or directory"
+                run = preflight.OracleRun(2, f"{line}\n")
+                self.assertEqual(preflight.broken_environment(run, ROOT, "HEAD"), line if broken else "")
+
+    def test_a_nested_file_under_scripts_is_present_on_the_base(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _commit(repo, {"app.py": "", "scripts/test_d/vendored.py": "", "scripts/test_extra.py": ""})
+            _commit(repo, {"app.py": "import vendored, test_extra\n"})
+            self.assertFalse(preflight._new_in_pr(repo, "HEAD~1", "vendored"))
+            self.assertTrue(preflight._new_in_pr(repo, "HEAD~1", "test_extra"))
+            run = preflight.OracleRun(1, "ModuleNotFoundError: No module named 'vendored'\n")
+            self.assertIn("vendored", preflight.broken_environment(run, repo, "HEAD~1"))
+
     def test_gates_and_suites_of_the_pr_are_not_laid_over_the_base(self):
         for gate in sorted(preflight.SAFE_GATE_SCRIPTS | preflight.SAFE_SUITE_SCRIPTS.keys()):
             with self.subTest(gate):
