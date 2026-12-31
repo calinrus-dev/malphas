@@ -21,4 +21,4 @@ struct Slots[count: Int](Copyable, Movable, PersistedComponent):
     var used: UInt32
 ```
 
-`sim_load_mscene` takes two more output arguments: a `LogText` with the reason of a failure or with what a save would drop, and a `Bool` that tells whether objects of .glb files show as cubes for lack of memory. In the Inspector, a field called `value` of an annotated cold struct keeps `value.` in the names of its own fields.
+`sim_load_mscene` takes one more output argument, a `Bool` that tells whether objects of .glb files show as cubes for lack of memory. `sim_enter_scene` now also requires `save_note`, a `LogText` that names the records of a saved game that do not fit. In the Inspector, a field called `value` of an annotated cold struct keeps `value.` in the names of its own fields.
