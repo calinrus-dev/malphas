@@ -557,9 +557,11 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
     return skin_runtime_show(rt, frame)
 
 
-def skin_runtime_rewind(mut rt: SkinRuntime):
-    """Puts every slot as after loading and takes the poses from their entities. The next sync copies the morph weights."""
+def skin_runtime_rewind(mut rt: SkinRuntime, driven_only: Bool = False):
+    """Puts every slot as after loading and takes the poses from their entities. The next sync copies the morph weights.
+    With `driven_only`, a slot without an entity keeps its state, which no component could give back."""
     for pose in range(SKIN_RUNTIME_POSES if rt.block_ptr != 0 else 0):
+        if driven_only and _slots(rt)[pose].owner == INVALID_ENTITY: continue
         _slots(rt)[pose].owner = INVALID_ENTITY
         if _has_pose(rt, pose): _reset_pose(rt, pose)
 

@@ -178,7 +178,7 @@ def sim_tick(
     _ = scene_step_simulation(world, FIXED_DT, 1, host.dispatch_jobs, Bool(host.dispatch_jobs), host.animate_demo)
     scene_follow_camera(world)
 
-    if clock.rewind_poses: skin_runtime_rewind(skin)
+    if clock.rewind_poses: skin_runtime_rewind(skin, driven_only=True)
     clock.rewind_poses = False
     sim_sync_skins(world, skin, clock.blend)
     var crossed = Array[CrossedCue, SKIN_RUNTIME_POSES * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))

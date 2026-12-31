@@ -97,8 +97,10 @@ def _write_animator(
         a.ik_bone = UInt32(max(Int(cmd.f2), 0))
         a.ik_weight = cmd.f1 if cmd.f1 > Float32(0.0) else Float32(1.0)
         a.ik_target_x = cmd.f3; a.ik_target_y = cmd.f4; a.ik_target_z = cmd.f5
+    elif cmd.arg1 == 4 and state.mode != EDITOR_MODE_EDIT:
+        a.fsm_trigger = UInt32(max(Int(cmd.f0), 0))  # Tick 0 rewinds the pose before it takes this one
     else:
-        return True  # A trigger lives only in the slot
+        return True  # In Edit a trigger only previews, and the saved one stays
     if not ecs_set_typed[SceneAnimator](state.ecs.raw_mut(), alloc_fn, free_fn, owner, cid, a):
         return False
     return state.mode != EDITOR_MODE_EDIT or record_edit(state, owner, alloc_fn, free_fn, cmd.merge_key, cmd.kind)
@@ -137,7 +139,6 @@ def _cmd_set_anim(
         return _cmd_set_morph(state, slot, cmd, alloc_fn, free_fn)
     elif cmd.arg1 == 4:
         skin_runtime_fsm_trigger(state.skin, slot, UInt32(max(Int(cmd.f0), 0)))
-        state.clock.rewind_poses = False  # Only the pose holds the trigger, so tick 0 has to keep it.
         editor_set_status(state, "Animation: FSM trigger fired")
     elif cmd.arg1 == 5:
         var layer_clip = UInt32(max(Int(cmd.f0), 0))

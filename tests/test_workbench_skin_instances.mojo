@@ -16,7 +16,7 @@ from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from renderer.planner import DirtyXformPacket
 from scene.scene_animation import AnimCues
-from scene.scene_components import ANIM_COMP_FLAG_FSM, SceneAnimator, rhi_lookup_scene_comp_ids
+from scene.scene_components import ANIM_COMP_FLAG_FSM, ANIM_COMP_TRIGGER_NONE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, disk_write, run
 from sim_runtime import ProjectIo, sim_change_scene
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
@@ -265,8 +265,9 @@ def check_full_pool(mut s: EditorWorldState, mut f: FrameState, instance: UInt64
     assert_equal(skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, last)).active_clip, UInt32(1))
 
 
-def check_paused_trigger(mut s: EditorWorldState, mut f: FrameState, driver: UInt64) raises:
-    """A trigger that an agent fires before the first tick of Play or of another scene acts in that tick."""
+def check_paused_trigger(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """A trigger that an agent fires before the first tick of Play or of another scene acts in that tick, in place of a
+    saved one. The other object still starts anew."""
     f.dt_seconds = 1.0 / 60.0
     for run_index in range(4):
         assert_true(run(s, f, CMD_PLAY_TOGGLE))
@@ -278,17 +279,35 @@ def check_paused_trigger(mut s: EditorWorldState, mut f: FrameState, driver: UIn
         assert_equal(s.clock.ticks, UInt64(0))
         var a = animator(s, driver)
         a.flags = ANIM_COMP_FLAG_FSM
+        if run_index % 2 == 1: a.fsm_trigger = 0  # As saved with the scene
         var cid = rhi_lookup_scene_comp_ids(s.ecs).animator_cid
         assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, driver, cid, a))
         var target = object_arg(driver) if run_index % 2 == 0 else String('"slot":0')
         assert_true(_tool(s, f, String('{"tool":"set_animation",') + target + ',"action":4,"value":1}'))
+        var b = animator(s, instance)
+        assert_equal(b.clip_index, UInt32(1))
+        b.clip_index = 0; b.blend_duration = 0.5
+        assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, instance, cid, b))
         draw(s, f)
         assert_true(_tool(s, f, '{"tool":"play_step"}'))
         draw(s, f)
         assert_equal(s.clock.ticks, UInt64(1))
         assert_equal(_graph_at(s.skin, 0)[].fsm.current_state, 1, String("run ", run_index))
+        assert_equal(animator(s, driver).fsm_trigger, ANIM_COMP_TRIGGER_NONE)
+        assert_equal(skin_runtime_state(s.skin, FIRST_INSTANCE)[11], Float32(0.0), String("run ", run_index))
         assert_true(run(s, f, CMD_PLAY_STOP))
         draw(s, f)
+
+    # Without an object only the slot can hold the trigger.
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    for eid in [instance, driver]: assert_true(s.ecs.remove[SceneAnimator](Entity.from_raw(eid)))
+    assert_true(_tool(s, f, '{"tool":"set_animation","slot":0,"action":4,"value":1}'))
+    assert_true(_tool(s, f, '{"tool":"play_step"}'))
+    draw(s, f)
+    assert_equal((s.clock.ticks, _graph_at(s.skin, 0)[].fsm.current_state), (UInt64(1), 1))
+    assert_true(run(s, f, CMD_PLAY_STOP))
+    draw(s, f)
 
 
 def check_first_frames(mut s: EditorWorldState, mut f: FrameState, instance: UInt64) raises:
@@ -369,7 +388,7 @@ def main() raises:
     check_refusals(s, f, ids[0], ids[1])
     assert_true(run(s, f, CMD_SAVE_SCENE))
     check_first_frames(s, f, ids[0])
-    check_paused_trigger(s, f, ids[1])
+    check_paused_trigger(s, f, ids[0], ids[1])
     check_full_pool(s, f, ids[0], ids[1])
 
     skin_runtime_release(s.skin, f, _test_free_pages)
