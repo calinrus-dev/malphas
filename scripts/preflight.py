@@ -78,7 +78,7 @@ ASSERTION_RE = re.compile(r"^FAILED \(failures=\d+|\b[1-9]\d* failed\b|\bstatic 
 BROKEN_TOOL_RE = re.compile(
     r"^(?:\S*sh: .*not found|.*No such file or directory: '(?:[\w+-]+|[^'\n]*\bdeps/[^'\n]*)'"
     # A driver that the PR deletes or renames is still named by the Pixi task of the base.
-    r"|.*can't open file '(?:[^'\n]*/)?scripts/test_\w+\.py'.*|.*environment directory has moved.*)$",
+    r"|.*can't open file '(?:[^'\n]*/)?scripts/test_[^/'\n]*\.py'.*|.*environment directory has moved.*)$",
     re.MULTILINE,
 )
 BUILD_ERROR_RE = re.compile(
@@ -483,7 +483,8 @@ def _new_in_pr(root: Path, base_ref: str, name: str) -> bool:
         if subprocess.run(["git", "grep", "-qwF", "-e", name, ref, "--", *spec], cwd=root, capture_output=True).returncode == 0:
             return True
         paths = _git(root, "ls-tree", "-r", "-z", "--name-only", ref).split("\0")
-        return any(name in (*Path(path).parts, Path(path).stem) for path in paths if is_product_diff_path(path))
+        paths = [path for path in paths if is_product_diff_path(path) and not fnmatch.fnmatchcase(path, TEST_DRIVER_GLOB)]
+        return any(name in (*Path(path).parts, Path(path).stem) for path in paths)
 
     return present("HEAD") and not present(base_ref)
 

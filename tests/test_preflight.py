@@ -199,7 +199,6 @@ class PreflightOracleTest(unittest.TestCase):
         header = "import sys; sys.path.insert(0, '.'); import app\n"
         passes, strong = f"{header}print('App passed')\n", f"{header}assert app.VALUE == 2\nprint('App passed')\n"
         base = {"app.py": "VALUE = 1\n", driver: passes, "pixi.toml": f'[tasks]\ncheck = "python3 {driver}"\n'}
-        renamed = {"scripts/test_other.py": passes, "pixi.toml": '[tasks]\ncheck = "python3 scripts/test_other.py"\n'}
         for name, before, head, reason, clean in (
             ("strong", passes, {driver: strong}, "ok", 0),
             ("weak", passes, {driver: f"{passes}# Edited.\n"}, "oracle_passed_on_base", 0),
@@ -207,23 +206,34 @@ class PreflightOracleTest(unittest.TestCase):
             ("new driver beside it", passes, {driver: f"{strong}import test_extra\n", "scripts/test_extra.py": ""}, "ok", 0),
             ("absent module named only by the driver", passes,
              {driver: f"{header}if app.VALUE == 1: import vendored\nprint('App passed')\n"}, "base_environment_broken", 0),
-            ("renamed", passes, {driver: None, **renamed}, "base_environment_broken", 0),
+            ("absent name in a new driver", passes,
+             {driver: f"{header}if app.VALUE == 1: from test_zz import absent_name\nprint('App passed')\n", "scripts/test_zz.py": ""},
+             "base_environment_broken", 0),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as td:
                 repo = Path(td)
                 _commit(repo, {**base, driver: before})
-                if head[driver] is None:
-                    (repo / driver).unlink()
-                _commit(repo, {"app.py": "VALUE = 2\n", **{path: text for path, text in head.items() if text is not None}})
+                _commit(repo, {"app.py": "VALUE = 2\n", **head})
                 result = preflight.run_oracle_check(repo, "HEAD~1", "pixi run --frozen check")
                 self.assertEqual((result["reason"], result["base_clean"]), (reason, clean), result)
                 self.assertIn(driver, result["overlaid_tests"])
+
+    def test_a_renamed_test_driver_is_no_evidence(self):
+        for driver in ("scripts/test_app.py", "scripts/test_my-app.py", "scripts/test_app.v.py"):
+            with self.subTest(driver), tempfile.TemporaryDirectory() as td:
+                repo, renamed = Path(td), "scripts/test_other.py"
+                _commit(repo, {driver: "print('App passed')\n", "pixi.toml": f'[tasks]\ncheck = "python3 {driver}"\n'})
+                _git(repo, "mv", driver, renamed)
+                _commit(repo, {"pixi.toml": f'[tasks]\ncheck = "python3 {renamed}"\n'})
+                result = preflight.run_oracle_check(repo, "HEAD~1", "pixi run --frozen check")
+                self.assertEqual((result["reason"], result["base_clean"]), ("base_environment_broken", 0), result)
+                self.assertEqual(result["overlaid_tests"], sorted([driver, renamed]))
 
     def test_gates_and_suites_of_the_pr_are_not_laid_over_the_base(self):
         for gate in sorted(preflight.SAFE_GATE_SCRIPTS | preflight.SAFE_SUITE_SCRIPTS.keys()):
             with self.subTest(gate):
                 base = {gate: "print('PASS GATE')\n", "scripts/test_app.py": "", "pixi.toml": f'[tasks]\ncheck = "python3 {gate}"\n'}
-                head = {gate: "import app\nprint('PASS GATE')\n", "scripts/test_app.py": "# Edited.\n", "scripts/app.py": ""}
+                head = {gate: "import app\nprint('PASS GATE')\n", "scripts/test_app.py": "# Edited.\n", "scripts/app.py": "", "scripts/test_d/x.py": ""}
                 result = self.check(base, head, "pixi run --frozen check")
                 self.assertEqual((result["reason"], result["overlaid_tests"]), ("oracle_passed_on_base", ["scripts/test_app.py"]), result)
                 if gate in preflight.SAFE_GATE_SCRIPTS:
