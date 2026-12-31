@@ -31,7 +31,6 @@ from ecs import Changed, Entity, Query, Read, World
 from ecs.archetype import OBS_ON_SET, entity_generation, entity_index, make_entity_id
 from ecs.handle import Sparse
 from ecs.planar_meta import Cold, _fnv_u64, schema_hash_of
-from ecs.world_layout import HIERARCHY_SCHEMA_HASH
 from ecs.world_memory import free_pages
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import (
@@ -2127,7 +2126,8 @@ def main() raises:
     )
     var hptr = Pointer[HostTable, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))
     assert_equal(malphas_init(hptr), Int32(0))
-    var schema = _fnv_u64(PLAYER_SCHEMA_HASH, HIERARCHY_SCHEMA_HASH)
+    # Literal HIERARCHY_SCHEMA_HASH so the oracle compiles against base before it moved to ecs.world_layout.
+    var schema = _fnv_u64(PLAYER_SCHEMA_HASH, UInt64(0x1B751937A7B3D889))
     assert_equal(_registered()[], schema)
     _registered()[] = 0
     assert_equal(malphas_reload(hptr, pf.world_state_ptr), Int32(0))
