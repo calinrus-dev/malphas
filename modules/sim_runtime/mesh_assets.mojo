@@ -11,11 +11,27 @@ from ecs.world import ecs_get_typed, ecs_set_typed
 from ecs.world_storage import ecs_find_component_by_hash
 from input import fnv1a_64_mix_u32
 from scene.scene_refs import MESH_ASSET_PATH_BYTES, MeshAssetRef, ecs_get_authored_mesh
+from sim_runtime.scene_ids import LogText
 from vfs.archive import vfs_fnv1a_64_span
 
 comptime HOST_PATH_BYTES: Int = 304  # The folder of a project, at most 240 bytes, a slash, a path in it and a zero
 comptime MESH_ASSET_PATH_MAX: Int = HOST_PATH_BYTES - 240 - 2
 comptime RENDER_FLAGS: UInt32 = 0xF0000000  # Of COL_PACKED_META
+comptime MESHES_OUT_OF_MEMORY: StaticString = "Out of memory for .glb files, whose objects show as cubes"
+
+
+@fieldwise_init
+struct MeshAssetLoad(Copyable, Movable):
+    """What `sim_load_mesh_assets` did. An object without its mesh shows a cube of its size."""
+    var shown: Int  # Objects of .glb files, with their mesh or not
+    var lost: Optional[MeshAssetRef]  # The first one whose file or node in it is missing
+    var lacks_memory: Bool  # Some objects have no mesh because `alloc_fn` failed. `lost` leaves them out.
+
+    def add_to(self, mut note: LogText):
+        """Adds the lack of memory to what the host logs, once."""
+        if self.lacks_memory and not note.view().endswith(MESHES_OUT_OF_MEMORY):
+            if note.view(): note.append("; ")
+            note.append(MESHES_OUT_OF_MEMORY)
 
 
 def mesh_asset_path_valid(path: Span[UInt8, _]) -> Bool:
@@ -139,7 +155,8 @@ def _take_files(
     """Hands each file to the host, and keeps its slots at the first entity slot that shows it.
 
     Attempt 0 stages the files for one rebuild of the pools. Attempt 1 loads them one by one, and each rebuild can move
-    those before it. Attempt 2 asks again for those that loaded, which are in the pools and need no rebuild.
+    those before it. Attempt 2 asks again for those that loaded, which need no rebuild unless a file changed on disk.
+    `_live_file` checks the slots again before an object gets them.
     """
     for first in range(1, len(files)):
         if attempt == 2 and files[first].objects == 0:
@@ -185,10 +202,11 @@ def _files_live(host: HostRenderTable, files: Span[_FileSlots, _]) -> Bool:
 def _bind_mesh_assets(
     mut world: World, host: HostRenderTable, cid: Int, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
     files: Span[_FileSlots, _],
-) -> Tuple[Int, Optional[MeshAssetRef]]:
-    """The results of `sim_load_mesh_assets`. Without `files`, every object is missing."""
+) -> MeshAssetLoad:
+    """The results of `sim_load_mesh_assets`. `files` is empty if there was no memory for it."""
     var shown = 0
     var lost = Optional[MeshAssetRef](None)
+    var lacks_memory = False
     var limit = Int(world.raw().next_entity_index)
     for first in range(1, limit):
         var found = _shown_asset(world, first, cid)
@@ -198,6 +216,8 @@ def _bind_mesh_assets(
         var file = (_live_file(host, files[first]) if len(files) != 0 else None).or_else(GlbImport.empty())
         var pages = glb_object_keys(file, alloc_fn)
         var keys = pages.or_else(Span[UInt64, MutUntrackedOrigin]())
+        var starved = len(files) == 0 or (not pages and len(file.instances()) != 0)
+        lacks_memory = lacks_memory or starved
         for idx in range(first, limit):
             var other = _shown_asset(world, idx, cid)
             if not other or not _same_file(other.value(), asset):
@@ -212,7 +232,7 @@ def _bind_mesh_assets(
                 one.node = keys[place]
                 mesh = file.first_mesh_id + object.mesh
                 material = file.first_material_id + object.material
-            elif not lost:
+            elif not starved and not lost:
                 lost = one
             var packed = _packed_slots(world, idx).value()
             var chosen = unpack_material_id(packed[])
@@ -224,21 +244,20 @@ def _bind_mesh_assets(
             shown += 1
         if pages:
             free_fn(keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(keys) * 8))
-    return (shown, lost)
+    return MeshAssetLoad(shown, lost, lacks_memory)
 
 
 def sim_load_mesh_assets(
     mut world: World, host: Optional[HostRenderTable], scene: Pointer[UInt8, ImmAnyOrigin],
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
-) -> Tuple[Int, Optional[MeshAssetRef]]:
+) -> MeshAssetLoad:
     """Gives the objects of a world just read from the file `scene` the meshes and materials of their .glb files.
 
-    Returns how many objects there are, and the first one whose file or node in it is missing. Such an object shows
-    a cube of its size, and finds its mesh again once the file has it.
+    An object whose file or node in it is missing finds its mesh again once the file has it.
     """
     var cid = ecs_find_component_by_hash(world.raw(), schema_hash_of[MeshAssetRef]())
     guard host and cid >= 0 else:
-        return (Int(0), Optional[MeshAssetRef](None))
+        return MeshAssetLoad(0, None, False)
     var limit = Int(world.raw().next_entity_index)
     var bytes = UInt64(limit * size_of[_FileSlots]())
     var pages = alloc_fn(bytes, 64)
@@ -253,4 +272,4 @@ def sim_load_mesh_assets(
     var bound = _bind_mesh_assets(world, host.value(), cid, alloc_fn, free_fn, files)
     if pages:
         free_fn(pages.value(), bytes)
-    return bound
+    return bound^

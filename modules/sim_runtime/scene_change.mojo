@@ -79,7 +79,7 @@ def sim_enter_scene(
     )
     if rc == VFS_OK and is_save:  # The scene is only for a restart.
         next = saved^; sirius_flags = view.header.sirius_flags
-        _ = sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn)
+        sim_load_mesh_assets(next, frame.render_table(), path.value().unsafe_ptr().as_imm(), alloc_fn, free_fn).add_to(note)
         sim_start_world(next, view.header.camera, scene_state_get(world).capture_pointer)  # The project may only ask in its first tick.
     var bodies = PhysicsWorld.empty(); var refused = LogText(); var built = rc == VFS_OK
     if built and section:
