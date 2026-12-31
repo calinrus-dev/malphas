@@ -50,6 +50,7 @@ BLOCK_LAYOUTS = {
     ),
     "MalphasAudioWorld": ("FDTD_IR_MAX_LEN", "TILE_WIDTH"),
     "ClipVoices": ("AUDIO_CLIP_BYTES", "AUDIO_CLIP_VOICES"),  # The size to free, and the voices that a reset lays out again
+    "MusicDeck": ("MUSIC_DECK_BYTES",),  # A reload keeps the pages of the decks
     "EditorIdTable": ("EditorIdSlot",),
     "HudBuffer": ("HudOverlay", "HudQuad", "_BUFFER_BYTES"),  # A reload keeps the HudOverlay of the ECS resource
     "PoseBlend": ("_BLEND_BYTES",),

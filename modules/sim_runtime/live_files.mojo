@@ -2,7 +2,7 @@
 
 from std.sys import size_of
 from abi.host import EVENT_RESIZE, FileEntry, FrameState, HostIoTable
-from audio import MalphasAudioWorld
+from audio import CLIP_PATH_BYTES, MUSIC_DECKS, MalphasAudioWorld, audio_reload_music
 from ecs import World
 from ecs.planar_meta import _fnv_u64, schema_hash_of
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -37,7 +37,7 @@ struct LiveFiles(Movable):
 
     var files: Array[LiveFile, LIVE_FILES]
     var count: Int
-    var clips: Int
+    var sounds: Int  # Clips loaded and tracks started, as of the last call
     var next_s: Float32
     var woken: Bool  # The host saw a change, or the scene is another one
     var settling: Bool  # A change waits for the next check, so the host must not sleep
@@ -46,7 +46,7 @@ struct LiveFiles(Movable):
 
     def __init__(out self):
         self.files = Array[LiveFile, LIVE_FILES](fill=LiveFile(MeshAssetRef.empty(), 0, 0, NOT_SEEN, 0, False))
-        self.count = 0; self.clips = 0; self.next_s = 0.0
+        self.count = 0; self.sounds = 0; self.next_s = 0.0
         self.woken = True; self.settling = False
         self.note = LogText(); self.failed = False
 
@@ -60,20 +60,26 @@ struct LiveFiles(Movable):
         self.note = LogText()
         for ev in frame.input_events(): self.woken = self.woken or ev.kind == EVENT_RESIZE
         var clips = audio.clips.value()[].count if audio.clips else 0
-        self.woken = self.woken or clips != self.clips; self.clips = clips
+        var sounds = clips + (audio.clips.value()[].tracks if audio.clips else 0)
+        self.woken = self.woken or sounds != self.sounds; self.sounds = sounds
         var on_time = frame.time_seconds >= self.next_s
         if not (on_time if self.settling else self.woken or (polls and on_time)): return None
         self.woken = False; self._watch(world); self._watch(authored)
         for i in range(clips):
             var clip = MeshAssetRef(audio.clips.value()[].paths[i], 0, 0, 0)
             self._want(clip.file()[: _file_length(clip.file())])
+        for i in range(MUSIC_DECKS if audio.clips else 0):
+            ref deck = audio.clips.value()[].decks[i]
+            if deck.open and len(deck.name()) < CLIP_PATH_BYTES: self._want(deck.name())
         var io = frame.io_table().value()
         var changed = self._check(io, root, alloc_fn, free_fn)
         self.next_s = frame.time_seconds + (Float32(0.1) if self.settling else Float32(0.5))
         if not changed: return None
         var file = changed.value(); var problem = LogText(); var swap = Optional[MeshSwap](None)
         if not mesh_asset_path_valid(file.asset.file()):
-            if not sim_reload_clips(audio, io, root, file.hash, alloc_fn, free_fn):
+            var path = project_file_path(root, file.asset.file())
+            var streamed = audio_reload_music(audio, file.hash, Int(io.file_size(path.unsafe_ptr().as_imm())))
+            if not sim_reload_clips(audio, io, root, file.hash, alloc_fn, free_fn, streamed):
                 problem = LogText("cut short, too large or not a PCM16 or Float32 WAV")
         elif io.render_table_ptr != 0:
             var path = project_file_path(root, file.asset.file())

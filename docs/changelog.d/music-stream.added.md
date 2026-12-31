@@ -1,0 +1,1 @@
+- Audio: `sim_play_music` plays loose `.wav` files of any length from disk. A song no longer has to fit in the 32 MiB of the clips, and its first play no longer reads the whole file in one frame. Music inside an `.mpak` still loads whole.

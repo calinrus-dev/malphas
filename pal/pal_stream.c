@@ -77,7 +77,7 @@ int32_t malphas_stream_submit(MalphasStreamQueue* q, const MalphasStreamReadDesc
     WinStreamSlot* s = &q->slots[slot];
     memset(s, 0, sizeof(*s));
     s->file = CreateFileA(
-        desc->path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+        desc->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL
     );
     if (s->file == INVALID_HANDLE_VALUE) return MALPHAS_STREAM_ERR_IO;

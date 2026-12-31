@@ -10,15 +10,6 @@
       "modules/sim_runtime/replay.mojo:replay_verify_checkpoints"
     ]
   },
-  "w8:music-stream": {
-    "until": "0.5.0",
-    "reason": "Mojo side of the stream table that the hosts attach, without a product consumer yet. Connect in w8:music-stream or retire.",
-    "symbols": [
-      "runtime/abi/host.mojo:HostIoTable.stream_table",
-      "runtime/abi/host.mojo:StreamTable.poll",
-      "runtime/abi/host.mojo:StreamTable.submit"
-    ]
-  },
   "package-api": {
     "until": "1.0.0",
     "reason": "Exported by a standalone package, or called only by such an export, and used by no product here. Give it a consumer or retire it before docs/API_POLICY.md makes it stable.",

@@ -1,4 +1,5 @@
 from abi.host import FrameState, GpuTelemetry, VkCaps
+from audio import AUDIO_MUSIC_BYTES
 from ecs.archetype import MAX_ARCHETYPES
 from ecs.slab import (
     SLAB_FLAG_COLD_DIRECT_PAL,
@@ -171,6 +172,7 @@ def capture_subsystem_memory(state: EditorWorldState, frame: FrameState) -> Subs
         s.audio_bytes = state.audio.arena_bytes
         if state.audio.clips:
             s.audio_bytes += UInt64(state.audio.clips.value()[].samples.used_bytes())
+            if state.audio.clips.value()[].music_pages: s.audio_bytes += UInt64(AUDIO_MUSIC_BYTES)
     if state.skin.block_ptr != 0:
         s.skin_bytes = state.skin.block_bytes
     s.ui_atlas_bytes = state.ui_atlas_bytes
