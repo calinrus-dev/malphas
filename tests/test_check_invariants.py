@@ -243,6 +243,8 @@ class InvariantTest(unittest.TestCase):
         request, bank = "modules/sim_runtime/scene_request.mojo", "packages/physics/joint_bank.mojo"
         joints, levels = (f"modules/sim_runtime/{name}.mojo" for name in ("joint_resource", "level_colliders"))
         registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
+        slab, waves, saved = (f"packages/ecs/{name}.mojo" for name in ("slab", "world_wave_plan", "saved_state"))
+        vectors = "packages/math/vec.mojo"
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
             ("SkinGraphSlot field", graph, "    var fsm_enabled: UInt32", "    var added: UInt32\n    var fsm_enabled: UInt32"),
@@ -300,6 +302,38 @@ class InvariantTest(unittest.TestCase):
             ("RelationEdge type", relations, "    var next_tgt_edge: Int32", "    var next_tgt_edge: UInt32"),
             ("RelationTypeDesc field order", relations, "    var flags: UInt32\n    var rel_id: UInt32\n", "    var rel_id: UInt32\n    var flags: UInt32\n"),
             ("resource table offset", offsets, "OFF_RESOURCES: Int = 548864", "OFF_RESOURCES: Int = 548928"),
+            ("WorldHookEntry field order", archetype, "    var on_reset_fn: UInt64\n    var on_destroy_fn: UInt64\n", "    var on_destroy_fn: UInt64\n    var on_reset_fn: UInt64\n"),
+            ("ObserverEntry type", archetype, "    var active: UInt16", "    var active: Int16"),
+            ("DeferredCommand type", archetype, "    var payload_len: UInt32", "    var payload_len: Int32"),
+            ("ComponentDesc type", registry, "    var field_desc_start: UInt16", "    var field_desc_start: Int16"),
+            ("FieldDesc type", registry, "    var byte_offset: UInt16", "    var byte_offset: Int16"),
+            ("CompPlanarLayout type", registry, "    var struct_size: UInt16", "    var struct_size: Int16"),
+            ("CompNameEntry type", registry, "    var w3: UInt64\n\n    @staticmethod\n    @always_inline\n    def empty()", "    var w3: Int64\n\n    @staticmethod\n    @always_inline\n    def empty()"),
+            ("EventChannel type", registry, "    var cur_bank: UInt32", "    var cur_bank: Int32"),
+            ("EventRecord type", registry, "    var payload_u64: UInt64", "    var payload_u64: Int64"),
+            ("SlabHeader type", slab, "    var slab_array_idx: UInt32", "    var slab_array_idx: Int32"),
+            ("ColumnDirtyMasks type", slab, "    var changed_editor_mask: UInt64", "    var changed_editor_mask: Int64"),
+            ("WavePlanHeader type", waves, "    var comp_pair_packed: UInt32", "    var comp_pair_packed: Int32"),
+            ("WaveBatch type", waves, "    var s_world_slot: UInt64", "    var s_world_slot: Int64"),
+            ("WaveOp type", waves, "    var fan: UInt16", "    var fan: Int16"),
+            ("SavedRecord field order", saved, "    var size: UInt32\n    var session: UInt32", "    var session: UInt32\n    var size: UInt32"),
+            ("archetype pool pages", offsets, "POOL_ARCHETYPES_BYTES: UInt64 = 790528", "POOL_ARCHETYPES_BYTES: UInt64 = 794624"),
+            ("command pages", offsets, "CMDS_PER_WORKER * 48)", "CMDS_PER_WORKER * 64)"),
+            ("event pages", offsets, "EVENT_CHANNEL_CAP * 32)", "EVENT_CHANNEL_CAP * 64)"),
+            ("arena block", offsets, "SLAB_ARENA_BLOCK_BYTES: UInt64 = 65536", "SLAB_ARENA_BLOCK_BYTES: UInt64 = 131072"),
+            ("slab scratch", offsets, "MAX_SLAB_SCRATCH: Int = 4096", "MAX_SLAB_SCRATCH: Int = 8192"),
+            ("worker capacity", archetype, "MAX_WORKERS: Int = 64", "MAX_WORKERS: Int = 128"),
+            ("command ring", archetype, "CMDS_PER_WORKER: Int = 2048", "CMDS_PER_WORKER: Int = 4096"),
+            ("command payload", archetype, "CMD_PAYLOAD_BYTES_PER_WORKER: Int = 65536", "CMD_PAYLOAD_BYTES_PER_WORKER: Int = 131072"),
+            ("event capacity", registry, "EVENT_CHANNEL_CAP: Int = 512", "EVENT_CHANNEL_CAP: Int = 1024"),
+            ("relation types", relations, "MAX_RELATION_TYPES: Int = 32", "MAX_RELATION_TYPES: Int = 64"),
+            ("depth levels", archetype, "MAX_DEPTH_LEVELS: Int = 32", "MAX_DEPTH_LEVELS: Int = 16"),
+            ("query scratch stride", archetype, "MAX_QUERY_CACHE_MATCHES: Int = 1024", "MAX_QUERY_CACHE_MATCHES: Int = 512"),
+            ("archetype hash slots", archetype, "ARCH_HASH_SLOTS: Int = 2048", "ARCH_HASH_SLOTS: Int = 1024"),
+            ("slab header", slab, "SLAB_HEADER_BYTES: Int = 128", "SLAB_HEADER_BYTES: Int = 192"),
+            ("slab tier", slab, "SLAB_SMALL_2K_BYTES: Int = 2048", "SLAB_SMALL_2K_BYTES: Int = 3072"),
+            ("slab column", slab, "COL_YAW: Int = 12", "COL_YAW: Int = 13"),
+            ("tile width", vectors, "TILE_WIDTH: Int = 8", "TILE_WIDTH: Int = 16"),
         ]
         for name, path, old, new in cases:
             with self.subTest(name):
@@ -312,7 +346,9 @@ class InvariantTest(unittest.TestCase):
                     covered = hosts  # PhysicsWorld does not hold the joints or their events
                 if path in (ids, tree):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
-                if path in (registry, relations, offsets) or name in ("EntityRecord type", "Archetype type"):
+                if path == vectors:
+                    covered = hosts + ["EcsWorld", "PhysicsWorld"]
+                if path in (registry, relations, offsets, slab, waves, saved) or path == archetype and name != "entity capacity":
                     covered = ["EcsWorld"]  # Both hosts compare the hash of the world apart from their own
                 if name.startswith("HierarchyNode"):
                     covered = ["HierarchyNode"]

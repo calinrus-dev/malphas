@@ -66,6 +66,15 @@ BLOCK_LAYOUTS = {
         "OFF_RESOURCES", "OFF_EVENT_CHANNELS", "OFF_ARENA_BLOCKS", "OFF_QUERY_SCRATCH", "OFF_FIELD_DESCS",
         "OFF_WORKER_CMD_COUNTS", "OFF_DEPTH_LEVEL_PTRS", "OFF_DEPTH_LEVEL_CAPS", "OFF_DEPTH_COUNTS", "OFF_DEPTH_CLEAN",
         "OFF_COMP_PLANAR_LAYOUTS", "OFF_COMP_NAMES", "OFF_FIELD_DEFAULTS",
+        "WorldHookEntry", "ObserverEntry", "ComponentDesc", "FieldDesc", "CompPlanarLayout", "CompNameEntry", "EventChannel",
+        "EventRecord", "DeferredCommand", "SlabHeader", "WavePlanHeader", "WaveBatch", "WaveOp",
+        "SavedRecord",  # A resource block holds one until the project claims its type
+        # Sizes, strides and columns that the world does not store. A new library frees and reads the blocks with its own.
+        "POOL_ARCHETYPES_BYTES", "POOL_CMDS_BYTES", "POOL_CMD_PAYLOAD_BYTES", "POOL_EVENTS_BYTES", "SLAB_ARENA_BLOCK_BYTES",
+        "MAX_SLAB_SCRATCH", "MAX_RELATION_TYPES", "MAX_DEPTH_LEVELS", "MAX_QUERY_CACHE_MATCHES", "ARCH_HASH_SLOTS",
+        "SLAB_HEADER_BYTES", "SLAB_SMALL_BYTES", "SLAB_SMALL_2K_BYTES", "SLAB_MEDIUM_BYTES", "SLAB_LARGE_BYTES", "TILE_WIDTH",
+        "COL_LOCAL_X", "COL_LOCAL_Y", "COL_LOCAL_Z", "COL_VEL_X", "COL_VEL_Y", "COL_VEL_Z", "COL_WORLD_X", "COL_WORLD_Y",
+        "COL_WORLD_Z", "COL_SCALE_X", "COL_SCALE_Y", "COL_SCALE_Z", "COL_YAW", "COL_PACKED_META", "COL_GPU_SLOT", "COL_DATA_0",
     ),
 }
 
