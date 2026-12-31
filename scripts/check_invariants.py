@@ -102,6 +102,7 @@ BLOCK_LAYOUTS = {
         "FIELD_LEAF_SHIFT",
         "ARCH_FLAG_ADAPTIVE_PLANAR", "OBS_ON_ADD", "OBS_ON_REMOVE", "OBS_ON_SET", "RESIDENCY_CPU_HOT",
         "HOOK_MASK_DYN_SENTINEL", "ENTITY_GEN_MASK", "INVALID_GPU_SLOT", "INVALID_SPARSE_SLOT",
+        "ENTITY_PAIR_FLAG", "REL_ISA",  # `Archetype.prefab_pair` keeps `make_schema_pair(REL_ISA, prefab_id)` across reloads
         "MAX_COMPONENTS",  # Bounds the component IDs that the new library accepts
         "MAX_PLANAR_SOA_LEAVES",  # Decides whether the columns of a component are planar
     ),
