@@ -50,11 +50,11 @@ def main() raises:
     var state = EditorWorldState()
     assert_equal(scene_world_init(state.ecs, _test_alloc_pages, 0, DEFAULT_MAX_ENTITIES, _test_free_pages), Int32(0))
     var mask = COMP_TRANSFORM | COMP_WORLD | COMP_VELOCITY | COMP_DATA
-    # 60,786 rows of 1,104 bytes leave 1,024 bytes in the snapshot budget.
-    var cid = ecs_register_component(state.ecs.raw_mut(), _test_alloc_pages, 0xAA01, 1056, 16)
+    # 53,773 rows of 1,248 bytes leave 64 bytes in the snapshot budget.
+    var cid = ecs_register_component(state.ecs.raw_mut(), _test_alloc_pages, 0xAA01, 1200, 16)
     assert_equal(cid, 64)
     var last = INVALID_ENTITY
-    for _ in range(60786):
+    for _ in range(53773):
         last = ecs_spawn_dynamic_archetype_256(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, mask, 1)
     assert_true(last != INVALID_ENTITY)
     ecs_set_local_pos(state.ecs.raw_mut(), last, 7, 0, 0)
