@@ -240,6 +240,9 @@ class PreflightOracleTest(unittest.TestCase):
             ("\"/tmp/obrien/scripts/test_app.py'", False),
             ("'/tmp/obrien/scripts/test_app.py\"", False),
             ("'/tmp/a' and '/tmp/scripts/test_foo.py'", False),
+            (repr("/tmp/a'b\"c/scripts/test_app.py"), True),
+            (repr("/tmp/scripts/test_a'b\"c.py"), True),
+            (r"'/tmp/a\\' and '/tmp/scripts/test_foo.py'", False),
         ):
             with self.subTest(quoted):
                 line = f"python3: can't open file {quoted}: [Errno 2] No such file or directory"
@@ -256,6 +259,12 @@ class PreflightOracleTest(unittest.TestCase):
             ("'/tmp/a' -> '/tmp/deps/stolas/src/ui.mojo'", False),
             ("\"/tmp/o'brien/a\" -> \"/tmp/o'brien/deps/stolas/src/ui.mojo\"", False),
             ("\"/tmp/o'brien/src/app.py\"", False),
+            ("'/a/deps/x' -> '/b'", False),
+            ('"/a/deps/x" -> "/b"', False),
+            (repr("/tmp/a'b\"c/deps/stolas/src/ui.mojo"), True),
+            (repr("/tmp/a'b\"c/src/app.py"), False),
+            (r"'/a\\' -> '/b/deps/x'", False),
+            (r"'/a/d\'e/deps/x' -> '/b'", False),
         ):
             with self.subTest(quoted):
                 line = f"FileNotFoundError: [Errno 2] No such file or directory: {quoted}"

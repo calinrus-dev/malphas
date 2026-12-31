@@ -76,11 +76,12 @@ SKIP_LINE_RE = re.compile(r"^\s*(?:SKIP\b|skip \[).*$|^.*\bskipped ['\"].*$|\bsk
 FAILED_NAME_RE = re.compile(r"^(?:FAIL|ERROR): (\w+ \([\w.]+\))", re.MULTILINE)
 ASSERTION_RE = re.compile(r"^FAILED \(failures=\d+|\b[1-9]\d* failed\b|\bstatic assertion failed\b", re.MULTILINE)
 BROKEN_TOOL_RE = re.compile(
-    # Python quotes a path with double quotes when it contains an apostrophe.
+    # Python quotes a path with double quotes when it contains an apostrophe. When it
+    # contains both quotes, repr() keeps single quotes and escapes the apostrophe.
     r"^(?:\S*sh: .*not found|.*No such file or directory: (?:'[\w+-]+'"
-    r"|(?P<deps_q>['\"])(?:(?!(?P=deps_q)).)*\bdeps/(?:(?!(?P=deps_q)).)*(?P=deps_q))"
+    r"|(?P<deps_q>['\"])(?:\\.|(?!\\|(?P=deps_q)).)*\bdeps/(?:\\.|(?!\\|(?P=deps_q)).)*(?P=deps_q))"
     # A driver that the PR deletes or renames is still named by the Pixi task of the base.
-    r"|.*can't open file (?P<open_q>['\"])(?:(?:(?!(?P=open_q)).)*/)?scripts/test_(?:(?!(?P=open_q))[^/\n])*\.py(?P=open_q).*"
+    r"|.*can't open file (?P<open_q>['\"])(?:(?:\\.|(?!\\|(?P=open_q)).)*/)?scripts/test_(?:\\.|(?!(?P=open_q))[^\\/\n])*\.py(?P=open_q).*"
     r"|.*environment directory has moved.*)$",
     re.MULTILINE,
 )
