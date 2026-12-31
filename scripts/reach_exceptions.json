@@ -1,7 +1,7 @@
 {
   "w8:fixed-step": {
-    "until": "0.4.0",
-    "reason": "Replay codec that a project outside of the repository uses and no host does. Give it an owner or retire.",
+    "until": "0.6.0",
+    "reason": "Replay codec that a project outside of the repository may use and no host does. #631 decides whether it gets an owner or retires.",
     "symbols": [
       "modules/sim_runtime/replay.mojo:ReplayStatus",
       "modules/sim_runtime/replay.mojo:replay_decode",

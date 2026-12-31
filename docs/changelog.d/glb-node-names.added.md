@@ -1,1 +1,0 @@
-- Workbench: the objects of an imported `.glb` show the names of their nodes in the scene tree, the inspector, the search and the replies to agents. A saved scene finds each object by that name, so a new export may change the order of the nodes. An object whose node was renamed or removed shows a cube. Save older scenes once to store the names.

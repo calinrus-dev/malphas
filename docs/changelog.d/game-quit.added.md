@@ -1,1 +1,0 @@
-- Projects: `sim_request_quit(world)` ends the game after the tick. The Player closes its window, and Workbench stops Play and stays open. The menu of the playable slice has a **QUIT** button. Rebuild project systems.
