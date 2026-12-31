@@ -52,7 +52,11 @@ BLOCK_LAYOUTS = {
     "PoseBlend": ("_BLEND_BYTES",),
     "EditorWorldState": ("TreeRow",),
     # A reload keeps the ECS resources that a world has. Each one is bytes behind a type hash.
-    "World": ("SceneState", "GpuSlotTable", "MotionQueue", "CueQueue", "ClipQueue", "SceneRequest"),
+    "World": (
+        "SceneState", "GpuSlotTable", "MotionQueue", "CueQueue", "ClipQueue", "SceneRequest", "JointBankHandle",
+        "LevelColliderBank",
+    ),
+    "JointBankHandle": ("SceneJoints",),
     "EcsWorld": (
         "EntityRecord", "Archetype", "SparsePoolHeader", "ResourceSlot", "RelationEdge", "RelationTypeDesc",
         "OFF_ARCHETYPES", "OFF_ARCH_HASH", "OFF_WORLD_HOOKS", "OFF_OBSERVERS", "OFF_COMP_REGISTRY", "OFF_SPARSE_POOLS",

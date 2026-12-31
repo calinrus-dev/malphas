@@ -240,7 +240,8 @@ class InvariantTest(unittest.TestCase):
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         scene, slots = (f"modules/scene/{name}.mojo" for name in ("scene_state", "gpu_slots"))
         motions, cues, plays = (f"modules/sim_runtime/{name}_resource.mojo" for name in ("motion", "cue", "clip"))
-        request = "modules/sim_runtime/scene_request.mojo"
+        request, bank = "modules/sim_runtime/scene_request.mojo", "packages/physics/joint_bank.mojo"
+        joints, levels = (f"modules/sim_runtime/{name}.mojo" for name in ("joint_resource", "level_colliders"))
         registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
         cases = [
             ("SkinSlot field", runtime, "    var morph_held: Bool", "    var added: UInt32\n    var morph_held: Bool"),
@@ -277,6 +278,12 @@ class InvariantTest(unittest.TestCase):
             ("CueQueue type", cues, "    var count: Int\n", "    var count: UInt32\n"),
             ("ClipQueue type", plays, "    var music_path: UInt64", "    var music_path: UInt32"),
             ("SceneRequest field order", request, "    var quit: Bool\n    var load: Bool", "    var load: Bool\n    var quit: Bool"),
+            ("JointBankHandle type", joints, "    var bytes: UInt64", "    var bytes: Int64"),
+            ("SceneJoints type", joints, "    var slots: Pointer[UInt32,", "    var slots: Pointer[Int32,"),
+            ("PhysicsJointBank type", bank, "    var refreshed: Bool", "    var refreshed: UInt32"),
+            ("LevelColliderBank field order", levels, "    var capacity: UInt32\n    var count: UInt32\n", "    var count: UInt32\n    var capacity: UInt32\n"),
+            ("LevelGeometry type", levels, "    var bytes: UInt64", "    var bytes: Int64"),
+            ("LevelShape type", levels, "    var built: Bool", "    var built: UInt32"),
             ("ResourceSlot type", registry, "    var misread: UInt32", "    var misread: Int32"),
             ("EntityRecord type", archetype, "    var _pad_u16: UInt16", "    var _pad_u16: Int16"),
             ("Archetype type", archetype, "    var gpu_swarm_pool_idx: Int32", "    var gpu_swarm_pool_idx: UInt32"),
@@ -292,6 +299,8 @@ class InvariantTest(unittest.TestCase):
                 with mock.patch.object(gate, "_schema_files", return_value=edited):
                     errors = gate.check_derived_schema_hashes(ROOT)
                 covered = hosts + ["PhysicsWorld"] * path.startswith("packages/physics/")
+                if path == bank:
+                    covered = hosts  # PhysicsWorld does not hold the joints
                 if path in (ids, tree):
                     covered = ["EditorWorldState"]  # The Player has no editor ids and no scene tree
                 if path in (registry, relations, offsets) or name in ("EntityRecord type", "Archetype type"):
