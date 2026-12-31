@@ -102,7 +102,6 @@ static uint32_t drain_with_retries(MalphasAssetWatcher* w, uint64_t now_ms) {
 typedef struct ReloadSpy {
     uint32_t shader_calls;
     uint32_t pak_calls;
-    uint32_t event_calls;
     int32_t  fail_next_shader;
     char     last_shader_file[MALPHAS_WATCH_NAME_MAX];
     char     last_pak_path[MALPHAS_RELOADER_PATH_MAX];
@@ -125,12 +124,6 @@ static int32_t spy_reload_pak(void* user, const char* pak_path) {
     s->pak_calls += 1u;
     malphas_reloader_copy_str(s->last_pak_path, sizeof(s->last_pak_path), pak_path);
     return 0;
-}
-
-static void spy_on_event(void* user, uint32_t kind, uint32_t mask, const char* full_path) {
-    (void)kind; (void)mask; (void)full_path;
-    ReloadSpy* s = (ReloadSpy*)user;
-    s->event_calls += 1u;
 }
 
 static int test_classification_and_filters(void) {
@@ -307,7 +300,7 @@ static int test_asset_reloader_lifecycle(const char* root) {
     memset(&spy, 0, sizeof(spy));
     MalphasAssetReloader rel;
     const MalphasAssetReloaderConfig cfg = { d_sh, d_as, p_pak, d_pr, NULL, 50u, 0u };
-    const MalphasAssetReloadCallbacks cbs = { &spy, spy_reload_shaders, spy_reload_pak, spy_on_event };
+    const MalphasAssetReloadCallbacks cbs = { &spy, spy_reload_shaders, spy_reload_pak };
     CHECK(malphas_reloader_init(&rel, &cfg, &cbs) == 0, "reloader init");
     CHECK(malphas_watcher_dir_count(rel.watcher) >= 4u, "reloader watches shaders+assets+proj+systems+scenes");
     CHECK(malphas_reloader_idle_timeout_ms(&rel, -1, 1000ULL) == -1, "reloader idle timeout == -1");
@@ -448,7 +441,7 @@ static int test_lost_changes(const char* root) {
     memset(&spy, 0, sizeof(spy));
     MalphasAssetReloader rel;
     const MalphasAssetReloaderConfig cfg = { NULL, d_a, p_pak, NULL, NULL, 0u, 0u };
-    const MalphasAssetReloadCallbacks cbs = { &spy, NULL, spy_reload_pak, NULL };
+    const MalphasAssetReloadCallbacks cbs = { &spy, NULL, spy_reload_pak };
     CHECK(malphas_reloader_init(&rel, &cfg, &cbs) == 0, "reloader init");
     CHECK(write_burst(d_a, 100u) == 0 && write_valid_mpak(p_pak, 1u) == 0, "burst then pak");
     for (int round = 0; round < 40 && spy.pak_calls == 0u; ++round) {
@@ -503,7 +496,7 @@ static int test_lost_changes(const char* root) {
 
     /* 4. A .spv that is gone again in the same batch does not swallow the rescan. */
     const MalphasAssetReloaderConfig sh_cfg = { d_b, NULL, NULL, NULL, NULL, 40u, 0u };
-    const MalphasAssetReloadCallbacks sh_cbs = { &spy, spy_reload_shaders, NULL, NULL };
+    const MalphasAssetReloadCallbacks sh_cbs = { &spy, spy_reload_shaders, NULL };
     memset(&spy, 0, sizeof(spy));
     CHECK(malphas_reloader_init(&rel, &sh_cfg, &sh_cbs) == 0, "shader reloader init");
     CHECK(rename(d_b, d_old) == 0 && MKDIR_TMP(d_b) == 0, "replace the shader dir");

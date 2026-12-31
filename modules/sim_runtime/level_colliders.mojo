@@ -3,9 +3,9 @@
 from std.math import isfinite
 from std.memory import Pointer
 from std.sys import size_of
-from abi.host import GlbMesh, HostRenderTable
+from abi.host import GlbImport, GlbMesh, HostRenderTable
 from ecs import World
-from ecs.archetype import entity_index
+from ecs.archetype import entity_index, make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.slab import COL_PACKED_META, slab_col_u32, slab_has_col, slab_header, unpack_mesh_asset_id
 from ecs.types import AllocPagesFn, FreePagesFn
@@ -62,7 +62,7 @@ struct LevelGeometry(ImplicitlyCopyable, Movable):
     """Points without a scale, followed in memory by three indices per triangle."""
 
     var points: Pointer[Vec3f, MutUntrackedOrigin]
-    var bytes: UInt64
+    var bytes: UInt64  # 0 once `sim_drop_mesh_geometries` has emptied it, until the next one registered takes its place
     var point_count: UInt32
     var triangle_count: UInt32
     var source: Optional[Pointer[Float32, ImmUntrackedOrigin]]
@@ -193,9 +193,16 @@ def _register(
     for i in range(3 * triangle_count):
         kept.indices()[unsafe_offset=i] = indices[unsafe_offset=i]
     ref bank = found.value()[]
-    bank.table.value()[unsafe_offset=Int(bank.count)] = kept
-    bank.count += 1
-    return bank.count
+    var place = 0
+    while place < Int(bank.count) and bank.table.value()[unsafe_offset=place].bytes != 0: place += 1
+    ref slot = bank.table.value()[unsafe_offset=place]
+    if place == Int(bank.count):
+        bank.count += 1
+    elif slot.shapes:  # Bodies still have the shapes of the geometry that was here.
+        built.value()[].next = slot.shapes.value()[].next
+        slot.shapes.value()[].next = built.value()
+    slot = kept
+    return UInt32(place + 1)
 
 
 def sim_register_level_hull(
@@ -235,7 +242,7 @@ def sim_level_shape(
     ):
         return None
     ref geometry = found.value()[].table.value()[unsafe_offset=Int(shape_id - 1)]
-    if kind == SHAPE_MESH and geometry.triangle_count == 0:
+    if geometry.bytes == 0 or (kind == SHAPE_MESH and geometry.triangle_count == 0):
         return None
     var shape = geometry.shapes
     while shape and not shape.value()[].fits(kind, scale):
@@ -399,6 +406,34 @@ def sim_take_mesh_collider(mut ecs: World, desc: BodyDesc) -> Bool:
     return ecs_set_typed(ecs.raw_mut(), _alloc_of(ecs), _free_of(ecs), entity, col_cid, look)
 
 
+def sim_drop_mesh_geometries(mut ecs: World, file: GlbImport):
+    """Forgets the geometries that the meshes of a file gave, before the host frees those. The next tick builds the bodies
+    of their entities again, and frees each shape with its last body."""
+    var bank = _bank_of(ecs)
+    if not bank or not bank.value()[].table: return
+    var table = bank.value()[].table.value(); var count = Int(bank.value()[].count)
+    var alloc_fn = _alloc_of(ecs); var free_fn = _free_of(ecs)
+    for i in range(count):
+        ref geometry = table[unsafe_offset=i]
+        for k in range(Int(file.mesh_count)):
+            var mesh = file.mesh_of(file.first_mesh_id + UInt32(k)).value()
+            if not geometry.source or geometry.source.value() != mesh.positions: continue
+            free_fn(geometry.points.unsafe_bitcast[NoneType](), geometry.bytes)
+            geometry.bytes = 0; geometry.source = None
+            var shape = geometry.shapes
+            while shape:  # No entity has the scale 0, so no body takes these shapes again.
+                shape.value()[].scale = Vec3f(0.0, 0.0, 0.0)
+                var next = shape.value()[].next
+                shape = Optional(next) if next != geometry.shapes.value() else None
+    var cid = ecs_find_component_by_hash(ecs.raw(), schema_hash_of[LevelColliderRef]())
+    for idx in range(1, Int(ecs.raw().next_entity_index)):
+        var entity = make_entity_id(UInt32(idx), ecs.raw().generation_of(idx))
+        var bound = ecs_get_planar_fast[LevelColliderRef](ecs.raw(), entity, cid).or_else(LevelColliderRef(0, 0))
+        var id = Int(bound.shape_id) if (bound.flags & LEVEL_REF_FROM_MESH) != 0 else 0
+        if id != 0 and id <= count and table[unsafe_offset=id - 1].bytes == 0:
+            _ = ecs_set_typed(ecs.raw_mut(), alloc_fn, free_fn, entity, cid, LevelColliderRef(0, LEVEL_REF_FROM_MESH))
+
+
 def sim_level_colliders_destroy(mut ecs: World, free_fn: FreePagesFn):
     """Frees every registered geometry and its shapes."""
     var found = _bank_of(ecs)
@@ -414,7 +449,8 @@ def sim_level_colliders_destroy(mut ecs: World, free_fn: FreePagesFn):
             if shape == last:
                 geometry.shapes = None
             _free_shape(shape, free_fn)
-        free_fn(geometry.points.unsafe_bitcast[NoneType](), geometry.bytes)
+        if geometry.bytes != 0:
+            free_fn(geometry.points.unsafe_bitcast[NoneType](), geometry.bytes)
     if bank.table:
         free_fn(bank.table.value().unsafe_bitcast[NoneType](), UInt64(Int(bank.capacity) * size_of[LevelGeometry]()))
     bank = LevelColliderBank.empty()

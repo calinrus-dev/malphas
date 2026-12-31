@@ -42,7 +42,8 @@ from .level_colliders import (
     sim_register_level_mesh,
     sim_set_level_collider,
 )
-from .mesh_assets import glb_object_keys, mesh_asset_path_valid, sim_load_mesh_assets
+from .live_files import LiveFiles, sim_swap_snapshot
+from .mesh_assets import MeshSwap, glb_object_keys, mesh_asset_path_valid, sim_load_mesh_assets
 from .motion_resource import (
     MOTION_CAPACITY,
     BodyMotion,

@@ -480,6 +480,71 @@ static int check_import_batch(void) {
     return 0;
 }
 
+/* Sums GPU bytes retained by a live import list. */
+static uint64_t live_import_bytes(const MeshImport* it) {
+    uint64_t bytes = 0u;
+    for (; it; it = it->next) bytes += it->bytes;
+    return bytes;
+}
+
+/* A new version takes the slots of the last one, whose memory and rows are free again, or leaves everything as it was. */
+static int check_import_replacement(void) {
+    static const char* const paths[3] = { "build/swap0.glb", "build/swap1.glb", "build/swap2.glb" };
+    static uint32_t vcounts[MAX_MESH_ASSETS];
+    static uint8_t alpha[MAX_MESH_ASSETS];
+    static GpuMeshAsset assets[MAX_MESH_ASSETS];
+    static GpuMeshBounds32 bounds[MAX_MESH_ASSETS];
+    static MalphasVkRenderer r = { .mesh_vcounts = vcounts, .mesh_alpha_mask = alpha, .buf_mesh_assets.mapped = assets, .mesh_bounds = bounds,
+                                   .rt_enabled = 1u, .device = (VkDevice)1, .device_wait_idle = wait_idle };
+    r.rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.rt_blas));
+    r.rt_blas_bda = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.rt_blas_bda));
+    r.buf_rt_blas = calloc(MALPHAS_RT_MAX_BLAS, sizeof(*r.buf_rt_blas));
+    MalphasGlbImport got, now;
+    g_backed = 1;
+    CHECK(malphas_vk_mesh_pool_init(&r, "@builtin") == 0);
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        CHECK(write_triangle(paths[i], (float)i, i + 1u) && malphas_vk_renderer_import_glb(&r, paths[i], 0u, &got) == 0);
+    }
+    const uint32_t mats = r.material_count;
+    for (uint32_t round = 1u; round <= 100u; ++round) { /* the middle file, with one mesh more in odd rounds */
+        const uint32_t nodes = 2u + round % 2u, before = r.mesh_count;
+        r.buf_verts.buf = (VkBuffer)1;
+        CHECK(write_triangle(paths[1], 10.0f + (float)round, nodes));
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[1], 5u, &got) == 0 && got.first_mesh_id == 5u && r.mesh_count == before);
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &now) == 0 && now.instances_ptr == got.instances_ptr && now.mesh_count == nodes);
+        CHECK(r.mesh_count == 8u + nodes && r.material_count == mats && live_import_bytes(r.imports) == 144u * (4u + nodes) && !r.staged);
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u + nodes, &now) == 0 && now.mesh_count == 3u && now.first_mesh_id == 5u + nodes);
+    }
+    CHECK(malphas_vk_renderer_import_glb(&r, paths[1], 5u, &now) == 0 && now.instances_ptr == got.instances_ptr && !r.staged); /* same bytes */
+
+    CHECK(write_triangle(paths[1], 200.0f, 3u));
+    for (int step = 0; step < 7; ++step) { /* each buffer, the BLASes and the device */
+        g_buffers_left = step < 5 ? step : INT32_MAX;
+        g_fail_blas = step == 5;
+        g_lost = step == 6;
+        r.buf_verts.buf = (VkBuffer)1;
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[1], 6u, &now) == 0 && malphas_vk_renderer_import_glb(&r, NULL, 5u, &now) == -1);
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 5u, &now) == 0 && now.instances_ptr == got.instances_ptr && now.mesh_count == 2u);
+        CHECK(malphas_vk_renderer_import_glb(&r, NULL, 7u, &now) == 0 && now.mesh_count == 3u && r.mesh_count == 10u && !r.staged);
+    }
+    g_buffers_left = INT32_MAX;
+    g_fail_blas = g_lost = 0;
+
+    for (uint32_t round = 0u; round < 2u; ++round) { /* both versions would not fit in the pool together */
+        CHECK(write_triangle(paths[1], 300.0f + (float)round, 1000u));
+        CHECK(malphas_vk_renderer_import_glb(&r, paths[1], 5u, &got) == 0 && malphas_vk_renderer_import_glb(&r, NULL, 5u, &now) == 0);
+        CHECK(now.instances_ptr == got.instances_ptr && r.mesh_count == 1008u);
+    }
+
+    malphas_vk_mesh_pool_destroy(&r);
+    malphas_vk_rt_destroy_blas(&r);
+    malphas_vk_imports_free(&r, r.imports);
+    free(r.rt_blas); free(r.rt_blas_bda); free(r.buf_rt_blas);
+    g_backed = 0;
+    for (uint32_t i = 0u; i < 3u; ++i) CHECK(remove(paths[i]) == 0);
+    return 0;
+}
+
 /* A pack with one triangle. The loader adds the five meshes of the studio stage. */
 static int write_pack(const char* path) {
     struct { MpakHeaderC head; MpakTocEntryC entry; uint8_t pad[32]; MmeshHeaderC mesh; float pos[16]; GpuVertexAttr32 attr[4]; uint32_t idx[16]; } pack = {
@@ -720,6 +785,7 @@ int main(void) {
     CHECK(check_glb_import() == 0);
     CHECK(check_glb_textures() == 0);
     CHECK(check_import_batch() == 0);
+    CHECK(check_import_replacement() == 0);
     CHECK(check_pack_import() == 0);
     CHECK(check_pack_versions_and_flags() == 0);
     CHECK(check_full_pack_import() == 0);

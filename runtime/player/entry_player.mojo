@@ -49,11 +49,11 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
+    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
-    sim_state_refused, sim_step_frame, sim_world_destroy,
+    sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY
 from sim_runtime.replay import verify_replay_layouts
@@ -61,9 +61,10 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xC59E42F418B6FC4C
-comptime PLAYER_PAGE_BYTES: UInt64 = 16384
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xB0BBACA33EA604AB
+comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = 4096
+comptime LOG_LEVEL_INFO: UInt32 = 0
 comptime LOG_LEVEL_WARN: UInt32 = 1
 comptime LOG_LEVEL_ERROR: UInt32 = 2
 comptime ACT_TOGGLE_SIM: Int = 0
@@ -107,6 +108,7 @@ struct PlayerWorldState(Movable):
     var systems_failed: UInt8
     var pointer_held: Bool
     var hud_buffer: HudBuffer
+    var live_files: LiveFiles
 
 
 def _make_player_input_map() -> InputActionMap:
@@ -236,6 +238,19 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, "A Joint was not applied: a value is out of range or memory ran out")
 
 
+def _reload_changed_file(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin], frame: FrameState):
+    """Puts the new version of a .glb or a .wav of the project in the running game, and in the scene that R restarts."""
+    var alloc_fn = h[].alloc_pages_fn; var free_fn = h[].free_pages_fn
+    var root = _project_root(_project_service(frame)); var none = World.empty()
+    var swap = wp.live_files.reload(wp.ecs, none, wp.audio, frame, root, False, alloc_fn, free_fn)
+    if swap:
+        if not sim_swap_snapshot(swap.value(), wp.ecs, wp.authored_snap_ptr, wp.authored_snap_cap, wp.authored_snap_len, alloc_fn, free_fn):
+            wp.authored_snap_len = 0  # Its slots are gone, so a restart is refused.
+        swap.value().release(free_fn)
+    if wp.live_files.note.view():
+        _log_error(h, wp.live_files.note.view(), LOG_LEVEL_ERROR if wp.live_files.failed else LOG_LEVEL_INFO)
+
+
 def _register_player_schema(host: Pointer[HostTable, MutUntrackedOrigin]) -> Int32:
     comptime hash = _fnv_u64(PLAYER_SCHEMA_HASH, HIERARCHY_SCHEMA_HASH)
     var schema = ComponentSchema(hash, 1, UInt32(size_of[PlayerWorldState]()), 64, 1, 0)
@@ -306,7 +321,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_replay_layouts()
     verify_sirius_layouts()
     verify_vfs_layouts()
-    comptime assert size_of[PlayerWorldState]() <= Int(PLAYER_PAGE_BYTES), "PlayerWorldState must fit 16 KiB"
+    comptime assert size_of[PlayerWorldState]() <= Int(PLAYER_PAGE_BYTES), "PlayerWorldState must fit 64 KiB"
     if not host:
         return -1
     var h = host.value()
@@ -337,6 +352,7 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         ecs^, _make_player_input_map(), make_third_person_input_map(),
         PhysicsWorld.empty(), MalphasAudioWorld(), 0, SkinRuntime.empty(), clock^,
         0, 0, MsceneCamera(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 45.0), 0, 0, 0, False, 0, 0, 0, 0, False, HudBuffer(),
+        LiveFiles(),
     ))
     h[].frame_state[].world_state_ptr = UInt64(Int(world_ptr))
     h[].frame_state[].sirius_guiding_enabled = 1
@@ -449,6 +465,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
 
     var fb_w = fp[].fb_width
     var fb_h = fp[].fb_height
+    if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
+        _reload_changed_file(wp[], h, fp[])
     _ = skin_runtime_sync(wp[].skin, fp[], h[].alloc_pages_fn, h[].free_pages_fn)
     if fp[].frame_index == 0: ecs_mark_all_sim_dirty(wp[].ecs.raw_mut())  # Later, `Changed[T]` would see it in tick 2.
     var game = SimHost(
@@ -483,6 +501,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].authored_snap_len = entered.value().len
                 wp[].authored_cam = entered.value().cam
                 wp[].authored_lacks_meshes = entered.value().lacks_meshes
+                wp[].live_files.woken = True
             if note.view():
                 _log_error(h, note.view(), LOG_LEVEL_WARN if entered else LOG_LEVEL_ERROR)
             if save_note.view(): _log_error(h, save_note.view(), LOG_LEVEL_WARN)
@@ -525,6 +544,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var is_idle = (
         scene_sim_running(wp[].ecs) == 0 and fp[].dirty_packet_count == 0 and skin_animated == 0
         and not moving and fp[].input_count == 0 and fp[].pick_drain_frames == 0 and fp[].frame_index > 1
+        and not wp[].live_files.settling
     )
     fp[].request_idle_wait = 1 if is_idle else 0
     return 0

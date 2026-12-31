@@ -1,10 +1,11 @@
 """Loads and plays recorded clips, and sets the volume of the buses."""
 
 from abi.host import AllocPagesFn
-from phx_audio.arena import AudioArena, PHX_AUD_ERR_NOT_READY
+from phx_audio.arena import AudioArena, PHX_AUD_ERR_FORMAT, PHX_AUD_ERR_NOT_READY
 from phx_audio.clips import BUS_MASTER, BUS_SFX, ClipId, VoiceHandle
+from phx_audio.wav_mem import _rd_u32_le, parse_wav_memory
 from .audio import MalphasAudioWorld
-from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AudioBus
+from .clip_voices import AUDIO_CLIP_BYTES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, CLIP_PATH_BYTES, AudioBus
 
 
 def audio_find_clip(world: MalphasAudioWorld, key: UInt64) -> Optional[ClipId]:
@@ -20,11 +21,14 @@ def audio_find_clip(world: MalphasAudioWorld, key: UInt64) -> Optional[ClipId]:
     return None
 
 
-def audio_load_wav_clip(mut world: MalphasAudioWorld, key: UInt64, wav: Span[UInt8, _], alloc_fn: AllocPagesFn) -> ClipId:
+def audio_load_wav_clip(
+    mut world: MalphasAudioWorld, key: UInt64, wav: Span[UInt8, _], alloc_fn: AllocPagesFn, path: StringSpan = "",
+) -> ClipId:
     """Decodes a mono or stereo PCM16 or Float32 WAV from memory, which the caller can release afterwards.
 
     `key` names the clip, such as the hash of its path. A key that was loaded before returns the same clip or error. The
     first clip allocates `AUDIO_CLIP_BYTES` for the samples of all of them. `audio_reset_playback` forgets the clips.
+    A copy of `path` stays with the clip, also with a refused one, to reload it.
     """
     var known = audio_find_clip(world, key)
     if known:
@@ -37,8 +41,27 @@ def audio_load_wav_clip(mut world: MalphasAudioWorld, key: UInt64, wav: Span[UIn
     var clip = clips.mixer.load_wav(clips.samples, wav)
     clips.keys[clips.count] = key
     clips.loaded[clips.count] = clip
+    var name = path.as_bytes()
+    for i in range(CLIP_PATH_BYTES):
+        clips.paths[clips.count][i] = name[i] if i < len(name) and len(name) < CLIP_PATH_BYTES else 0
     clips.count += 1
     return clip
+
+
+def audio_replace_wav_clip(mut world: MalphasAudioWorld, key: UInt64, wav: Span[UInt8, _]) -> Int32:
+    """Gives the clip that was loaded as `key`, or refused, another WAV. Handles of its voices stay valid. A negative
+    `PHX_AUD_ERR_*` code leaves the old version. Unlike a first load, it refuses a file that ends before its samples."""
+    var known = audio_find_clip(world, key)
+    var header = parse_wav_memory(Int(wav.unsafe_ptr()), len(wav))
+    if not world.clips or not known or not header.is_ok() or header.channels > 2 or header.num_frames == 0: return PHX_AUD_ERR_FORMAT
+    var size = _rd_u32_le(wav.unsafe_ptr().as_imm(), header.data_offset - 4)  # Encoders that stream leave 0xFFFFFFFF.
+    if size != 0xFFFFFFFF and Int(size) > len(wav) - header.data_offset: return PHX_AUD_ERR_FORMAT
+    ref clips = world.clips.value()[]
+    if known.value().is_ok(): return clips.replace(Int(known.value().slot), header, wav)
+    var clip = clips.mixer.load_wav(clips.samples, wav)
+    for i in range(clips.count):
+        if clip.is_ok() and clips.keys[i] == key: clips.loaded[i] = clip
+    return clip.status()
 
 
 def audio_play_clip(

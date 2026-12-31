@@ -226,7 +226,7 @@ def import_glb(mut state: EditorWorldState, frame: FrameState, alloc_fn: AllocPa
     state.tree_selection.clear()
     state.selected_entity_id = group
     editor_set_expanded(state, group, res.instance_count <= 16)
-    state.layout_dirty = 1
+    state.layout_dirty = 1; state.live_files.woken = True
     guard record_edit(state, group, alloc_fn, free_fn, 0, CMD_IMPORT_GLB) else:
         return CommandResult.fail(CMD_ERR_HISTORY)
     return CommandResult.success(group, res.instance_count)

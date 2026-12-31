@@ -180,9 +180,10 @@ static void publish_meshes(MeshImport* rec) {
     rec->result.mesh_count = rec->mesh_count;
 }
 
+/* A version that is about to leave does not count. */
 static uint64_t import_bytes(const MeshImport* it) {
     uint64_t bytes = 0u;
-    for (; it; it = it->next) bytes += it->bytes;
+    for (; it; it = it->next) bytes += it->bytes - (it->replaces ? it->replaces->bytes : 0u);
     return bytes;
 }
 
@@ -204,14 +205,16 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     const char* problem = "Out of memory";
     if (src && maps && list && rec->meshes && rec->materials && rec->result.instances_ptr && rec->result.meshes_ptr) {
         maps->list = list;
-        uint32_t meshes = r->mesh_count, mats = r->material_count;
+        static const MeshImport none = {0};
+        const MeshImport* const old = rec->replaces ? rec->replaces : &none;
+        uint32_t meshes = r->mesh_count - old->mesh_count, mats = r->material_count - old->material_count;
         for (const MeshImport* it = r->staged; it; it = it->next) {
-            meshes += it->mesh_count;
-            mats   += it->material_count;
+            meshes += it->mesh_count - (it->replaces ? it->replaces->mesh_count : 0u);
+            mats   += it->material_count - (it->replaces ? it->replaces->material_count : 0u);
         }
-        const uint64_t free_bytes = MAX_IMPORT_BYTES - import_bytes(r->imports) - import_bytes(r->staged);
-        rec->result.first_mesh_id     = meshes;
-        rec->result.first_material_id = mats + 1u;
+        const uint64_t free_bytes = MAX_IMPORT_BYTES - import_bytes(r->imports) - import_bytes(r->staged) + old->bytes;
+        rec->result.first_mesh_id     = rec->replaces ? old->result.first_mesh_id : meshes;
+        rec->result.first_material_id = rec->replaces ? old->result.first_material_id : mats + 1u;
         problem = build_objects(s, meshes < FIRST_POSED_MESH ? FIRST_POSED_MESH - meshes : 0u, free_bytes, rec, src, maps);
         if (!problem && mats + rec->material_count > MALPHAS_MAX_GPU_MATERIALS) problem = "The material table is full";
         if (!problem) problem = upload_maps(r, maps, rec, free_bytes);
@@ -226,18 +229,45 @@ static const char* add_import(MalphasVkRenderer* r, const PalGlbScene* s, MeshIm
     return NULL;
 }
 
-/* Rebuilds the pool with the staged imports. After a failure they are gone and the pool is as it was. */
-static int32_t commit_imports(MalphasVkRenderer* r) {
-    MeshImport* const staged = r->staged;
+static void put_in_place(MalphasVkRenderer* r, MeshImport* out, MeshImport* in) {
     MeshImport** link = &r->imports;
-    if (!staged) return 0;
-    while (*link) link = &(*link)->next;
-    *link     = staged;
+    while (*link != out) link = &(*link)->next;
+    in->next  = out->next;
+    out->next = NULL;
+    *link     = in;
+}
+
+/* Rebuilds the pool with the staged imports and frees those they replace. After a failure the staged ones are gone and
+ * the pool is as it was. */
+static int32_t commit_imports(MalphasVkRenderer* r) {
+    MeshImport*  added = NULL;
+    MeshImport** link  = &added;
+    if (!r->staged) return 0;
+    for (MeshImport *it = r->staged, *next; it; it = next) {
+        next = it->next;
+        if (it->replaces) put_in_place(r, it->replaces, it);
+        else { it->next = NULL; *link = it; link = &it->next; }
+    }
     r->staged = NULL;
-    if ((r->pack_path[0] ? malphas_vk_renderer_load_pak(r, r->pack_path) : malphas_vk_mesh_pool_init(r, "@builtin")) == 0) return 0;
-    *link = NULL;
-    malphas_vk_imports_free(r, staged);
-    return -1;
+    for (link = &r->imports; *link; ) link = &(*link)->next;
+    *link = added;
+    const int32_t rc = r->pack_path[0] ? malphas_vk_renderer_load_pak(r, r->pack_path) : malphas_vk_mesh_pool_init(r, "@builtin");
+    if (rc != 0) { *link = NULL; malphas_vk_imports_free(r, added); }
+    for (MeshImport *it = r->imports, *next; it; it = next) {
+        MeshImport* const old = it->replaces;
+        next = it->next;
+        if (old && rc != 0) put_in_place(r, it, old);
+        it->replaces = NULL;
+        if (old) malphas_vk_imports_free(r, rc != 0 ? it : old); /* a rebuild that succeeded has waited for the GPU */
+    }
+    return rc != 0 ? -1 : 0;
+}
+
+/* The live import that a mesh of the pool belongs to, or NULL. */
+static MeshImport* import_of(const MalphasVkRenderer* r, uint32_t mesh_id) {
+    MeshImport* it = r->imports;
+    while (it && mesh_id - it->result.first_mesh_id >= it->mesh_count) it = it->next;
+    return it;
 }
 
 static MeshImport** find_import(MeshImport** link, uint64_t hash) {
@@ -251,8 +281,7 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_
     memset(out, 0, sizeof(*out));
     if (!path) {
         if (commit_imports(r) != 0) return -1;
-        const MeshImport* it = r->imports;
-        while (it && mesh_id - it->result.first_mesh_id >= it->mesh_count) it = it->next;
+        const MeshImport* it = import_of(r, mesh_id);
         if (!it || it->result.first_material_id == 0u) return -1;
         *out = it->result;
         return 0;
@@ -266,6 +295,7 @@ int32_t malphas_vk_renderer_import_glb(void* renderer, const char* path, uint32_
     if (data && !*link) { /* a known file is in the pool or staged already */
         PalGlbScene scene = {0};
         MeshImport* rec = (MeshImport*)calloc(1u, sizeof(*rec));
+        if (rec) rec->replaces = import_of(r, mesh_id);
         if (!rec) problem = "Out of memory";
         else if (!pal_glb_parse(data, size, &scene, out->message, sizeof(out->message))) problem = out->message;
         else problem = add_import(r, &scene, link, rec);

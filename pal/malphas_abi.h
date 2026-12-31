@@ -274,7 +274,8 @@ typedef struct MALPHAS_ALIGN(8) MalphasGlbImport {
 MALPHAS_STATIC_ASSERT(sizeof(MalphasGlbImport) == 136, "MalphasGlbImport must be 136 bytes");
 
 /* Adds the meshes and textures of a .glb to the live pool. A file with the same bytes as an earlier one is not added
- * again. With a nonzero `mesh_id` the file waits, and its ids hold if the next call without one can rebuild the pool.
+ * again. With a nonzero `mesh_id` the file waits, and its ids hold if the next call without one can rebuild the pool. If
+ * that mesh belongs to an import, which mesh 1 never does, the rebuild puts the file in its place and frees it.
  * A NULL path rebuilds the pool with the files that wait, then asks for the import that `mesh_id` of the pool belongs
  * to. A failed rebuild drops those files and leaves the pool as it was. Returns 0, or -1 with a message if there was a
  * path. */

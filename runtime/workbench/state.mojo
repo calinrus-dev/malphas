@@ -18,7 +18,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
-from sim_runtime import HudBuffer, SimClock, make_third_person_input_map
+from sim_runtime import HudBuffer, LiveFiles, SimClock, make_third_person_input_map
 from ui.ui import (
     UiColorPickerState,
     UiContext,
@@ -88,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xA2550A51FCF9790A
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x558F11C5335889FB
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 
@@ -398,6 +398,7 @@ struct EditorWorldState(Movable):
     var layout_last_hash: UInt64
     var import_path: StaticTuple[UInt8, IMPORT_PATH_BYTES]
     """The last file dropped on the window, as a C string."""
+    var live_files: LiveFiles
 
     def __init__(out self):
         self.schema_hash = WORKBENCH_SCHEMA_HASH
@@ -568,6 +569,7 @@ struct EditorWorldState(Movable):
         self.layout_save_timer_s = 0.0
         self.layout_last_hash = 0
         self.import_path = StaticTuple[UInt8, IMPORT_PATH_BYTES](fill=0)
+        self.live_files = LiveFiles()
 
 
 @always_inline

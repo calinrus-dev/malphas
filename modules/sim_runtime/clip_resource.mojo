@@ -5,12 +5,13 @@ from std.sys import size_of
 from abi.host import HostIoTable
 from audio import (
     AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AudioBus, ClipId, MalphasAudioWorld, VoiceHandle, audio_find_clip,
-    audio_load_wav_clip, audio_play_clip, audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip,
+    audio_load_wav_clip, audio_play_clip, audio_replace_wav_clip, audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip,
 )
 from ecs import World
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_register_resource
 from scene.gpu_slots import scene_resource
+from scene.scene_refs import MeshAssetRef
 from sim_runtime.joint_resource import _alloc_of, _free_of
 from sim_runtime.project_manifest import _bytes_eq, project_file_path
 from vfs.archive import MpakReader, mpak_open_span, vfs_fnv1a_64_span
@@ -218,8 +219,8 @@ def sim_drain_clips(
                 if voice.is_ok():
                     queue.voices[Int(voice.slot)] = voice
                     queue.voice_plays[Int(voice.slot)] = request.play
-                elif voice.slot == AUDIO_ERR_FULL:
-                    queue.dropped = True
+                else:
+                    queue.dropped = queue.dropped or voice.slot == AUDIO_ERR_FULL
                     if queue.music.number == request.play.number:
                         queue.music = ClipPlay.NONE  # The next `sim_play_music` tries again.
             case ClipOp.stop: _fade_out(audio, queue, request.ended, request.fade_ms)
@@ -237,29 +238,41 @@ def _fade_out(mut audio: MalphasAudioWorld, queue: ClipQueue, play: ClipPlay, fa
 
 
 def _load_clip(
-    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], path: StaticString, key: UInt64,
-    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], path: StringSpan, key: UInt64,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn, replaces: Bool = False,
 ) -> ClipId:
     """Reads a file of the project and decodes it, or its entry when the path goes on after a pack. What cannot be read
-    counts as an empty WAV, which the mixer refuses."""
+    counts as an empty WAV, which the mixer refuses. With `replaces`, that keeps the version loaded before."""
     var name = path.as_bytes()
     var file_len = _file_length(name)
     var file = project_file_path(root, name[:file_len])
     var size = io.file_size(file.unsafe_ptr().as_imm())
     var pages = alloc_fn(size, 64) if size > 0 and size <= UInt64(AUDIO_CLIP_BYTES) else None
     if not pages:
-        return audio_load_wav_clip(audio, key, name[:0], alloc_fn)
+        return ClipId(-1) if replaces else audio_load_wav_clip(audio, key, name[:0], alloc_fn, path)
     var bytes = Span(unsafe_ptr=pages.value().unsafe_bitcast[UInt8](), length=Int(size))
     var wav = bytes.as_imm()
-    if io.read_file(file.unsafe_ptr().as_imm(), bytes, size) != 0:
+    if io.read_file(file.unsafe_ptr().as_imm(), bytes, size) != 0 or size != UInt64(len(bytes)):
         wav = wav[:0]
     elif file_len < len(name):
         var pack = MpakReader.empty()
         _ = mpak_open_span(wav, pack)  # One that does not open has no entries.
         wav = pack.slice_span_hash(wav, vfs_fnv1a_64_span(name[file_len + 1 :])).or_else(wav[:0])
-    var clip = audio_load_wav_clip(audio, key, wav, alloc_fn)
+    var clip = ClipId(audio_replace_wav_clip(audio, key, wav)) if replaces else audio_load_wav_clip(audio, key, wav, alloc_fn, path)
     free_fn(pages.value(), UInt64(len(bytes)))
     return clip
+
+
+def sim_reload_clips(
+    mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], file: UInt64, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
+) -> Bool:
+    """Reads the clips of a changed file again, whose path has the hash `file`. False if one keeps its last version."""
+    var ok = True
+    for i in range(audio.clips.value()[].count):
+        var clip = MeshAssetRef(audio.clips.value()[].paths[i], 0, 0, 0)  # For its `file`
+        if vfs_fnv1a_64_span(clip.file()[: _file_length(clip.file())]) == file:
+            ok = _load_clip(audio, io, root, StringSpan(unsafe_from_utf8=clip.file()), audio.clips.value()[].keys[i], alloc_fn, free_fn, True).is_ok() and ok
+    return ok
 
 
 def _file_length(path: Span[UInt8, _]) -> Int:

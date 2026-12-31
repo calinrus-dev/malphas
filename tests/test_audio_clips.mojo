@@ -7,18 +7,21 @@ from std.memory import OpaquePointer, bitcast
 from std.os import remove
 from std.sys import CompilationTarget
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
-from abi.host import HostIoTable
+from std.utils import StaticTuple
+from abi.host import FileEntry, FileTable, FrameState, HostIoTable
 from audio import (
     AUDIO_BLOCK_FRAMES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAT_METAL, AUDIO_MAX_CLIPS, AudioBus, MalphasAudioWorld,
-    audio_find_clip, audio_load_wav_clip, audio_play_clip, audio_render_block, audio_reset_playback, audio_set_bus_gain,
-    audio_set_bus_mute, audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
+    audio_find_clip, audio_load_wav_clip, audio_play_clip, audio_render_block, audio_replace_wav_clip, audio_reset_playback,
+    audio_set_bus_gain, audio_set_bus_mute, audio_stop_clip, audio_trigger_modal_impact, audio_world_destroy, audio_world_init,
 )
 from ecs import World
 from math.vec import Vec3f
-from phx_audio.wav_mem import decode_wav_memory_to_f32, encode_wav_f32_to_memory, parse_wav_memory, wav_encoded_size
+from phx_audio.wav_mem import (
+    decode_wav_memory_to_f32, encode_wav_f32_to_memory, parse_wav_memory, wav_encoded_size, write_wav_header_memory,
+)
 from scene.scene_runtime import scene_world_init
 from sim_runtime import (
-    CLIP_CAPACITY, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip, sim_play_music,
+    CLIP_CAPACITY, LiveFiles, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip, sim_play_music,
     sim_set_bus_gain, sim_set_bus_mute, sim_stop_clip, sim_world_destroy,
 )
 from vfs.archive import MpakEntryMode, MpakWriter, mpak_write_add_span, mpak_write_begin_span, mpak_write_finish_status
@@ -165,6 +168,183 @@ def test_clips_and_voices_run_out_and_a_reset_starts_over() raises:
     _ = audio_play_clip(world, tone, AudioBus.music)
     assert_true(_energy(world, 8) > 1.0)
     audio_world_destroy(world, _free)
+
+
+def _wave(period: Int, frames: Int, rate: Int = 48000) raises -> List[UInt8]:
+    """A mono WAV of a sine that takes `period` frames for a cycle."""
+    var pcm = List[Float32](length=frames, fill=0.0)
+    for i in range(frames):
+        pcm[i] = 0.25 * sin(Float32(i % period) * 6.2831853 / Float32(period))
+    var wav = List[UInt8](length=wav_encoded_size(frames, 1, 16), fill=0)
+    var size = len(wav)
+    assert_equal(encode_wav_f32_to_memory(Int(pcm.unsafe_ptr()), frames, 1, rate, 16, Int(wav.unsafe_ptr()), size), size)
+    keep(pcm)
+    return wav^
+
+
+def _used(world: MalphasAudioWorld) -> Int:
+    return world.clips.value()[].samples.used_bytes()
+
+
+def test_a_new_version_of_a_clip_takes_its_place() raises:
+    var world = _dry_world()
+    var first = _wave(64, 4800)
+    var slower = _wave(48, 3000, 44100)
+    var tone = audio_load_wav_clip(world, 1, Span(first), _alloc)
+    var other = audio_load_wav_clip(world, 2, Span(slower), _alloc)
+    var loop = audio_play_clip(world, tone, AudioBus.sfx, looping=True)
+    for step in range(100):
+        var version = _wave(32, 4901 + step)
+        assert_equal(audio_replace_wav_clip(world, 1, Span(version)), 0)
+        assert_equal(audio_replace_wav_clip(world, 2, Span(slower)), 0)
+        _ = _energy(world, 1)
+    assert_equal(audio_find_clip(world, 1).value().slot, tone.slot)
+    assert_true(world.clips.value()[].mixer.is_playing(loop))
+
+    var fresh = _dry_world()
+    var last = _wave(32, 5000)
+    var again = audio_load_wav_clip(fresh, 1, Span(last), _alloc)
+    var same = audio_load_wav_clip(fresh, 2, Span(slower), _alloc)
+    assert_equal(_used(world), _used(fresh))
+    audio_stop_clip(world, loop, 0.0)
+    _ = _energy(world, 40)  # Both worlds start from silence.
+    _ = _energy(fresh, 40)
+    _ = audio_play_clip(world, tone, AudioBus.sfx); _ = audio_play_clip(world, other, AudioBus.sfx)
+    _ = audio_play_clip(fresh, again, AudioBus.sfx); _ = audio_play_clip(fresh, same, AudioBus.sfx)
+    var level = _energy(fresh, 8)
+    assert_true(level > 0.01, String(level))
+    assert_almost_equal(_energy(world, 8), level, atol=1e-4)
+
+    # A file that its writer has not finished, or that is no WAV, changes nothing.
+    var used = _used(world)
+    var wav = _wave(64, 9600)
+    assert_true(audio_replace_wav_clip(world, 1, Span(wav)[: len(wav) // 2]) < 0)
+    assert_true(audio_replace_wav_clip(world, 1, Span(wav)[1:]) < 0)
+    assert_true(audio_replace_wav_clip(world, 1, Span(wav)[:0]) < 0)
+    assert_equal(_used(world), used)
+    for i in range(40, 44):  # Encoders that stream leave this size.
+        wav[i] = 0xFF
+    assert_equal(audio_replace_wav_clip(world, 1, Span(wav)), 0)
+
+    # The voice of a one-shot ends with a version that is shorter than what it has played.
+    var shot = audio_play_clip(world, tone, AudioBus.sfx)
+    _ = _energy(world, 8)
+    var short = _wave(64, 256)
+    assert_equal(audio_replace_wav_clip(world, 1, Span(short)), 0)
+    assert_false(world.clips.value()[].mixer.is_playing(shot))
+    audio_world_destroy(world, _free)
+    audio_world_destroy(fresh, _free)
+
+
+def test_clips_are_replaced_when_the_bank_or_the_arena_is_full() raises:
+    var world = _dry_world()
+    var wav = _tone()
+    for key in range(1, AUDIO_MAX_CLIPS + 1):
+        assert_true(audio_load_wav_clip(world, UInt64(key), Span(wav), _alloc).is_ok())
+    for key in range(1, AUDIO_MAX_CLIPS + 1):
+        assert_equal(audio_replace_wav_clip(world, UInt64(key), Span(wav)), 0)
+    audio_reset_playback(world)
+
+    comptime FRAMES = 5 * 1024 * 1024  # 20 MiB once decoded, so that two do not fit
+    var big = List[UInt8](length=wav_encoded_size(FRAMES, 1, 16), fill=0)
+    assert_equal(write_wav_header_memory(Int(big.unsafe_ptr()), len(big), 48000, 1, 16, 2 * FRAMES), 44)
+    assert_true(audio_load_wav_clip(world, 1, Span(big), _alloc).is_ok())
+    assert_false(audio_load_wav_clip(world, 2, Span(big), _alloc).is_ok())
+    for _ in range(2):
+        assert_equal(audio_replace_wav_clip(world, 1, Span(big)), 0)
+    assert_true(audio_replace_wav_clip(world, 2, Span(big)) < 0)
+    audio_world_destroy(world, _free)
+
+
+def _list_files(
+    root: Pointer[UInt8, ImmAnyOrigin], folder: Pointer[UInt8, ImmAnyOrigin], entries: Optional[Pointer[FileEntry, MutUntrackedOrigin]],
+    capacity: UInt32,
+) abi("C") -> Int32:
+    """The folder `build` with the one file of the test below. Its size alone tells its versions apart."""
+    var size = UInt64(0)
+    var rc = _read_file(
+        StaticString("build/clip_live.wav\0").unsafe_ptr(), entries.value().unsafe_bitcast[NoneType](), 0,
+        Pointer(to=size).unsafe_origin_cast[MutUntrackedOrigin](),
+    )
+    keep(size)
+    var entry = FileEntry(StaticTuple[UInt8, 64](fill=0), size, 1)
+    var name = StaticString("clip_live.wav").as_bytes()
+    for i in range(len(name)):
+        entry.name[i] = name[i]
+    entries.value()[] = entry
+    return 0 if rc == -1 else 1
+
+
+def test_a_changed_file_loads_once_it_is_complete() raises:
+    var root = StaticString("build\0").unsafe_ptr().as_unsafe_any_origin()
+    var words = Array[UInt64, 4](fill=UInt64(Int(root)))  # Only `list_files_fn` may be called.
+    var files = Pointer(to=words).unsafe_bitcast[FileTable]()[]
+    files.list_files_fn = _list_files
+    var io = HostIoTable(_read_file, _write_file, 0, 0, 0, UInt64(Int(Pointer(to=files))))
+    var frame = FrameState(
+        0, 0.0, 0.0, 0, 0, 1.0, 0, 0.0, 0.0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    )
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var audio = _dry_world()
+    var world = World.empty(); var authored = World.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
+    sim_bind_clip_resource(world)
+    _ = sim_play_music(world, "clip_live.wav")
+    assert_equal(_drain(world, audio), 1)  # The file does not exist yet.
+
+    var live = LiveFiles()
+    var wav = _wave(64, 4800)
+    # What the disk holds from a time on, and the notes that follow: a missing file appears, one half of a version, which
+    # is refused once, then all of it, the same file again and none.
+    var notes = List[String]()
+    var steps: List[Int] = [0, len(wav), len(wav) // 2, len(wav), len(wav), -1]
+    for step in steps:
+        if step > 0:
+            with open("build/clip_live.wav", "w") as f:
+                f.write_bytes(Span(wav)[:step])
+        elif step < 0:
+            remove("build/clip_live.wav")
+        for _ in range(20):
+            frame.time_seconds += 0.05
+            assert_true(not live.reload(world, authored, audio, frame, root, True, _alloc, _free))
+            if live.note.view():
+                notes.append(String(live.note.view()))
+                assert_equal(live.failed, step == len(wav) // 2)
+                if len(notes) == 1:  # The failed music request must be accepted once the file appears.
+                    _ = sim_play_music(world, "clip_live.wav", fade_ms=0.0)
+                    assert_equal(_drain(world, audio), 0)
+                    assert_equal(_voices(audio), 1)
+                    assert_true(_energy(audio, 2) > 0)
+        assert_false(live.settling)  # The host can sleep.
+    assert_equal(len(notes), 3)
+    assert_equal(notes[0], "Reloaded clip_live.wav")
+    assert_true(notes[1].startswith("clip_live.wav keeps its last version: "))
+    assert_equal(notes[2], "Reloaded clip_live.wav")
+
+    # Without polling, a check waits for a reason.
+    var longer = _wave(64, 6000)
+    with open("build/clip_live.wav", "w") as f:
+        f.write_bytes(longer)
+    for _ in range(20):
+        frame.time_seconds += 0.05
+        _ = live.reload(world, authored, audio, frame, root, False, _alloc, _free)
+        assert_false(live.settling)
+    live.woken = True
+    _ = live.reload(world, authored, audio, frame, root, False, _alloc, _free)
+    assert_true(live.settling)
+    frame.time_seconds += 0.05
+    _ = live.reload(world, authored, audio, frame, root, False, _alloc, _free)
+    assert_equal(live.note.view(), "")
+    frame.time_seconds += 0.06
+    _ = live.reload(world, authored, audio, frame, root, False, _alloc, _free)
+    assert_equal(live.note.view(), "Reloaded clip_live.wav")
+    assert_false(live.settling)
+
+    remove("build/clip_live.wav")
+    keep(words); keep(files); keep(io)
+    audio_world_destroy(audio, _free)
+    sim_world_destroy(world, _free)
 
 
 def test_a_project_plays_its_files_and_the_entries_of_its_packs() raises:

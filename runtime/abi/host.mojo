@@ -288,6 +288,10 @@ struct FileTable(TrivialRegisterPassable):
     var list_files_fn: ListFilesFn
     var save_root: UInt64
 
+    def list(self, root: Pointer[UInt8, ImmAnyOrigin], folder: Pointer[UInt8, ImmAnyOrigin], files: Span[FileEntry, MutUntrackedOrigin]) -> Int:
+        """Writes the first files of a folder below `root` and returns how many it has. Negative without the folder."""
+        return Int(self.list_files_fn(root, folder, files.unsafe_ptr(), UInt32(len(files))))
+
 
 struct HostIoTable(TrivialRegisterPassable):
     var read_file_fn: ReadFileFn
@@ -494,6 +498,10 @@ struct HostRenderTable(TrivialRegisterPassable):
     def stage_glb(self, path: Pointer[UInt8, ImmAnyOrigin]) -> Tuple[Int32, GlbImport]:
         """Like `load_glb`, but the file joins the pools with the next `glb_of` or `load_glb`. Its ids hold if that succeeds."""
         return self._import(path, 1)
+
+    def replace_glb(self, path: Pointer[UInt8, ImmAnyOrigin], mesh: UInt32) -> Tuple[Int32, GlbImport]:
+        """Like `stage_glb`, but the file takes the place of the import that `mesh` belongs to, which the host then frees."""
+        return self._import(path, mesh)
 
     def glb_of(self, mesh: UInt32) -> Optional[GlbImport]:
         """The .glb that a mesh of the pool comes from, or None for one of the pack."""

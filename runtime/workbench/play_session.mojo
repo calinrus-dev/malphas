@@ -596,7 +596,7 @@ def scene_load_mscene_path(
             state.document.identity = state.undo.serial
             state.document.disk = read_file_hash(frame.io_table_ptr, path_cstr, alloc_fn, free_fn)
             _mark_saved(state, state.ecs.epoch())
-        state.layout_dirty = 1
+        state.layout_dirty = 1; state.live_files.woken = True
         editor_set_status(state, "Scene opened")
         var note = scene_note(VFS_OK, view, path_cstr)
         if note.view(): editor_log(state, LOG_WARN, note.view())

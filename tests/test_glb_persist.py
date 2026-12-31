@@ -5,14 +5,17 @@ The reach test needs no build. The rest needs build-pal, build-shaders, build-pl
 
 from __future__ import annotations
 
+import io
 import math
 import os
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from collections.abc import Iterator
+import wave
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -20,9 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from live_requirements import unavailable  # noqa: E402
-from malphas_ctl import advance_play  # noqa: E402
+from malphas_ctl import _capture_path, advance_play  # noqa: E402
 from new_project import create_project  # noqa: E402
 from playtest_runner import HOST_OPTIONS, Ask, _editor  # noqa: E402
+from project_build import _with_systems, build_systems  # noqa: E402
 from symbol_reach import Program  # noqa: E402
 from test_glb_textures import CORE, HOST, MISSING, SHADERS, pack_glb, png, surface  # noqa: E402
 from visual_diff import PpmImage, compare_images, read_ppm  # noqa: E402
@@ -47,9 +51,10 @@ NAMES = ("Trough", 'Tile "\u00f1"')
 Point = tuple[float, float, float]
 
 
-def trough() -> list[list[Point]]:
-    """Two slopes that meet at y = 0 and rise to 1 m, 2 m away. The box around them is full of air."""
-    return [[(-2, 1, 1), (0, 0, 1), (0, 0, -1), (-2, 1, -1)], [(0, 0, 1), (2, 1, 1), (2, 1, -1), (0, 0, -1)]]
+def trough(width: float) -> list[list[Point]]:
+    """Two slopes that meet at y = 0 and rise to 1 m at both ends. The box around them is full of air."""
+    end = width / 2
+    return [[(-end, 1, 1), (0, 0, 1), (0, 0, -1), (-end, 1, -1)], [(0, 0, 1), (end, 1, 1), (end, 1, -1), (0, 0, -1)]]
 
 
 def tile() -> list[list[Point]]:
@@ -60,13 +65,13 @@ def tile() -> list[list[Point]]:
 
 
 def model(
-    *colors: tuple[int, int, int], z: float = 0, names: tuple[str, ...] = (), order: tuple[int, int] = (0, 1),
+    *colors: tuple[int, int, int], z: float = 0, names: tuple[str, ...] = (), order: tuple[int, int] = (0, 1), width: float = 4,
 ) -> bytes:
     """The trough at a height of 1 m and the tile beside it, with a color per quarter of each quad. `order` is that of
-    their nodes in the file, and `names` those of the trough and the tile."""
+    their nodes in the file, `names` those of the trough and the tile, and `width` that of the trough."""
     parts: list[bytes] = []
     accessors, meshes = [], []
-    for quads in (trough(), tile()):
+    for quads in (trough(width), tile()):
         points, normals, indices = [], [], []
         for a, b, c, d in quads:
             u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
@@ -207,6 +212,160 @@ class GlbPersistTests(unittest.TestCase):
                     self.send(ask, "set_transform", entity_id=entity, x=x, y=y, z=0)
                 self.send(ask, "save_scene")
             self.assert_alike(played, self.render(PLAYER, TICKS))
+
+    def lines(self, ask: Ask, text: str) -> int:
+        """How many Console lines contain a text."""
+        found, offset = 0, 0
+        while True:
+            page = self.send(ask, "read_log", offset=offset, limit=64)
+            found += sum(text in line["text"] for line in page["lines"])
+            offset = page.get("next_offset", page["total"])
+            if offset >= page["total"] or not page["lines"]:
+                return found
+
+    def wait_for(self, seen: Callable[[], bool], what: str) -> None:
+        deadline = time.monotonic() + 60
+        while not seen():
+            self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
+            time.sleep(0.05)
+
+    def capture(self, ask: Ask) -> PpmImage:
+        shot = _capture_path(self.send(ask, "capture_viewport", scope="viewport", max_w=640)["path"])
+        try:
+            return read_ppm(shot)
+        finally:
+            shot.unlink()
+
+    def shares(self, image: PpmImage) -> list[int]:
+        """How many pixels are clearly red, green and blue."""
+        counts = [0, 0, 0]
+        for i in range(0, len(image.data), 3):
+            pixel = image.data[i : i + 3]
+            for channel in range(3):
+                counts[channel] += pixel[channel] > max(pixel[:channel] + pixel[channel + 1 :]) + 60
+        return counts
+
+    def pool(self) -> str:
+        """The last line that the host of the editor printed about its mesh pool."""
+        return [line for line in (self.folder / "host.log").read_text().splitlines() if line.startswith("MESH POOL |")][-1]
+
+    def place(self, ask: Ask, entity: int) -> tuple[float, float]:
+        fields = self.fields(ask, entity, "WorldTransform")["fields"]
+        return fields["world_x"], fields["world_y"]
+
+    def test_an_open_scene_follows_its_file(self) -> None:
+        def version(number: int, width: float = 4) -> bytes:
+            blue = (BLUE[0], BLUE[1], BLUE[2] - number)
+            return model(blue, blue, blue, blue, names=NAMES, order=(1, 0), width=width)
+
+        def replace(ask: Ask, data: bytes, count: int) -> None:
+            (self.folder / "next.glb").write_bytes(data)
+            os.replace(self.folder / "next.glb", target)
+            self.wait_for(lambda: self.lines(ask, "Reloaded assets/My_model.glb") == count, f"reload {count}")
+
+        target = self.game / "assets" / "My_model.glb"
+        (self.folder / "My model.glb").write_bytes(model(*COLORS, names=NAMES))
+        with self.workbench("--import", "My model.glb") as ask:
+            for entity in (2, 3, 4):  # The objects of the starter scene
+                self.send(ask, "delete_entity", entity_id=entity)
+            trough_id, tile_id = self.names(ask)
+            self.send(ask, "spawn_primitive", kind="sphere", x=0.6, y=2.6, z=0)
+            ball = self.send(ask, "inspect_scene")["selected"]
+            self.send(ask, "toggle_velocity", entity_id=ball)
+            self.send(ask, "set_selection", entity_id=0)  # Keep the gizmo out of the color checks.
+            self.send(ask, "save_scene")
+            reference, imported, home = self.capture(ask), self.pool(), self.place(ask, tile_id)
+
+            with self.subTest("half a file changes nothing"):
+                new = version(0, width=6)
+                target.write_bytes(new[: len(new) // 2])
+                self.wait_for(lambda: self.lines(ask, "keeps its last version") > 0, "the refusal")
+                self.assertEqual(self.lines(ask, "keeps its last version"), 1)
+                self.assertEqual(self.pool(), imported)
+                half = self.capture(ask)
+                self.assertGreater(min(self.shares(half)[:2]), 0)
+                # Exposure and temporal GI settle over the first frames, so allow drift below the strict static bar.
+                self.assertGreater(compare_images(half, reference).psnr, 25)
+
+            with self.subTest("a whole one shows, with the size of the file"):
+                replace(ask, new, 1)
+                before, after = (self.shares(image) for image in (reference, self.capture(ask)))
+                self.assertGreater(min(before[:2]), 0)
+                self.assertLess(after[0], before[0] / 4)
+                self.assertLess(after[1], before[1] / 4)
+                self.assertGreater(after[2], before[2])
+                self.assertAlmostEqual(self.fields(ask, trough_id, "Render")["fields"]["scale_x"], 6, places=4)
+                self.assertEqual(self.place(ask, tile_id), home)
+
+            with self.subTest("undo keeps the new version"):
+                self.send(ask, "set_transform", entity_id=tile_id, x=5, y=1, z=0)
+                self.send(ask, "set_selection", entity_id=0)
+                replace(ask, version(1, width=6), 2)
+                self.send(ask, "undo")
+                self.send(ask, "set_selection", entity_id=0)
+                self.assertEqual(self.place(ask, tile_id), home)
+                self.assertAlmostEqual(self.fields(ask, trough_id, "Render")["fields"]["scale_x"], 6, places=4)
+                self.assertLess(self.shares(self.capture(ask))[0], before[0] / 4)
+
+            with self.subTest("Play goes on with the new surface, and Stop shows it"):
+                self.send(ask, "play_toggle", paused=True)
+                replace(ask, version(2), 3)
+                self.assertTrue(advance_play(ask, TICKS).get("ok"))
+                x, y = self.place(ask, ball)
+                self.assert_rests((x, y), 0, 1 + RADIUS / math.cos(math.atan(0.5)))
+                self.send(ask, "play_stop")
+                self.assertAlmostEqual(self.fields(ask, trough_id, "Render")["fields"]["scale_x"], 4, places=4)
+
+            for number in range(3, 8):
+                replace(ask, version(number), number + 1)
+            self.assertEqual(self.pool(), imported)  # As many meshes and materials as after the import
+            self.assertEqual(self.lines(ask, "keeps its last version"), 1)
+
+    def test_the_player_follows_its_files(self) -> None:
+        (self.folder / "My model.glb").write_bytes(model(*COLORS, names=NAMES))
+        with self.workbench("--import", "My model.glb") as ask:
+            self.send(ask, "save_scene")
+        gameplay = self.game / "systems" / "gameplay.mojo"
+        gameplay.write_text(
+            "from ecs import World\nfrom input import InputActionMap\nfrom sim_runtime import sim_play_music\n\n\n"
+            "def tick(mut world: World, keys: InputActionMap, dt: Float32):\n"
+            '    _ = sim_play_music(world, "assets/tone.wav")\n', encoding="utf-8")
+        tone = self.game / "assets" / "tone.wav"
+
+        def wave_file(cycle: int) -> bytes:
+            out = io.BytesIO()
+            with wave.open(out, "wb") as file:
+                file.setnchannels(1)
+                file.setsampwidth(2)
+                file.setframerate(48000)
+                file.writeframes(b"".join(struct.pack("<h", 8000 * (1 if i % cycle < cycle // 2 else -1)) for i in range(4800)))
+            return out.getvalue()
+
+        tone.write_bytes(wave_file(64))
+        library = build_systems(self.game).library
+        self.assertIsNotNone(library)
+        command = _with_systems(self.command(PLAYER, "--headless-render", *SIZE, "--max-frames", "4294967295"), library)
+        env = {**os.environ, "XDG_RUNTIME_DIR": str(self.folder), "MALPHAS_AUDIO_BACKEND": "null", "MALPHAS_STRICT": "1"}
+        log = self.folder / "player.log"
+        with log.open("wb") as out, subprocess.Popen(command, cwd=self.folder, env=env, stdout=out, stderr=out) as host:
+            self.addCleanup(host.kill)
+
+            def logged(text: str) -> bool:
+                self.assertIsNone(host.poll(), log.read_text(errors="replace"))
+                return text in log.read_text(errors="replace")
+
+            self.wait_for(lambda: logged("MESH POOL |"), "the first pool")
+            time.sleep(10)  # Lavapipe compiles shaders before the frame that plays the clip and takes its first stamp.
+            data = wave_file(48)
+            tone.write_bytes(data[: len(data) // 2])
+            self.wait_for(lambda: logged("assets/tone.wav keeps its last version"), "the refusal of the sound")
+            tone.write_bytes(data)
+            self.wait_for(lambda: logged("Reloaded assets/tone.wav"), "the sound")
+            (self.game / "assets" / "My_model.glb").write_bytes(model(BLUE, BLUE, BLUE, BLUE, names=NAMES, width=6))
+            self.wait_for(lambda: logged("Reloaded assets/My_model.glb"), "the model")
+            host.terminate()
+            self.assertEqual(host.wait(20), 0, log.read_text(errors="replace"))
+        self.assertEqual(log.read_text(errors="replace").count("keeps its last version"), 1)
 
     def names(self, ask: Ask) -> dict[int, str]:
         """The names of the two objects of the model, by id. They are the last that the starter scene got."""
