@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 
-ENGINE_VERSION = "0.5.0"
+ENGINE_VERSION = "0.6.0"
 MIN_SHADERS = 22
 TEMPLATES = ("blank", "third-person")
 PROFILES = ("debug", "release")

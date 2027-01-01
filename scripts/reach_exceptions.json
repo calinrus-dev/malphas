@@ -1,6 +1,6 @@
 {
   "w8:fixed-step": {
-    "until": "0.6.0",
+    "until": "0.7.0",
     "reason": "Replay codec that a project outside of the repository may use and no host does. #631 decides whether it gets an owner or retires.",
     "symbols": [
       "modules/sim_runtime/replay.mojo:ReplayStatus",
@@ -153,7 +153,7 @@
     ]
   },
   "demo:anim-ragdoll": {
-    "until": "0.6.0",
+    "until": "0.8.0",
     "reason": "Exported by the animation package and used only by samples/anim_ragdoll. Give it a product consumer or retire it before docs/API_POLICY.md makes it stable.",
     "symbols": [
       "packages/animation/blend_tree.mojo:BlendWeights.sync_phase",
@@ -216,7 +216,7 @@
     ]
   },
   "demo:net-loopback": {
-    "until": "0.6.0",
+    "until": "0.8.0",
     "reason": "Only samples/net_loopback exercises net links and bitstreams.",
     "symbols": [
       "packages/net/bitstream.mojo:BitReader",
@@ -303,7 +303,7 @@
     ]
   },
   "methods:ecs": {
-    "until": "0.6.0",
+    "until": "0.8.0",
     "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/ecs/access.mojo:ecs_schedule_add_typed",

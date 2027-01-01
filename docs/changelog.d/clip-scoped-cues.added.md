@@ -1,1 +1,0 @@
-- Animation: a timeline cue can belong to one clip, and systems read `custom` cues with `sim_crossed_cues(world)` in the next tick. `+Cue` marks the clip on screen and takes a name, and agents have `add_cue`. Cues of older scenes still act in every clip. Rebuild project systems with the engine, because the types they share with it changed.
