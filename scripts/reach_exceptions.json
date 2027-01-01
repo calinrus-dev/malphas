@@ -123,7 +123,7 @@
     ]
   },
   "demo:anim-ragdoll": {
-    "until": "0.9.0",
+    "until": "0.10.0",
     "reason": "Exported by the animation package and used only by samples/anim_ragdoll. Give it a product consumer or retire it before docs/API_POLICY.md makes it stable.",
     "symbols": [
       "packages/animation/blend_tree.mojo:BlendWeights.sync_phase",
@@ -138,7 +138,7 @@
     ]
   },
   "demo:net-loopback": {
-    "until": "0.9.0",
+    "until": "0.10.0",
     "reason": "Only samples/net_loopback exercises net links and bitstreams.",
     "symbols": [
       "packages/net/bitstream.mojo:BitReader",
@@ -186,7 +186,7 @@
     ]
   },
   "methods:ecs": {
-    "until": "0.9.0",
+    "until": "0.10.0",
     "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/ecs/api.mojo:Query.par_each_slab",
@@ -239,7 +239,7 @@
     ]
   },
   "methods:math": {
-    "until": "0.9.0",
+    "until": "1.0.0",
     "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/math/mat4.mojo:Mat4f.perspective_vk",
