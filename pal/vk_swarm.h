@@ -72,6 +72,21 @@ typedef struct SwarmPushConstantsGPU {
 } SwarmPushConstantsGPU;
 MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 120, "SwarmPushConstantsGPU must be 120 bytes <= 128B");
 
+/* Cells that the external voxels occupy around the camera, for shadow and GI rays. See shaders/voxel_grid.slang. */
+#define MALPHAS_VOXEL_GRID_DIM   128u
+#define MALPHAS_VOXEL_GRID_CELLS (64u + 4096u * 4u) /* offset of the cells, after the header and the brick flags */
+#define MALPHAS_VOXEL_GRID_BYTES (MALPHAS_VOXEL_GRID_CELLS + MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * 8u)
+
+typedef struct VoxelGridPushGPU {
+    uint64_t bda_grid;
+    uint64_t bda_xforms; /* instance rows of the first voxel */
+    float    origin[3];  /* world position of the corner of the first cell */
+    float    cell;       /* edge in metres */
+    uint32_t count;
+    uint32_t pad;
+} VoxelGridPushGPU;
+MALPHAS_STATIC_ASSERT(sizeof(VoxelGridPushGPU) == 40, "VoxelGridPushGPU must be 40 bytes");
+
 struct MalphasVkRenderer;
 
 int32_t  malphas_vk_swarm_create_pipelines(struct MalphasVkRenderer* r, const char* shader_dir);
@@ -92,6 +107,11 @@ void     malphas_vk_swarm_record_pass(
     float                     dt,
     float                     sim_time
 );
+/* Moves the voxel grid with the camera. Returns its address, or 0 without visible external voxels. Call it before the
+ * frame graph is built: it decides whether this frame needs the grid pass. */
+uint64_t malphas_vk_swarm_follow_grid(struct MalphasVkRenderer* r, const float camera[3]);
+uint32_t malphas_vk_swarm_grid_stale(const struct MalphasVkRenderer* r);
+void     malphas_vk_swarm_record_grid(struct MalphasVkRenderer* r, void* cmd_buf);
 uint32_t malphas_vk_swarm_drain_events(
     struct MalphasVkRenderer* r,
     uint32_t                  completed_slot,

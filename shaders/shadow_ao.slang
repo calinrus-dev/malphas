@@ -10,6 +10,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "emission.slang"
 #include "sirius_common.slang"
 #include "sdf_surface.slang"
+#include "voxel_grid.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -221,6 +222,7 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
 
     // 1-ray 1.75m cosine-hemisphere RTAO (Tier-1) or Hi-Z Horizon GTAO (Tier-0). Measures faster ahead of the sun ray.
     float ao = 1.0f;
+    uint64_t grid = voxel_grid_address(spc.bda_sirius_globals);
 #ifdef USE_HW_RAY_QUERY
     float r_ao = sqrt(saturate(u2));
     float p_ao = 6.2831853f * u0;
@@ -229,13 +231,19 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
     float3 aB = cross(N, aT);
     float3 ao_dir = normalize(aT * (r_ao * cos(p_ao)) + aB * (r_ao * sin(p_ao)) + N * sqrt(max(0.0f, 1.0f - u2)));
     ao = trace_rtao_rt(ro, ao_dir, 1.75f);
+    float ao_t = 1.75f;
+    float3 ao_n;
+    if (voxel_grid_trace(grid, ro, ao_dir, false, ao_t, ao_n) != VOXEL_NONE) {
+        ao_t *= 1.0f / 1.75f;
+        ao = min(ao, ao_t * ao_t);
+    }
 #else
     float2 fb_uv = (float2(fpx) + 0.5f) / float2(max(float(spc.fb_width), 1.0f), max(float(spc.fb_height), 1.0f));
     ao = eval_hiz_gtao(fb_uv, curr_z, u0 * 6.2831853f);
 #endif
 
     float sun_vis = 1.0f;
-    if ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) == 0u) {
+    if ((vis.x & VIS_ENTITY_GPU_SWARM_BIT) == 0u || grid != 0ULL) {
         if (dot(N, sun) <= 0.0f) {
             sun_vis = 0.0f;
         } else {
@@ -251,6 +259,9 @@ void cs_shadow_ao_trace(uint3 tid : SV_DispatchThreadID) {
             float u3 = float(pcg_sao(h1 + 1u) & 0x00FFFFFFu) * (1.0f / 16777216.0f), u4 = float(pcg_sao(h1 + 2u) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
             sun_vis = trace_sun_vis_sdf(P, N, sun_jit, float3(u2, u3, u4));
 #endif
+            float sun_t = 256.0f;
+            float3 sun_n;
+            if (sun_vis > 0.0f && voxel_grid_trace(grid, ro, sun_jit, true, sun_t, sun_n) != VOXEL_NONE) sun_vis = 0.0f;
         }
     }
 

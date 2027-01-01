@@ -728,7 +728,7 @@ static void test_failed_reload_keeps_the_pipelines(void) {
         "tonemap_post.vert.spv", "tonemap_post.frag.spv", "taa.vert.spv", "taa.frag.spv", "bloom.vert.spv",
         "bloom_down.frag.spv", "bloom_up.frag.spv", "exposure_hist.comp.spv", "exposure_adapt.comp.spv",
         "gpu_swarm_init.comp.spv", "gpu_swarm_step.comp.spv", "skinning.comp.spv", "particles_emit.comp.spv",
-        "particles_step.comp.spv", "particles.vert.spv", "particles.frag.spv",
+        "particles_step.comp.spv", "particles.vert.spv", "particles.frag.spv", "voxel_grid.comp.spv",
     };
     const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
     char dir[] = "/tmp/malphas_reload_XXXXXX", path[128];

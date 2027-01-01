@@ -52,7 +52,7 @@ Only **exposed surface voxels** (typically `10%–18%` of solid blocks = `400–
 | `buf_vis_flags` (`uint32_t`) | 4 B | 0.25 MiB | 1.00 MiB | 4.00 MiB |
 | **Total GPU Swarm + Instance VRAM** | **192.125 B** | **~12.0 MiB** | **~48.0 MiB** | **~192.1 MiB** |
 
-A **262,144-slot** surface pool fits **350–650 active chunks** in just **~48 MiB** of VRAM while maintaining `<= 2` CPU draw calls per frame.
+A **262,144-slot** surface pool fits **350–650 active chunks** in just **~48 MiB** of VRAM while maintaining `<= 2` CPU draw calls per frame. The [lighting grid](#44-voxels-in-shadows-and-gi) adds 16 MiB to a pool of any size.
 
 ---
 
@@ -98,6 +98,18 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 - `shaders/visibility.slang` sets bit 31 on the vertex-to-fragment `material_id` for `INSTANCE_VOXEL_ARGB` instances so `fs_main` bypasses bindless alpha-mask table lookups (preventing false discards from unrelated `.mpak` material slots).
 - `shaders/scene_common.slang` (`eval_voxel_material`, `eval_voxel_damage_albedo`) and `shaders/visibility_resolve.slang` unpack `color_argb` via exact sRGB-to-linear conversion with **zero texture fetches and zero extra BDA loads**, progressively whitening albedo and carving procedural fracture cracks from `damage_u8 = 0` (hardest/intact) to `damage_u8 = 255` (pure white / about to shatter).
 
+### 4.4 Voxels in Shadows and GI
+
+`shaders/voxel_grid.slang` keeps the voxels around the camera in a grid of `128 x 128 x 128` cells, with flags for bricks of `8 x 8 x 8` to skip empty space. Sun shadows, ray-traced AO, ReSTIR visibility and bounces, spatial reuse and the World Cache trace it beside the meshes. Each ray tests the exact cube of a voxel and reads its color, roughness and emission from the instance.
+
+- **Cells.** The scale and the alignment that most visible voxels share set the edge and the corners of the cells. With voxels of 1 m, the window reaches 56 to 72 m from the camera, depending on its position in the window. It moves once the camera is 8 cells off its center.
+- **Cost.** 16 MiB for each pool. The `VoxelGrid` pass clears and fills the grid in a frame where a cube appears, moves, changes size or goes, or where the window moves. A new color or damage value needs no build. A pool with a voxel that moves in every tick rebuilds in every frame. Without a pool there is no buffer and no pass.
+- **Two voxels per cell.** A third one in the same cell is left out, the one that covers least of it. Voxels much smaller than most others can leave gaps that let light through. A voxel wider than 16 cells is left out.
+- **Shape.** The cube of a voxel stands for it, also with another `mesh_id`.
+- **Not covered.** Voxels outside of the window cast no shadow. Reflections, volumetric fog and local lights ignore all voxels. An emissive voxel lights its surroundings through bounces only, so small ones are noisy. After an edit, the World Cache takes some frames to forget the old light.
+
+`tests/test_voxel_grid.c` compares the rays with a test of every cube, and `tests/test_voxel_lighting.py` renders a closed room and a wall.
+
 ---
 
 ## 5. Boundary Audit: Game Layer vs Optional Future Engine Upgrades
@@ -123,4 +135,3 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 ### Optional Future Malphas Upgrades
 
 1. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
-2. **Voxel Sirius GI / RT Participation:** Feeding a coarse voxel-occupancy clipmap into Sirius GI so real-time underground tunnel carving dynamically updates multi-bounce cave illumination.

@@ -1,5 +1,6 @@
 // Rays of the World Cache through the scene: hardware ray queries, or boxes, spheres and distance volumes without them.
 #include "sdf_surface.slang"
+#include "voxel_grid.slang"
 
 #ifndef USE_HW_RAY_QUERY
 SdfScene guide_scene() {
@@ -73,6 +74,7 @@ bool guide_volume_surface(uint j, inout float3 p, out float3 out_n) {
 
 // Shadow ray test: Tier 1 hardware VK_KHR_ray_query per-triangle BVH, Tier 0 analytic fallback
 bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_cap) {
+    if (voxels_occlude(spc.bda_sirius_globals, ro, rd, 64.0f)) return true;
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
@@ -104,7 +106,7 @@ bool test_shadow_ray_sirius(float3 ro, float3 rd, uint ignore_inst, uint inst_ca
 }
 
 // Secondary GI bounce ray intersection: Tier 1 hardware per-triangle BVH, Tier 0 analytic fallback
-bool trace_scene_ray(
+bool trace_mesh_ray(
     float3 ro, float3 rd, uint ignore_inst, uint inst_cap,
     out uint out_hit_inst, out float3 out_hit_p, out float3 out_hit_n, out uint out_hit_mat, out float3 out_uv_lod
 ) {
@@ -217,4 +219,37 @@ bool trace_scene_ray(
     out_hit_mat = (material != 0u) ? material : (out_hit_inst + 1u);
     return true;
 #endif
+}
+
+// The closest mesh or voxel. A voxel gives its slot in the instance table, past inst_cap.
+bool trace_scene_ray(
+    float3 ro, float3 rd, uint ignore_inst, uint inst_cap,
+    out uint out_hit_inst, out float3 out_hit_p, out float3 out_hit_n, out uint out_hit_mat, out float3 out_uv_lod
+) {
+    bool met = trace_mesh_ray(ro, rd, ignore_inst, inst_cap, out_hit_inst, out_hit_p, out_hit_n, out_hit_mat, out_uv_lod);
+    float to = met ? dot(out_hit_p - ro, rd) : 64.0f;
+    float3 n;
+    uint voxel = voxel_grid_trace(voxel_grid_address(spc.bda_sirius_globals), ro, rd, false, to, n);
+    if (voxel == VOXEL_NONE) return met;
+    out_hit_inst = voxel;
+    out_hit_p    = ro + rd * to;
+    out_hit_n    = n;
+    out_hit_mat  = 0u; // guide_surface reads the color of the instance
+    return true;
+}
+
+SiriusSurfaceHit guide_surface(uint inst, uint mat, float3 uv_lod) {
+    SiriusInstanceMetaGPU meta = spc.bda_inst_meta[inst];
+    if ((meta.flags & INSTANCE_VOXEL_ARGB) != 0u) {
+        GpuMaterial32 m = voxel_instance_material(meta);
+        SiriusSurfaceHit hit = (SiriusSurfaceHit)0;
+        hit.albedo    = m.albedo;
+        hit.emissive  = m.emissive;
+        hit.roughness = m.roughness;
+        hit.metallic  = m.metallic;
+        return hit;
+    }
+    return sirius_load_secondary_surface(
+        spc.bda_sirius_globals, meta.entity_id, mat, uv_lod.xy, max(uv_lod.z, 2.0f), uv_lod.z
+    );
 }

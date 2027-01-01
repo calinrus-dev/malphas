@@ -29,7 +29,7 @@ typedef struct LutBankHeaderGPU {
     uint64_t bda_kulla_conty;
     uint32_t flags;
     uint32_t reserved0;
-    uint64_t reserved1;
+    uint64_t bda_voxel_grid; /* set each frame, 0 without external voxels */
 } LutBankHeaderGPU;
 MALPHAS_STATIC_ASSERT(sizeof(LutBankHeaderGPU) == 64, "LutBankHeaderGPU must be 64 bytes");
 

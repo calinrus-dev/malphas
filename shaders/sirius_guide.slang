@@ -154,7 +154,9 @@ static float3 sirius_guide_emissive_nee_opt(
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
-    return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float3(0.0f, 0.0f, 0.0f) : sirius_sanitize_hdr(rad_w, 32.0f);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return float3(0.0f, 0.0f, 0.0f);
+    if (voxels_occlude(spc.bda_sirius_globals, ray.Origin, ray.Direction, ray.TMax)) return float3(0.0f, 0.0f, 0.0f);
+    return sirius_sanitize_hdr(rad_w, 32.0f);
 }
 
 float3 sirius_guide_emissive_nee(
@@ -322,10 +324,7 @@ void cs_sirius_update(uint3 wg_id : SV_GroupID, uint ltid : SV_GroupIndex) {
             float3 h_p, h_n, h_uv_lod;
             if (spc.bda_instances != nullptr && spc.bda_inst_meta != nullptr &&
                 trace_scene_ray(ray_orig, rd, self_inst, trace_cap, h_inst, h_p, h_n, h_mat_id, h_uv_lod)) {
-                uint h_ent = spc.bda_inst_meta[h_inst].entity_id;
-                SiriusSurfaceHit hm = sirius_load_secondary_surface(
-                    spc.bda_sirius_globals, h_ent, h_mat_id, h_uv_lod.xy, max(h_uv_lod.z, 2.0f), h_uv_lod.z
-                );
+                SiriusSurfaceHit hm = guide_surface(h_inst, h_mat_id, h_uv_lod);
                 float3 resolved_n;
                 if (sirius_resolve_hit_normal(h_n, rd, hm.mat_flags, resolved_n)) {
                     float3 safe_alb = min(hm.albedo, float3(0.95f, 0.95f, 0.95f));

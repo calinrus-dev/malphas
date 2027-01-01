@@ -101,6 +101,14 @@ void malphas_vk_build_frame_graph(
         out->p_swarm = malphas_rg_add_pass(rg, "GpuSwarmStep", MALPHAS_RG_PASS_COMPUTE, 1u);
         malphas_rg_pass_use(rg, out->p_swarm, r_scene, MALPHAS_RG_USAGE_COMPUTE_RW);
     }
+    /* Without the post chain no ray reads the grid. */
+    uint32_t r_grid = UINT32_MAX;
+    if (out->post_ready && malphas_vk_swarm_grid_stale(r)) {
+        r_grid = malphas_rg_add_resource(rg, MALPHAS_RG_RES_BUFFER, 1u, 0ULL, 256ULL, 0, 0u, 1u, VK_IMAGE_LAYOUT_UNDEFINED);
+        out->p_voxel_grid = malphas_rg_add_pass(rg, "VoxelGrid", MALPHAS_RG_PASS_COMPUTE, 1u);
+        malphas_rg_pass_use(rg, out->p_voxel_grid, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
+        malphas_rg_pass_use(rg, out->p_voxel_grid, r_grid, MALPHAS_RG_USAGE_COMPUTE_WRITE);
+    }
     if (r->rt_enabled && r->rt_tlas) {
         out->p_tlas = malphas_rg_add_pass(rg, "TlasBuild", MALPHAS_RG_PASS_COMPUTE, 1u);
         malphas_rg_pass_use(rg, out->p_tlas, r_scene, MALPHAS_RG_USAGE_COMPUTE_READ);
@@ -151,6 +159,7 @@ void malphas_vk_build_frame_graph(
     malphas_rg_pass_use(rg, out->p_sir_upd, r_vis, MALPHAS_RG_USAGE_COMPUTE_READ);
     if (out->post_ready) malphas_rg_pass_use(rg, out->p_sir_upd, r_motion, MALPHAS_RG_USAGE_COMPUTE_READ);
     if (out->spec_ready) malphas_rg_pass_use(rg, out->p_sir_upd, r_hiz, MALPHAS_RG_USAGE_COMPUTE_READ);
+    if (r_grid != UINT32_MAX) malphas_rg_pass_use(rg, out->p_sir_upd, r_grid, MALPHAS_RG_USAGE_COMPUTE_READ);
     malphas_rg_pass_use(rg, out->p_sir_upd, r_sirius, MALPHAS_RG_USAGE_COMPUTE_RW);
 
     uint32_t r_particles = UINT32_MAX;
@@ -279,6 +288,12 @@ void malphas_vk_record_geometry_passes(
             (float)frame->frame_index * 0.016f
         );
         malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_swarm].ts_end, 1u);
+    }
+    if (fp->p_voxel_grid != UINT32_MAX) {
+        malphas_vk_rg_emit_pass_barriers(r, cb, rg, fp->p_voxel_grid);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_voxel_grid].ts_begin, 0u);
+        malphas_vk_swarm_record_grid(r, cb);
+        malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[fp->p_voxel_grid].ts_end, 1u);
     }
     if (malphas_vk_skin_active_count(r) > 0u) malphas_vk_skin_record(r, cb, fi, (float)frame->frame_index * 0.016f);
     r->rt_tlas_instances = 0u;
