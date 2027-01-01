@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
+### Added
+- Animation: every skin of a glTF pack plays its clips, and so do meshes on animated nodes without a skin, up to 256 joints and 16 animated meshes per pack. What does not fit keeps its rest pose, and the baker names it. A clip that the baker or the renderer rejects stays empty, so the next clips keep their index, and morph weights fade with the bones when the clip changes. Bake packs with several skins or animated nodes again, and check the clip indexes of a pack that had a rejected clip. Check saved `skin_slot` values too, as slots follow the order of the animated meshes and an animated node ahead of a character shifts them. In skins after the first, the bone indexes in `layer_root_bone` and `ik_bone` can change.
+- Projects: `sim_spawn(world, "foe", at, yaw)` from `sim_runtime` copies the object with that role, hidden or not, and everything below it while the game runs. `sim_view_projection` gives `project_world_marker` the matrix of the game view. Rebuild the project library together with the host.
+- Workbench: Duplicate copies the children of an object too, with tags and with joints between its parts, and refuses the scene root. Delete the children that you do not want from the copy.
+- Samples: `fps_integration` plays waves of foes copied from one hidden template, with markers, health bars and a minimap. Its older saved games no longer load: the title shows, and the log says why.
+- Projects: `sim_bind_input(world, map)` gives a project its own input map from the next tick on, also in the next scene and in a loaded game. From then on R belongs to the project, and the Player no longer restarts the scene with it. Rebuild the project library together with the host.
+- Projects: `sim_store_settings` and `sim_load_settings` keep one `SavedState` value of up to 64 KiB between sessions, in `settings.mset` beside the saved games. Android has no folder for it.
+- Samples: `fps_integration` has a CONTROLS screen that rebinds fire, jump and the return to the title, and remembers the keys.
+
+### Changed
+- CLI: `malphas test` compiles for the same CPU as `malphas build`, and refuses a `systems=` name that an engine module has, because that folder would hide the module. Rename the folder.
+- Renderer: a font atlas whose four channels match takes one byte per texel on the GPU instead of four, and the same in its staging buffer. macOS keeps four. `ui_atlas_rgba_ptr` still takes RGBA8.
+- ECS: 30 methods that no product used are gone, such as `Query.each_slab`, `MutSlab.fma_field` and `World.into_raw`. The migration notes give the replacement of each.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

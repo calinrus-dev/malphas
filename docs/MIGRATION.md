@@ -2,6 +2,69 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.7 to v0.8
+
+Rebuild every project library together with the host. The host ABI stays on 7. Code from `v0.6` also needs the edits of the [next section](#v06-to-v07).
+
+### sim_runtime: a project that binds its input map owns R
+
+Nothing changes for a project without `sim_bind_input`, except that its library has to be rebuilt with the host. Once a project calls it, R no longer restarts the scene in the Player. To keep a restart, bind an action to R and ask for the running scene.
+
+Before:
+
+```mojo
+var trigger = keys.is_key_down(UInt32(ord("F")))  # R restarts the scene by itself.
+```
+
+After:
+
+```mojo
+var map = make_third_person_input_map()
+_ = map.bind_key_action(FIRE, UInt32(ord("F")))
+_ = map.bind_key_action(RESTART, UInt32(ord("R")))
+_ = sim_bind_input(world, map)  # Once, in the first tick of the session
+if keys.action_just_pressed(RESTART): _ = sim_change_scene(world, "main")
+```
+
+Resources with the `SessionState` trait go on in such a restart, which the one of the host ends.
+
+### ecs: unused typed methods are gone
+
+Only code that calls one of these has to act. Snapshots and component layouts do not change.
+
+| Removed | Use instead |
+| --- | --- |
+| `Query.each_slab`, `each_slab_ctx` | `for slab in query.slabs(world)`, or `par_each_slab` |
+| `Query.each_tiles`, `each_tiles_ctx` | `for tile in query.tiles(world)` |
+| `load_tile_idx`, `unsafe_load_tile_idx` of `ReadPlanar` and `MutPlanar` | `load_tile` and `unsafe_load_tile` with the field name |
+| `store_tile_idx`, `unsafe_store_tile_idx` of `MutPlanar` | `store_tile` and `unsafe_store_tile` with the field name |
+| `fma_field` of `MutPlanar` and `MutSlab` | `tile.load` and `tile.store` in `query.tiles(world)`, or `fma_all` for every field |
+| `copy_field` of `MutPlanar` and `MutSlab` | `tile.load` and `tile.store` in `query.tiles(world)` |
+| `full_tiles` of `ReadPlanar`, `MutPlanar`, `ReadSlab` and `MutSlab` | `len(view) // TILE_WIDTH` |
+| `opt_planar` of `ReadSlab` and `MutSlab` | `row.opt[T]()` in `iter` or `read_iter` |
+| `CompMask256.bit(id)`, `from_128(lo, hi)` | `CompMask256.zero().with_bit(id)`, `CompMask256(lo, hi, 0, 0)` |
+| `CompMask256.is_zero()` | `mask.equals(CompMask256.zero())` |
+| `ColumnDirtyMasks.mark_tile_written`, `mark_row_written`, `mark_all_tiles`, `clear_editor` | Write `changed_sim_mask` and `changed_editor_mask` |
+| `StorageClass.from_u8` | Compare with `StorageClass.to_u8()` |
+| `PlanarSchema.abi_schema(id)` | Fill a `PlanarSchemaInfo` from `SCHEMA_HASH`, `SIZE_BYTES`, `ALIGN_BYTES`, `IS_COLD` and `IS_GPU_POD` |
+| `World.into_raw` | `World.raw_mut()`, while the `World` keeps its pages |
+
+Before:
+
+```mojo
+def integrate[o: MutOrigin](slab: MutSlab[o, Mut[Pos], Read[Vel]]):
+    slab.fma_field[Pos, "x", Vel, "vx"](0.016)
+
+query.each_slab[integrate](world)
+```
+
+After:
+
+```mojo
+for tile in query.tiles(world):
+    tile.store[Pos, "x"](tile.load[Pos, "x"]() + tile.load[Vel, "vx"]() * 0.016)
+```
+
 ## v0.6 to v0.7
 
 Rebuild the host, the core and every project library together (`v0.6.0` stayed on ABI 6 and only needed a rebuild for changed shared project types). Code from `v0.5` also needs the edits of the [next section](#v04-to-v05).
