@@ -8,6 +8,8 @@ from math import Quat, Vec3f
 from physics import *
 from physics.broadphase import sort_pairs, sweep_pairs
 from physics.jobs import CrewPtr, JobFn, StepCrew
+from physics.joint_strips import part_starts
+from physics.joint_tiles import count_loop_jobs
 
 comptime DT: Float32 = 1.0 / 60.0
 comptime PROCESS_TIME: Int32 = 12 if CompilationTarget.is_macos() else 2
@@ -292,6 +294,30 @@ def test_a_large_net_takes_threads_and_keeps_its_bits() raises:
             assert_true(calls_for_threads(w, bank) > 0)
             physics_joint_bank_destroy(bank, free)
             physics_world_destroy(w, free)
+
+
+def check_lone_tiles(mut bank: PhysicsJointBank, parts: List[Int], seam_colors: Int, lone: Int) raises:
+    """`parts` has the tiles of each strip, of each seam color and of the rest."""
+    bank.strips = len(parts) - seam_colors - 1
+    bank.seam_colors = seam_colors
+    bank.tile_count = 0
+    for i in range(len(parts)):
+        part_starts(bank)[unsafe_offset=i] = UInt32(bank.tile_count)
+        bank.tile_count += parts[i]
+    part_starts(bank)[unsafe_offset=len(parts)] = UInt32(bank.tile_count)
+    assert_equal(count_loop_jobs(bank), lone)
+
+
+def test_a_strip_longer_than_the_others_counts_as_work_of_one_thread() raises:
+    var bank = PhysicsJointBank.empty()
+    _ = physics_joint_bank_init(bank, alloc, 16, 16)
+    check_lone_tiles(bank, [24, 24, 24, 24, 0], 0, 0)
+    check_lone_tiles(bank, [55, 55, 55, 43, 8, 0], 1, 4)
+    check_lone_tiles(bank, [90, 2, 2, 2, 0], 0, 88)
+    check_lone_tiles(bank, [2, 2, 90, 2, 8, 5], 1, 93)
+    check_lone_tiles(bank, [40, 30, 0], 1, 40)
+    check_lone_tiles(bank, [40, 30, 7], 1, 47)
+    physics_joint_bank_destroy(bank, free)
 
 
 def test_a_net_of_boxes_that_bounces_keeps_its_bits() raises:

@@ -189,8 +189,8 @@ def keep_tile_impulses(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int
 
 
 def count_loop_jobs(mut bank: PhysicsJointBank) -> Int:
-    """Finds the number of threads that the tiles have work for. Returns the tiles that one thread solves while the others
-    wait: those of a strip without another one next to it, and the rest."""
+    """Finds the number of threads that the tiles have work for. Returns an estimate of the tiles that one thread solves
+    while the others wait: those that the longest strip has beyond the average of the other strips, and the rest."""
     bank.loop_jobs = 0
     if bank.tile_count == 0:
         return 0
@@ -201,7 +201,11 @@ def count_loop_jobs(mut bank: PhysicsJointBank) -> Int:
         var tiles = Int(starts[unsafe_offset=part + 1] - starts[unsafe_offset=part])
         width = max(width, (tiles + TILE_GRAIN - 1) // TILE_GRAIN)
     bank.loop_jobs = min(MAX_LOOP_JOBS, bank.tile_count // TILES_PER_JOB, width)
-    return bank.tile_count - Int(starts[unsafe_offset=seam_end]) + (Int(starts[unsafe_offset=1]) if bank.strips == 1 else 0)
+    var longest = 0
+    for strip in range(bank.strips):
+        longest = max(longest, Int(starts[unsafe_offset=strip + 1] - starts[unsafe_offset=strip]))
+    var others = Int(starts[unsafe_offset=bank.strips]) - longest
+    return bank.tile_count - Int(starts[unsafe_offset=seam_end]) + longest - others // max(bank.strips - 1, 1)
 
 
 @always_inline
