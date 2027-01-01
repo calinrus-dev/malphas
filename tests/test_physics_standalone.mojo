@@ -8,6 +8,7 @@ from std.testing import assert_almost_equal, assert_equal, assert_false, assert_
 from math.vec import HALF_PI, QUARTER_PI, Vec3f
 from math.xform import Quat
 from physics import (
+    BODY_DYNAMIC,
     INVALID_BODY,
     BodyDesc,
     JOINT_DISTANCE,
@@ -34,7 +35,6 @@ from physics import (
     physics_sync_from_spans,
     physics_sync_to_spans,
     body_kind_from_u32,
-    body_kind_to_u32,
     compute_local_inv_inertia,
     shape_kind_from_u32,
     shape_kind_to_u32,
@@ -326,7 +326,7 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     )
     assert_equal(pushed, 3)
     keep(handles); keep(px); keep(py); keep(pz); keep(dirty)
-    assert_true(body_kind_from_u32(body_kind_to_u32(BodyKind.dynamic)) == BodyKind.dynamic)
+    assert_true(body_kind_from_u32(BODY_DYNAMIC) == BodyKind.dynamic)
     assert_true(shape_kind_from_u32(shape_kind_to_u32(ShapeKind.capsule)) == ShapeKind.capsule)
     physics_step(w, Float32(1.0 / 60.0))
     assert_equal(w.stats.active_dynamic, UInt32(3))
@@ -898,22 +898,16 @@ def test_physics_collider_union_and_spans() raises:
     var ext_c = shape_world_aabb_extents(cap, Quat.identity())
     assert_almost_equal(ext_c.y, Float32(1.3), atol=1e-5)
 
-    # Spawn via ColliderShape + verify origin-tracked contacts_span / pos_y_span / body_shape
+    var ball = BodyDesc.dynamic_sphere(Vec3f(0.0, 0.45, 0.0), 0.5)
+    assert_true(collider_shape_kind(ball.collider()) == ShapeKind.sphere)
     var w = PhysicsWorld.empty()
     assert_equal(physics_world_init(w, _test_alloc, 16), Int32(0))
-    var floor_h = physics_spawn_body(w, BodyDesc.from_shape(BodyKind.static, pln, Vec3f(0.0, 0.0, 0.0)))
-    var ball_h = physics_spawn_body(w, BodyDesc.from_shape(BodyKind.dynamic, sph, Vec3f(0.0, 0.45, 0.0), mass=1.0))
-    assert_true(physics_is_alive(w, floor_h) and physics_is_alive(w, ball_h))
-    var bs = w.body_shape(ball_h)
-    assert_true(Bool(bs) and collider_shape_kind(bs.value()) == ShapeKind.sphere)
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0)))
+    var ball_h = physics_spawn_body(w, ball)
     physics_step(w, Float32(1.0 / 60.0))
-    var contacts = w.contacts_span()
-    assert_true(len(contacts) >= 1)
-    assert_true(abs(contacts[0].ny) > Float32(0.5))
-    assert_true(contacts[0].penetration > Float32(0.0))
-    var ys = w.pos_y_span()
-    assert_equal(len(ys), 2)
-    assert_true(ys[1] > Float32(0.4))
+    assert_true(w.stats.contact_count >= 1)
+    var contact = w.contacts_ptr()[]
+    assert_true(abs(contact.ny) > Float32(0.5) and contact.penetration > Float32(0.0))
 
     # Span-based SoA sync roundtrip
     var hs = List[UInt64](capacity=1)
@@ -935,7 +929,6 @@ def test_physics_collider_union_and_spans() raises:
 
 def test_physics_rejects_nan_inf_and_invalid_shapes() raises:
     from physics import (
-        BODY_DYNAMIC,
         CharacterConfig,
         CharacterState,
         physics_move_character,

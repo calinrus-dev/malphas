@@ -98,7 +98,7 @@ A thread that waits for the next loop of a step spins. It costs the renderer, th
 
 The solver now keeps only the threads that find something to do. In the heap of chains, whose joints and contacts are work for one thread, the others used to spin next to it and slowed it down. With sixteen threads the block, the pyramid and the pit keep seven or eight, or eleven, and lose nothing. With eight threads most of their processor time goes into waiting for each other at the end of 160 or more short loops per step, which has not changed. The net runs on one thread before and after.
 
-Before the sorting or the coloring of a very large step the threads leave too. A pile of 27,000 balls, which is not among the scenes, went from 37.3 to 32.7 ms with eight threads and from 297 to 207 ms of processor time. Below about 800 us of work for one thread they stay, because the job pool wakes all of its threads at once.
+Before the sorting or the coloring of a very large step the threads leave too. A pile of 27,000 balls, which is not among the scenes, went from 37.3 to 32.7 ms with eight threads and from 297 to 207 ms of processor time. Below about 800 us of work for one thread they stay; at the measured revision the job pool woke all of its threads at once.
 
 ```sh
 bash bench/physics/build.sh malphas

@@ -109,15 +109,6 @@ uint32_t malphas_watcher_classify_path(const char* name) {
     return MALPHAS_WATCH_KIND_OTHER;
 }
 
-const char* malphas_watcher_kind_name(uint32_t kind) {
-    switch (kind) {
-        case MALPHAS_WATCH_KIND_SYSTEM: return "system";
-        case MALPHAS_WATCH_KIND_SHADER: return "shader";
-        case MALPHAS_WATCH_KIND_ASSET:  return "asset";
-        default:                        return "other";
-    }
-}
-
 uint64_t malphas_watcher_now_ms(void) {
 #if defined(_WIN32)
     return (uint64_t)GetTickCount64();
@@ -186,15 +177,14 @@ static uint32_t flush_pending_events(
     WatchCommon*       c,
     uint64_t           now_ms,
     MalphasWatchEvent* out_events,
-    uint32_t           cap,
-    int                force_all
+    uint32_t           cap
 ) {
     if (!c || !out_events || cap == 0u) return 0u;
     uint32_t emitted = 0u;
     uint32_t keep = 0u;
     for (uint32_t i = 0u; i < c->pending_count; ++i) {
         const PendingWatchItem* item = &c->pending[i];
-        int ready = force_all || (c->debounce_ms == 0u);
+        int ready = c->debounce_ms == 0u;
         if (!ready && now_ms >= item->last_seen_ms &&
             (now_ms - item->last_seen_ms) >= (uint64_t)c->debounce_ms) {
             ready = 1;
@@ -207,7 +197,7 @@ static uint32_t flush_pending_events(
         }
     }
     c->pending_count = keep;
-    if (c->lost_dirs != 0u && (force_all || debounce_remaining(c, c->lost_ms, now_ms) == 0ULL)) {
+    if (c->lost_dirs != 0u && debounce_remaining(c, c->lost_ms, now_ms) == 0ULL) {
         for (uint32_t d = 0u; d < c->dir_count && emitted < cap; ++d) {
             if ((c->lost_dirs & (1u << d)) == 0u) continue;
             MalphasWatchEvent* ev = &out_events[emitted++];
@@ -258,8 +248,6 @@ struct MalphasAssetWatcher {
     WatchCommon   common;
     PosixWatchDir dirs[MALPHAS_WATCH_MAX_DIRS];
 };
-
-const char* malphas_watcher_backend_name(void) { return "posix-stat"; }
 
 int32_t malphas_watcher_wake_fd(const MalphasAssetWatcher* w) {
     (void)w;
@@ -376,24 +364,6 @@ uint32_t malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms) {
  * Shared Cross-Platform Accessors & Debounced Poll Dispatch
  * ========================================================================= */
 
-int32_t malphas_watcher_add_dir(MalphasAssetWatcher* w, const char* dir_path) {
-    return malphas_watcher_add_dir_kind(w, dir_path, MALPHAS_WATCH_KIND_OTHER);
-}
-
-uint32_t malphas_watcher_dir_count(const MalphasAssetWatcher* w) {
-    return w ? w->common.dir_count : 0u;
-}
-
-const char* malphas_watcher_dir_path(const MalphasAssetWatcher* w, uint32_t watch_id) {
-    if (!w || watch_id >= w->common.dir_count) return NULL;
-    return w->common.dir_paths[watch_id];
-}
-
-uint32_t malphas_watcher_dir_kind(const MalphasAssetWatcher* w, uint32_t watch_id) {
-    if (!w || watch_id >= w->common.dir_count) return MALPHAS_WATCH_KIND_OTHER;
-    return w->common.dir_kinds[watch_id];
-}
-
 int32_t malphas_watcher_join_path(
     const MalphasAssetWatcher* w,
     const MalphasWatchEvent*   ev,
@@ -412,14 +382,6 @@ int32_t malphas_watcher_join_path(
 
 void malphas_watcher_set_debounce_ms(MalphasAssetWatcher* w, uint32_t debounce_ms) {
     if (w) w->common.debounce_ms = debounce_ms;
-}
-
-uint32_t malphas_watcher_debounce_ms(const MalphasAssetWatcher* w) {
-    return w ? w->common.debounce_ms : 0u;
-}
-
-uint32_t malphas_watcher_pending_count(const MalphasAssetWatcher* w) {
-    return w ? w->common.pending_count : 0u;
 }
 
 int32_t malphas_watcher_next_timeout_ms(const MalphasAssetWatcher* w, uint64_t now_ms) {
@@ -447,24 +409,5 @@ uint32_t malphas_watcher_poll_at(
 ) {
     if (!w || !out_events || cap == 0u) return 0u;
     (void)malphas_watcher_drain_os(w, now_ms);
-    return flush_pending_events(&w->common, now_ms, out_events, cap, 0);
-}
-
-uint32_t malphas_watcher_poll(
-    MalphasAssetWatcher* w,
-    MalphasWatchEvent*   out_events,
-    uint32_t             cap
-) {
-    return malphas_watcher_poll_at(w, malphas_watcher_now_ms(), out_events, cap);
-}
-
-uint32_t malphas_watcher_flush(
-    MalphasAssetWatcher* w,
-    MalphasWatchEvent*   out_events,
-    uint32_t             cap
-) {
-    if (!w || !out_events || cap == 0u) return 0u;
-    const uint64_t now_ms = malphas_watcher_now_ms();
-    (void)malphas_watcher_drain_os(w, now_ms);
-    return flush_pending_events(&w->common, now_ms, out_events, cap, 1);
+    return flush_pending_events(&w->common, now_ms, out_events, cap);
 }

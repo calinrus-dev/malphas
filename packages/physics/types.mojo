@@ -130,18 +130,6 @@ def collider_shape_kind(shape: ColliderShape) -> ShapeKind:
         case ColliderShape.plane(_): return ShapeKind.plane
 
 
-def collider_shape_to_raw(shape: ColliderShape) -> Tuple[UInt32, Vec3f]:
-    match shape:
-        case ColliderShape.sphere(s):
-            return (SHAPE_SPHERE, Vec3f(s.radius, s.radius, s.radius))
-        case ColliderShape.box(b):
-            return (SHAPE_BOX, b.half_extents)
-        case ColliderShape.capsule(c):
-            return (SHAPE_CAPSULE, Vec3f(c.radius, c.half_height, c.radius))
-        case ColliderShape.plane(p):
-            return (SHAPE_PLANE, p.normal.normalized())
-
-
 def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
     """A hull or a mesh gives the box around it."""
     match kind:
@@ -151,13 +139,6 @@ def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
         case 2: return ColliderShape.capsule(CapsuleShape(half_extents.x, half_extents.y))
         case 3: return ColliderShape.plane(PlaneShape(half_extents))
         case _: return ColliderShape.sphere(SphereShape(half_extents.x))
-
-
-def body_kind_to_u32(kind: BodyKind) -> UInt32:
-    match kind:
-        case BodyKind.static: return BODY_STATIC
-        case BodyKind.kinematic: return BODY_KINEMATIC
-        case BodyKind.dynamic: return BODY_DYNAMIC
 
 
 def body_kind_from_u32(raw: UInt32) -> BodyKind:
@@ -402,33 +383,6 @@ struct BodyDesc(Copyable, Movable, TrivialRegisterPassable):
             friction,
             0.0,
             0.0,
-            user_entity_id,
-        )
-
-
-    @staticmethod
-    def from_shape(
-        kind: BodyKind,
-        shape: ColliderShape,
-        pos: Vec3f,
-        mass: Float32 = 1.0,
-        restitution: Float32 = 0.25,
-        friction: Float32 = 0.55,
-        user_entity_id: UInt64 = 0,
-    ) -> Self:
-        var raw = collider_shape_to_raw(shape)
-        var is_dyn = kind == BodyKind.dynamic and raw[0] != SHAPE_PLANE
-        return Self(
-            body_kind_to_u32(kind),
-            raw[0],
-            pos,
-            Vec3f(0.0, 0.0, 0.0),
-            raw[1],
-            mass if is_dyn else Float32(0.0),
-            restitution,
-            friction,
-            Float32(0.05) if is_dyn else Float32(0.0),
-            Float32(0.08) if is_dyn else Float32(0.0),
             user_entity_id,
         )
 

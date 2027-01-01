@@ -6,16 +6,15 @@ from vfs.vfs import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_NOT_FOUND, VFS_ERR_CORRUPT,
     VFS_ERR_DUPLICATE, VFS_ERR_IO,
-    VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode, AssetKind,
+    VfsStatus, vfs_status_from_i32, vfs_status_to_i32, MpakEntryMode,
     MPAK_MAGIC, MPAK_HEADER_BYTES, MPAK_ENTRY_FLAG_RAW, MPAK_ENTRY_FLAG_COMPRESSED,
     MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
-    vfs_fnv1a_64, vfs_fnv1a_64_span, vfs_rd_u16_span, vfs_rd_u32_span, vfs_rd_u64_span,
+    vfs_fnv1a_64_span, vfs_rd_u16_span, vfs_rd_u32_span, vfs_rd_u64_span,
     vfs_wr_u16_span, vfs_wr_u32_span, vfs_wr_u64_span,
     mpak_write_begin, mpak_write_begin_span, mpak_write_abort, mpak_write_add_entry,
     mpak_write_add_entry_path, mpak_write_add_span, mpak_write_finish, mpak_write_finish_status,
-    mpak_open, mpak_open_span, mpak_find,
+    mpak_open, mpak_open_span, mpak_find_hash,
     mpak_read_slice, mpak_entry_at, mpak_load_via_io, mpak_unload_io,
-    ASSET_KIND_MESH,
     MSCENE_MAGIC, MSCENE_SIRIUS_GUIDING, MSCENE_ENV_SKY_ENABLED,
     MsceneCamera, MsceneSchemaEntry, MsceneView,
     mscene_required_size, mscene_save, mscene_save_span, mscene_load, mscene_load_span,
@@ -27,6 +26,30 @@ from vfs.vfs import (
     MSCENE_FLAG_FIELD_TABLE, mscene_append_fields,
 )
 from vfs.archive import vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes
+
+comptime MESH_KIND: UInt32 = 1  # The archive keeps the kind of an entry and gives it no meaning.
+
+
+def _schema(comp_id: UInt16, size: UInt16, flags: UInt32, schema_hash: UInt64, name: StaticString) -> MsceneSchemaEntry:
+    """An entry whose name has at most 32 bytes."""
+    var words = Array[UInt64, 4](fill=0)
+    var bytes = name.as_bytes()
+    for i in range(len(bytes)):
+        words[i // 8] |= UInt64(bytes[i]) << UInt64(i % 8 * 8)
+    return MsceneSchemaEntry(comp_id, size, flags, schema_hash, words[0], words[1], words[2], words[3])
+
+
+def _name(entry: MsceneSchemaEntry) -> String:
+    var out = String("")
+    for i in range(32):
+        if entry.name_byte(i) == 0:
+            break
+        out += chr(Int(entry.name_byte(i)))
+    return out
+
+
+def _payload_byte(view: MsceneView, i: Int) -> UInt8:
+    return Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.payload_ptr))[unsafe_offset=i]
 
 
 # --- Exact PAL allocation/free leak tracker + in-memory mock IO ---
@@ -182,7 +205,7 @@ def test_mpak_build_lookup_and_io() raises:
         for k in range(n_bytes):
             payload[k] = UInt8((idx * 17 + k * 7) & 0xFF)
         var p_im = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr()))
-        assert_equal(mpak_write_add_entry_path(w, name, UInt32(ASSET_KIND_MESH), MPAK_ENTRY_FLAG_RAW, p_im, UInt64(n_bytes)), VFS_OK)
+        assert_equal(mpak_write_add_entry_path(w, name, MESH_KIND, MPAK_ENTRY_FLAG_RAW, p_im, UInt64(n_bytes)), VFS_OK)
 
     var total_bytes: UInt64 = 0
     assert_equal(mpak_write_finish(w, _mock_free, total_bytes), VFS_OK)
@@ -199,13 +222,13 @@ def test_mpak_build_lookup_and_io() raises:
         assert_equal(mpak_read_slice(reader, name, sl), VFS_OK)
         var expected_len = (idx % 37) + 1
         assert_equal(sl.size, UInt64(expected_len))
-        assert_equal(sl.kind, UInt32(ASSET_KIND_MESH))
+        assert_equal(sl.kind, MESH_KIND)
         var sp = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(sl.data_ptr))
         for k in range(expected_len):
             assert_equal(sp[unsafe_offset=k], UInt8((idx * 17 + k * 7) & 0xFF))
 
     var missing = MpakTocEntry.empty()
-    assert_equal(mpak_find(reader, String("assets/does_not_exist.bin"), missing), VFS_ERR_NOT_FOUND)
+    assert_equal(mpak_find_hash(reader, vfs_fnv1a_64_span(_bytes("assets/does_not_exist.bin")), missing), VFS_ERR_NOT_FOUND)
 
     # Test duplicate path rejection + 0 leaks
     var w2 = MpakWriter.empty()
@@ -369,9 +392,9 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
     var blk = _tracker_begin()
     var cam = MsceneCamera(1.5, 2.75, -4.25, 0.0, 0.72, 0.25, 0.4, -0.25, 6.2, 55.0)
     var schemas = List[MsceneSchemaEntry](capacity=4)
-    schemas.append(MsceneSchemaEntry.from_name(0, 16, 1, 0xAAA1, String("Transform")))
-    schemas.append(MsceneSchemaEntry.from_name(1, 12, 1, 0xBBB2, String("Velocity")))
-    schemas.append(MsceneSchemaEntry.from_name(64, 32, 2, 0xCCC3, String("LightProbe")))
+    schemas.append(_schema(0, 16, 1, 0xAAA1, "Transform"))
+    schemas.append(_schema(1, 12, 1, 0xBBB2, "Velocity"))
+    schemas.append(_schema(64, 32, 2, 0xCCC3, "LightProbe"))
 
     var payload = List[UInt8](capacity=512)
     for i in range(512):
@@ -404,10 +427,10 @@ def test_mscene_roundtrip_io_and_fuzz() raises:
 
     var se = MsceneSchemaEntry.empty()
     assert_equal(mscene_read_schema(view, 0, se), VFS_OK)
-    assert_true(se.name_equals(String("Transform")))
+    assert_equal(_name(se), "Transform")
     assert_equal(se.schema_hash, UInt64(0xAAA1))
     assert_equal(mscene_read_schema(view, 2, se), VFS_OK)
-    assert_true(se.name_equals(String("LightProbe")))
+    assert_equal(_name(se), "LightProbe")
     assert_equal(se.comp_id, UInt16(64))
 
     var loaded_p = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(view.payload_ptr))
@@ -502,11 +525,8 @@ def test_vfs_span_and_enum_api() raises:
     assert_equal(vfs_rd_u32_span(Span(scratch), 2).value(), UInt32(0xCAFEBABE))
     assert_equal(vfs_rd_u64_span(Span(scratch), 6).value(), UInt64(0x0102030405060708))
     assert_true(not vfs_rd_u32_span(Span(scratch), 14))
-    assert_equal(vfs_fnv1a_64_span(String("mesh/hero.mmesh").as_bytes()), vfs_fnv1a_64(String("mesh/hero.mmesh")))
+    assert_equal(vfs_fnv1a_64_span(_bytes("a")), UInt64(0xAF63DC4C8601EC8C))  # A published FNV-1a vector
 
-    # AssetKind & MpakEntryMode enums
-    assert_true(AssetKind.from_u8(AssetKind.shader.to_u8()) == AssetKind.shader)
-    assert_true(AssetKind.from_u8(99) == AssetKind.none)
     assert_true(MpakEntryMode.from_u32(MpakEntryMode.compressed.to_u32()) == MpakEntryMode.compressed)
     assert_true(VfsStatus.from_i32(VfsStatus.corrupt.to_i32()) == VfsStatus.corrupt)
 
@@ -516,22 +536,22 @@ def test_vfs_span_and_enum_api() raises:
         out.append(0)
     var w = MpakWriter.empty()
     assert_true(mpak_write_begin_span(w, Span(out), 8, _mock_alloc).is_ok())
-    assert_true(mpak_write_add_span(w, String("a/hello.txt"), UInt32(AssetKind.raw.to_u8()), MpakEntryMode.raw, String("hello malphas").as_bytes()).is_ok())
+    assert_true(mpak_write_add_span(w, String("a/hello.txt"), 8, MpakEntryMode.raw, String("hello malphas").as_bytes()).is_ok())
     var total: UInt64 = 0
     assert_true(mpak_write_finish_status(w, _mock_free, total).is_ok())
     var r = MpakReader.empty()
     var archive_span = Span(out)[0:Int(total)]
     assert_true(mpak_open_span(archive_span, r).is_ok())
-    var slice = r.slice_span(archive_span, String("a/hello.txt"))
+    var slice = r.slice_span_hash(archive_span, vfs_fnv1a_64_span(_bytes("a/hello.txt")))
     assert_true(Bool(slice))
     assert_equal(len(slice.value()), 13)
     assert_equal(slice.value()[0], UInt8(ord("h")))
     assert_equal(slice.value()[12], UInt8(ord("s")))
-    assert_true(not r.slice_span(archive_span, String("missing.bin")))
+    assert_true(not r.slice_span_hash(archive_span, vfs_fnv1a_64_span(_bytes("missing.bin"))))
 
     # Zero-unsafe .mscene Span roundtrip
     var schemas = List[MsceneSchemaEntry](capacity=1)
-    schemas.append(MsceneSchemaEntry.from_name(64, 12, 5, 0x11223344, String("Pos")))
+    schemas.append(_schema(64, 12, 5, 0x11223344, "Pos"))
     var payload = List[UInt8](capacity=64)
     for i in range(64):
         payload.append(UInt8((i * 7) & 0xFF))
@@ -548,11 +568,10 @@ def test_vfs_span_and_enum_api() raises:
     var view = MsceneView.empty()
     var scene_span = Span(scene_out)[0:Int(written)]
     assert_true(mscene_load_span(scene_span, view).is_ok())
-    var sc = view.schema_at(0)
-    assert_true(Bool(sc) and sc.value().name_equals(String("Pos")))
-    var p_span = view.payload_span(scene_span)
-    assert_equal(len(p_span), 64)
-    assert_equal(p_span[5], UInt8(35))
+    assert_equal(_name(view.schema_at(0).value()), "Pos")
+    assert_equal(view.payload_size, UInt64(64))
+    assert_equal(_payload_byte(view, 5), UInt8(35))
+    keep(scene_out)
 
     assert_equal(blk[unsafe_offset=0], blk[unsafe_offset=1])
     assert_equal(blk[unsafe_offset=2], blk[unsafe_offset=3])
@@ -563,14 +582,23 @@ def _bytes(text: StaticString) -> Span[UInt8, ImmAnyOrigin]:
     return text.as_bytes()
 
 
+def _override(
+    op: MsceneOverrideOp, prefab: StaticString, target: StaticString, schema_hash: UInt64, payload: StaticString,
+    field_offset: UInt32 = 0,
+) -> MscenePrefabOverride[ImmAnyOrigin]:
+    return MscenePrefabOverride[ImmAnyOrigin](
+        op, field_offset, vfs_fnv1a_64_span(_bytes(prefab)), vfs_fnv1a_64_span(_bytes(target)), schema_hash,
+        _bytes(prefab), _bytes(target), _bytes(payload),
+    )
+
+
 def _nested_overrides() -> List[MscenePrefabOverride[ImmAnyOrigin]]:
     """A squad scene whose soldier prefab nests a rifle prefab, which nests a scope."""
-    var none = Span[UInt8, ImmAnyOrigin]()
     return [
-        MscenePrefabOverride.from_paths(MsceneOverrideOp.modify, _bytes("squad.mscene"), _bytes("Squad"), 0xA1, _bytes("pos0"), 4),
-        MscenePrefabOverride.from_paths(MsceneOverrideOp.add, _bytes("rifle.mscene"), _bytes("Squad/Soldier/Rifle"), 0xB2, _bytes("ammo=30")),
-        MscenePrefabOverride.from_paths(MsceneOverrideOp.remove, _bytes("scope.mscene"), _bytes("Squad/Soldier/Rifle/Scope"), 0xC3, none),
-        MscenePrefabOverride.from_paths(MsceneOverrideOp.modify, _bytes("rifle.mscene"), _bytes("Squad/Soldier/Rifle"), 0xB2, _bytes("12"), 5),
+        _override(MsceneOverrideOp.modify, "squad.mscene", "Squad", 0xA1, "pos0", 4),
+        _override(MsceneOverrideOp.add, "rifle.mscene", "Squad/Soldier/Rifle", 0xB2, "ammo=30"),
+        _override(MsceneOverrideOp.remove, "scope.mscene", "Squad/Soldier/Rifle/Scope", 0xC3, ""),
+        _override(MsceneOverrideOp.modify, "rifle.mscene", "Squad/Soldier/Rifle", 0xB2, "12", 5),
     ]
 
 
@@ -589,15 +617,15 @@ def test_mscene_legacy_bytes_without_overrides() raises:
 
     var view = MsceneView.empty()
     assert_true(mscene_load_span(Span(legacy), view).is_ok())
-    assert_true(view.schema_at(0).value().name_equals(String("Pos")))
-    assert_equal(view.payload_span(Span(legacy))[3], UInt8(ord("!")))
+    assert_equal(_name(view.schema_at(0).value()), "Pos")
+    assert_equal(_payload_byte(view, 3), UInt8(ord("!")))
     var table = MsceneOverrideTable(Span(legacy).as_imm(), 0)
     assert_true(mscene_load_overrides_span(Span(legacy).as_imm(), view, table).is_ok())
     assert_equal(table.count, UInt32(0))
     assert_true(not table.at(0))
 
     # Saving the same scene with no overrides reproduces the file, even if the caller passes the flag.
-    var schemas = [MsceneSchemaEntry.from_name(64, 12, 5, 0x11223344, String("Pos"))]
+    var schemas = [_schema(64, 12, 5, 0x11223344, "Pos")]
     var saved = List[UInt8](length=148, fill=0xEE)
     var written: UInt64 = 0
     assert_true(mscene_save_span(
@@ -610,7 +638,7 @@ def test_mscene_legacy_bytes_without_overrides() raises:
 
 def test_mscene_prefab_override_roundtrip() raises:
     var records = _nested_overrides()
-    var schemas = [MsceneSchemaEntry.from_name(64, 12, 5, 0xA1, String("Pos"))]
+    var schemas = [_schema(64, 12, 5, 0xA1, "Pos")]
     for count in [1, 4]:
         var subset = Span(records)[0:count]
         var section = List[UInt8](length=Int(mscene_overrides_required_size(subset)), fill=0xEE)
@@ -628,7 +656,7 @@ def test_mscene_prefab_override_roundtrip() raises:
         var view = MsceneView.empty()
         assert_true(mscene_load_span(file, view).is_ok())
         assert_equal(view.header.payload_offset % 16, UInt64(0))
-        assert_equal(view.payload_span(file)[0], UInt8(ord("E")))
+        assert_equal(_payload_byte(view, 0), UInt8(ord("E")))
         var table = MsceneOverrideTable(file, 0)
         assert_true(mscene_load_overrides_span(file, view, table).is_ok())
         assert_equal(table.count, UInt32(count))
@@ -644,7 +672,7 @@ def test_mscene_prefab_override_roundtrip() raises:
             assert_true(got.payload == want.payload)
         assert_true(not table.at(UInt32(count)))
         if count == 4:
-            var rifle = vfs_fnv1a_64(String("Squad/Soldier/Rifle"))
+            var rifle = vfs_fnv1a_64_span(_bytes("Squad/Soldier/Rifle"))
             assert_equal(table.find(rifle, 0xB2).value(), UInt32(1))
             assert_equal(table.find(rifle, 0xB2, 2).value(), UInt32(3))
             assert_true(not table.find(rifle, 0xB2, 4))
@@ -753,9 +781,7 @@ def _field(comp: UInt32, index: Int, name: StaticString, offset: Int, size: Int,
 
 
 def _fields_scene(fields: List[UInt8], payload: Span[UInt8, ImmAnyOrigin]) raises -> List[UInt8]:
-    var schemas = [
-        MsceneSchemaEntry.from_name(64, 16, 5, 0xA1, String("Health")), MsceneSchemaEntry.from_name(70, 4, 5, 0xB2, String("Ammo")),
-    ]
+    var schemas = [_schema(64, 16, 5, 0xA1, "Health"), _schema(70, 4, 5, 0xB2, "Ammo")]
     var file = List[UInt8](length=2048, fill=0xEE)
     var written: UInt64 = 0
     assert_true(mscene_save_span(MsceneCamera.default(), 1, 1, Span(schemas), payload, Span(file), written).is_ok())

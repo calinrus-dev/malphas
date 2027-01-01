@@ -2,7 +2,7 @@
   "version": 7,
   "released": 6,
   "hash": "0x967C5C3BD62EDC13",
-  "submodules": {"deps/stolas": "f238c7d55a5cee7e02c5dff131dca96cc4fdc17d"},
+  "submodules": {"deps/stolas": "5b0fe9164955aa7adfe6b8ae780a07219704966c"},
   "structs": {
     "MalphasAiStatus": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:AiStatus"], "size": 64, "fields": "state:u4@0 queued_count:u4@4 response_seq:u4@8 text_len:u4@12 prompt_tokens:u4@16 completion_tokens:u4@20 total_tokens:u4@24 est_cost_microusd:u4@28 provider_id:u4@32 ipc_clients:u4@36 active_tool_count:u4@40 error_code:u4@44 reserved0:u8@48 reserved1:u8@56"},
     "MalphasGlbInstance": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:GlbInstance"], "size": 80, "fields": "position:f4[3]@0 size:f4@12 base_color:f4[4]@16 emissive:f4[3]@32 emissive_strength:f4@44 roughness:f4@48 metallic:f4@52 alpha_cutoff:f4@56 alpha_mode:u4@60 mesh:u4@64 material:u4@68 name_offset:u4@72 name_length:u4@76"},

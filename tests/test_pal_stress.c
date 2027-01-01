@@ -615,6 +615,22 @@ static int test_job_pool_stress(
         }
     }
 
+    /* At grain 0 the first min(N, 16) threads get one share each, whatever the others do */
+    const uint32_t share_counts[] = { 2u, 3u, 4u, 8u, 15u, 16u, 17u, 256u };
+    for (size_t si = 0; si < sizeof(share_counts) / sizeof(share_counts[0]); ++si) {
+        const uint32_t n = share_counts[si];
+        const uint32_t threads = n < MALPHAS_JOB_POOL_MAX_THREADS ? n : MALPHAS_JOB_POOL_MAX_THREADS;
+        uint32_t seen = 0u;
+        const int failed = run_single_dispatch_check(n, 0u, threads - 1u, scratch, &total_jobs, &seen);
+        if (failed || seen != (1u << threads) - 1u) {
+            fprintf(stderr, "FAIL: %u items at grain 0 ran on workers 0x%x, expected 0..%u\n", n, seen, threads - 1u);
+            malphas_job_pool_shutdown();
+            restore_max_threads_env(had_env, saved_env);
+            free(scratch);
+            return 1;
+        }
+    }
+
     /* Sustained 16-thread large sweeps to push total verified items well past >2M */
     const uint32_t sweep_grains[] = { 64u, 128u, 256u, 512u };
     for (uint32_t wave = 0u; wave < 12u; ++wave) {

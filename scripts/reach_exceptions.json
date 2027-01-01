@@ -426,64 +426,14 @@
     ]
   },
   "methods:physics": {
-    "until": "0.7.0",
-    "reason": "Public methods and helpers under physics on product-live structs that no product calls yet. Wire to a product or retire.",
+    "until": "1.0.0",
+    "reason": "BodyDesc and BodyKind are exports that packages/physics/README.md names. These are the only BodyDesc constructors for their shape and motion, used by the physics bench and the standalone suite, and body_kind_from_u32 returns BodyKind. Products fill BodyDesc from scene data.",
     "symbols": [
-      "packages/physics/character.mojo:CharacterState.can_stand_up",
       "packages/physics/types.mojo:BodyDesc.dynamic_capsule",
-      "packages/physics/types.mojo:BodyDesc.from_shape",
       "packages/physics/types.mojo:BodyDesc.kinematic_box",
       "packages/physics/types.mojo:BodyDesc.static_capsule",
       "packages/physics/types.mojo:BodyDesc.static_sphere",
-      "packages/physics/types.mojo:BodyKind",
-      "packages/physics/types.mojo:body_kind_to_u32",
-      "packages/physics/types.mojo:collider_shape_to_raw",
-      "packages/physics/world.mojo:PhysicsWorld.body_shape",
-      "packages/physics/world.mojo:PhysicsWorld.contacts_span",
-      "packages/physics/world.mojo:PhysicsWorld.i32_col",
-      "packages/physics/world.mojo:PhysicsWorld.pos_x_span",
-      "packages/physics/world.mojo:PhysicsWorld.pos_y_span",
-      "packages/physics/world.mojo:PhysicsWorld.pos_z_span"
-    ]
-  },
-  "methods:sirius": {
-    "until": "0.7.0",
-    "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/sirius/light_guide.mojo:LightGuideCell.accumulate_ema",
-      "packages/sirius/light_guide.mojo:LightGuideCell.apply_soft_invalidation",
-      "packages/sirius/light_guide.mojo:LightGuideCell.bin_weight",
-      "packages/sirius/light_guide.mojo:LightGuideCell.eval_defensive_mis_pdf",
-      "packages/sirius/light_guide.mojo:LightGuideCell.eval_pdf",
-      "packages/sirius/light_guide.mojo:LightGuideCell.is_valid_for_guiding",
-      "packages/sirius/light_guide.mojo:LightGuideCell.row_sums_and_total",
-      "packages/sirius/light_guide.mojo:LightGuideCell.row_word",
-      "packages/sirius/light_guide.mojo:LightGuideCell.sample_defensive_mis",
-      "packages/sirius/light_guide.mojo:LightGuideCell.sample_direction",
-      "packages/sirius/light_guide.mojo:SiriusGlobalsLayout.default_config",
-      "packages/sirius/light_guide.mojo:sirius_ema_alpha",
-      "packages/sirius/light_guide.mojo:unpack_rgb9e5"
-    ]
-  },
-  "methods:tween": {
-    "until": "0.7.0",
-    "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/tween/pool.mojo:TweenDesc.total_s"
-    ]
-  },
-  "methods:vfs": {
-    "until": "0.7.0",
-    "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/vfs/archive.mojo:MpakReader.slice_span",
-      "packages/vfs/archive.mojo:mpak_find",
-      "packages/vfs/archive.mojo:vfs_fnv1a_64",
-      "packages/vfs/handles.mojo:AssetKind",
-      "packages/vfs/scene_fmt.mojo:MscenePrefabOverride.from_paths",
-      "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.from_name",
-      "packages/vfs/scene_fmt.mojo:MsceneSchemaEntry.name_equals",
-      "packages/vfs/scene_fmt.mojo:MsceneView.payload_span"
+      "packages/physics/types.mojo:BodyKind"
     ]
   }
 }

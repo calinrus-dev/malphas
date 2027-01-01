@@ -26,8 +26,6 @@ static int watch_dir(int fd, const char* dir, struct stat* id) {
     return inotify_add_watch(fd, dir, WATCH_INOTIFY_MASK | IN_MASK_ADD);
 }
 
-const char* malphas_watcher_backend_name(void) { return "inotify"; }
-
 int32_t malphas_watcher_wake_fd(const MalphasAssetWatcher* w) {
     return (w && w->fd >= 0) ? (int32_t)w->fd : -1;
 }

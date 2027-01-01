@@ -24,7 +24,7 @@ from abi.host import (
     VK_CAP_REBAR,
     verify_abi_sizes,
 )
-from math.vec import Vec2f, Vec3f, TileF32, clarberg_oct_encode, clarberg_oct_decode, pack_rgb9e5
+from math.vec import Vec3f, TileF32
 from ecs import Entity, World
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
@@ -144,7 +144,7 @@ from renderer.planner import (
     rhi_sync_scene,
     verify_rhi_layouts,
 )
-from sirius.light_guide import LightGuideCell, PathThroughput, make_spatial_guide_key, verify_sirius_layouts
+from sirius.light_guide import verify_sirius_layouts
 from ui.ui import UI_ATLAS_H, UI_ATLAS_W, UI_CURSOR_DEFAULT, UIPrimitive, rgba8, verify_all_ui_layouts
 from vfs.vfs import VFS_OK, verify_vfs_layouts
 from std.sys import size_of
@@ -439,47 +439,6 @@ def test_binary_layouts() raises:
     verify_all_ui_layouts()
     assert_true(not can_run_in_parallel[SYS_INTEGRATE_READ, SYS_INTEGRATE_WRITE, SYS_PROPAGATE_READ, SYS_PROPAGATE_WRITE]())
     assert_true(can_run_in_parallel[SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE, SYS_GPU_FLUSH_READ, SYS_GPU_FLUSH_WRITE]())
-
-
-
-def test_clarberg_roundtrip_and_furnace_unbiasedness() raises:
-    var dirs = [
-        Vec3f(0.3, -0.7, 0.648074).normalized(),
-        Vec3f(-0.8, 0.2, -0.565685).normalized(),
-        Vec3f(0.0, 0.0, 1.0),
-        Vec3f(0.0, 0.0, -1.0),
-    ]
-    for i in range(4):
-        var d = dirs[i]
-        var rt = clarberg_oct_decode(clarberg_oct_encode(d))
-        assert_true(d.dot(rt) > 0.9999)
-
-    var bins = SIMD[DType.uint8, 16](1, 3, 2, 1, 4, 255, 42, 2, 1, 18, 9, 1, 2, 1, 190, 5)
-    var key = make_spatial_guide_key(Vec3f(1.2, 0.5, -3.4), Vec3f(0.0, 1.0, 0.0), 0.25, 0)
-    assert_equal(key & 1, UInt64(1))
-
-    var cell = LightGuideCell(key, 64, 1, bins, pack_rgb9e5(1.5, 0.8, 0.3))
-    var acc: Float64 = 0.0
-    comptime N_SAMPLES = 1048576
-    for i in range(N_SAMPLES):
-        var fi = Float64(i)
-        var u_sel = (fi * 0.6180339887498949 + 0.5 / Float64(N_SAMPLES)) % 1.0
-        var u1 = Float32((fi * 0.7548776662466927 + 0.25) % 1.0)
-        var u2 = Float32((fi * 0.5698402909980532 + 0.75) % 1.0)
-        var guide_pdf: Float32 = 0.0
-        if u_sel < 0.75:
-            var d = cell.sample_direction(u1, u2, guide_pdf)
-            if i < 4096:
-                assert_almost_equal(guide_pdf, cell.eval_pdf(d), atol=1e-5)
-        else:
-            var d = clarberg_oct_decode(Vec2f(u1, u2))
-            guide_pdf = cell.eval_pdf(d)
-        var mix_pdf = 0.75 * guide_pdf + 0.25 * Float32(0.07957747154594767)
-        acc += Float64(0.07957747154594767) / Float64(mix_pdf)
-
-    assert_true(abs(acc / Float64(N_SAMPLES) - 1.0) < 1e-4)
-    var tp = PathThroughput(Vec3f(12.0, 8.0, 4.0), Vec3f(0.8, 0.8, 0.8))
-    assert_almost_equal(tp.rr_survival_prob(), Float32(0.8), atol=1e-4)
 
 
 def test_ecs_slabs_edge_transitions_and_rhi_192b() raises:

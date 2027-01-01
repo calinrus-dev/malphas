@@ -64,10 +64,6 @@ struct TweenDesc(TrivialRegisterPassable):
     def plays(self) -> Float32:
         return inf[DType.float32]() if self.repeat_count == REPEAT_FOREVER else Float32(self.repeat_count + 1)
 
-    def total_s(self) -> Float32:
-        """Delay and every play. Infinite with `REPEAT_FOREVER`."""
-        return max(self.duration_s, MIN_TWEEN_S).fma(self.plays(), self.delay_s)
-
     def is_playable(self) -> Bool:
         return (
             isfinite(self.end - self.start)
@@ -273,7 +269,7 @@ struct Timeline(TrivialRegisterPassable):
         placed.delay_s += self._group_start_s
         var handle = pool.play(placed)
         if handle.is_valid():
-            self.end_s = max(self.end_s, placed.total_s())
+            self.end_s = max(self.end_s, max(placed.duration_s, MIN_TWEEN_S).fma(placed.plays(), placed.delay_s))
         return handle
 
 

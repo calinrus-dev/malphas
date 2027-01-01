@@ -219,16 +219,6 @@ def vfs_wr_u64_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt64) -
     return True
 
 
-@always_inline
-def vfs_fnv1a_64(path: String) -> UInt64:
-    var span = path.as_bytes()
-    var h: UInt64 = 0xCBF29CE484222325
-    for i in range(len(span)):
-        h ^= UInt64(span[i])
-        h *= 0x00000100000001B3
-    return h
-
-
 @fieldwise_init
 struct MpakHeader(TrivialRegisterPassable):
     var magic: UInt64
@@ -280,16 +270,6 @@ struct MpakReader(TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0, 0)
-
-    def slice_span[o: ImmOrigin](self, buf: Span[UInt8, o], path: String) -> Optional[Span[UInt8, o]]:
-        """Bounds-checked, origin-tracked slice view tied to `buf`'s lifetime."""
-        var entry = MpakTocEntry.empty()
-        if mpak_find(self, path, entry) != VFS_OK:
-            return None
-        if entry.data_offset > UInt64(len(buf)) or entry.data_size > UInt64(len(buf)) - entry.data_offset:
-            return None
-        var start = Int(entry.data_offset)
-        return buf[start : start + Int(entry.data_size)]
 
     def slice_span_hash[o: ImmOrigin](self, buf: Span[UInt8, o], path_hash: UInt64) -> Optional[Span[UInt8, o]]:
         """Bounds-checked, origin-tracked slice lookup by FNV1a-64 path hash."""
@@ -415,7 +395,7 @@ def mpak_write_add_entry_path(
     mut w: MpakWriter, path: String, kind: UInt32, entry_flags: UInt32,
     data_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], data_size: UInt64,
 ) -> Int32:
-    return mpak_write_add_entry(w, vfs_fnv1a_64(path), kind, entry_flags, data_ptr, data_size)
+    return mpak_write_add_entry(w, vfs_fnv1a_64_span(path.as_bytes()), kind, entry_flags, data_ptr, data_size)
 
 
 def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes: UInt64) -> Int32:
@@ -538,10 +518,6 @@ def mpak_find_hash(reader: MpakReader, path_hash: UInt64, mut out_entry: MpakToc
     return VFS_ERR_NOT_FOUND
 
 
-def mpak_find(reader: MpakReader, path: String, mut out_entry: MpakTocEntry) -> Int32:
-    return mpak_find_hash(reader, vfs_fnv1a_64(path), out_entry)
-
-
 def mpak_read_slice_hash(reader: MpakReader, path_hash: UInt64, mut out_slice: MpakSlice) -> Int32:
     out_slice = MpakSlice.empty()
     var entry = MpakTocEntry.empty()
@@ -556,7 +532,7 @@ def mpak_read_slice_hash(reader: MpakReader, path_hash: UInt64, mut out_slice: M
 
 
 def mpak_read_slice(reader: MpakReader, path: String, mut out_slice: MpakSlice) -> Int32:
-    return mpak_read_slice_hash(reader, vfs_fnv1a_64(path), out_slice)
+    return mpak_read_slice_hash(reader, vfs_fnv1a_64_span(path.as_bytes()), out_slice)
 
 
 def mpak_entry_at(reader: MpakReader, index: UInt32, mut out_entry: MpakTocEntry) -> Int32:

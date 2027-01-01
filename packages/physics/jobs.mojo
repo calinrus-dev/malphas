@@ -301,7 +301,7 @@ def gather[phase: Phase](crew: CrewPtr, jobs: Int):
     crew[].jobs = min(jobs, MAX_JOBS)
     crew[].ticket.value.store[ordering=Ordering.relaxed](UInt64(crew[].jobs) << JOBS_SHIFT)
     var job: JobFn = _join[phase]
-    crew[].host.value()(Pointer(to=job).unsafe_bitcast[UInt64]()[], UInt64(Int(crew)), UInt32(MAX_JOBS), UInt32(0))
+    crew[].host.value()(Pointer(to=job).unsafe_bitcast[UInt64]()[], UInt64(Int(crew)), UInt32(crew[].jobs), UInt32(0))
     crew[].gathered = False
 
 

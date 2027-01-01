@@ -84,7 +84,7 @@ The matrix lists permitted imports, including the package itself. For the sixtee
 | **`malphas_input`** *(Standalone)* | `packages/input/` | `input` only | Zero internal deps. Context-layered Action/Axis input from keyboard, mouse and up to four gamepads, chords, deadzones, buffering, live rebinding over 16B `RawInputEvent`. |
 | **`stolas_ui`** *(External Submodule)* | `deps/stolas/src/ui/` | `ui` only | Zero internal deps. GPU-agnostic 64B SDF primitives (`UI_FLAG_BACKDROP_BLUR`, `UI_FLAG_HOVER_REVEAL`), `MUIA0001` `1024x1024` baked SDF font/icon atlas (`UiFontMetrics` + `512x512` embedded fallback), flex layout, scroll, splitters, `#RRGGBB`+HSV color picker, widgets, Z-overlays. |
 | **`phoenix_audio`** *(External Submodule)* | `deps/phoenix/src/phx_audio/` | `phx_audio` only | Zero internal deps. Zero-heap FOA/HRTF spatial DSP, 8x8 FDN reverb, `W=8` SIMD modal/waveguide physical synthesis, 2D/3D FDTD room acoustics, ITU-R BS.1770-4 true-peak limiter. |
-| **`malphas_sirius`** *(Standalone)* | `packages/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, EMA, and defensive MIS helpers. (GPU ReSTIR PT, denoiser, and Tier 0 SDF clipmap live in `pal/vk_sirius.c` and `shaders/`.) |
+| **`malphas_sirius`** *(Standalone)* | `packages/sirius/` | `math`, `sirius` | Depends only on `math`. 32B `LightGuideCell`, lossless invertible spatial key, 2-choice `fmix64`, and the luminance-adaptive EMA step. (GPU ReSTIR PT, denoiser, and Tier 0 SDF clipmap live in `pal/vk_sirius.c` and `shaders/`.) |
 | **`malphas_ecs`** *(Standalone + C11 SDK)* | `packages/ecs/` + `sdk/` | `math`, `ecs` | Depends only on `math`. Planar SoA ECS, `AccessSpec` auto-DAG, `(IsA, Prefab)`, binary snapshots; C11 ABI (`libmalphas_ecs.so`). |
 | **`malphas_physics`** *(Standalone + C11 SDK)* | `packages/physics/` + `sdk/` | `math`, `physics` | Depends only on `math`. SoA rigid bodies in one caller-owned buffer, sort-and-sweep broadphase, [sub-stepped soft contacts](#rigid-body-step-packagesphysics), Fixed/Distance/Hinge/Slider joints with limits and motors, island sleep, continuous collision, triggers, convex hulls, static triangle meshes, raycast/overlap/sweep queries, 3D Character Controller; C11 ABI (`libmalphas_physics.so`). |
 | **`malphas_animation`** *(Standalone)* | `packages/animation/` | `math`, `animation` | Depends only on `math`. `SkeletonAsset` + `Mat3x4` Inverse Bind Matrices, SoA clips, Hermite/Ease/Linear curves, `PoseBuffer`, `BoneMask` partial-body/additive layers, root motion, `AnimStateMachine`, Two-Bone & LookAt IK. |
@@ -255,7 +255,7 @@ Zero-dependency freestanding binary asset & scene layer communicating exclusivel
 
 ## 6. Sirius GI (`packages/sirius/`, `shaders/sirius_guide.slang`)
 
-Sirius GI uses radiance-cached path guiding. Compare [the Mojo implementation](../packages/sirius/) with [the Slang guide](../shaders/sirius_guide.slang) when changing key packing, bin weights or sampling.
+Sirius GI uses radiance-cached path guiding. Compare [the Slang guide](../shaders/sirius_guide.slang) with [the Mojo package](../packages/sirius/) when changing key packing, and [sirius_restir.slang](../shaders/sirius_restir.slang) / [the test CPU model](../tests/test_sirius_standalone.mojo) when changing bin weights or sampling (the test EMA floor differs from the shader).
 
 ### 6.1. Lossless Invertible 64-Bit Spatial Key & 2-Choice `fmix64` Hashing
 - **Invertible Spatial Key (`64 bit`, `key == 0` reserved for empty):**

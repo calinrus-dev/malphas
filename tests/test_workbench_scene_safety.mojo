@@ -392,13 +392,11 @@ def check_prefab_overrides_roundtrip(mut frame: FrameState, dir: String) raises:
     var target_p = StaticString("root/courtyard/tower_01/lantern").as_bytes()
     var payload = List[UInt8](length=4, fill=0)
     payload[0] = 0x11; payload[1] = 0x22; payload[2] = 0x33; payload[3] = 0x44
-    var rec = MscenePrefabOverride.from_paths(
-        MsceneOverrideOp.modify,
+    var rec = MscenePrefabOverride[ImmAnyOrigin](
+        MsceneOverrideOp.modify, UInt32(12), vfs_fnv1a_64_span(prefab_p), vfs_fnv1a_64_span(target_p), UInt64(0xCAFEBABE12345678),
         Span[UInt8, ImmAnyOrigin](unsafe_ptr=prefab_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(prefab_p)),
         Span[UInt8, ImmAnyOrigin](unsafe_ptr=target_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(target_p)),
-        UInt64(0xCAFEBABE12345678),
         Span[UInt8, ImmAnyOrigin](unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr())), length=len(payload)),
-        field_offset=12,
     )
     var records = List[MscenePrefabOverride[ImmAnyOrigin]]()
     records.append(rec)

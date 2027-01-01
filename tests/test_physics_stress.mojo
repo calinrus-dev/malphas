@@ -250,7 +250,8 @@ def test_shots_at_200_m_s_stop_at_thin_walls() raises:
         physics_set_velocity(w, shots[i], way * 200)
     for _ in range(12):
         physics_step(w, DT)
-        for contact in w.contacts_span():
+        for k in range(Int(w.stats.contact_count)):
+            var contact = w.contacts_ptr()[unsafe_offset=k]
             for i in range(32):
                 var shot = body_handle_index(shots[i])
                 var wall = body_handle_index(walls[i % 2])
@@ -374,7 +375,8 @@ def test_slot_churn_leaves_no_trace_of_removed_bodies() raises:
         for _ in range(6):
             physics_step(w, DT)
             assert_equal(w.stats.dropped_pairs, 0)
-            for contact in w.contacts_span():
+            for k in range(Int(w.stats.contact_count)):
+                var contact = w.contacts_ptr()[unsafe_offset=k]
                 for i in [contact.body_a, contact.body_b]:
                     assert_true(w.flags_span()[Int(i)] & BODY_FLAG_ALIVE != 0)
 

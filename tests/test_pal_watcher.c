@@ -81,9 +81,13 @@ static int write_valid_mpak(const char* path, uint32_t flags) {
     return write_bytes_file(path, hdr, sizeof(hdr));
 }
 
+static uint32_t poll_now(MalphasAssetWatcher* w, MalphasWatchEvent* evs, uint32_t cap) {
+    return malphas_watcher_poll_at(w, malphas_watcher_now_ms(), evs, cap);
+}
+
 static uint32_t poll_with_retries(MalphasAssetWatcher* w, MalphasWatchEvent* evs, uint32_t cap) {
     for (int attempt = 0; attempt < 25; ++attempt) {
-        uint32_t n = malphas_watcher_poll(w, evs, cap);
+        uint32_t n = poll_now(w, evs, cap);
         if (n > 0u) return n;
         tiny_sleep_ms(10u);
     }
@@ -140,11 +144,6 @@ static int test_classification_and_filters(void) {
     CHECK(malphas_watcher_classify_path("") == MALPHAS_WATCH_KIND_OTHER, "classify empty");
     CHECK(malphas_watcher_classify_path(NULL) == MALPHAS_WATCH_KIND_OTHER, "classify NULL");
 
-    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_SYSTEM), "system") == 0, "kind_name system");
-    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_SHADER), "shader") == 0, "kind_name shader");
-    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_ASSET), "asset") == 0, "kind_name asset");
-    CHECK(strcmp(malphas_watcher_kind_name(MALPHAS_WATCH_KIND_OTHER), "other") == 0, "kind_name other");
-
     /* Ignored editor swap/temp/dot files */
     CHECK(malphas_watcher_should_ignore_name(NULL) == 1u, "ignore NULL");
     CHECK(malphas_watcher_should_ignore_name("") == 1u, "ignore empty");
@@ -179,11 +178,8 @@ static int test_multi_dir_and_debounce(const char* root) {
     int32_t wid_sy = malphas_watcher_add_dir_kind(w, d_sy, MALPHAS_WATCH_KIND_SYSTEM);
     CHECK(wid_sh == 0 && wid_as == 1 && wid_sy == 2, "add 3 typed watch dirs");
     CHECK(malphas_watcher_add_dir_kind(w, d_sh_slash, MALPHAS_WATCH_KIND_SHADER) == wid_sh, "dedupe dir with trailing slash");
-    CHECK(malphas_watcher_dir_count(w) == 3u, "dir_count == 3");
-    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_sh) == MALPHAS_WATCH_KIND_SHADER, "dir_kind shader");
-    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_as) == MALPHAS_WATCH_KIND_ASSET, "dir_kind asset");
-    CHECK(malphas_watcher_dir_kind(w, (uint32_t)wid_sy) == MALPHAS_WATCH_KIND_SYSTEM, "dir_kind system");
-    CHECK(malphas_watcher_add_dir(w, "/nonexistent_malphas_dir_xyz_999") < 0, "reject missing dir");
+    CHECK(malphas_watcher_add_dir_kind(w, "/nonexistent_malphas_dir_xyz_999", MALPHAS_WATCH_KIND_OTHER) < 0,
+          "reject missing dir");
     CHECK(malphas_watcher_next_timeout_ms(w, 1000ULL) == -1, "idle watcher timeout == -1");
 
     /* 1. Multi-dir creates + swap/dot/temp filter */
@@ -232,12 +228,10 @@ static int test_multi_dir_and_debounce(const char* root) {
     /* 2. Deterministic debounce & burst coalescing
      * Drain any trailing close/size notifications from section 1 before arming the debounce window. */
     tiny_sleep_ms(30u);
-    (void)malphas_watcher_flush(w, evs, 16u);
+    (void)poll_now(w, evs, 16u);
     malphas_watcher_set_debounce_ms(w, 60u);
-    CHECK(malphas_watcher_debounce_ms(w) == 60u, "debounce_ms == 60");
     CHECK(write_text_file(p_sys, "def tick(): return 1\n") == 0, "burst modify #1");
     CHECK(drain_with_retries(w, 1000ULL) > 0u, "drain burst #1");
-    CHECK(malphas_watcher_pending_count(w) == 1u, "single event queued during debounce");
     CHECK(malphas_watcher_poll_at(w, 1020ULL, evs, 16u) == 0u, "no premature flush before 60ms");
     int32_t tmo = malphas_watcher_next_timeout_ms(w, 1020ULL);
     CHECK(tmo > 0 && tmo <= 60, "remaining debounce timeout in (0, 60]");
@@ -251,7 +245,6 @@ static int test_multi_dir_and_debounce(const char* root) {
     CHECK(n_deb == 1u, "burst coalesced into exactly 1 debounced event");
     CHECK(strcmp(evs[0].name, "move.mojo") == 0, "debounced event name");
     CHECK((evs[0].mask & MALPHAS_WATCH_MODIFIED) != 0u, "debounced event MODIFIED");
-    CHECK(malphas_watcher_pending_count(w) == 0u, "pending empty after flush");
     CHECK(malphas_watcher_next_timeout_ms(w, 1100ULL) == -1, "timeout returns to -1 when idle");
 
     /* 3. Delete event + flush */
@@ -302,7 +295,6 @@ static int test_asset_reloader_lifecycle(const char* root) {
     const MalphasAssetReloaderConfig cfg = { d_sh, d_as, p_pak, d_pr, NULL, 50u, 0u };
     const MalphasAssetReloadCallbacks cbs = { &spy, spy_reload_shaders, spy_reload_pak };
     CHECK(malphas_reloader_init(&rel, &cfg, &cbs) == 0, "reloader init");
-    CHECK(malphas_watcher_dir_count(rel.watcher) >= 4u, "reloader watches shaders+assets+proj+systems+scenes");
     CHECK(malphas_reloader_idle_timeout_ms(&rel, -1, 1000ULL) == -1, "reloader idle timeout == -1");
 
 #if defined(__linux__)
@@ -400,7 +392,7 @@ static int test_asset_reloader_lifecycle(const char* root) {
 static int wait_for(MalphasAssetWatcher* w, uint32_t watch_id, uint32_t mask, const char* name) {
     MalphasWatchEvent evs[16];
     for (int round = 0; round < 200; ++round) {
-        uint32_t n = malphas_watcher_poll(w, evs, 16u);
+        uint32_t n = poll_now(w, evs, 16u);
         for (uint32_t i = 0u; i < n; ++i) {
             if (evs[i].watch_id == watch_id && (evs[i].mask & mask) != 0u &&
                 strcmp(evs[i].name, name) == 0) return 1;
@@ -457,13 +449,14 @@ static int test_lost_changes(const char* root) {
     /* 2. A directory deleted and created again, or swapped by rename, is watched again. */
     MalphasAssetWatcher* w = malphas_watcher_create();
     CHECK(w != NULL, "watcher create");
-    CHECK(malphas_watcher_add_dir(w, d_a) == 0 && malphas_watcher_add_dir(w, d_b) == 1, "watch two dirs");
+    CHECK(malphas_watcher_add_dir_kind(w, d_a, MALPHAS_WATCH_KIND_OTHER) == 0 &&
+          malphas_watcher_add_dir_kind(w, d_b, MALPHAS_WATCH_KIND_OTHER) == 1, "watch two dirs");
     char p_new[384];
     snprintf(p_new, sizeof(p_new), "%s/after.png", d_b);
     for (int swap = 0; swap < 2; ++swap) {
         MalphasWatchEvent evs[16];
         CHECK((swap ? rename(d_b, d_old) : RMDIR_TMP(d_b)) == 0, "take the watched dir away");
-        for (int i = 0; i < 5; ++i) { (void)malphas_watcher_poll(w, evs, 16u); tiny_sleep_ms(5u); }
+        for (int i = 0; i < 5; ++i) { (void)poll_now(w, evs, 16u); tiny_sleep_ms(5u); }
         CHECK(malphas_watcher_next_timeout_ms(w, malphas_watcher_now_ms()) > 0, "retry while the dir is gone");
         CHECK(MKDIR_TMP(d_b) == 0, "create it again");
         CHECK(wait_for(w, 1u, MALPHAS_WATCH_RESCAN, ""), "rescan once the dir is back");
@@ -534,7 +527,6 @@ int main(void) {
     (void)RMDIR_TMP(root);
     if (rc != 0) return rc;
 
-    printf("PASS PAL_WATCHER | backend=%s multi-dir+debounce+filters+reloader+epoll+partial-write-guard+lost-changes OK\n",
-           malphas_watcher_backend_name());
+    printf("PASS PAL_WATCHER | multi-dir+debounce+filters+reloader+epoll+partial-write-guard+lost-changes OK\n");
     return 0;
 }

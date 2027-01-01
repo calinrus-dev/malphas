@@ -259,7 +259,7 @@ To duplicate the contents of a world, load the output of `ecs_world_snapshot_sav
 
 ### physics: `dispatch_jobs` is called with a grain of 0
 
-`physics_step` calls `dispatch_jobs` once or a few times per step for 16 items with a grain of 0, as `par_each_slab` does: every thread runs one share of the items. They used to ask once per step for the threads they wanted, with a grain of 1. Only a host with a dispatch function of its own has to act. The job pool of Malphas needs no change.
+`physics_step` calls `dispatch_jobs` once or a few times per step for one share per job (`crew[].jobs`; previously hardcoded to 16) with a grain of 0, as `par_each_slab` does: every thread runs one share of the items. They used to ask once per step for the threads they wanted, with a grain of 1. Only a host with a dispatch function of its own has to act. The job pool of Malphas needs no change.
 
 Before:
 
