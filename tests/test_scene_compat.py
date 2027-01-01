@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from check_invariants import component_hash  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/scenes"
+WITH_FIELDS = "v0.4.0-*"  # These describe their fields, so they need no frozen row
 ROW_RE = re.compile(r'^    if (hash == .*): return "([^"]+)"$', re.MULTILINE)
 KEEP_SCALE = 0x63CC906D54D318F3
 # Module of each type when the release saved it. `scene_refs` moved from `ecs` to `scene` after v0.1.0.
@@ -79,12 +80,12 @@ class SceneCompatTest(unittest.TestCase):
             for name, fields in rows.values() for module in MODULES[name]
         }
         self.assertEqual(derived, set(rows))
-        written = {schema for path in FIXTURES.glob("*.mscene") for schema, _ in read_scene(path)[0].values()}
+        written = {schema for file in CENSUS for path in [FIXTURES / file] for schema, _ in read_scene(path)[0].values()}
         self.assertEqual(set(rows) - written, {KEEP_SCALE})  # v0.2.1 left out the entry of the only tag, bit 8
 
     def test_released_scenes_hold_their_objects(self):
         rows = released()
-        self.assertEqual({path.name for path in FIXTURES.glob("*.mscene")}, set(CENSUS))
+        self.assertEqual({path.name for path in FIXTURES.glob("*.mscene") if not path.match(WITH_FIELDS)}, set(CENSUS))
         for file, (objects, expected) in CENSUS.items():
             with self.subTest(file):
                 entries, count, held = read_scene(FIXTURES / file)

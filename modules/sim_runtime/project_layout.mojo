@@ -3,6 +3,7 @@
 from std.builtin._enum import EnumLike
 from std.reflection import reflect
 from std.sys import size_of
+from anim_runtime.skin_cues import AnimCue
 from ecs import World
 from ecs.archetype import HierarchyNode
 from ecs.planar_meta import _fnv_slice, _fnv_u64
@@ -17,6 +18,7 @@ from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
 from scene.scene_state import SceneState
 from .clip_resource import ClipQueue, ClipRequest
+from .crossed_cue_resource import CrossedCue, CrossedCues
 from .cue_resource import CueQueue, SoundCue
 from .hud_resource import HudOverlay
 from .joint_resource import JointBankHandle, SceneJoints
@@ -59,6 +61,9 @@ def _shared_types() -> UInt64:
     hash = _fold[SceneState](hash)
     hash = _fold[CueQueue](hash)
     hash = _fold[SoundCue](hash)
+    hash = _fold[CrossedCues](hash)
+    hash = _fold[CrossedCue](hash)
+    hash = _fold[AnimCue](hash)
     hash = _fold[ClipQueue](hash)
     hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)

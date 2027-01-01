@@ -32,14 +32,20 @@ enum CueKind(TrivialRegisterPassable, Equatable):
             case _: return CueKind.custom
 
 
-@fieldwise_init
 struct AnimCue(Copyable, Movable, TrivialRegisterPassable):
-    """24-byte cue record. The payloads belong to whoever handles the tag."""
+    """32-byte cue record. The payloads belong to whoever handles the tag."""
     var tag_hash: UInt64
     var time_s: Float32
     var kind: UInt32
     var payload_u32: UInt32
     var payload_f32: Float32
+    var clip: UInt32  # 0 for every clip, n + 1 for clip n
+
+    def __init__(
+        out self, tag_hash: UInt64, time_s: Float32, kind: UInt32, payload_u32: UInt32, payload_f32: Float32, clip: UInt32 = 0
+    ):
+        self.tag_hash = tag_hash; self.time_s = time_s; self.kind = kind
+        self.payload_u32 = payload_u32; self.payload_f32 = payload_f32; self.clip = clip
 
 
 struct AnimCueTrack[origin: MutOrigin](Copyable, Movable):
@@ -173,4 +179,4 @@ def collect_cues_in_step[to: MutOrigin, oo: MutOrigin](
 
 
 def verify_cue_layouts():
-    comptime assert size_of[AnimCue]() == 24
+    comptime assert size_of[AnimCue]() == 32

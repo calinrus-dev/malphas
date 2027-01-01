@@ -25,7 +25,7 @@ from ecs.world import (
 from scene.scene_animation import SCENE_CUE_CAPACITY
 from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
-from anim_runtime.skin_cues import skin_cue_track
+from anim_runtime.skin_cues import skin_cue_clock, skin_cue_track
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose
 from anim_runtime.skin_runtime import skin_runtime_get_slot
 from animation.cues import AnimCue
@@ -214,6 +214,7 @@ def draw_inspector_panel(
         state.add_comp_open = 0
         state.inspector_input.role_open = False
         state.inspector_input.role_length = 0
+        state.inspector_input.cue_length = 0
     if rect.w <= 1.0 or rect.h <= 1.0:
         state.mat_picker.open = False
         state.add_comp_open = 0
@@ -519,7 +520,10 @@ def draw_inspector_panel(
                 _ = editor_dispatch_command(state, frame, mc, alloc_fn, free_fn)
             ay += row_h + gap
         if driven:
-            var cue_cmd = anim_cues_draw_section(track, state.ui_ctx, 0, sl.time_s, UiRect(ar.x + pad, ay, aw, row_h), gap)
+            var clock = skin_cue_clock(state.skin, max(pose, 0))
+            var cue_cmd = anim_cues_draw_section(
+                track, state.ui_ctx, state.inspector_input, 0, clock, UiRect(ar.x + pad, ay, aw, row_h), gap,
+            )
             if cue_cmd:
                 cue_cmd.value().entity_id = object
                 _ = editor_dispatch_command(state, frame, cue_cmd.value(), alloc_fn, free_fn)

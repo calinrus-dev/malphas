@@ -54,7 +54,8 @@ from sim_runtime import (
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
-    WORLD_FULL, sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy, sim_world_full,
+    WORLD_FULL, sim_crossed_cues_overflowed, sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy,
+    sim_world_full,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY
 from sim_runtime.replay import verify_replay_layouts
@@ -62,7 +63,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xFB04F7200142A9F5
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x47CC39D14F3841AC
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -231,6 +232,8 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, "Too many sound clips. The limits are 32 requests per tick, 32 voices and 64 files")
     if sim_motions_overflowed(wp.ecs):
         _log_error(h, "Too many body motions in one tick. The rest were dropped")
+    if sim_crossed_cues_overflowed(wp.ecs):
+        _log_error(h, "Over 256 custom cues in one tick. The rest were dropped")
     if sim_state_refused(wp.ecs):
         _log_error(h, "No room for a resource: out of memory, or over 64 types. What a system keeps in it starts anew each tick")
     if sim_world_full(wp.ecs, wp.clock):

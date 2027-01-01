@@ -26,6 +26,8 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/clip_resource.mojo", "var music: ClipPlay", "var plays: UInt32"),
     ("modules/sim_runtime/clip_resource.mojo", "var gain: Float32", "var pan: Float32"),
     ("modules/sim_runtime/cue_resource.mojo", "var level: Float32", "var occlusion: Float32"),
+    ("modules/sim_runtime/crossed_cue_resource.mojo", "var dropped: Bool", "var reported: Bool"),
+    ("packages/animation/cues.mojo", "var payload_u32: UInt32", "var clip: UInt32"),
     ("modules/sim_runtime/joint_resource.mojo", "var refused: Bool", "var reported: Bool"),
     ("modules/sim_runtime/joint_resource.mojo", "var owners: Pointer[UInt64", "var slots: Pointer[UInt32"),
     ("modules/sim_runtime/level_colliders.mojo", "var point_count: UInt32", "var triangle_count: UInt32"),

@@ -50,6 +50,7 @@ from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.clip_resource import sim_bind_clip_resource
+from sim_runtime.crossed_cue_resource import sim_bind_crossed_cues
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import (
@@ -628,6 +629,7 @@ def sim_tick_project_systems(
     sim_bind_cue_resource(ecs)
     sim_bind_clip_resource(ecs)
     sim_bind_motion_resource(ecs)
+    sim_bind_crossed_cues(ecs)
     ecs.set_dispatch_jobs(dispatch_jobs)
     var fn_addr = tick_fn_addr
     var tick = Pointer(to=fn_addr).unsafe_bitcast[SystemsTick]()[]

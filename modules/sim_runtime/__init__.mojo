@@ -1,5 +1,6 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
+from scene.scene_animation import cue_tag
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
 from .clip_resource import (
     CLIP_CAPACITY,
@@ -15,6 +16,7 @@ from .clip_resource import (
     sim_set_bus_mute,
     sim_stop_clip,
 )
+from .crossed_cue_resource import CROSSED_CUE_CAPACITY, CrossedCue, CrossedCues, sim_crossed_cues, sim_crossed_cues_overflowed
 from .cue_resource import CUE_CAPACITY, CueQueue, SoundCue, sim_bind_cue_resource, sim_cues
 from .frame_step import FIXED_DT, WORLD_FULL, SimClock, SimHost, sim_step_frame, sim_sync_skins, sim_tick, sim_world_full
 from .gameplay import (

@@ -1,11 +1,13 @@
 """The clock of a running game and its tick of 1/60 s, the same for Workbench Play and the Player."""
 
 from abi.host import FrameState, GpuTelemetry, ParticleEmitter, host_emit_particles
-from anim_runtime.skin_cues import AnimCue, CrossedCue, CueKind, skin_cues_advance
+from anim_runtime.skin_cues import AnimCue, CueKind, skin_cues_step
 from anim_runtime.skin_instances import skin_runtime_posed, skin_runtime_sync_ecs
-from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_rewind
+from anim_runtime.skin_runtime import (
+    SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_get_slot, skin_runtime_rewind,
+)
 from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
-from ecs import World
+from ecs import Entity, World
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
 from input import MAX_INPUT_ACTIONS, InputActionMap
@@ -13,10 +15,12 @@ from math.vec import Vec3f
 from physics import PhysicsWorld
 from renderer.planner import rhi_keep_poses
 from renderer.pose_blend import PoseBlend
+from scene.scene_animation import SCENE_CUE_CAPACITY
 from scene.scene_camera import scene_follow_camera
 from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_sim_running
 from sim_runtime.clip_resource import CLIP_CAPACITY, sim_clips, sim_drain_clips
+from sim_runtime.crossed_cue_resource import CrossedCue, sim_clear_crossed_cues, sim_push_crossed_cue
 from sim_runtime.hud_resource import HudBuffer, sim_bind_hud_resource
 from sim_runtime.physics_resource import sim_bind_physics_resource
 from sim_runtime.project_manifest import ProjectIo
@@ -131,13 +135,13 @@ struct SimHost(Copyable, Movable):
 
 
 def _act_on_cue(
-    crossed: CrossedCue, world: World, mut skin: SkinRuntime, mut audio: MalphasAudioWorld, tick: UInt64,
+    cue: AnimCue, pose: Int, mut world: World, mut skin: SkinRuntime, mut audio: MalphasAudioWorld, tick: UInt64,
     gpu_telemetry_ptr: UInt64,
 ):
-    """Acts where the object that drives the slot stands. Payload 0 is a plain footstep."""
-    var cue = crossed.cue
-    var pose = ecs_get_telemetry(world.raw(), crossed.owner)
-    var at = Vec3f(pose.world_x, pose.world_y, pose.world_z)
+    """Acts where the object with the pose stands. Payload 0 is a plain footstep."""
+    var owner = skin_runtime_get_slot(skin, pose).owner
+    var place = ecs_get_telemetry(world.raw(), owner)
+    var at = Vec3f(place.world_x, place.world_y, place.world_z)
     match CueKind.from_u32(cue.kind):
         case CueKind.audio:  # Kind of foley, intensity
             var level = min(cue.payload_f32, Float32(1.0)) if cue.payload_f32 > 0.0 else Float32(1.0)
@@ -151,10 +155,10 @@ def _act_on_cue(
             )
             var gpu = GpuTelemetry.at(gpu_telemetry_ptr)
             _ = host_emit_particles(gpu.value().swarm_table_ptr if gpu else 0, dust)
-        case CueKind.gameplay:  # Trigger of the state machine of the slot
-            skin_runtime_fsm_trigger(skin, crossed.slot, cue.payload_u32)
-        case CueKind.custom:
-            pass  # Its tag is for the code of a project, which has no way to read it yet.
+        case CueKind.gameplay:  # Trigger of the state machine of the pose
+            skin_runtime_fsm_trigger(skin, pose, cue.payload_u32)
+        case CueKind.custom:  # For the systems of the project, in the next tick
+            sim_push_crossed_cue(world, CrossedCue(Entity.from_raw(owner), cue))
 
 
 def sim_sync_skins(mut world: World, mut skin: SkinRuntime, mut blend: PoseBlend, take_triggers: Bool = True):
@@ -195,9 +199,11 @@ def sim_tick(
     if clock.rewind_poses: skin_runtime_rewind(skin, driven_only=True)
     clock.rewind_poses = False
     sim_sync_skins(world, skin, clock.blend)
-    var crossed = Array[CrossedCue, SKIN_RUNTIME_POSES * 8](fill=CrossedCue(0, 0, AnimCue(0, 0.0, 0, 0, 0.0)))
-    for i in range(skin_cues_advance(world, skin, FIXED_DT, Span(crossed))):
-        _act_on_cue(crossed[i], world, skin, audio, clock.ticks, gpu_telemetry_ptr)
+    sim_clear_crossed_cues(world)
+    var crossed = Array[AnimCue, 2 * SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+    for pose in range(SKIN_RUNTIME_POSES):
+        for i in range(skin_cues_step(world, skin, pose, FIXED_DT, Span(crossed))):
+            _act_on_cue(crossed[i], pose, world, skin, audio, clock.ticks, gpu_telemetry_ptr)
     clock.ticks += 1
     clock.awaiting_first_tick = False
     rhi_keep_poses(world, clock.blend)

@@ -275,7 +275,8 @@ def _sum_poses(skin: SkinRuntime) -> UInt64:
 
 def sim_state_hash(world: World, physics: PhysicsWorld, skin: SkinRuntime, tick: UInt64) -> UInt64:
     """Hash of a game after `tick` ticks, to compare runs of one binary. It leaves out resources that are not `Hashable`, and
-    state that only shows in a later tick: contacts, joint impulses, queued motions and pending triggers."""
+    state that only shows in a later tick: contacts, joint impulses, queued motions, crossed cues and pending
+    triggers."""
     var h = replay_fnv64_mix_u64(ecs_world_state_hash_fnv64(world), _sum_resources(world.raw()))
     h = _mix_bodies(replay_fnv64_mix_u64(h, tick), physics)
     return replay_fnv64_mix_u64(h, _sum_poses(skin))

@@ -16,6 +16,7 @@ from ecs.world_migrate import ecs_claim_names, ecs_migrate_components
 from ecs.world_storage import ecs_component_rows, ecs_find_component_by_hash
 from physics import PhysicsWorld, physics_world_destroy
 from scene.gpu_slots import world_from_hook
+from scene.scene_animation import AnimCues
 from scene.scene_camera import SceneCamera
 from scene.scene_components import (
     LIGHT_KIND_DIRECTIONAL, LIGHT_KIND_POINT, LIGHT_KIND_SPOT, MaterialCoverage, PbrMaterial, SceneAnimator, SceneEnvironment,
@@ -27,6 +28,7 @@ from sim_runtime import LogText, ProjectIo, SystemsTick, sim_load_mscene, sim_re
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_inspect import _check
 from test_workbench_inspector import _send, _tool
+from test_workbench_scene_safety import assert_saved_animation
 from vfs.archive import vfs_fnv1a_64_span
 from vfs.vfs import (
     MSCENE_FLAG_FIELD_TABLE, VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK,MsceneCamera, MsceneView, mscene_load_span, vfs_rd_u32_span,
@@ -264,6 +266,41 @@ def check_first_release(mut f: FrameState, dir: String) raises:
         _expect_release_scene(w)
         sim_world_destroy(w, _test_free_pages)
         _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
+
+
+def _cue_owner(w: World) raises -> UInt64:
+    for i in range(1, Int(w.raw().next_entity_index)):
+        var eid = make_entity_id(UInt32(i), w.raw().generation_of(i))
+        if w.has[AnimCues](Entity.from_raw(eid)): return eid
+    raise Error("no object with cues")
+
+
+def check_cues_release(mut f: FrameState, dir: String) raises:
+    """Cues that v0.4.0 saved without a clip act in every clip. The fixture comes from a build of that tag."""
+    comptime OLD: UInt64 = 0x43307548862A6511
+    var raw = open("tests/fixtures/scenes/v0.4.0-cues.mscene", "r").read_bytes()
+    assert_equal(_schema(raw, OLD).value()[1], 776)
+    disk_write(dir + "/cues.mscene", raw)
+    var w = World.empty()
+    var snap: UInt64 = 0; var cap: UInt64 = 0; var size: UInt64 = 0
+    var note = LogText()
+    assert_equal(_load_player(w, f, dir + "/cues.mscene", snap, cap, size, note), VFS_OK)
+    assert_equal(note.view().byte_length(), 0)
+    assert_saved_animation(w, _cue_owner(w), scoped=False)
+    sim_world_destroy(w, _test_free_pages)
+    _test_free_pages(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=Int(snap)), cap)
+
+    for old in [True, False]:  # The file of v0.4.0, and what this editor saves of it
+        var s = _session(dir, "cues")
+        assert_true(run(s, f, CMD_LOAD_SCENE))
+        assert_saved_animation(s.ecs, _cue_owner(s.ecs), scoped=False)
+        assert_equal(len(_warnings(s)), 0)
+        var news = _warnings(s, news=True)
+        assert_equal(len(news), Int(old))
+        if old: assert_equal(news[0], "malphas.AnimCues (objects: 1): updated to the current fields")
+        assert_true(run(s, f, CMD_SAVE_SCENE))
+        editor_world_destroy(s, _test_free_pages)
+        assert_true(not _schema(disk_read(dir + "/cues.mscene"), OLD))
 
 
 def check_deleted_object(mut f: FrameState, dir: String) raises:
@@ -676,6 +713,7 @@ def main() raises:
     manifest.extend(StaticString("schema=1\nscenes=first\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n").as_bytes())
     disk_write(dir + "/malphas.project", manifest)
     check_first_release(f, dir)
+    check_cues_release(f, dir)
     check_deleted_object(f, dir)
     check_keep_scale(f, dir)
     check_kept(f, dir)
@@ -684,7 +722,7 @@ def main() raises:
     check_history_between_projects(f, dir, other)
     check_one_of_two_types(f, dir)
     check_refused(f, dir)
-    disk_remove_dir(dir, ["main.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "vitals.mscene", "first.mscene", "open.mscene", "malphas.project"])
+    disk_remove_dir(dir, ["main.mscene", "cues.mscene", "deleted.mscene", "none.mscene", "retired.mscene", "health.mscene", "vitals.mscene", "first.mscene", "open.mscene", "malphas.project"])
     disk_remove_dir(other, ["main.mscene", "malphas.project"])
     _test_free_pages(cells, 16384 * 64)
     keep(root); keep(io)

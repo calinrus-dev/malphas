@@ -20,6 +20,7 @@ static void ai_run_http_or_cli(
         "use nonzero parent_id with set_selection as entity_id), spatial_view, capture_viewport, spawn_entity, "
         "delete_entity, set_transform, set_rotation (pitch, yaw, roll in degrees), add_material, add_coverage, set_coverage, "
         "add_light, add_camera, add_environment, add_animation, add_collider (optional entity_id), "
+        "add_cue (time in s, kind audio, vfx, gameplay or custom, name of a custom one, optional clip, value, weight, entity_id), "
         "inspect_entity (roles, components and field values), add_component and remove_component (component Joint, AcousticMaterial "
         "or one of the project), set_field (component, field, value) with kind of a Joint 0 fixed 1 distance 2 hinge 3 slider, its "
         "target_entity an ID or 0 for the ground, and material of an AcousticMaterial 0 metal 1 stone 2 wood 3 glass, "

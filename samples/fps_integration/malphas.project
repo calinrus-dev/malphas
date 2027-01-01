@@ -2,5 +2,6 @@ schema=1
 scenes=yard,vault
 assets=assets
 systems=systems
+pak=foe
 width=1280
 height=720

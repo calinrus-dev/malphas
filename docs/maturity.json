@@ -1,6 +1,6 @@
 {
   "release": "0.5.0",
-  "published": "0.4.0",
+  "published": "0.5.0",
   "updated": "2027-01-01",
   "statuses": [
     "CI verified",
@@ -141,7 +141,7 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "A timeline cue acts in whichever clip the skin plays, and a project cannot read a custom cue.",
+      "known_limit": "A scene stores the name of a custom cue as a hash, so Workbench lists it without its name, and an object holds 32 cues for all its clips.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",

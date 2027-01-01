@@ -38,12 +38,12 @@ from workbench.workspace_io import workbench_workspace_tick
 
 def animate(
     mut state: EditorWorldState, mut frame: FrameState, kind: UInt16, action: UInt32, value: Float32, other: Float32 = 0.0,
-    tag: UInt64 = 0, speed: Float32 = 0.0, payload: Float32 = 0.0, slot: UInt32 = 0,
+    tag: UInt64 = 0, speed: Float32 = 0.0, payload: Float32 = 0.0, slot: UInt32 = 0, scope: Float32 = 0.0,
 ) -> UInt32:
-    """Sends a cue command (time or index, kind, tag, `payload_f32` and `payload_u32`) or a `CMD_SET_ANIM`."""
+    """Sends a cue command (time or index, kind, tag, `payload_f32`, `payload_u32` and clip) or a `CMD_SET_ANIM`."""
     var cmd = EditorCommand.make(kind, CMD_SRC_HUMAN)
     cmd.arg0 = slot; cmd.arg1 = action
-    cmd.f0 = value; cmd.f1 = other; cmd.f2 = speed; cmd.f3 = payload
+    cmd.f0 = value; cmd.f1 = other; cmd.f2 = speed; cmd.f3 = payload; cmd.f4 = scope
     cmd.merge_key = tag
     return editor_dispatch_command(state, frame, cmd, _test_alloc_pages, _test_free_pages).err_code
 
@@ -57,14 +57,23 @@ def cue_tags(world: World, owner: UInt64) -> String:
     return tags
 
 
-def assert_saved_animation(world: World, owner: UInt64) raises:
-    """The 32 cues, two weights and the clips of a blend space and a layer that `check_anim_cues` authors."""
+def cue_scopes(world: World, owner: UInt64) raises -> String:
+    var cues = world.get[AnimCues](Entity.from_raw(owner)).value().copy()
+    var scopes = String("")
+    for i in range(Int(cues.count)): scopes += String(cues.clip[i]) + " "
+    return scopes
+
+
+def assert_saved_animation(world: World, owner: UInt64, scoped: Bool = True) raises:
+    """The 32 cues, two weights and the clips of a blend space and a layer that `check_anim_cues` authors. Without `scoped`,
+    as v0.4.0 saved them, every cue is for every clip."""
     var cues = world.get[AnimCues](Entity.from_raw(owner)).value().copy()
     assert_equal(cues.count, UInt32(SCENE_CUE_CAPACITY))
     for i in range(SCENE_CUE_CAPACITY):
         var n = SCENE_CUE_CAPACITY - i  # Added from the last to the first
         assert_equal((cues.tag_hash[i], cues.time_s[i]), (UInt64(100 + n), Float32(i) * 0.25))
         assert_equal((cues.kind[i], cues.payload_u32[i], cues.payload_f32[i]), (UInt32(n % 4), UInt32(n), Float32(n) * 0.5))
+        assert_equal(cues.clip[i], UInt32(n % 3) if scoped else UInt32(0))
     var weights = world.get[MorphWeights](Entity.from_raw(owner)).value()
     assert_equal((weights.w0, weights.w1), (Float32(0.75), Float32(2.0)))
     assert_equal(world.get[AnimBlend](Entity.from_raw(owner)).value().clip1, UInt32(1))
@@ -107,9 +116,9 @@ def check_anim_cues(dir: String) raises:
     # Added out of order. The last two share a tag and are still two steps of Undo.
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.9, tag=1), CMD_ERR_NONE)
     assert_true(document_dirty(state))
-    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.1, tag=2), CMD_ERR_NONE)
-    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 1.0, tag=2), CMD_ERR_NONE)
-    assert_equal(cue_tags(state.ecs, owner), "2 1 2 ")
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.1, tag=2, scope=1.0), CMD_ERR_NONE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 1.0, tag=2, scope=2.0), CMD_ERR_NONE)
+    assert_equal((cue_tags(state.ecs, owner), cue_scopes(state.ecs, owner)), (String("2 1 2 "), String("1 0 2 ")))
     var left: List[String] = ["2 1 ", "1 ", ""]
     for tags in left:
         assert_true(run(state, frame, CMD_UNDO))
@@ -117,14 +126,18 @@ def check_anim_cues(dir: String) raises:
     assert_false(document_dirty(state))
     for _ in range(3):
         assert_true(run(state, frame, CMD_REDO))
+    assert_equal(cue_scopes(state.ecs, owner), "1 0 2 ")
 
-    # A bad slot, time, payload or index changes nothing.
+    # A bad slot, time, payload, clip or index changes nothing.
     var nan = Float32(0.0) / Float32(0.0)
     var serial = state.undo.serial
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, slot=16), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, -0.1), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, nan), CMD_ERR_NON_FINITE)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, payload=1e20), CMD_ERR_NON_FINITE)
+    assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, scope=nan), CMD_ERR_NON_FINITE)
+    for scope in [Float32(-1.0), Float32(3.0)]:  # The skin has two clips.
+        assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.2, scope=scope), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1e20), CMD_ERR_NON_FINITE)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 3.0), CMD_ERR_FAILED)
     for index in [Float32(-1.0), Float32(2.0)]:  # The skin has two morph targets.
@@ -133,7 +146,7 @@ def check_anim_cues(dir: String) raises:
         assert_equal(animate(state, frame, CMD_SET_ANIM, 5, clip, 0.5), CMD_ERR_FAILED)
     assert_equal(state.undo.serial, serial)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 1, 1.0), CMD_ERR_NONE)
-    assert_equal(cue_tags(state.ecs, owner), "2 2 ")
+    assert_equal((cue_tags(state.ecs, owner), cue_scopes(state.ecs, owner)), (String("2 2 "), String("1 2 ")))
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 2, 0.0), CMD_ERR_NONE)
     assert_false(state.ecs.has[AnimCues](Entity.from_raw(owner)))
     serial = state.undo.serial
@@ -143,7 +156,7 @@ def check_anim_cues(dir: String) raises:
     for n in range(1, SCENE_CUE_CAPACITY + 1):
         assert_equal(animate(
             state, frame, CMD_ANIM_CUE, 0, Float32(SCENE_CUE_CAPACITY - n) * 0.25, Float32(n % 4), UInt64(100 + n),
-            Float32(n) * 0.5, Float32(n),
+            Float32(n) * 0.5, Float32(n), scope=Float32(n % 3),
         ), CMD_ERR_NONE)
     assert_equal(animate(state, frame, CMD_ANIM_CUE, 0, 0.5), CMD_ERR_FAILED)
     assert_equal(animate(state, frame, CMD_SET_ANIM, 3, 0.0, 0.75), CMD_ERR_NONE)

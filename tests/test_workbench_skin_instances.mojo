@@ -17,7 +17,7 @@ from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from renderer.planner import DirtyXformPacket
-from scene.scene_animation import AnimCues
+from scene.scene_animation import AnimCues, cue_tag
 from scene.scene_components import ANIM_COMP_FLAG_FSM, ANIM_COMP_TRIGGER_NONE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, disk_write, run
 from sim_runtime import ProjectIo, sim_change_scene
@@ -169,9 +169,9 @@ def check_no_pose(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, 
     draw(s, f)
 
 
-def reply(mut s: EditorWorldState, mut f: FrameState, args: String) -> String:
-    """The answer to `set_animation` with these arguments."""
-    var request = String('{"tool":"set_animation",') + args + "}"
+def reply(mut s: EditorWorldState, mut f: FrameState, args: String, tool: String = "set_animation") -> String:
+    """The answer to a tool with these arguments."""
+    var request = String('{"tool":"') + tool + '",' + args + "}"
     var bytes = request.as_bytes()
     var out = Array[UInt8, 256](fill=0)
     _ = ai_execute_tool_json(
@@ -184,8 +184,8 @@ def reply(mut s: EditorWorldState, mut f: FrameState, args: String) -> String:
     return String(StringSpan(unsafe_from_utf8=Span(out)[:n]))
 
 
-def refused(reason: String) -> String:
-    return String('{"ok":false,"tool":"set_animation","error":"command_failed","detail":"Animation: ') + reason + '"}'
+def refused(reason: String, tool: String = "set_animation", error: String = "command_failed") -> String:
+    return String('{"ok":false,"tool":"') + tool + '","error":"' + error + '","detail":"Animation: ' + reason + '"}'
 
 
 def object_arg(eid: UInt64) -> String:
@@ -223,6 +223,56 @@ def check_object_edits(mut s: EditorWorldState, mut f: FrameState, instance: UIn
                 assert_equal(card_values(s, pose), want if edited else before)
                 assert_equal(cue_count(s, eid), UInt32(Int(edited and step == 2)))
                 assert_equal((card_values(s, other_pose), cue_count(s, other)), (kept, UInt32(0)))
+
+
+def find_cue(s: EditorWorldState, eid: UInt64, tag: UInt64, kind: CueKind) raises -> Tuple[UInt32, UInt32, Float32]:
+    """Clip, `payload_u32` and `payload_f32` of the cue with a tag and a kind."""
+    var cues = s.ecs.get[AnimCues](Entity.from_raw(eid)).value().copy()
+    for i in range(Int(cues.count)):
+        if cues.tag_hash[i] == tag and cues.kind[i] == kind.to_u32():
+            return (cues.clip[i], cues.payload_u32[i], cues.payload_f32[i])
+    raise Error("no such cue")
+
+
+def check_cue_authoring(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
+    """`+Cue` marks the clip on screen of the selected object, with the name that was typed, and `add_cue` any clip."""
+    _ = tree_row(s, f, instance)
+    draw(s, f)
+    var left = Float32(f.fb_width) - s.right_w
+    var cursor = s.undo.cursor
+    assert_equal(skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, instance)).active_clip, UInt32(1))
+    for named in [False, True]:
+        if named:
+            var field = _label_at(s, f, "Name of a custom cue", left)
+            assert_true(field)
+            _click(s, f, field.value()[0], field.value()[1])
+            for code in [98, 108, 111, 119]: _send(s, f, EVENT_TEXT_CHAR, UInt32(code))  # blow
+        var button = _label_at(s, f, "+Cue", left)
+        assert_true(button)
+        _click(s, f, button.value()[0], button.value()[1])
+        draw(s, f)
+    assert_equal((cue_count(s, instance), cue_count(s, driver), s.undo.cursor), (UInt32(2), UInt32(0), cursor + 2))
+    assert_equal(find_cue(s, instance, cue_tag("cue_default"), CueKind.audio), (UInt32(2), UInt32(0), Float32(0.0)))
+    assert_equal(find_cue(s, instance, cue_tag("blow"), CueKind.custom), (UInt32(2), UInt32(0), Float32(0.0)))
+    assert_true(_label_at(s, f, "C1 cst t=", left))
+
+    var target = object_arg(instance)
+    var step = target + ',"time":0.42,"kind":"custom","name":"step","value":10,"weight":0.5'
+    assert_true(_tool(s, f, String('{"tool":"add_cue",') + step + "}"))
+    assert_equal(find_cue(s, instance, cue_tag("step"), CueKind.custom), (UInt32(0), UInt32(10), Float32(0.5)))
+    assert_true(_tool(s, f, String('{"tool":"add_cue",') + target + ',"clip":0,"time":0.1,"kind":"vfx"}'))
+    assert_equal(find_cue(s, instance, cue_tag("cue_default"), CueKind.vfx), (UInt32(1), UInt32(0), Float32(0.0)))
+    assert_equal(s.undo.cursor, cursor + 4)
+    assert_equal(reply(s, f, step + ',"clip":2', "add_cue"), refused("Unknown clip", "add_cue"))
+    assert_equal(
+        reply(s, f, '"entity_id":1,"time":0.1,"kind":"audio"', "add_cue"),
+        refused("Add Animation to this object first", "add_cue", "invalid_entity"))
+    for args in ['"time":0.1,"kind":"custom"', '"time":0.1,"kind":"music"', '"kind":"audio"', '"time":0.1,"kind":"audio","clip":-1']:
+        assert_equal(reply(s, f, target + "," + args, "add_cue"), '{"ok":false,"error":"unknown_or_malformed_tool"}')
+    assert_equal((cue_count(s, instance), s.undo.cursor), (UInt32(4), cursor + 4))
+    for _ in range(4): assert_true(run(s, f, CMD_UNDO))
+    draw(s, f)
+    assert_equal(cue_count(s, instance), UInt32(0))
 
 
 def check_refusals(mut s: EditorWorldState, mut f: FrameState, instance: UInt64, driver: UInt64) raises:
@@ -422,6 +472,7 @@ def main() raises:
     check_card_text(s, f, ids[0], ids[1])
     check_no_pose(s, f, ids[0], ids[1])
     check_object_edits(s, f, ids[0], ids[1])
+    check_cue_authoring(s, f, ids[0], ids[1])
     check_refusals(s, f, ids[0], ids[1])
     assert_true(run(s, f, CMD_SAVE_SCENE))
     check_first_frames(s, f, ids[0])

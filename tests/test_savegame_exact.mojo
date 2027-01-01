@@ -26,7 +26,7 @@ from scene.scene_animation import AnimBlend, AnimCues
 from scene.scene_components import ANIM_COMP_FLAG_FSM, Joint, SceneAnimator, rhi_register_scene_components
 from scene.scene_refs import ROLE_MOVE, MeshAssetRef, ecs_bind_role, ecs_ensure_mesh_asset_cid, ecs_resolve_role
 from scene.scene_state import scene_root
-from sim_runtime import FIXED_DT, ProjectIo, sim_apply_impulse, sim_motions
+from sim_runtime import FIXED_DT, ProjectIo, sim_apply_impulse, sim_crossed_cues, sim_motions
 from sim_runtime.replay import _mix_bodies, _sum_poses, ecs_world_state_hash_fnv64
 from sim_runtime.joint_resource import sim_joint_travel, sim_set_joint
 from scene_fixtures import _list, _remove, disk_write
@@ -77,10 +77,14 @@ def _box(mut world: World, mask: UInt64, x: Float32, y: Float32, size: Vec3f = V
 
 
 def _fly(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
-    """The project of `test_savegame`, which in the tick that saves pushes a box, and trades a slab for two boxes in the air."""
+    """The project of `test_savegame`, which in the tick that saves pushes a box, and trades a slab for two boxes in the air.
+    Each custom cue also pushes the box, so a cue that is lost or read twice changes the hash."""
     var saves = _script()[].ask & SAVE != 0
     var rc = _play(world, keys, dt_bits, layout)
     ref w = world_from_hook(world)
+    var pushes = Float32(0)
+    for crossed in sim_crossed_cues(w): pushes += Float32(crossed.cue.payload_u32)
+    if pushes > 0 and not sim_apply_impulse(w, ecs_resolve_role(w, ROLE_MOVE), Vec3f(0.0, pushes, 0.0)): return -1
     if saves and not sim_apply_impulse(w, ecs_resolve_role(w, ROLE_MOVE), Vec3f(1.5, 0.0, -0.5)): return -1
     if saves and w.despawn(Entity.from_raw(ecs_resolve_role(w, ROLE_SLAB))):  # One takes the body slot of the slab.
         for x in [60, 63]: _ = _box(w, MOVING, Float32(x), 20)
@@ -170,9 +174,10 @@ def _author_fall(bench: Bench, path: String) raises:
             animator.flags = ANIM_COMP_FLAG_FSM
             animator.layer_clip = 1; animator.layer_root_bone = 1; animator.layer_weight = 0.5
             # The tick that saves crosses the first cue, and the state machine takes that trigger in the next one, which
-            # also crosses the second cue.
+            # also crosses the second cue. In that one the project reads the third cue, which only acts in clip 0.
             var cues = AnimCues()
-            cues.count = 2
+            cues.count = 3
+            cues.time_s[2] = 0.51; cues.kind[2] = CueKind.custom.to_u32(); cues.payload_u32[2] = 1; cues.clip[2] = 1
             cues.time_s[0] = 0.51; cues.kind[0] = CueKind.gameplay.to_u32(); cues.payload_u32[0] = 1
             cues.time_s[1] = 0.525; cues.kind[1] = CueKind.audio.to_u32(); cues.payload_f32[1] = 1.0
             assert_true(s.ecs.insert(Entity.from_raw(walker), cues))
@@ -233,6 +238,7 @@ def check_save(bench: Bench, game: String, saves: String) raises:
         assert_equal(rig.clock()[].ticks, SAVE_TICK)
         assert_equal((rig.world()[].raw().free_count, sim_motions(rig.world()[]).value()[].count), (UInt32(2), 1))
         assert_equal(_graph_at(rig.skin()[], 0)[].fsm.pending_trigger, UInt32(1))
+        assert_equal(len(sim_crossed_cues(rig.world()[])), 1)
         for i in range(2): assert_true(skin_runtime_get_slot(rig.skin()[], SKIN_RUNTIME_MAX_SLOTS + i).time_s > 0.0)
         assert_equal(rig.voices(), 0)
         var notes = _go_on(rig, 60)
@@ -373,6 +379,7 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
     var good = _file(saves, "play.msave")
     var clock = _record(good, "malphas.clock"); var entities = _record(good, "malphas.entities")
     var motions = _record(good, "malphas.motions"); var skins = _record(good, "malphas.skins")
+    var cues = _record(good, "malphas.cues")
     var first = skins + 48; var second = first + 72; var third = second + 72  # The slot, then two instances
     var next = vfs_rd_u32_span(Span(good), entities + 44).value()
     var cases: List[Tuple[Int, UInt32, StaticString]] = [
@@ -387,6 +394,10 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
         (motions + 44, UInt32(2), StaticString(" motions")), (motions + 44, UInt32(0xFFFFFFFF), StaticString(" motions")),
         (motions + 48, UInt32(65536), StaticString(" motions")), (motions + 60, NAN_BITS, StaticString(" motions")),
         (motions + 68, UInt32(2), StaticString(" motions")),
+        (cues + 32, UInt32(44), StaticString(" cues")), (cues + 40, UInt32(2), StaticString(" cues")),
+        (cues + 44, UInt32(2), StaticString(" cues")), (cues + 44, UInt32(0xFFFFFFFF), StaticString(" cues")),
+        (cues + 48, UInt32(65536), StaticString(" cues")), (cues + 64, NAN_BITS, StaticString(" cues")),
+        (cues + 76, NAN_BITS, StaticString(" cues")), (cues + 84, UInt32(1), StaticString(" cues")),
         (skins + 32, UInt32(220), StaticString(" skins")), (skins + 40, UInt32(0), StaticString(" skins")),
         (skins + 44, UInt32(81), StaticString(" skins")), (first, UInt32(1), StaticString(" skins")),
         (first + 4, UInt32(9), StaticString(" skins")), (first + 8, UInt32(1), StaticString(" skins")),
@@ -405,7 +416,7 @@ def check_damaged(bench: Bench, game: String, saves: String) raises:
         why.append(String(case_[2]))
     files.append(_sealed(_sealed(good, clock + 40, 0), skins + 40, 0))
     why.append(" clock skins")
-    _check_refused(bench, game, saves, good, files, why, [clock, entities, motions, skins], SAVE_TICK)
+    _check_refused(bench, game, saves, good, files, why, [clock, entities, motions, cues, skins], SAVE_TICK)
 
     # Without the clock the ticks start anew, but the saved poses go on, also in the first tick.
     disk_write(String(saves[byte=0 : saves.byte_length() - 1]) + "/bad.msave", files[1])

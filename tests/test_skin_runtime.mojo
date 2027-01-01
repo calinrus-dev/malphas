@@ -12,7 +12,7 @@ from ecs.world import (
     EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
 )
 from math import Vec3f
-from scene.scene_animation import AnimBlend, MorphWeights
+from scene.scene_animation import SCENE_CUE_CAPACITY, AnimBlend, AnimCues, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM,
     ANIM_COMP_TRIGGER_NONE,
@@ -23,6 +23,7 @@ from anim_runtime.skin_anim_graph import (
     SKIN_BONE_AUTO, SKIN_IK_LOOK_AT, SKIN_IK_TWO_BONE, SkinChannel, SkinGraphSlot, skin_graph_step,
     skin_graph_init_default_fsm,
 )
+from anim_runtime.skin_cues import AnimCue, skin_cue_clock, skin_cues_step
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_posed, skin_runtime_sync_ecs
 from anim_runtime.skin_runtime import (
     SKIN_NO_SLOT,
@@ -1193,6 +1194,79 @@ def test_a_crossfade_keeps_the_speed_of_the_blend_on_screen() raises:
         c^.close()
     # The rate of the new parameter would add 5e-4.
     assert_almost_equal(tilts[1], tilts[0], atol=1e-4)
+
+
+def _crossed(animator: SceneAnimator, blend: Optional[AnimBlend] = None, later: Optional[SceneAnimator] = None) raises -> String:
+    """What 8 ticks of 1/8 s cross, as `tick:tag`. Cue 1 is for every clip, 2 for clip 0 and 3 for clip 1, all at 0.3 s, and 4 is
+    for the end of clip 1. Clip 0 lasts 1 s and clip 1 lasts 0.5 s. `later` is the animator from tick 3 on."""
+    var c = Crowd(1)
+    _shorten_clip_1(c.state)
+    var cues = AnimCues()
+    cues.count = 4
+    for i in range(4):
+        cues.tag_hash[i] = UInt64(i + 1)
+        cues.time_s[i] = 0.5 if i == 3 else 0.3
+        cues.clip[i] = UInt32(min(i, 2))
+    assert_true(c.world.insert(Entity.from_raw(c.ids[0]), cues))
+    _animate(c, blend, animator)
+    var text = String()
+    var crossed = Array[AnimCue, 2 * SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
+    for tick in range(1, 9):
+        if later and tick == 3: _animate(c, None, later.value())
+        _ = skin_runtime_sync_ecs(c.world, c.rt)
+        for i in range(skin_cues_step(c.world, c.rt, 0, 0.125, Span(crossed))):
+            text += String(tick, ":", crossed[i].tag_hash, " ")
+    c^.close()
+    return text
+
+
+def test_a_cue_fires_only_in_its_clip() raises:
+    var first = SceneAnimator.default(0)
+    var second = first
+    second.clip_index = 1
+    assert_equal(_crossed(first), "3:1 3:2 ")
+    assert_equal(_crossed(second), "3:1 3:3 4:4 7:1 7:3 8:4 ")
+    # The new clip counts from 0 s in the tick that changes it.
+    assert_equal(_crossed(first, later=second), "5:1 5:3 6:4 ")
+    for step in range(2):
+        var still = first
+        if step == 0: still.playing = 0
+        else: still.speed = 0.0
+        assert_equal(_crossed(still), "")
+
+
+def test_the_state_that_a_tick_starts_in_owns_its_cues() raises:
+    var machine = SceneAnimator.default(0)
+    machine.flags = ANIM_COMP_FLAG_FSM
+    var fired = machine
+    fired.fsm_trigger = 1
+    assert_equal(_crossed(machine, later=fired), "3:1 3:2 6:1 6:3 7:4 ")
+
+
+def test_the_heaviest_clip_of_a_blend_space_owns_the_cues() raises:
+    var first = SceneAnimator.default(0)
+    assert_equal(_crossed(first, _pace(0.0)), "3:1 3:2 ")
+    # The first of two alike. A cycle lasts 6 ticks.
+    assert_equal(_crossed(first, _pace(1.0)), "2:1 2:2 8:1 8:2 ")
+    # Alone, clip 1 takes 4 ticks. Its cues move to the clock of clip 0, and that of every clip stays.
+    assert_equal(_crossed(first, _pace(2.0)), "2:1 3:3 4:4 6:1 7:3 8:4 ")
+
+    var c = Crowd(1)
+    _shorten_clip_1(c.state)
+    _animate(c, _pace(2.0), first)
+    _ = c.tick()
+    assert_equal(skin_cue_clock(c.rt, 0), (UInt32(1), Float32(0.125)))
+    c^.close()
+
+
+def test_a_layer_fires_the_cues_of_its_clip_on_its_own_clock() raises:
+    var animator = SceneAnimator.default(0)
+    animator.layer_clip = 1; animator.layer_root_bone = 1; animator.layer_weight = 0.5
+    assert_equal(_crossed(animator), "3:1 3:2 3:3 4:4 7:3 8:4 ")
+    animator.layer_clip = 0
+    assert_equal(_crossed(animator), "3:1 3:2 3:2 ")
+    animator.layer_weight = 0.0
+    assert_equal(_crossed(animator), "3:1 3:2 ")
 
 
 def main() raises:
