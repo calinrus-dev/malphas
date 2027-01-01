@@ -227,7 +227,7 @@ def check_first_release(mut f: FrameState, dir: String) raises:
     var view = MsceneView.empty()
     assert_true(mscene_load_span(Span(raw), view).is_ok())
     assert_equal(view.header.field_count, UInt32(0))
-    assert_equal(vfs_rd_u32_span(view.payload_span(Span(raw)), 24).value() & 0x20, UInt32(0))
+    assert_equal(vfs_rd_u32_span(Span(raw), Int(view.header.payload_offset) + 24).value() & 0x20, UInt32(0))
     disk_write(dir + "/main.mscene", raw)
 
     var s = _session(dir, "main")

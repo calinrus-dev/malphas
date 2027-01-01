@@ -12,8 +12,8 @@ var key = vfs_fnv1a_64_span("meshes/hero.mesh".as_bytes())
 
 ## Main Exports
 
-- Binary spans and hashing: `vfs_fnv1a_64_span`, `vfs_rd_u16_span`, `vfs_rd_u32_span`, `vfs_rd_u64_span`, `vfs_wr_u16_span`, `vfs_wr_u32_span`, `vfs_wr_u64_span`, `VfsStatus`, `AssetKind`, `MpakEntryMode`.
-- MPAK archives: `MpakHeader`, `MpakTocEntry`, `MpakReader`, `MpakWriter`, `MpakSlice`, `mpak_open_span`, `mpak_find`, `mpak_find_hash`, `mpak_read_slice`, `mpak_write_begin_span`, `mpak_write_add_span`, `mpak_write_finish_status`.
+- Binary spans and hashing: `vfs_fnv1a_64_span`, `vfs_rd_u16_span`, `vfs_rd_u32_span`, `vfs_rd_u64_span`, `vfs_wr_u16_span`, `vfs_wr_u32_span`, `vfs_wr_u64_span`, `VfsStatus`, `MpakEntryMode`.
+- MPAK archives: `MpakHeader`, `MpakTocEntry`, `MpakReader`, `MpakWriter`, `MpakSlice`, `mpak_open_span`, `mpak_find_hash`, `mpak_read_slice`, `mpak_write_begin_span`, `mpak_write_add_span`, `mpak_write_finish_status`.
 - Binary scenes and prefab overrides: `MsceneHeader`, `MsceneView`, `MsceneCamera`, `MsceneSchemaEntry`, `MsceneOverrideTable`, `MscenePrefabOverride`, `mscene_save_span`, `mscene_load_span`, `mscene_encode_overrides_span`, `mscene_load_overrides_span`.
 
 ## Test and Build

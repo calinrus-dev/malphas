@@ -123,7 +123,7 @@ RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "packages/math": 0,
     "packages/nav": 0,
     "packages/net": 0,
-    "packages/physics": 56,
+    "packages/physics": 51,
     "packages/procgen": 0,
     "packages/sirius": 0,
     "packages/tween": 0,

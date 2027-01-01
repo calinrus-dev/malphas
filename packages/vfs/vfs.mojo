@@ -10,18 +10,13 @@ from vfs.archive import (
     MPAK_MAGIC, MPAK_VERSION, MPAK_HEADER_BYTES, MPAK_TOC_ENTRY_BYTES,
     MPAK_FLAG_NONE, MPAK_ENTRY_FLAG_RAW, MPAK_ENTRY_FLAG_COMPRESSED,
     MpakHeader, MpakTocEntry, MpakSlice, MpakReader, MpakWriter,
-    vfs_fnv1a_64, vfs_fnv1a_64_bytes, vfs_fnv1a_64_span,
+    vfs_fnv1a_64_bytes, vfs_fnv1a_64_span,
     vfs_rd_u16_span, vfs_rd_u32_span, vfs_rd_u64_span,
     vfs_wr_u16_span, vfs_wr_u32_span, vfs_wr_u64_span,
     mpak_write_begin, mpak_write_begin_span, mpak_write_abort, mpak_write_add_entry,
     mpak_write_add_entry_path, mpak_write_add_span, mpak_write_finish, mpak_write_finish_status,
-    mpak_open, mpak_open_span, mpak_find, mpak_find_hash, mpak_read_slice, mpak_read_slice_hash,
+    mpak_open, mpak_open_span, mpak_find_hash, mpak_read_slice, mpak_read_slice_hash,
     mpak_entry_at, mpak_load_via_io, mpak_unload_io, verify_mpak_layouts,
-)
-from vfs.handles import (
-    ASSET_KIND_NONE, ASSET_KIND_MESH, ASSET_KIND_TEXTURE, ASSET_KIND_MATERIAL,
-    ASSET_KIND_SHADER, ASSET_KIND_SCENE, ASSET_KIND_FONT, ASSET_KIND_AUDIO, ASSET_KIND_RAW,
-    AssetKind,
 )
 from vfs.scene_fmt import (
     MSCENE_MAGIC, MSCENE_VERSION, MSCENE_HEADER_BYTES, MSCENE_SCHEMA_ENTRY_BYTES,

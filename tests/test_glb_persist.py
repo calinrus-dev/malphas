@@ -223,11 +223,28 @@ class GlbPersistTests(unittest.TestCase):
             if offset >= page["total"] or not page["lines"]:
                 return found
 
-    def wait_for(self, seen: Callable[[], bool], what: str) -> None:
-        deadline = time.monotonic() + 60
+    def seen_within(self, seen: Callable[[], bool], seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
         while not seen():
-            self.assertLess(time.monotonic(), deadline, f"timed out waiting for {what}")
+            if time.monotonic() > deadline:
+                return False
             time.sleep(0.05)
+        return True
+
+    def wait_for(self, seen: Callable[[], bool], what: str) -> None:
+        self.assertTrue(self.seen_within(seen, 60), f"timed out waiting for {what}")
+
+    def still(self, ask: Ask) -> PpmImage:
+        """A capture like the one before it. Exposure and temporal GI settle over the first frames."""
+        last = self.capture(ask)
+
+        def repeats() -> bool:
+            nonlocal last
+            before, last = last, self.capture(ask)
+            return compare_images(last, before).psnr > 40
+
+        self.wait_for(repeats, "a still image")
+        return last
 
     def capture(self, ask: Ask) -> PpmImage:
         shot = _capture_path(self.send(ask, "capture_viewport", scope="viewport", max_w=640)["path"])
@@ -274,7 +291,7 @@ class GlbPersistTests(unittest.TestCase):
             self.send(ask, "toggle_velocity", entity_id=ball)
             self.send(ask, "set_selection", entity_id=0)  # Keep the gizmo out of the color checks.
             self.send(ask, "save_scene")
-            reference, imported, home = self.capture(ask), self.pool(), self.place(ask, tile_id)
+            reference, imported, home = self.still(ask), self.pool(), self.place(ask, tile_id)
 
             with self.subTest("half a file changes nothing"):
                 new = version(0, width=6)
@@ -282,10 +299,10 @@ class GlbPersistTests(unittest.TestCase):
                 self.wait_for(lambda: self.lines(ask, "keeps its last version") > 0, "the refusal")
                 self.assertEqual(self.lines(ask, "keeps its last version"), 1)
                 self.assertEqual(self.pool(), imported)
-                half = self.capture(ask)
+                half = self.still(ask)
                 self.assertGreater(min(self.shares(half)[:2]), 0)
-                # Exposure and temporal GI settle over the first frames, so allow drift below the strict static bar.
-                self.assertGreater(compare_images(half, reference).psnr, 25)
+                # Small steps between still captures can add up, so this bar is below theirs.
+                self.assertGreater(compare_images(half, reference).psnr, 30)
 
             with self.subTest("a whole one shows, with the size of the file"):
                 replace(ask, new, 1)
@@ -356,14 +373,21 @@ class GlbPersistTests(unittest.TestCase):
                     return text in log.read_text(errors="replace")
 
                 self.wait_for(lambda: logged("MESH POOL |"), "the first pool")
-                time.sleep(10)  # Lavapipe compiles shaders before the frame that plays the clip and takes its first stamp.
+                # The Player reloads what changes after its first check, which Lavapipe can delay by seconds. So the model
+                # changes until one version shows. Its reload takes several frames, and the first of them plays the clip.
+                for blue in range(BLUE[2], BLUE[2] - 12, -1):
+                    color = (*BLUE[:2], blue)
+                    (self.folder / "next.glb").write_bytes(model(color, color, color, color, names=NAMES, width=6))
+                    os.replace(self.folder / "next.glb", self.game / "assets" / "My_model.glb")
+                    if self.seen_within(lambda: logged("Reloaded assets/My_model.glb"), 5):
+                        break
+                else:
+                    self.fail("timed out waiting for the model")
                 data = wave_file(48)
                 tone.write_bytes(data[: len(data) // 2])
                 self.wait_for(lambda: logged("assets/tone.wav keeps its last version"), "the refusal of the sound")
                 tone.write_bytes(data)
                 self.wait_for(lambda: logged("Reloaded assets/tone.wav"), "the sound")
-                (self.game / "assets" / "My_model.glb").write_bytes(model(BLUE, BLUE, BLUE, BLUE, names=NAMES, width=6))
-                self.wait_for(lambda: logged("Reloaded assets/My_model.glb"), "the model")
                 host.terminate()
                 self.assertEqual(host.wait(20), 0, log.read_text(errors="replace"))
             finally:

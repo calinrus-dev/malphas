@@ -11,9 +11,9 @@ from .storage import PATCHES_PER_BODY, STATE_DQW, STATE_FLOATS, STATE_QW, Solver
 from .types import (
     ALL_LAYERS, BODY_COORD_LIMIT, BODY_DYNAMIC, BODY_FLAG_ALIVE, BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC,
     BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_KINEMATIC, INVALID_BODY, SHAPE_BOX, SHAPE_MESH, SHAPE_PLANE,
-    BodyDesc, ColliderShape, ContactManifold, PhysicsAllocFn, PhysicsFreeFn, PhysicsStats,
+    BodyDesc, ContactManifold, PhysicsAllocFn, PhysicsFreeFn, PhysicsStats,
     _quat_valid, _vec3_finite, _vec3_within, body_handle_gen, body_handle_index, body_handle_make,
-    collider_shape_from_raw, physics_body_desc_valid,
+    physics_body_desc_valid,
 )
 
 # Bump it whenever the fields below or the meaning of a column change. The systems module of a project reads this world.
@@ -122,9 +122,6 @@ struct PhysicsWorld(Movable):
     def u32_col(self, off: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
         return Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + off)
 
-    def i32_col(self, off: Int) -> Pointer[Int32, MutUntrackedOrigin]:
-        return Pointer[Int32, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + off)
-
     def u64_col(self, off: Int) -> Pointer[UInt64, MutUntrackedOrigin]:
         return Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + off)
 
@@ -132,44 +129,9 @@ struct PhysicsWorld(Movable):
         return Pointer[ContactManifold, MutUntrackedOrigin](unsafe_from_address=self.storage_ptr + self.off_contacts)
 
     @always_inline
-    def contacts_span(self) -> Span[ContactManifold, origin_of(self)]:
-        """Origin-tracked bounds-checked view of active contact manifolds."""
-        var n = min(Int(self.stats.contact_count), self.contact_cap) if self.storage_ptr != 0 else 0
-        var p = Pointer[ContactManifold, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_contacts)
-        return Span(unsafe_ptr=p, length=n)
-
-    @always_inline
-    def pos_x_span(self) -> Span[Float32, origin_of(self)]:
-        var n = self.high_water if self.storage_ptr != 0 else 0
-        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_px), length=n)
-
-    @always_inline
-    def pos_y_span(self) -> Span[Float32, origin_of(self)]:
-        var n = self.high_water if self.storage_ptr != 0 else 0
-        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_py), length=n)
-
-    @always_inline
-    def pos_z_span(self) -> Span[Float32, origin_of(self)]:
-        var n = self.high_water if self.storage_ptr != 0 else 0
-        return Span(unsafe_ptr=Pointer[Float32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_pz), length=n)
-
-    @always_inline
     def flags_span(self) -> Span[UInt32, origin_of(self)]:
         var n = self.high_water if self.storage_ptr != 0 else 0
         return Span(unsafe_ptr=Pointer[UInt32, origin_of(self)](unsafe_from_address=self.storage_ptr + self.off_flags), length=n)
-
-    def body_shape(self, handle: UInt64) -> Optional[ColliderShape]:
-        if not physics_is_alive(self, handle):
-            return None
-        var idx = body_handle_index(handle)
-        return collider_shape_from_raw(
-            self.u32_col(self.off_shape)[unsafe_offset=idx],
-            Vec3f(
-                self.f32_col(self.off_hx)[unsafe_offset=idx],
-                self.f32_col(self.off_hy)[unsafe_offset=idx],
-                self.f32_col(self.off_hz)[unsafe_offset=idx],
-            ),
-        )
 
 
 def _column_bytes(cap: Int) -> Int:

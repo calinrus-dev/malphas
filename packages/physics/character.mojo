@@ -103,38 +103,6 @@ struct CharacterState(TrivialRegisterPassable):
     def at(pos: Vec3f) -> Self:
         return Self(pos, Vec3f(0.0, 0.0, 0.0), 0, Vec3f(0.0, 1.0, 0.0), INVALID_BODY)
 
-    def can_stand_up(
-        self, w: PhysicsWorld, cfg: CharacterConfig, standing_half_height: Float32,
-        ignore_body: UInt64 = INVALID_BODY, mask: UInt32 = ALL_LAYERS,
-    ) -> Bool:
-        """Whether a capsule of `standing_half_height` fits over the feet of the crouched one in `cfg`.
-
-        On True the caller raises `position.y` and `cfg.half_height` by the same difference.
-        """
-        if (
-            not (
-                _f32_finite(standing_half_height)
-                and _f32_finite(cfg.half_height)
-                and _f32_finite(cfg.radius)
-                and _f32_finite(cfg.skin_width)
-                and _vec3_finite(self.position)
-            )
-            or standing_half_height < Float32(0.0)
-            or cfg.half_height < Float32(0.0)
-            or cfg.radius < Float32(0.0)
-            or cfg.skin_width < Float32(0.0)
-        ):
-            return False
-        # The crouched capsule moving up by twice the difference fills the standing one.
-        var rise = Float32(2.0) * (standing_half_height - cfg.half_height)
-        if not _f32_finite(rise):
-            return False
-        if rise <= Float32(0.0):
-            return True
-        var start = self.position + Vec3f(0.0, cfg.skin_width, 0.0)
-        var end = self.position + Vec3f(0.0, rise + cfg.skin_width, 0.0)
-        return physics_sweep_capsule(w, start, end, cfg.radius, cfg.half_height, ignore_body, mask).hit == 0
-
 
 def _sweep_upright(
     start: Vec3f, delta: Vec3f, radius: Float32, half_height: Float32,

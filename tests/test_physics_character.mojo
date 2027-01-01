@@ -1,6 +1,6 @@
 """Character moves whose path is known: stairs, slopes, corners, platforms and low ceilings."""
 from std.ffi import external_call
-from std.math import cos, inf, isfinite, nan, sin
+from std.math import cos, isfinite, sin
 from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 
@@ -327,6 +327,13 @@ def test_a_wall_holds_back_a_carried_character() raises:
     physics_world_destroy(w, free)
 
 
+def can_stand_up(w: PhysicsWorld, state: CharacterState, cfg: CharacterConfig, half_height: Float32) -> Bool:
+    """Whether a taller capsule fits over the feet of the crouched one in `cfg`, which fills it by moving up by twice
+    the difference."""
+    var start = state.position + UP * cfg.skin_width
+    return physics_sweep_capsule(w, start, start + UP * (2 * (half_height - cfg.half_height)), cfg.radius, cfg.half_height).hit == 0
+
+
 def test_a_low_ceiling_keeps_a_character_crouched() raises:
     var tall = CharacterConfig.humanoid()
     var low = tall
@@ -352,14 +359,14 @@ def test_a_low_ceiling_keeps_a_character_crouched() raises:
             _ = physics_spawn_mesh(w, mesh, Vec3f(0, 0, 0))
         var state = standing(low, 0)
         physics_move_character(w, low, state, Vec3f(0, GRAVITY, 0))
-        assert_false(state.can_stand_up(w, low, tall.half_height))
-        assert_true(state.can_stand_up(w, low, 0.25))  # 1.2 m still fit
+        assert_false(can_stand_up(w, state, low, tall.half_height))
+        assert_true(can_stand_up(w, state, low, 0.25))  # 1.2 m still fit
         while state.position.x < 1.3:
             physics_move_character(w, low, state, Vec3f(0.05, GRAVITY, 0))
-            assert_false(state.can_stand_up(w, low, tall.half_height))
+            assert_false(can_stand_up(w, state, low, tall.half_height))
         for _ in range(4):
             physics_move_character(w, low, state, Vec3f(0.05, GRAVITY, 0))
-        assert_true(state.can_stand_up(w, low, tall.half_height))
+        assert_true(can_stand_up(w, state, low, tall.half_height))
         state.position.y += tall.half_height - low.half_height
         physics_move_character(w, tall, state, Vec3f(-0.5, GRAVITY, 0))
         assert_equal(state.grounded, UInt32(1))
@@ -371,20 +378,9 @@ def test_a_low_ceiling_keeps_a_character_crouched() raises:
         _ = hull.vertex_count
 
 
-
 def test_character_invalid_config_and_extreme_move() raises:
     var w = world()
-    _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 1.8, 0), Vec3f(2, 0.5, 2)))
     _ = physics_spawn_body(w, BodyDesc.static_box(Vec3f(10, 1, 0), Vec3f(0.5, 2, 2)))
-    var low = CharacterConfig.humanoid()
-    low.half_height = 0.15
-    var state = standing(low, 0)
-    assert_false(state.can_stand_up(w, low, nan[DType.float32]()))
-    assert_false(state.can_stand_up(w, low, inf[DType.float32]()))
-    assert_false(state.can_stand_up(w, low, -inf[DType.float32]()))
-    assert_false(state.can_stand_up(w, low, Float32(-1.0)))
-    assert_false(state.can_stand_up(w, low, Float32(0.55)))
-    assert_true(state.can_stand_up(w, low, Float32(0.15)))
 
     var steep_cfg = CharacterConfig.humanoid()
     steep_cfg.max_slope_cos = 1.5

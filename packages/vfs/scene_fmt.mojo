@@ -118,25 +118,6 @@ struct MsceneSchemaEntry(TrivialRegisterPassable):
     def empty() -> Self:
         return Self(0, 0, 0, 0, 0, 0, 0, 0)
 
-    @staticmethod
-    def from_name(comp_id: UInt16, size: UInt16, flags: UInt32, schema_hash: UInt64, name: String) -> Self:
-        var n0: UInt64 = 0
-        var n1: UInt64 = 0
-        var n2: UInt64 = 0
-        var n3: UInt64 = 0
-        var span = name.as_bytes()
-        for i in range(min(len(span), 32)):
-            var b = UInt64(span[i])
-            if i < 8:
-                n0 |= b << UInt64(i * 8)
-            elif i < 16:
-                n1 |= b << UInt64((i - 8) * 8)
-            elif i < 24:
-                n2 |= b << UInt64((i - 16) * 8)
-            else:
-                n3 |= b << UInt64((i - 24) * 8)
-        return Self(comp_id, size, flags, schema_hash, n0, n1, n2, n3)
-
     @always_inline
     def name_byte(self, idx: Int) -> UInt8:
         if idx < 0 or idx >= 32:
@@ -148,16 +129,6 @@ struct MsceneSchemaEntry(TrivialRegisterPassable):
         if idx < 24:
             return UInt8((self.name2 >> UInt64((idx - 16) * 8)) & 0xFF)
         return UInt8((self.name3 >> UInt64((idx - 24) * 8)) & 0xFF)
-
-    def name_equals(self, expected: String) -> Bool:
-        var span = expected.as_bytes()
-        var n = len(span)
-        if n > 32:
-            return False
-        for i in range(n):
-            if self.name_byte(i) != span[i]:
-                return False
-        return n == 32 or self.name_byte(n) == 0
 
 
 @fieldwise_init
@@ -176,13 +147,6 @@ struct MsceneView(TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(MsceneHeader.empty(), 0, 0, 0, 0, 0, 0, 0, 0)
-
-    def payload_span[o: ImmOrigin](self, buf: Span[UInt8, o]) -> Span[UInt8, o]:
-        """Bounds-checked, origin-tracked payload slice tied to `buf`'s lifetime."""
-        if self.header.payload_offset > UInt64(len(buf)) or self.payload_size > UInt64(len(buf)) - self.header.payload_offset:
-            return buf[0:0]
-        var start = Int(self.header.payload_offset)
-        return buf[start : start + Int(self.payload_size)]
 
     def schema_at(self, index: UInt32) -> Optional[MsceneSchemaEntry]:
         var entry = MsceneSchemaEntry.empty()
@@ -225,16 +189,6 @@ struct MscenePrefabOverride[o: ImmOrigin](TrivialRegisterPassable):
     var prefab_path: Span[UInt8, Self.o]
     var target_path: Span[UInt8, Self.o]
     var payload: Span[UInt8, Self.o]
-
-    @staticmethod
-    def from_paths(
-        op: MsceneOverrideOp, prefab_path: Span[UInt8, Self.o], target_path: Span[UInt8, Self.o],
-        schema_hash: UInt64, payload: Span[UInt8, Self.o], field_offset: UInt32 = 0,
-    ) -> Self:
-        return Self(
-            op, field_offset, vfs_fnv1a_64_span(prefab_path), vfs_fnv1a_64_span(target_path),
-            schema_hash, prefab_path, target_path, payload,
-        )
 
 
 @fieldwise_init

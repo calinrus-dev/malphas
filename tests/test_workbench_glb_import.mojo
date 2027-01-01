@@ -5,7 +5,7 @@ from std.memory import OpaquePointer
 from std.sys import size_of
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
-from abi.host import AiBridgeTable, FrameState, GlbImport, GlbInstance, HostRenderTable
+from abi.host import AiBridgeTable, FrameState, GlbImport, GlbInstance, HostRenderTable, VkCaps, VK_CAP_REBAR
 from audio import MalphasAudioWorld
 from ecs import World
 from ecs.archetype import entity_index, make_entity_id
@@ -20,7 +20,8 @@ from sim_runtime import LogText, sim_load_mscene, sim_restart_authored, sim_worl
 from vfs.vfs import MsceneCamera
 from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, use_project
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
-from workbench.app import editor_world_destroy, editor_world_init
+from ui.ui import UIPrimitive
+from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.asset_browser import asset_import_tick
 from workbench.commands import CMD_IMPORT_GLB, CMD_REDO, CMD_REPLACE_MESH, CMD_UNDO, EditorCommand, editor_dispatch_command
 from workbench.glb_import import _portable_stem
@@ -169,6 +170,31 @@ def check_project(mut f: FrameState, host: Pointer[Host, MutUntrackedOrigin]) ra
     disk_remove_dir(dir, ["Old Chair.v2.glb"])
 
 
+def check_idle_wait() raises:
+    """An idle host stays awake only while a changed file waits for its second check."""
+    var s = EditorWorldState()
+    _ = editor_world_init(s, _test_alloc_pages, _test_free_pages)
+    use_project(s, "/nowhere")
+    var io = disk_io()
+    var f = _make_empty_frame()
+    f.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var prims = _test_alloc_pages(16384 * 64, 64).value()
+    var caps = VkCaps(0, 1, 32, 0, 0, 0, 0, 0, 0, VK_CAP_REBAR, 65536)
+    s.live_files.woken = False
+    s.live_files.next_s = 1e9  # No check is due, so `settling` stays as it is set here.
+    for tick in range(8):
+        f.frame_index = UInt64(tick)
+        s.live_files.settling = tick == 6
+        f.ui_primitive_count = step_workbench_world(
+            s, f, caps, prims.unsafe_bitcast[UIPrimitive](), 16384, _test_alloc_pages, _test_free_pages, None, False
+        )
+        if tick > 4:
+            assert_equal(Int(f.request_idle_wait), Int(tick != 6))
+    _ = io.audio_table_ptr
+    editor_world_destroy(s, _test_free_pages)
+    _test_free_pages(prims, 16384 * 64)
+
+
 def main() raises:
     for sample in [
         ("/a b/ramp.glb", "ramp"), ("C:\\x\\Casa 1.GLB", "Casa_1"), ("\u00e1rbol.glb", "_rbol"), ("/a.b/.glb", "mesh"),
@@ -234,6 +260,7 @@ def main() raises:
     host.unsafe_deinit_pointee()
     _test_free_pages(host.unsafe_bitcast[NoneType](), UInt64(size_of[Host]()))
     _test_free_pages(items.unsafe_bitcast[NoneType](), ITEMS_BYTES)
+    check_idle_wait()
     assert_true(track[] > 0 and track[] == track[unsafe_offset=1] and track[unsafe_offset=7] == 0)
     _trk_end(track)
     print("PASS Workbench .glb import")

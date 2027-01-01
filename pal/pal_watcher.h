@@ -47,15 +47,11 @@ typedef struct MalphasAssetWatcher MalphasAssetWatcher;
 
 MalphasAssetWatcher* malphas_watcher_create(void);
 void                 malphas_watcher_destroy(MalphasAssetWatcher* w);
-int32_t              malphas_watcher_add_dir(MalphasAssetWatcher* w, const char* dir_path);
 int32_t              malphas_watcher_add_dir_kind(
     MalphasAssetWatcher* w,
     const char*          dir_path,
     uint32_t             default_kind
 );
-uint32_t             malphas_watcher_dir_count(const MalphasAssetWatcher* w);
-const char*          malphas_watcher_dir_path(const MalphasAssetWatcher* w, uint32_t watch_id);
-uint32_t             malphas_watcher_dir_kind(const MalphasAssetWatcher* w, uint32_t watch_id);
 int32_t              malphas_watcher_join_path(
     const MalphasAssetWatcher* w,
     const MalphasWatchEvent*   ev,
@@ -64,8 +60,6 @@ int32_t              malphas_watcher_join_path(
 );
 int32_t              malphas_watcher_wake_fd(const MalphasAssetWatcher* w);
 void                 malphas_watcher_set_debounce_ms(MalphasAssetWatcher* w, uint32_t debounce_ms);
-uint32_t             malphas_watcher_debounce_ms(const MalphasAssetWatcher* w);
-uint32_t             malphas_watcher_pending_count(const MalphasAssetWatcher* w);
 int32_t              malphas_watcher_next_timeout_ms(const MalphasAssetWatcher* w, uint64_t now_ms);
 uint64_t             malphas_watcher_now_ms(void);
 uint32_t             malphas_watcher_drain_os(MalphasAssetWatcher* w, uint64_t now_ms);
@@ -79,20 +73,8 @@ uint32_t             malphas_watcher_poll_at(
     MalphasWatchEvent*   out_events,
     uint32_t             cap
 );
-uint32_t             malphas_watcher_poll(
-    MalphasAssetWatcher* w,
-    MalphasWatchEvent*   out_events,
-    uint32_t             cap
-);
-uint32_t             malphas_watcher_flush(
-    MalphasAssetWatcher* w,
-    MalphasWatchEvent*   out_events,
-    uint32_t             cap
-);
 uint32_t             malphas_watcher_should_ignore_name(const char* name);
 uint32_t             malphas_watcher_classify_path(const char* name);
-const char*          malphas_watcher_kind_name(uint32_t kind);
-const char*          malphas_watcher_backend_name(void);
 
 #ifdef __cplusplus
 }

@@ -2,30 +2,18 @@
 
 Zero dependencies on engine runtime layers (imports only std.* and math.*).
 Preserves the 32-byte fused LightGuideCell (4 cells = 128B LightGuideBucket128),
-Clarberg equal-area 4x4 mapping, bin >= 1 floor, exact integer row sums,
 lossless invertible 64-bit spatial-normal keys, and detached rr_throughput.
+shaders/sirius_guide.slang updates the cells and shaders/sirius_restir.slang samples them;
+tests/test_sirius_standalone.mojo holds a standalone CPU model of that math (its EMA floor differs).
 """
 
 from std.memory import bitcast
 from std.sys import size_of
-from math.vec import (
-    Vec2f,
-    Vec3f,
-    INV_FOUR_PI,
-    clarberg_oct_encode,
-    clarberg_oct_decode,
-    pack_rgb9e5,
-)
+from math.vec import Vec3f, clarberg_oct_encode
 
 comptime BUCKET_SLOTS: Int = 4
-comptime MIN_GUIDE_SAMPLES: UInt16 = 16
-comptime INVALIDATION_SAMPLE_CAP: UInt16 = 4
 comptime EMA_WARMUP_SAMPLES: UInt32 = 32
 comptime EMA_MIN_ALPHA: Float32 = 0.04
-comptime DEFENSIVE_BSDF_PROB: Float32 = 0.25
-comptime DEFAULT_BASE_CELL_SIZE: Float32 = 0.5
-comptime DEFAULT_CASCADE_COUNT: UInt32 = 4
-comptime DEFAULT_LRU_EVICT_AGE: UInt32 = 240
 comptime MAX_CASCADES: UInt32 = 8
 comptime COORD_MIN_18B: Int32 = -131072
 comptime COORD_MAX_18B: Int32 = 131071
@@ -48,17 +36,6 @@ struct PathThroughput(TrivialRegisterPassable):
             + 0.0722 * self.rr_reflectance.z
         )
         return min(max(lum, Float32(0.05)), Float32(0.95))
-
-
-@always_inline
-def unpack_rgb9e5(packed: UInt32) -> Vec3f:
-    """Unpacks shared-exponent 32-bit RGB9E5 into linear non-negative HDR RGB."""
-    # 2^(e - 15 - 9), built from its exponent bits: 127 - 24 = 103.
-    var scale = bitcast[DType.float32, 1](((packed >> 27) + 103) << 23)
-    var r = Float32(packed & 0x1FF) * scale
-    var g = Float32((packed >> 9) & 0x1FF) * scale
-    var b = Float32((packed >> 18) & 0x1FF) * scale
-    return Vec3f(r, g, b)
 
 
 @always_inline
@@ -193,17 +170,6 @@ def sirius_hash_bucket_pair(
 
 
 @always_inline
-def sirius_ema_alpha(
-    next_samples: UInt32,
-    added_samples: UInt32 = 4,
-    warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
-    min_alpha: Float32 = EMA_MIN_ALPHA,
-) -> Float32:
-    """Step of a running mean, the share of the k added samples: max(k / max(N, warmup), min_alpha)."""
-    return max(Float32(added_samples) / Float32(max(next_samples, warmup_samples)), min_alpha)
-
-
-@always_inline
 def sirius_luminance_adaptive_ema_alpha(
     next_samples: UInt32,
     prev_lum: Float32,
@@ -211,8 +177,8 @@ def sirius_luminance_adaptive_ema_alpha(
     warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
     min_alpha: Float32 = EMA_MIN_ALPHA,
 ) -> Float32:
-    """Luminance-reactive EMA step (matches shaders/sirius_guide.slang): smooth in steady state, fast on light toggles."""
-    var base_a = sirius_ema_alpha(next_samples, 4, warmup_samples, min_alpha)
+    """Luminance-reactive EMA step (same shape as shaders/sirius_guide.slang, with its own floor/warmup): smooth in steady state, fast on light toggles."""
+    var base_a = max(Float32(4.0) / Float32(max(next_samples, warmup_samples)), min_alpha)  # An update adds 4 samples
     var rel_diff = abs(new_lum - prev_lum) / max(max(prev_lum, new_lum), Float32(0.1))
     var t = min(max((rel_diff - Float32(0.35)) * Float32(0.6), Float32(0.0)), Float32(1.0))
     return min(max(base_a + t * Float32(0.25), min_alpha), Float32(0.35))
@@ -289,184 +255,6 @@ struct LightGuideCell(TrivialRegisterPassable):
     def empty() -> Self:
         return Self(0, 0, 0, 0x01010101, 0x01010101, 0x01010101, 0x01010101, 0)
 
-    @always_inline
-    def is_valid_for_guiding(self, expected_key: UInt64) -> Bool:
-        return self.key == expected_key and self.sample_count >= MIN_GUIDE_SAMPLES
-
-    @always_inline
-    def row_word(self, row: Int) -> UInt32:
-        if row == 0:
-            return self.bins_r0
-        if row == 1:
-            return self.bins_r1
-        if row == 2:
-            return self.bins_r2
-        return self.bins_r3
-
-    @always_inline
-    def bin_weight(self, row: Int, col: Int) -> Int32:
-        var w = self.row_word(row)
-        return Int32((w >> UInt32(col * 8)) & 0xFF)
-
-    @staticmethod
-    @always_inline
-    def _sum_u8x4(word: UInt32) -> Int32:
-        return (
-            Int32(word & 0xFF)
-            + Int32((word >> 8) & 0xFF)
-            + Int32((word >> 16) & 0xFF)
-            + Int32((word >> 24) & 0xFF)
-        )
-
-    @always_inline
-    def row_sums_and_total(self) -> SIMD[DType.int32, 4]:
-        """Exact integer row sums in [4, 1020]; zero 8-bit CDF quantization bias."""
-        return SIMD[DType.int32, 4](
-            Self._sum_u8x4(self.bins_r0),
-            Self._sum_u8x4(self.bins_r1),
-            Self._sum_u8x4(self.bins_r2),
-            Self._sum_u8x4(self.bins_r3),
-        )
-
-    @always_inline
-    def eval_pdf(self, world_dir: Vec3f) -> Float32:
-        """Exact piecewise-constant spherical PDF over Clarberg equal-area bins.
-        Each of the 16 bins subtends solid angle 4*pi / 16 = pi / 4:
-          pdf(w) = (bin_weight / total_sum) * (16 / (4 * pi))
-        Guarantees integral_{S^2} pdf(w) dw == 1.000000 identically.
-        """
-        var uv = clarberg_oct_encode(world_dir)
-        var col = min(max(Int(uv.x * 4.0), 0), 3)
-        var row = min(max(Int(uv.y * 4.0), 0), 3)
-        var rsums = self.row_sums_and_total()
-        var total = rsums[0] + rsums[1] + rsums[2] + rsums[3]
-        var w = self.bin_weight(row, col)
-        return (Float32(w) / Float32(total)) * (16.0 * INV_FOUR_PI)
-
-    @always_inline
-    def sample_direction(
-        self, u1: Float32, u2: Float32, mut out_pdf: Float32
-    ) -> Vec3f:
-        """Importance-samples a world-space direction with 0.0000% discrete CDF bias."""
-        var rsums = self.row_sums_and_total()
-        var total = rsums[0] + rsums[1] + rsums[2] + rsums[3]
-
-        var target_r = Float32(total) * min(
-            max(u1, Float32(0.0)), Float32(0.99999994)
-        )
-        var acc_r: Int32 = 0
-        var row: Int = 3
-        var rem_r: Float32 = 0.0
-        for r in range(4):
-            var next_acc = acc_r + rsums[r]
-            if target_r < Float32(next_acc) or r == 3:
-                row = r
-                rem_r = (target_r - Float32(acc_r)) / Float32(rsums[r])
-                break
-            acc_r = next_acc
-
-        var row_total = rsums[row]
-        var target_c = Float32(row_total) * min(
-            max(u2, Float32(0.0)), Float32(0.99999994)
-        )
-        var acc_c: Int32 = 0
-        var col: Int = 3
-        var rem_c: Float32 = 0.0
-        for c in range(4):
-            var w_c = self.bin_weight(row, c)
-            var next_c = acc_c + w_c
-            if target_c < Float32(next_c) or c == 3:
-                col = c
-                rem_c = (target_c - Float32(acc_c)) / Float32(w_c)
-                break
-            acc_c = next_c
-
-        var chosen_w = self.bin_weight(row, col)
-        out_pdf = (Float32(chosen_w) / Float32(total)) * (16.0 * INV_FOUR_PI)
-
-        # The PDF jumps at a cell edge: stay 2^-22 inside so decode then encode keeps the cell.
-        var uv = Vec2f(
-            (Float32(col) + min(max(rem_c, Float32(2.384185791015625e-7)), Float32(0.99999976))) * 0.25,
-            (Float32(row) + min(max(rem_r, Float32(2.384185791015625e-7)), Float32(0.99999976))) * 0.25,
-        )
-        return clarberg_oct_decode(uv)
-
-    @always_inline
-    def eval_defensive_mis_pdf(
-        self, world_dir: Vec3f, alpha_bsdf: Float32 = DEFENSIVE_BSDF_PROB
-    ) -> Float32:
-        var guide_p = self.eval_pdf(world_dir)
-        return (Float32(1.0) - alpha_bsdf) * guide_p + alpha_bsdf * INV_FOUR_PI
-
-    @always_inline
-    def sample_defensive_mis(
-        self,
-        u_sel: Float32,
-        u1: Float32,
-        u2: Float32,
-        mut out_mix_pdf: Float32,
-        alpha_bsdf: Float32 = DEFENSIVE_BSDF_PROB,
-    ) -> Vec3f:
-        """One-sample defensive MIS mixture: (1 - alpha) * p_guide + alpha / (4*pi)."""
-        var p_guide: Float32 = 0.0
-        var dir: Vec3f
-        if u_sel < (Float32(1.0) - alpha_bsdf):
-            dir = self.sample_direction(u1, u2, p_guide)
-        else:
-            dir = clarberg_oct_decode(Vec2f(u1, u2))
-            p_guide = self.eval_pdf(dir)
-        out_mix_pdf = (
-            (Float32(1.0) - alpha_bsdf) * p_guide + alpha_bsdf * INV_FOUR_PI
-        )
-        return dir
-
-    @always_inline
-    def apply_soft_invalidation(
-        mut self, sample_cap: UInt16 = INVALIDATION_SAMPLE_CAP
-    ):
-        """Soft-decays sample_count on dirty AABB overlap for rapid popping-free re-convergence."""
-        if self.sample_count > sample_cap:
-            self.sample_count = sample_cap
-
-    @always_inline
-    def accumulate_ema(
-        mut self,
-        target_bins: SIMD[DType.uint8, 16],
-        target_radiance: Vec3f,
-        added_samples: UInt16,
-        frame_age: UInt16,
-        warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
-        min_alpha: Float32 = EMA_MIN_ALPHA,
-    ):
-        """Updates cell weights and fused radiance via temporal EMA preserving bin >= 1 floor."""
-        var next_n = min(
-            UInt32(self.sample_count) + UInt32(added_samples), UInt32(65535)
-        )
-        var alpha = Float32(1.0)
-        if self.sample_count != 0:
-            alpha = sirius_ema_alpha(next_n, UInt32(added_samples), warmup_samples, min_alpha)
-        var inv_a = Float32(1.0) - alpha
-
-        var prev_bins = bitcast[DType.uint8, 16](
-            SIMD[DType.uint32, 4](self.bins_r0, self.bins_r1, self.bins_r2, self.bins_r3)
-        )
-        var mix_w = prev_bins.cast[DType.float32]() * inv_a + max(target_bins, 1).cast[DType.float32]() * alpha
-        var blended = (mix_w + Float32(0.5)).cast[DType.int32]().clamp(1, 255).cast[DType.uint8]()
-
-        var prev_rad = unpack_rgb9e5(self.radiance_rgb9e5)
-        var mix_rad = Vec3f(
-            prev_rad.x * inv_a + target_radiance.x * alpha,
-            prev_rad.y * inv_a + target_radiance.y * alpha,
-            prev_rad.z * inv_a + target_radiance.z * alpha,
-        )
-        self = LightGuideCell(
-            self.key,
-            UInt16(next_n),
-            frame_age,
-            blended,
-            pack_rgb9e5(mix_rad.x, mix_rad.y, mix_rad.z),
-        )
-
 
 @fieldwise_init
 struct LightGuideBucket128(TrivialRegisterPassable):
@@ -516,27 +304,6 @@ struct SiriusGlobalsLayout(TrivialRegisterPassable):
     var pad1: UInt32
     var pad2: UInt32
     var pad3: UInt32
-
-    @staticmethod
-    @always_inline
-    def default_config(total_cells: UInt32 = 65536) -> Self:
-        var buckets = max(total_cells // 4, UInt32(1))
-        return Self(
-            0, 0, 0, 0,
-            DEFAULT_BASE_CELL_SIZE,
-            Float32(1.0) / DEFAULT_BASE_CELL_SIZE,
-            EMA_MIN_ALPHA,
-            DEFENSIVE_BSDF_PROB,
-            0, 0, total_cells, buckets - 1,
-            UInt32(INVALIDATION_SAMPLE_CAP),
-            EMA_WARMUP_SAMPLES,
-            UInt32(MIN_GUIDE_SAMPLES),
-            DEFAULT_LRU_EVICT_AGE,
-            0.0, 0.0, 0.0,
-            DEFAULT_CASCADE_COUNT,
-            0, 0, 1, 0,
-            0, 0, 0, 0,
-        )
 
 
 def verify_sirius_layouts():

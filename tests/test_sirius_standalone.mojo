@@ -1,6 +1,7 @@
 """Standalone verification suite for malphas_sirius (compiles with ONLY math + sirius)."""
 
 from std.math import sqrt
+from std.memory import bitcast
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from math.vec import (
     FOUR_PI,
@@ -14,26 +15,131 @@ from math.vec import (
 from sirius.light_guide import (
     COORD_MAX_18B,
     COORD_MIN_18B,
-    DEFENSIVE_BSDF_PROB,
-    INVALIDATION_SAMPLE_CAP,
+    EMA_MIN_ALPHA,
+    EMA_WARMUP_SAMPLES,
     LightGuideBucket128,
     LightGuideCell,
-    MIN_GUIDE_SAMPLES,
     PathThroughput,
-    SiriusGlobalsLayout,
     fmix64,
     guide_normal_bins,
     make_spatial_guide_key,
     pack_spatial_guide_key,
     sirius_aabb_overlaps,
     sirius_cell_world_bounds,
-    sirius_ema_alpha,
     sirius_hash_bucket_pair,
     sirius_luminance_adaptive_ema_alpha,
-    unpack_rgb9e5,
     unpack_spatial_guide_key,
     verify_sirius_layouts,
 )
+
+comptime MIN_GUIDE_SAMPLES: UInt16 = 16
+comptime INVALIDATION_SAMPLE_CAP: UInt16 = 4
+comptime DEFENSIVE_BSDF_PROB: Float32 = 0.25
+
+
+# Standalone CPU model of Sirius guide cell math (updates live in shaders/sirius_guide.slang,
+# sampling in shaders/sirius_restir.slang; ema_alpha below uses floor 0.04 and warmup 32,
+# while sirius_guide.slang clamps to min(warmup, 40)..40 with a 0.1 floor).
+
+
+def unpack_rgb9e5(packed: UInt32) -> Vec3f:
+    # 2^(e - 15 - 9), built from its exponent bits: 127 - 24 = 103.
+    var scale = bitcast[DType.float32, 1](((packed >> 27) + 103) << 23)
+    return Vec3f(
+        Float32(packed & 0x1FF) * scale, Float32((packed >> 9) & 0x1FF) * scale, Float32((packed >> 18) & 0x1FF) * scale
+    )
+
+
+@always_inline
+def cell_bins(cell: LightGuideCell) -> SIMD[DType.uint8, 16]:
+    return bitcast[DType.uint8, 16](SIMD[DType.uint32, 4](cell.bins_r0, cell.bins_r1, cell.bins_r2, cell.bins_r3))
+
+
+@always_inline
+def bin_weight(cell: LightGuideCell, row: Int, col: Int) -> Int32:
+    return Int32(cell_bins(cell)[row * 4 + col])
+
+
+@always_inline
+def row_sums(cell: LightGuideCell) -> SIMD[DType.int32, 4]:
+    """Integer row sums in [4, 1020], so the CDF has no quantization bias."""
+    var rows = SIMD[DType.uint32, 4](cell.bins_r0, cell.bins_r1, cell.bins_r2, cell.bins_r3)
+    var sums = (rows & 0xFF) + ((rows >> 8) & 0xFF) + ((rows >> 16) & 0xFF) + (rows >> 24)
+    return sums.cast[DType.int32]()
+
+
+def is_valid_for_guiding(cell: LightGuideCell, key: UInt64) -> Bool:
+    return cell.key == key and cell.sample_count >= MIN_GUIDE_SAMPLES
+
+
+@always_inline
+def eval_pdf(cell: LightGuideCell, dir: Vec3f) -> Float32:
+    """Density of a direction: each of the 16 bins covers a solid angle of pi / 4."""
+    var uv = clarberg_oct_encode(dir)
+    var col = min(max(Int(uv.x * 4.0), 0), 3)
+    var row = min(max(Int(uv.y * 4.0), 0), 3)
+    return Float32(bin_weight(cell, row, col)) / Float32(row_sums(cell).reduce_add()) * (16.0 * INV_FOUR_PI)
+
+
+@always_inline
+def sample_direction(cell: LightGuideCell, u1: Float32, u2: Float32, mut out_pdf: Float32) -> Vec3f:
+    """Picks a row, then a bin in it, then a place in the bin."""
+    var sums = row_sums(cell)
+    var total = Float32(sums.reduce_add())
+    var row = 0
+    var col = 0
+    var rest_r = total * min(max(u1, Float32(0.0)), Float32(0.99999994))
+    while row < 3 and rest_r >= Float32(sums[row]):
+        rest_r -= Float32(sums[row])
+        row += 1
+    var rest_c = Float32(sums[row]) * min(max(u2, Float32(0.0)), Float32(0.99999994))
+    while col < 3 and rest_c >= Float32(bin_weight(cell, row, col)):
+        rest_c -= Float32(bin_weight(cell, row, col))
+        col += 1
+    var weight = Float32(bin_weight(cell, row, col))
+    out_pdf = weight / total * (16.0 * INV_FOUR_PI)
+    # The density jumps at a cell edge: stay 2^-22 inside so decode then encode keeps the cell.
+    comptime INSET: Float32 = 2.384185791015625e-7
+    return clarberg_oct_decode(Vec2f(
+        (Float32(col) + min(max(rest_c / weight, INSET), Float32(0.99999976))) * 0.25,
+        (Float32(row) + min(max(rest_r / Float32(sums[row]), INSET), Float32(0.99999976))) * 0.25,
+    ))
+
+
+@always_inline
+def mix_pdf(guide_pdf: Float32) -> Float32:
+    """Density of the defensive mixture of the guide and the uniform sphere."""
+    return (Float32(1.0) - DEFENSIVE_BSDF_PROB) * guide_pdf + DEFENSIVE_BSDF_PROB * INV_FOUR_PI
+
+
+@always_inline
+def sample_defensive_mis(cell: LightGuideCell, u_sel: Float32, u1: Float32, u2: Float32, mut out_pdf: Float32) -> Vec3f:
+    var guide_pdf: Float32 = 0.0
+    var dir: Vec3f
+    if u_sel < Float32(1.0) - DEFENSIVE_BSDF_PROB:
+        dir = sample_direction(cell, u1, u2, guide_pdf)
+    else:
+        dir = clarberg_oct_decode(Vec2f(u1, u2))
+        guide_pdf = eval_pdf(cell, dir)
+    out_pdf = mix_pdf(guide_pdf)
+    return dir
+
+
+def ema_alpha(next_samples: UInt32, added_samples: UInt32 = 4) -> Float32:
+    """Step of a running mean: the share of the added samples, and no less than `EMA_MIN_ALPHA`."""
+    return max(Float32(added_samples) / Float32(max(next_samples, EMA_WARMUP_SAMPLES)), EMA_MIN_ALPHA)
+
+
+def accumulate_ema(
+    mut cell: LightGuideCell, bins: SIMD[DType.uint8, 16], radiance: Vec3f, added_samples: UInt16, frame_age: UInt16
+):
+    """Blends new bins and radiance into a cell. No bin goes below 1."""
+    var count = min(UInt32(cell.sample_count) + UInt32(added_samples), UInt32(65535))
+    var alpha = ema_alpha(count, UInt32(added_samples)) if cell.sample_count != 0 else Float32(1.0)
+    var mixed = cell_bins(cell).cast[DType.float32]() * (1.0 - alpha) + max(bins, 1).cast[DType.float32]() * alpha
+    var blended = (mixed + Float32(0.5)).cast[DType.int32]().clamp(1, 255).cast[DType.uint8]()
+    var mean = unpack_rgb9e5(cell.radiance_rgb9e5) * (1.0 - alpha) + radiance * alpha
+    cell = LightGuideCell(cell.key, UInt16(count), frame_age, blended, pack_rgb9e5(mean.x, mean.y, mean.z))
 
 
 def test_sirius_layouts_and_empty_invariants() raises:
@@ -41,7 +147,7 @@ def test_sirius_layouts_and_empty_invariants() raises:
     var empty = LightGuideCell.empty()
     assert_equal(empty.key, UInt64(0))
     assert_equal(empty.sample_count, UInt16(0))
-    var rsums = empty.row_sums_and_total()
+    var rsums = row_sums(empty)
     assert_equal(rsums[0], Int32(4))
     assert_equal(rsums[1], Int32(4))
     assert_equal(rsums[2], Int32(4))
@@ -50,12 +156,6 @@ def test_sirius_layouts_and_empty_invariants() raises:
     var bucket = LightGuideBucket128.empty()
     assert_equal(bucket.slot0.key, UInt64(0))
     assert_equal(bucket.slot3.bins_r3, UInt32(0x01010101))
-
-    var cfg = SiriusGlobalsLayout.default_config(65536)
-    assert_equal(cfg.total_cell_count, UInt32(65536))
-    assert_equal(cfg.bucket_mask, UInt32(16383))
-    assert_almost_equal(cfg.base_cell_size, Float32(0.5), atol=1e-6)
-    assert_almost_equal(cfg.inv_base_cell_size, Float32(2.0), atol=1e-6)
 
 
 def test_lossless_invertible_spatial_key_and_floor() raises:
@@ -211,7 +311,7 @@ def test_clarberg_roundtrip_and_stratified_furnace() raises:
     )
     var key = make_spatial_guide_key(Vec3f(1.2, 0.5, -3.4), Vec3f(0.0, 1.0, 0.0), 0.5, 0)
     var cell = LightGuideCell(key, 64, 1, bins, pack_rgb9e5(1.5, 0.8, 0.3))
-    assert_true(cell.is_valid_for_guiding(key))
+    assert_true(is_valid_for_guiding(cell, key))
 
     # Gate 1A: 256x256 equal-area spherical PDF integral == 1.000000
     var pdf_int: Float64 = 0.0
@@ -222,7 +322,7 @@ def test_clarberg_roundtrip_and_stratified_furnace() raises:
             var u = (Float32(ix) + 0.5) / Float32(N_GRID)
             var v = (Float32(iy) + 0.5) / Float32(N_GRID)
             var d = clarberg_oct_decode(Vec2f(u, v))
-            var p = cell.eval_pdf(d)
+            var p = eval_pdf(cell, d)
             assert_true(p > 0.0)
             pdf_int += Float64(p) * D_OMEGA
     assert_true(abs(pdf_int - 1.0) < 1e-6)
@@ -237,14 +337,14 @@ def test_clarberg_roundtrip_and_stratified_furnace() raises:
         var u2 = Float32(Float64(_bitrev32(UInt32(i))) * 2.3283064365386963e-10)
 
         var mix_g: Float32 = 0.0
-        var dg = cell.sample_defensive_mis(0.1, u1, u2, mix_g, DEFENSIVE_BSDF_PROB)
+        var dg = sample_defensive_mis(cell, 0.1, u1, u2, mix_g)
         if i < 4096:
-            assert_almost_equal(mix_g, cell.eval_defensive_mis_pdf(dg, DEFENSIVE_BSDF_PROB), atol=1e-5)
+            assert_almost_equal(mix_g, mix_pdf(eval_pdf(cell, dg)), atol=1e-5)
         assert_true(mix_g > 0.0)
         guide_acc += Float64(INV_FOUR_PI) / Float64(mix_g)
 
         var mix_u: Float32 = 0.0
-        _ = cell.sample_defensive_mis(0.9, u1, u2, mix_u, DEFENSIVE_BSDF_PROB)
+        _ = sample_defensive_mis(cell, 0.9, u1, u2, mix_u)
         assert_true(mix_u > 0.0)
         unif_acc += Float64(INV_FOUR_PI) / Float64(mix_u)
     var strat_mean = (0.75 * guide_acc + 0.25 * unif_acc) / Float64(N_STRAT)
@@ -259,9 +359,9 @@ def test_clarberg_roundtrip_and_stratified_furnace() raises:
         var u_sel = Float32((fi * 0.6180339887498949 + 0.5 / Float64(N_R2)) % 1.0)
         var u1 = Float32((fi * 0.7548776662466927 + 0.25) % 1.0)
         var u2 = Float32((fi * 0.5698402909980532 + 0.75) % 1.0)
-        var mix_pdf: Float32 = 0.0
-        _ = cell.sample_defensive_mis(u_sel, u1, u2, mix_pdf, DEFENSIVE_BSDF_PROB)
-        r2_acc += Float64(INV_FOUR_PI) / Float64(mix_pdf)
+        var mixed: Float32 = 0.0
+        _ = sample_defensive_mis(cell, u_sel, u1, u2, mixed)
+        r2_acc += Float64(INV_FOUR_PI) / Float64(mixed)
     var r2_bias = abs(r2_acc / Float64(N_R2) - 1.0)
     assert_true(r2_bias < 1e-4)  # Strictly < 0.01%
 
@@ -289,22 +389,19 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
 
     var init_bins = SIMD[DType.uint8, 16](200)
     var cell = LightGuideCell(key, 128, 10, init_bins, pack_rgb9e5(2.0, 1.0, 0.5))
-    cell.apply_soft_invalidation(INVALIDATION_SAMPLE_CAP)
-    assert_equal(cell.sample_count, INVALIDATION_SAMPLE_CAP)
-    assert_true(not cell.is_valid_for_guiding(key))
-    assert_equal(cell.bin_weight(0, 0), Int32(200))
+    cell.sample_count = min(cell.sample_count, INVALIDATION_SAMPLE_CAP)
 
     # Fast re-convergence: the step of an update of 4 samples goes from 1/8 at N <= 32 down to 0.04 at N >= 100
-    assert_almost_equal(sirius_ema_alpha(8), Float32(0.125), atol=1e-6)
-    assert_almost_equal(sirius_ema_alpha(64), Float32(0.0625), atol=1e-6)
-    assert_almost_equal(sirius_ema_alpha(128), Float32(0.04), atol=1e-6)
+    assert_almost_equal(ema_alpha(8), Float32(0.125), atol=1e-6)
+    assert_almost_equal(ema_alpha(64), Float32(0.0625), atol=1e-6)
+    assert_almost_equal(ema_alpha(128), Float32(0.04), atol=1e-6)
 
     # A first update that was far off weighs less than a fifth after 24 more
     var fresh = LightGuideCell.empty()
-    fresh.accumulate_ema(init_bins, Vec3f(4.0, 4.0, 4.0), 16, 1)
+    accumulate_ema(fresh, init_bins, Vec3f(4.0, 4.0, 4.0), 16, 1)
     assert_almost_equal(unpack_rgb9e5(fresh.radiance_rgb9e5).x, Float32(4.0), atol=0.02)
     for step in range(24):
-        fresh.accumulate_ema(init_bins, Vec3f(1.0, 1.0, 1.0), 4, UInt16(2 + step))
+        accumulate_ema(fresh, init_bins, Vec3f(1.0, 1.0, 1.0), 4, UInt16(2 + step))
     assert_true(unpack_rgb9e5(fresh.radiance_rgb9e5).x < Float32(1.6))
 
     # Luminance-adaptive EMA stays smooth in steady state and accelerates on dynamic lighting changes
@@ -316,12 +413,12 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
     # Accumulate 3 updates of +4 samples (4 -> 16) with zero input bins: strict >= 1 floor holds!
     var zero_bins = SIMD[DType.uint8, 16](0)
     for step in range(3):
-        cell.accumulate_ema(zero_bins, Vec3f(0.2, 0.4, 0.8), 4, UInt16(11 + step))
+        accumulate_ema(cell, zero_bins, Vec3f(0.2, 0.4, 0.8), 4, UInt16(11 + step))
     assert_equal(cell.sample_count, MIN_GUIDE_SAMPLES)
-    assert_true(cell.is_valid_for_guiding(key))
+    assert_true(is_valid_for_guiding(cell, key))
     for r in range(4):
         for c in range(4):
-            assert_true(cell.bin_weight(r, c) >= 1)
+            assert_true(bin_weight(cell, r, c) >= 1)
 
 
 def main() raises:

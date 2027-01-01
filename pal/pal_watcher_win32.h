@@ -15,8 +15,6 @@ struct MalphasAssetWatcher {
     WinWatchDir dirs[MALPHAS_WATCH_MAX_DIRS];
 };
 
-const char* malphas_watcher_backend_name(void) { return "ReadDirectoryChangesW"; }
-
 int32_t malphas_watcher_wake_fd(const MalphasAssetWatcher* w) {
     (void)w;
     return -1;

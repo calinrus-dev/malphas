@@ -60,19 +60,21 @@ def in_turn(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi
 
 
 def on_threads[N: Int](function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
-    """A host of `N` threads that each take a share of the items, the caller the first one."""
+    """A host of `N` threads that each take a share of the items, the caller the first one. Like the job pool, it uses no
+    more threads than items."""
+    var count = min(UInt32(N), items)
     var shares = Array[Share, N](fill=Share(function, context, 0, 0, 0))
     var ids = Array[UInt64, N](fill=0)
     var run: def(UInt64) thin abi("C") -> UInt64 = run_share
     var job = Pointer(to=function).unsafe_bitcast[JobFn]()[]
-    for i in range(1, N):
-        shares[i] = Share(function, context, items * UInt32(i) // UInt32(N), items * UInt32(i + 1) // UInt32(N), UInt32(i))
+    for i in range(1, Int(count)):
+        shares[i] = Share(function, context, items * UInt32(i) // count, items * UInt32(i + 1) // count, UInt32(i))
         _ = external_call["pthread_create", Int32](
             UInt64(Int(Pointer(to=ids[i]))), UInt64(0), Pointer(to=run).unsafe_bitcast[UInt64]()[],
             UInt64(Int(Pointer(to=shares[i]))),
         )
-    job(context, 0, items // UInt32(N), 0)
-    for i in range(1, N):
+    job(context, 0, items // count, 0)
+    for i in range(1, Int(count)):
         _ = external_call["pthread_join", Int32](ids[i], UInt64(0))
     _ = shares[0].end
 
@@ -91,6 +93,14 @@ def calls_for_threads(mut w: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
     var host: DispatchJobsFn = counted
     physics_step(w, bank, DT, host)
     return Int(w.stats.ccd_hits // CALLED)
+
+
+def count_wrong_shares(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
+    """A host without threads that counts the calls for another number of shares than the crew has jobs."""
+    var crew = CrewPtr(unsafe_from_address=Int(context))
+    if Int(items) != crew[].jobs or grain != 0:
+        crew[].world()[].stats.ccd_hits += CALLED
+    in_turn(function, context, items, grain)
 
 
 def free(ptr: OpaquePointer[MutUntrackedOrigin], n: UInt64) abi("C") -> None:
@@ -251,6 +261,23 @@ def test_joints_ask_for_threads_only_in_trees() raises:
                 _ = physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(0, 9, 0), 0.25))
                 physics_step(w, bank, DT)
                 assert_equal(calls_for_threads(w, bank), 0)
+
+
+def test_a_step_asks_for_one_share_per_job() raises:
+    """128 joints in strings have work for eight threads. More shares would wake threads that find nothing to do."""
+    var host: DispatchJobsFn = count_wrong_shares
+    var w = PhysicsWorld.empty()
+    var bank = PhysicsJointBank.empty()
+    _ = physics_world_init(w, alloc, 300)
+    _ = physics_joint_bank_init(bank, alloc, 400, 16)
+    hang_strings(w, bank, 0, 16, False)
+    for _ in range(2):
+        physics_step(w, bank, DT)
+    assert_true(calls_for_threads(w, bank) > 0)
+    physics_step(w, bank, DT, host)
+    assert_equal(w.stats.ccd_hits // CALLED, 0)
+    physics_joint_bank_destroy(bank, free)
+    physics_world_destroy(w, free)
 
 
 def hang_net(mut w: PhysicsWorld, mut bank: PhysicsJointBank, side: Int, by_corner: Bool):
