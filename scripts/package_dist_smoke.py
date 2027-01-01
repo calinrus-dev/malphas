@@ -55,7 +55,7 @@ def main() raises:
     var tweens = TweenPool[8]()
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     _ = FoleyBank(48000).active_voices()
-    _ = Blackboard[]().scalar(0)
+    _ = Blackboard[]().get_f32(0)
     _ = ValueNoise.eval(1, v.x, v.y)
     var probe = AcousticEnvProbe.default_room()
     _ = imap.axis(0)

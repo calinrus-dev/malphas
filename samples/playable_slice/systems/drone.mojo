@@ -9,9 +9,10 @@ from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
 )
 from ecs import Entity, World
+from gameplay import nav_block_bodies
 from math.vec import Vec3f
 from nav import NavAgentShape, NavGrid, NavNode, NavPathStatus, NavScratch, nav_find_path
-from physics import BODY_FLAG_ALIVE, PhysicsWorld
+from physics import INVALID_BODY, PhysicsWorld
 from sim_runtime import find_role, get_position, set_position
 from tween import Spring, SpringFloat
 
@@ -152,14 +153,10 @@ struct SliceDrone(BtHooks, Movable):
         """Lets the tree choose the mode and plans a new path around the bodies where they are now."""
         var cells = Array[UInt32, SIDE * SIDE](fill=0)
         var nodes = Array[NavNode, SIDE * SIDE](fill=NavNode.empty())
+        var skip = Array[UInt64, 1](fill=INVALID_BODY)  # No one: the drone and the player have no collider.
         try:
             var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
-            for i in range(physics.high_water):
-                if physics.flags_span()[i] & BODY_FLAG_ALIVE != 0:
-                    grid.block_aabb(
-                        _corner(physics, physics.off_min_x, physics.off_min_y, physics.off_min_z, i),
-                        _corner(physics, physics.off_max_x, physics.off_max_y, physics.off_max_z, i), SHAPE,
-                    )
+            nav_block_bodies(grid, physics, SHAPE, Span(skip))
             grid.build()
 
             var gap = _gap(self.position, player)
@@ -244,13 +241,6 @@ def _refuge(drone: Vec3f, player: Vec3f) -> Vec3f:
             best = _post(i)
             best_score = score
     return best
-
-
-def _corner(physics: PhysicsWorld, x: Int, y: Int, z: Int, body: Int) -> Vec3f:
-    return Vec3f(
-        physics.f32_col(x)[unsafe_offset=body], physics.f32_col(y)[unsafe_offset=body],
-        physics.f32_col(z)[unsafe_offset=body],
-    )
 
 
 def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float32) -> Bool:

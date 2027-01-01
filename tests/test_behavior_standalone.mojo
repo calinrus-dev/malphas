@@ -83,7 +83,7 @@ def test_blackboard_types_and_change_tracking() raises:
     var bb = Blackboard[4]()
     assert_true(bb.set_f32(0, 1.5) and bb.set_i32(1, -7) and bb.set_bool(2, True) and bb.set_vec3(3, Vec3f(1, 2, 3)))
     assert_true(bb.get_f32(0) == 1.5 and bb.get_i32(1) == -7 and bb.get_bool(2) and bb.get_vec3(3).z == 3.0)
-    assert_true(bb.scalar(1).value() == -7.0 and not bb.scalar(3))
+    assert_true(bb.get_f32(1, 9.0) == 9.0 and bb.get_f32(3, 9.0) == 9.0)  # Keys of another type
     assert_false(bb.set_i32(0, 1) or bb.set_f32(4, 1.0) or bb.set_f32(-1, 1.0))
     assert_equal(bb.get_i32(0, 9), Int32(9))
     assert_equal(bb.take_dirty(), UInt64(0b1111))
@@ -93,7 +93,7 @@ def test_blackboard_types_and_change_tracking() raises:
     assert_true(bb.changed_since(1, seen) and not bb.changed_since(0, seen))
     bb.reset()
     assert_equal(bb.take_dirty(), UInt64(0b1111))
-    assert_true(bb.changed_since(0, seen) and not bb.scalar(0) and bb.set_i32(0, 1))
+    assert_true(bb.changed_since(0, seen) and bb.get_f32(0, 9.0) == 9.0 and bb.set_i32(0, 1))
 
 
 def test_composites_resume_the_running_child() raises:
