@@ -10,7 +10,7 @@ from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_fal
 from math import TILE_WIDTH, Vec2f, Vec3Tile, Vec3f
 from procgen import (
     FractalParams, GradientNoise, Heightfield, NoiseBasis, Pcg32, SimplexNoise, Spline3D, TerrainParams, ValueNoise,
-    domain_warp, fbm, poisson_disk_capacity, poisson_disk_scatter, ridged_fbm, worley_noise,
+    domain_warp, fbm, layer_seed, poisson_disk_capacity, poisson_disk_scatter, ridged_fbm, worley_noise,
 )
 
 
@@ -46,6 +46,20 @@ def test_pcg32_reference_sequence() raises:
         var f = rng.next_f32()
         assert_true(f >= 0.0 and f < 1.0)
         assert_true(rng.next_below(7) < 7)
+
+
+def test_layer_seed() raises:
+    comptime AT_COMPILE_TIME = layer_seed(0x0123456789ABCDEF, 3)
+    assert_equal(layer_seed(0x0123456789ABCDEF, 3), AT_COMPILE_TIME)
+    for seed in [UInt64(0), UInt64(42), UInt64(0xFFFFFFFF00000000)]:
+        var seen = List[UInt32]()
+        for layer in range(64):
+            var here = layer_seed(seed, UInt32(layer))
+            assert_false(here in seen)
+            seen.append(here)
+            # Each of the 64 bits of the seed counts, in every layer.
+            assert_true(here != layer_seed(seed ^ (UInt64(1) << UInt64(layer)), UInt32(layer)))
+            assert_true(seen[0] != layer_seed(seed ^ (UInt64(1) << UInt64(layer)), 0))
 
 
 def _check_basis[N: NoiseBasis](max_slope: Float32, checksum: UInt64) raises:

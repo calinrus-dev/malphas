@@ -451,7 +451,7 @@ struct ParticleTable(TrivialRegisterPassable):
 
 
 def host_emit_particles(swarm_table_addr: UInt64, emitter: ParticleEmitter) -> Int32:
-    """Queues a burst for the next frame. Project systems read the address from RESOURCE_HOST_SWARM_HASH."""
+    """Queues a burst for the next frame. Project systems call `sim_emit_particles` instead."""
     guard swarm_table_addr != 0 else:
         return -1
     var swarm = Pointer[SwarmTable, ImmAnyOrigin](unsafe_from_address=Int(swarm_table_addr))

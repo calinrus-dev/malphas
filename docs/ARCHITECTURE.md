@@ -206,7 +206,7 @@ The Player stores the owning world pointer in the host frame state. Initializati
 
 [vk_particles.c](../pal/vk_particles.c) and [particles_vfx.slang](../shaders/particles_vfx.slang) run bursts of additive billboards. One compute pass emits, applies gravity and drag, bounces the particles and lists the live ones for an indirect draw after the forward alpha pass, before TAA. The first burst allocates a ring of 131,072 particles, 8.5 MiB. A frame without live particles records no pass.
 
-- A project system calls `host_emit_particles` ([host.mojo](../runtime/abi/host.mojo)) with the address in `RESOURCE_HOST_SWARM_HASH` and a `ParticleEmitter`. The host finds `MalphasParticleTable` at `particle_table_offset` bytes from `MalphasSwarmTable`. It takes 32 bursts per frame.
+- A project system calls `sim_emit_particles(world, emitter)` ([swarm_resource.mojo](../modules/sim_runtime/swarm_resource.mojo)) with a `ParticleEmitter`. The core finds `MalphasParticleTable` at `particle_table_offset` bytes from `MalphasSwarmTable`. It takes 32 bursts per frame.
 - Every particle bounces on the `floor_y` plane of its emitter. Particles collide with the rest of the scene only where the SDF clipmap exists: without ray tracing, or with `MALPHAS_FORCE_SDF_CLIPMAP=1`.
 - Particles write no motion vectors, so TAA can blur the fast ones. There is no sorting, so there is no smoke or other opaque particle.
 - `--particles N` fires one burst above the origin, and `MALPHAS_GPU_TELEMETRY=1` prints the live count at exit. [test_particles.py](../tests/test_particles.py) renders that burst in a dark scene and checks that it is visible and spreads.

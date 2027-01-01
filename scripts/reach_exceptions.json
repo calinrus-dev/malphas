@@ -246,36 +246,6 @@
       "packages/net/transport.mojo:write_packet_header"
     ]
   },
-  "demo:procgen-nav": {
-    "until": "0.7.0",
-    "reason": "Only samples/procgen_nav_terrain uses procedural noise, terrain, and spline builders.",
-    "symbols": [
-      "packages/nav/grid.mojo:NavGrid.bake_heights",
-      "packages/nav/obstacles.mojo:NavCover",
-      "packages/nav/obstacles.mojo:NavObstacle",
-      "packages/nav/obstacles.mojo:NavObstacleHandle",
-      "packages/nav/obstacles.mojo:NavObstacles",
-      "packages/procgen/fractal.mojo:FractalParams",
-      "packages/procgen/fractal.mojo:domain_warp",
-      "packages/procgen/fractal.mojo:fbm",
-      "packages/procgen/fractal.mojo:ridged_fbm",
-      "packages/procgen/heightfield.mojo:HeightSample",
-      "packages/procgen/heightfield.mojo:Heightfield",
-      "packages/procgen/heightfield.mojo:TerrainParams",
-      "packages/procgen/heightfield.mojo:terrain_height",
-      "packages/procgen/noise.mojo:GradientNoise",
-      "packages/procgen/noise.mojo:NoiseBasis",
-      "packages/procgen/noise.mojo:SimplexNoise",
-      "packages/procgen/noise.mojo:ValueNoise",
-      "packages/procgen/noise.mojo:WorleySample",
-      "packages/procgen/noise.mojo:worley_noise",
-      "packages/procgen/random.mojo:Pcg32",
-      "packages/procgen/random.mojo:hash_mix",
-      "packages/procgen/scatter.mojo:poisson_disk_capacity",
-      "packages/procgen/scatter.mojo:poisson_disk_scatter",
-      "packages/procgen/spline.mojo:Spline3D"
-    ]
-  },
   "demo:sim-batch": {
     "until": "0.7.0",
     "reason": "Only examples/sim_batch uses vectorized batch physics and sphere helpers.",
@@ -453,14 +423,6 @@
       "packages/math/xform.mojo:Mat3x4.transform_point",
       "packages/math/xform.mojo:Quat.from_euler_xyz",
       "packages/math/xform.mojo:Quat.to_mat3x4"
-    ]
-  },
-  "methods:nav": {
-    "until": "0.7.0",
-    "reason": "Public methods and helpers under nav on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/nav/crowd.mojo:NavCrowd.needs_path",
-      "packages/nav/grid.mojo:NavGrid.height_at"
     ]
   },
   "methods:physics": {

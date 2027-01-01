@@ -11,7 +11,7 @@ Quick-start:
     var ground = field.sample(3.5, -12.0)  # ground.height, ground.normal
 """
 
-from .random import Pcg32, hash_mix
+from .random import Pcg32, hash_mix, layer_seed
 from .noise import GradientNoise, NoiseBasis, SimplexNoise, ValueNoise, WorleySample, worley_noise
 from .fractal import FractalParams, domain_warp, fbm, ridged_fbm
 from .heightfield import Heightfield, HeightSample, TerrainParams, terrain_height
