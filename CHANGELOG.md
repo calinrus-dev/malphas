@@ -5,11 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+### Added
+- Animation: a timeline cue can belong to one clip, and systems read `custom` cues with `sim_crossed_cues(world)` in the next tick. `+Cue` marks the clip on screen and takes a name, and agents have `add_cue`. Cues of older scenes still act in every clip. Rebuild project systems with the engine, because the types they share with it changed.
+
+### Changed
+- Physics: uneven loop-joint strips count as serial work in `count_loop_jobs`, and `deps/stolas` advances to `f238c7d` (selective wake is available for `grain_size > 0`; physics `grain_size=0` dispatch remains tracked in `#766`).
+
 ### Fixed
 - Assets: a `.glb` whose nodes change their order reloads in time proportional to its objects, instead of their square.
 - Workbench: after a shared `.glb` changes size, Undo and Redo into another saved scene with its objects show that scene as unsaved.
 - Audio: music that was missing when a system asked for it no longer loads whole into the clip memory once its file appears. The next request streams it.
 - Audio: the log names a music track that failed even if another track takes its place before the next tick.
+- Renderer: `cs_sirius_invalidate` ties its dirty-box scan limit to `DIRTY_AABB_CAPACITY` via `docs/contracts/limits.json`, `run_bistro_bench.py` drops the stale 4,096 upload check, and Tier 0 guide march boundaries above 8,192 slots are documented and covered in `test_guide_bvh.c`.
 
 ## [0.5.0] - 2027-01-01
 
