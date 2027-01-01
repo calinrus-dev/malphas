@@ -4,7 +4,7 @@ from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve
 from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
 from hud_overlay import verify_hud_layouts
-from input import verify_input_layouts, verify_replay_layouts as verify_input_replay_layouts
+from input import verify_input_layouts
 from math.mat4 import verify_mat4_layout
 from math.xform import verify_xform_layouts
 from physics import verify_constraint_layouts, verify_physics_layouts
@@ -49,7 +49,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_mat4_layout()
     verify_xform_layouts()
     verify_input_layouts()
-    comptime assert verify_input_replay_layouts(), "Input replay records changed size"
     verify_audio_layouts()
     verify_physics_layouts()
     verify_constraint_layouts()

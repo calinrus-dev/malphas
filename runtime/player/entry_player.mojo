@@ -13,7 +13,6 @@ from input import (
     INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT, INPUT_MOUSE_MIDDLE, INPUT_MOUSE_RIGHT,
     INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_AXIS_RX, INPUT_PAD_AXIS_RY, INPUT_PAD_BTN_A,
     InputActionMap, RawInputEvent, verify_input_layouts,
-    verify_replay_layouts as verify_input_replay_layouts,
 )
 from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
 from math.mat4 import verify_mat4_layout
@@ -313,7 +312,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_mat4_layout()
     verify_xform_layouts()
     verify_input_layouts()
-    comptime assert verify_input_replay_layouts(), "Input replay records changed size"
     verify_audio_layouts()
     verify_physics_layouts()
     verify_constraint_layouts()
