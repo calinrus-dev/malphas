@@ -1,7 +1,7 @@
-"""Title and pause menu, also after a win or a death. Prints a line at each change."""
+"""Title, pause and controls menus, also after a win or a death. Prints a line at each change."""
 
 from ecs import World
-from hud import HudAnchor, HudButton, HudCanvas, HudDrawList, draw_button, draw_text_ascii, rgba8
+from hud import HudAnchor, HudButton, HudCanvas, HudDrawList, HudText, draw_button, draw_text_ascii, rgba8
 from input import InputActionMap
 from scene.scene_state import scene_capture_pointer
 from sim_runtime import (
@@ -9,21 +9,27 @@ from sim_runtime import (
     sim_save_result,
 )
 
+from .controls import ACTION_PAUSE, ACTION_RESTART, ROWS, Bound, pressed, take_bound
 from .run import Run, Squad
 
 comptime BOOT: Int = 0  # Before the first tick of a world
 comptime TITLE: Int = 1
 comptime PAUSE: Int = 2
 comptime PLAY: Int = 3
+comptime CONTROLS: Int = 4
 comptime CONTINUE: UInt32 = 1  # RESUME in the pause menu
 comptime NEW_GAME: UInt32 = 2  # SAVE in the pause menu
-comptime QUIT: UInt32 = 3
+comptime OPEN_CONTROLS: UInt32 = 3
+comptime QUIT: UInt32 = 4
+comptime FIRST_ROW: UInt32 = 5  # Of the controls
+comptime BACK: UInt32 = FIRST_ROW + UInt32(ROWS)
+comptime GAME_NAME: StaticString = "FPS INTEGRATION"
 
 
 @fieldwise_init
 struct Menu(Movable):
     var screen: Int
-    var toggle_held: Bool
+    var back: Int  # Where the controls return to
     var saving: Bool
     var loading: Bool
     var heading: StaticString
@@ -35,17 +41,21 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
     if not sim_hud(world):
         return False
     var kept = world.take_resource[Menu]()
-    var menu = kept.take() if kept else Menu(BOOT, False, False, False, "FPS INTEGRATION", 0)
-    var toggle = keys.is_key_down(UInt32(ord("P")))
+    var menu = kept.take() if kept else Menu(BOOT, TITLE, False, False, GAME_NAME, 0)
+    var bound = take_bound(world)
     var was = menu.screen
-    if not world.resource[Run]():
+    if was == PLAY and pressed(keys, ACTION_RESTART) and Bool(world.resource[Run]()):
+        _ = world.take_resource[Run]()
+        menu.heading = GAME_NAME
+    if was == CONTROLS:
+        pass
+    elif not world.resource[Run]():
         menu.screen = TITLE
     elif was == BOOT or was == TITLE:
         menu.screen = PLAY
-    elif toggle and not menu.toggle_held:
+    elif pressed(keys, ACTION_PAUSE):
         menu.screen = PLAY if was == PAUSE else PAUSE
         menu.heading = "PAUSED"
-    menu.toggle_held = toggle
 
     if menu.saving and sim_save_result(world) != SaveResult.none:
         menu.saving = False
@@ -56,9 +66,16 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
         menu.heading = "LOAD FAILED"
         print("MENU", menu.heading, flush=True)
     if menu.screen != PLAY:
-        var chosen = _show(world, menu)
-        if chosen == QUIT:
+        var chosen = _show(world, menu, bound)
+        if menu.screen == CONTROLS:
+            if bound.waiting >= 0: bound.listen(world, keys)
+            elif chosen == BACK: menu.screen = menu.back
+            elif chosen != 0: bound.wait_for(world, Int(chosen - FIRST_ROW))
+        elif chosen == QUIT:
             sim_request_quit(world)
+        elif chosen == OPEN_CONTROLS:
+            menu.back = menu.screen
+            menu.screen = CONTROLS
         elif menu.screen == PAUSE:
             if chosen == CONTINUE: menu.screen = PLAY
             if chosen == NEW_GAME:
@@ -76,9 +93,11 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
             _ = world.insert_resource(Run())
     if menu.screen != was:
         scene_capture_pointer(world, menu.screen == PLAY)
-        print("MENU", "title" if menu.screen == TITLE else "pause" if menu.screen == PAUSE else "play", flush=True)
+        var names: Array[StaticString, 5] = ["", "title", "pause", "play", "controls"]
+        print("MENU", names[menu.screen], flush=True)
     var runs = menu.screen == PLAY and was != PAUSE
     _ = world.insert_resource(menu^)
+    _ = world.insert_resource(bound^)
     return runs
 
 
@@ -89,24 +108,35 @@ def end_run(mut world: World, heading: StaticString):
     print(heading, flush=True)
 
 
-def _show(mut world: World, mut menu: Menu) -> UInt32:
+def _label(screen: Int, row: Int, bound: Bound) -> HudText[32]:
+    if screen == CONTROLS:
+        return bound.label(row) if row < ROWS else HudText[32]("BACK")
+    var names: Array[StaticString, 4] = ["CONTINUE", "NEW GAME", "CONTROLS", "QUIT"]
+    if screen == PAUSE:
+        names[0] = "RESUME"
+        names[1] = "SAVE"
+    return HudText[32](names[row])
+
+
+def _show(mut world: World, mut menu: Menu, bound: Bound) -> UInt32:
     """Draws the buttons and returns the one chosen in this tick, or 0."""
     ref overlay = sim_hud(world).value()[]
     var canvas = HudCanvas.fit(overlay.width, overlay.height)
-    var buttons: Array[HudButton, 3] = [
-        HudButton(CONTINUE, canvas.place(HudAnchor.CENTER, 560.0, 110.0, 0.0, -140.0), True),
-        HudButton(NEW_GAME, canvas.place(HudAnchor.CENTER, 560.0, 110.0), True),
-        HudButton(QUIT, canvas.place(HudAnchor.CENTER, 560.0, 110.0, 0.0, 140.0), True),
-    ]
+    var first = FIRST_ROW if menu.screen == CONTROLS else CONTINUE
+    var buttons = Array[HudButton, 4](fill=HudButton(0, canvas.area, True))
+    for i in range(4):
+        var place = canvas.place(HudAnchor.CENTER, 760.0, 110.0, 0.0, Float32(i) * 140.0 - 210.0)
+        buttons[i] = HudButton(first + UInt32(i), place, True)
     var chosen = overlay.choose(Span(buttons))
     if overlay.focus.focused != menu.focused:
         menu.focused = overlay.focus.focused
         print("MENU focus", menu.focused, flush=True)
     var list = HudDrawList(overlay.storage(), canvas.area)
     var pixel = canvas.px(6.0)
-    draw_text_ascii(list, menu.heading, buttons[0].rect.x, canvas.px(230.0), pixel, rgba8(255, 200, 100))
-    draw_button(list, buttons[0], "RESUME" if menu.screen == PAUSE else "CONTINUE", overlay.focus, pixel)
-    draw_button(list, buttons[1], "SAVE" if menu.screen == PAUSE else "NEW GAME", overlay.focus, pixel)
-    draw_button(list, buttons[2], "QUIT", overlay.focus, pixel)
+    var heading = StaticString("CONTROLS") if menu.screen == CONTROLS else menu.heading
+    draw_text_ascii(list, heading, buttons[0].rect.x, canvas.px(170.0), pixel, rgba8(255, 200, 100))
+    for i in range(4):
+        var label = _label(menu.screen, i, bound)
+        draw_button(list, buttons[i], label.view(), overlay.focus, pixel)
     overlay.count = list.count
     return chosen

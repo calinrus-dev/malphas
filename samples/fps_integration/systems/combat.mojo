@@ -12,10 +12,11 @@ from physics import physics_raycast
 from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    HUD_ACTION_PRESS, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_change_scene,
+    ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_change_scene,
     sim_crossed_cues, sim_hud, sim_physics, sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
+from .controls import ACTION_FIRE, pressed
 from .menu import end_run
 from .run import FOE_HEALTH, FULL_HEALTH, MAX_FOES, Foe, Run, Squad, VAULT, WAVES, YARD
 
@@ -47,7 +48,6 @@ struct Hero(Movable):
     """What the player keeps between ticks and no saved game has. A load starts it anew, at rest."""
 
     var controller: ThirdPersonController
-    var trigger_held: Bool
     var hits: EventReader[Hit]
     var shown_health: Float32
 
@@ -132,7 +132,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     if not kept:
         var start = get_position(world, player.value()).value()
         kept = Hero(
-            ThirdPersonController.spawn(start), False, world.event_reader[Hit](), Float32(run.health) / Float32(FULL_HEALTH),
+            ThirdPersonController.spawn(start), world.event_reader[Hit](), Float32(run.health) / Float32(FULL_HEALTH),
         )
         var level = YARD if exit else VAULT
         if run.level != level:
@@ -158,15 +158,13 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     var focus = eye + aim * EYE_ARM
     scene_set_camera(world, run.yaw, run.pitch, EYE_ARM, focus.x, focus.y, focus.z)
 
-    var trigger = keys.is_key_down(UInt32(ord("F")))
-    if keys.action_just_pressed(HUD_ACTION_PRESS) or (trigger and not hero.trigger_held):
+    if pressed(keys, ACTION_FIRE):
         var hit = physics_raycast(bodies, eye, aim, RANGE)
         var struck = Entity.from_raw(hit.user_entity_id)
         if hit.hit != 0 and world.has[Foe](struck):
             _ = world.event_writer[Hit]().send(Hit(struck, 1))
         else:
             print("SHOT none", Squad(world).count, run.kills, flush=True)
-    hero.trigger_held = trigger
     _take_hits(world, hero.hits, run)
     _next_wave(world, run, at)
 

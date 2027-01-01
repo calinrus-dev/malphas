@@ -79,7 +79,7 @@ The status bar shows the project folder and scene, with `*` for unsaved edits. *
 
 Open the template's `main` scene. With **Systems ready**, press **Play** to spin the orange cube and use WASD to move the green sphere. The template turns the cube at one radian per second and moves the sphere at two units per second. **Pause** freezes the simulation and **Stop** restores the authored world. Primitives record their semantic `AuthoredMeshRef` so reopening a scene against a reordered mesh catalog remaps their slots automatically. System targets resolve generation-exact `SceneRoleBindings` (`ROLE_SPIN`, `ROLE_MOVE`) stored on the scene root. Deleting and recreating an entity in a reused slot invalidates stale bindings until you bind them again [in the Inspector](#roles) or with `{"tool":"bind_role","role":"move","entity_id":3}`. Both Workbench Play and the standalone Player execute the same shared `modules/sim_runtime/` project lifecycle; build a relocatable zero-editor project Player bundle with `python3 scripts/package_dist.py --project-bundle "../My Game"` (or run `pixi run test-project-parity`).
 
-Workbench Play and the Player pass a project the same input map, `make_third_person_input_map` of `sim_runtime`, fed with the same key, mouse and gamepad events:
+Workbench Play and the Player pass a project the same input map, fed with the same key, mouse and gamepad events. Until the project [binds its own](#bind-keys-and-keep-settings), it is `make_third_person_input_map` of `sim_runtime`:
 
 | Input of `keys` | Keyboard | Gamepad |
 |---|---|---|
@@ -93,7 +93,7 @@ Workbench Play and the Player pass a project the same input map, `make_third_per
 | `HUD_ACTION_PRESS` | Left mouse button | |
 | `HUD_AXIS_STICK`, down is positive | | Left stick |
 
-- In the Player, R restarts the running scene as its file has it. If the restart fails, the game goes on and the log reports it. F11 enters and leaves fullscreen, and Escape releases a [captured pointer](#camera-and-pointer-of-a-game). No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
+- In the Player, R restarts the running scene as its file has it, until the project binds its own map. If the restart fails, the game goes on and the log reports it. F11 enters and leaves fullscreen, and Escape releases a [captured pointer](#camera-and-pointer-of-a-game). No other key or button acts on the host. Without a project, the Player shows its built-in scene. There Space or gamepad A pauses, G toggles Sirius GI and L toggles the guide lobes.
 - In Workbench Play, the editor keeps F1, F5, F11, Escape and the Ctrl shortcuts while project systems run. Every other key goes to the project, so pause with the **Pause** button. Once paused, Space resumes. Without systems, as in **Data only**, Space also pauses.
 
 The configured systems package exports `tick(mut world: World, keys: InputActionMap, dt: Float32)`. It runs after the physics step of the same tick, in Workbench Play and in the Player. A tick is always 1/60 s and `dt` says so, at any frame rate: at 30 FPS a frame runs two, and at 144 FPS most frames run none and show the scene between the last two ticks. Presses, pointer motion and scroll wait for the next tick, which reads them once. A frame over 0.25 s runs 15 ticks and drops the rest of its time. So that a 60 Hz display runs one tick per frame, the game follows its rate from 59.64 to 60.36 Hz and gains up to 0.7 % on displays from about 53 to 70 Hz. A project that needs the wall clock must not count ticks. Compiled code can import the libraries in `packages/` and the engine modules, but not `ui`, `phx_audio`, `player` or `workbench`, which belong to the hosts. During the tick, `sim_hud(world)` holds the HUD to draw, up to 512 quads, and `sim_cues(world)` takes up to 32 synthesized sounds. `sim_crossed_cues(world)` lists the `custom` cues that the animations crossed in the tick before, in order of entity: compare `cue.tag_hash` with `cue_tag("blow")`, and read the damage or whatever else the cue carries from `cue.payload_u32` and `cue.payload_f32`. Every system of the tick can read the list, which holds 256 cues and is empty in the first tick of a world. Workbench shows the HUD inside the viewport, also while Play is paused. [Buttons in the HUD](#buttons-in-the-hud) take the pointer, the keyboard and a gamepad. Check the Console for build and load failures and the launching terminal for complete diagnostics. Run `pixi run test-project-systems` to build the systems of every `malphas new` template and play `blank` and `third-person` through their shared libraries.
@@ -116,6 +116,27 @@ draw_button(list, buttons[0], "RESUME", focus, canvas.px(6.0))
 - Gamepad A also jumps, so a project must not run its game in a tick with a menu, including the one that closes it. Do not pause with `scene_set_sim_running(world, 0)`: without ticks no button answers.
 
 [`menu.mojo`](../samples/playable_slice/systems/menu.mojo) of the playable slice is a pause menu with four buttons.
+
+### Bind keys and keep settings
+
+A system replaces the input map of the project, and keeps one value between sessions:
+
+```mojo
+var map = make_third_person_input_map()
+_ = map.rebind_key_action(GAMEPLAY_ACTION_JUMP, UInt32(ord("K")))
+_ = sim_bind_input(world, map)
+_ = sim_store_settings(world, Controls(UInt32(ord("K"))))
+var stored = sim_load_settings[Controls](world)
+```
+
+- `sim_bind_input` acts from the next tick, and the last call of a tick counts. Keys that are down stay down without a new press. Start from `make_third_person_input_map` to keep the `HUD_*` actions, which the buttons of the HUD need.
+- The map goes on in the next scene, in a restart with `sim_change_scene` and in a loaded game. Stop in Workbench drops it, so bind it in the first tick of each session.
+- From the first call on, R belongs to the project, also if its map does not use it. F11 and Escape stay with the host.
+- The value of the settings has the `SavedState` trait, as in [a saved game](#save-and-load-a-game), and both calls act at once. Each project has one file, `settings.mset`, beside its saved games.
+- `sim_store_settings` returns `False` and leaves the old file if the new one would exceed 64 KiB or cannot be written. Android has no folder for it, so the call returns `False` there.
+- `sim_load_settings` returns `None` without a file. It also does for one that is damaged, too large, from a newer Malphas or of another type, and the log says which.
+
+[`controls.mojo`](../samples/fps_integration/systems/controls.mojo) of the first-person sample lets the player choose three keys.
 
 ### Create objects while the game runs
 
@@ -150,7 +171,7 @@ The rest of that tick still runs. Then the host loads the file and replaces the 
 - Keys and buttons that are down stay down without a second press. A captured pointer stays captured if the new scene asks for it in its first tick.
 - `sim_change_scene` returns `False` for a name that the manifest cannot hold. If the scene is not in `scenes=`, its file is missing or damaged, or memory runs out, the game goes on in the running scene and the log says why. Only the last name that failed is remembered: calls with it return `False` until another scene loads or another name fails.
 - Loading takes place inside the frame, so a large scene shows as a pause.
-- R in the Player restarts the scene that runs, without the `SessionState` resources. Stop in Workbench returns to the open scene. If the project comes back to that scene during Play, it loads the saved file, without unsaved edits.
+- While the host has R, it restarts the scene that runs in the Player, without the `SessionState` resources. Stop in Workbench returns to the open scene. If the project comes back to that scene during Play, it loads the saved file, without unsaved edits.
 
 ### Save and load a game
 
@@ -190,7 +211,7 @@ struct Score(Movable, SavedState):
 - Register the hulls and meshes of level colliders again after a load, in the same order. Their ids belong to the session, and the bodies that use them wake up without their contacts.
 - `sim_save_result(world)` is `SaveResult.none` until the host has answered, and then `SaveResult.done` or `SaveResult.failed`. After a failure the log says why and the earlier file of the slot stays as it was.
 - `sim_load_game` counts as a call of `sim_change_scene`, and the last one of the tick wins. A file that is missing, damaged or from a newer Malphas leaves the game as it was, and the log says why. A save comes before a load or a quit of the same tick, and cancels them if it fails. The game can then ask again without the save.
-- R in the Player restarts the scene of the saved game, not the save. Stop in Workbench returns to the open scene. Workbench does not open an `.msave` as a scene.
+- While the host has R, it restarts the scene of the saved game in the Player, not the save. Stop in Workbench returns to the open scene. Workbench does not open an `.msave` as a scene.
 - The limits are 64 MiB of objects, 1 MiB of state of the project and 64 MiB of state in all. The engine needs about 0.5 KB for a body with three contacts and 0.2 KB for one without. Android has no folder for saved games yet, so both calls fail there with a line in the log.
 
 ### Quit the game

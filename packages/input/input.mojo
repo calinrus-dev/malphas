@@ -490,6 +490,29 @@ struct InputActionMap(Copyable, Movable):
         self.gamepad_axes = Array[Float32, INPUT_PAD_MAX_DEVICES * INPUT_PAD_AXIS_COUNT](fill=0.0)
         self._resolve_actions()
 
+    def take_devices(mut self, old: InputActionMap):
+        """Goes on with the keys, buttons, sticks and pointer of `old`. What they hold down here is down without an edge."""
+        self.keys_down = old.keys_down.copy()
+        self.keys_prev = old.keys_prev.copy()
+        self.mouse_down = old.mouse_down
+        self.mouse_prev = old.mouse_prev
+        self.modifiers = old.modifiers
+        self.pointer_valid = old.pointer_valid
+        self.mouse_x = old.mouse_x
+        self.mouse_y = old.mouse_y
+        self.mouse_dx = old.mouse_dx
+        self.mouse_dy = old.mouse_dy
+        self.scroll_x = old.scroll_x
+        self.scroll_y = old.scroll_y
+        self.gamepad_connected = old.gamepad_connected
+        self.gamepad_buttons = old.gamepad_buttons.copy()
+        self.gamepad_axes = old.gamepad_axes.copy()
+        self._resolve_actions()
+        self.action_prev_mask = self.action_down_mask
+        self.action_edge_pressed_mask = 0
+        self.action_edge_released_mask = 0
+        self.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
+
     def _set_gamepad_connected(mut self, pad: Int, connected: Bool):
         """A pad starts and ends at rest. The host reports what it holds after it connects."""
         var bit = UInt32(1) << UInt32(pad)

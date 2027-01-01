@@ -22,12 +22,14 @@ from scene.scene_state import scene_sim_running
 from sim_runtime.clip_resource import CLIP_CAPACITY, sim_clips, sim_drain_clips
 from sim_runtime.crossed_cue_resource import CrossedCue, sim_clear_crossed_cues, sim_push_crossed_cue
 from sim_runtime.hud_resource import HudBuffer, sim_bind_hud_resource
+from sim_runtime.input_resource import sim_take_input
 from sim_runtime.physics_resource import sim_bind_physics_resource
 from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sim_runtime.scene_request import sim_quit_requested, sim_save_requested, sim_scene_requested
+from sim_runtime.settings import sim_bind_settings
 
 comptime FIXED_DT: Float32 = 1.0 / 60.0
 comptime MAX_FRAME_SECONDS: Float32 = 0.25
@@ -65,6 +67,7 @@ struct SimClock(Movable):
     var blend: PoseBlend  # The host calls `reserve` before the first tick
     var keys_read: Bool  # A tick has read the input map since the last `open_input`
     var keys_held: UInt32  # `action_down_mask` that the last tick saw
+    var keys_bound: Bool  # The project has called `sim_bind_input`, so R is its own. Also in the next scene
     var refused: Bool  # The project library was built with other shared types. The host logs it once
     var told_full: Bool  # `sim_world_full` has told the host in this scene
     var failed_clips: Array[ClipPath, CLIP_CAPACITY]  # Copies, because a later tick of the frame can reuse the text
@@ -79,6 +82,7 @@ struct SimClock(Movable):
         self.blend = PoseBlend()
         self.keys_read = False
         self.keys_held = 0
+        self.keys_bound = False
         self.refused = False
         self.told_full = False
         self.failed_clips = Array[ClipPath, CLIP_CAPACITY](fill=ClipPath())
@@ -98,7 +102,7 @@ struct SimClock(Movable):
 
     def enter_scene(mut self, mut keys: InputActionMap, scene: SIMD[DType.uint8, 32]):
         """Tick 0 of another world, with the keys that are down but no buffered press."""
-        keys.action_buffer_rem = Array[Float32, MAX_INPUT_ACTIONS](fill=0.0)
+        for action in range(MAX_INPUT_ACTIONS): _ = keys.consume_buffered(action)
         self.scene = scene
         self.ticks = 0
         self.awaiting_first_tick = True
@@ -202,6 +206,7 @@ def sim_tick(
         var service = host.service.value()
         sim_bind_host_swarm_resource(world, gpu_telemetry_ptr)
         sim_bind_physics_resource(world, physics)
+        sim_bind_settings(world, service.base)
         sim_bind_hud_resource(
             world, host.hud, host.hud_width, host.hud_height, host.hud_x, host.hud_y, host.hud_pointer, keys,
         )
@@ -250,6 +255,7 @@ def sim_step_frame(
             keys.begin_frame(FIXED_DT, keys.modifiers)
         keys.evaluate(FIXED_DT)
         sim_tick(world, physics, audio, skin, keys, clock, frame.gpu_telemetry_ptr, host)
+        if sim_take_input(world, keys): clock.keys_bound = True
         clock.keys_read = True
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)

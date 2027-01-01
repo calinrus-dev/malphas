@@ -217,7 +217,7 @@ def pie_enter(
     state.pie_left_scene = False
     state.pie_steps = 0
     state.pie_step_has_keys = False
-    state.play_keys = make_third_person_input_map()  # As in a new Player: no jump buffered by the last session.
+    state.play_keys = make_third_person_input_map()  # As in a new Player: no map or buffered jump of the last session.
     state.mode = EDITOR_MODE_PLAY
     state.clock.restart()
     state.clock.scene = scene_name(text_span(state.document.name, Int(state.document.name_len)))
