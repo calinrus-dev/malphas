@@ -1,15 +1,13 @@
 """Public facade re-exporting the standalone Malphas Planar ECS (`malphas_ecs`) API."""
 
-from std.memory import OpaquePointer
 from ecs.types import (
     AllocPagesFn,
     FreePagesFn,
     DispatchJobsFn,
+    PagePtr,
     PlanarSchemaInfo,
     verify_types_layouts,
 )
-
-comptime PagePtr = OpaquePointer[MutUntrackedOrigin]
 from ecs.registry import (
     STORAGE_PLANAR_SOA,
     STORAGE_TABLE_BLOB,
@@ -46,8 +44,6 @@ from ecs.registry import (
     FieldDesc,
     CompPlanarLayout,
     CompNameEntry,
-    schedule_add_system_256,
-    schedule_build,
 )
 from ecs.archetype import (
     ENTITY_GEN_MASK,
@@ -180,8 +176,6 @@ from ecs.world_runtime import (
     ecs_cmd_push_event_worker,
     ecs_cmd_push,
     ecs_cmd_flush,
-    ecs_make_schedule,
-    ecs_schedule_run,
     ecs_world_reset,
     ecs_get_telemetry,
     ecs_any_dirty_channel,
@@ -225,8 +219,6 @@ from ecs.access import (
     ACCESS_WITHOUT,
     ACCESS_CHANGED,
     ACCESS_OPT_READ,
-    ACCESS_READ_RES,
-    ACCESS_MUT_RES,
     CoreTransform,
     CoreVelocity,
     CoreWorld,
@@ -242,11 +234,8 @@ from ecs.access import (
     Without,
     Changed,
     Opt,
-    ReadRes,
-    MutRes,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_schedule_add_typed,
     ecs_make_query_typed,
 )
 from ecs.handle import (
@@ -263,7 +252,6 @@ from ecs.handle import (
     Res,
     ResMut,
     Sparse,
-    SystemCtx,
     TriggerKind,
     WorldRef,
 )
@@ -281,7 +269,6 @@ from ecs.planar_views import add_col_4x, copy_col_4x, fma_col_4x, scale_col_4x
 from ecs.api import (
     EventReader,
     Query,
-    Schedule,
     Spawner,
     World,
 )

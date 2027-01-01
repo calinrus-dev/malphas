@@ -1,9 +1,9 @@
-"""Freestanding 64-byte column-major Mat4f (Vulkan 0..1 RH clip-space projections & affine inverse)."""
+"""Freestanding 64-byte column-major Mat4f (Vulkan 0..1 RH clip-space projection and view)."""
 
 from std.math import sqrt, tan
 from std.sys import size_of
 from .vec import Vec3f, Vec4f
-from .xform import F32x4, Mat3x4, Quat
+from .xform import F32x4
 
 
 @always_inline
@@ -30,21 +30,6 @@ struct Mat4f(TrivialRegisterPassable):
             Vec4f(0.0, 0.0, 0.0, 1.0),
         )
 
-    @staticmethod
-    @always_inline
-    def from_mat3x4(m: Mat3x4) -> Self:
-        return Self(
-            Vec4f(m.c0x, m.c0y, m.c0z, 0.0),
-            Vec4f(m.c1x, m.c1y, m.c1z, 0.0),
-            Vec4f(m.c2x, m.c2y, m.c2z, 0.0),
-            Vec4f(m.c3x, m.c3y, m.c3z, 1.0),
-        )
-
-    @staticmethod
-    @always_inline
-    def from_trs(pos: Vec3f, rot: Quat, scale: Vec3f = Vec3f(1.0, 1.0, 1.0)) -> Self:
-        return Self.from_mat3x4(rot.to_mat3x4(pos, scale))
-
     @always_inline
     def transform_vec4(self, v: Vec4f) -> Vec4f:
         return Vec4f(
@@ -64,14 +49,6 @@ struct Mat4f(TrivialRegisterPassable):
         if r[3] != Float32(0.0) and r[3] != Float32(1.0):
             r *= Float32(1.0) / r[3]
         return Vec3f(r[0], r[1], r[2])
-
-    @always_inline
-    def transform_dir(self, d: Vec3f) -> Vec3f:
-        return Vec3f(
-            self.c0.x * d.x + self.c1.x * d.y + self.c2.x * d.z,
-            self.c0.y * d.x + self.c1.y * d.y + self.c2.y * d.z,
-            self.c0.z * d.x + self.c1.z * d.y + self.c2.z * d.z,
-        )
 
     @always_inline
     def mul(self, b: Self) -> Self:
@@ -135,33 +112,6 @@ struct Mat4f(TrivialRegisterPassable):
             Vec4f(0.0, 0.0, -z_far * inv_range, -1.0),
             Vec4f(0.0, 0.0, -(z_far * z_near) * inv_range, 0.0),
         )
-
-    @staticmethod
-    @always_inline
-    def orthographic_vk(
-        left: Float32, right: Float32, bottom: Float32, top: Float32, z_near: Float32, z_far: Float32
-    ) -> Self:
-        """Right-handed Vulkan clip-space orthographic (Y flipped, Z in [0, 1])."""
-        var rl = Float32(1.0) / _extent(left, right)
-        var tb = Float32(1.0) / _extent(bottom, top)
-        var inv_fn = Float32(1.0) / _extent(z_near, z_far)
-        return Self(
-            Vec4f(Float32(2.0) * rl, 0.0, 0.0, 0.0),
-            Vec4f(0.0, -Float32(2.0) * tb, 0.0, 0.0),
-            Vec4f(0.0, 0.0, -inv_fn, 0.0),
-            Vec4f(-(right + left) * rl, (top + bottom) * tb, -z_near * inv_fn, 1.0),
-        )
-
-    @always_inline
-    def inverse_affine(self) -> Self:
-        """Inverse of an affine matrix (upper-left 3x3 + translation). See Mat3x4.inverse_affine."""
-        var m = Mat3x4(
-            self.c0.x, self.c0.y, self.c0.z,
-            self.c1.x, self.c1.y, self.c1.z,
-            self.c2.x, self.c2.y, self.c2.z,
-            self.c3.x, self.c3.y, self.c3.z,
-        )
-        return Self.from_mat3x4(m.inverse_affine())
 
 
 def verify_mat4_layout():

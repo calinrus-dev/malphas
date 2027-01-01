@@ -1187,7 +1187,7 @@ class ContractTest(unittest.TestCase):
         baker, guide = "scripts/baker/constants.py", "shaders/sirius_guide.slang"
         assets = [("pal/vk_mesh.h", "MALPHAS_ASSET_VERSION_U32 1u", "MALPHAS_ASSET_VERSION_U32 2u"), (VFS, "MPAK_VERSION: UInt32 = 1", "MPAK_VERSION: UInt32 = 2"),
                   (baker, "MPAK_VERSION = 1", "MPAK_VERSION = 2"), (baker, "\nASSET_VERSION = 1", "\nASSET_VERSION = 2")]
-        slots, no_slots = (REGISTRY, "comptime MAX_RESOURCES: Int = 64 ", "comptime SLOTS: Int = 64 "), table(LIMITS_JSON, lambda t: t.pop("resources"))
+        slots, no_slots = (REGISTRY, "comptime MAX_RESOURCES: Int = 64", "comptime SLOTS: Int = 64"), table(LIMITS_JSON, lambda t: t.pop("resources"))
         magic = ("pal/vk_mesh.h", "0x313030304E494B53ULL", "0x323030304E494B53ULL")
         mpak_magic = (VFS, "MPAK_MAGIC: UInt64 = 0x31", "MPAK_MAGIC: UInt64 = 0x32")
         no_same = table(FORMATS_JSON, lambda t: t["mpak"].pop("same"))

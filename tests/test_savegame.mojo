@@ -11,7 +11,7 @@ from abi.host import (
     EVENT_KEY, EVENT_POINTER_BTN, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_POINTER_CAPTURE, MESH_POOL_BUILTIN, MOUSE_LEFT,
     FileTable, GpuTelemetry, HostIoTable, HostRenderTable, HostTable,
 )
-from ecs import Entity, MutRes, ReadRes, SavedState, SessionState, StateReader, StateWriter, SystemCtx, World
+from ecs import Entity, SavedState, SessionState, StateReader, StateWriter, World
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import MAX_RESOURCES, RESOURCE_HELD
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
@@ -617,7 +617,7 @@ def check_requests() raises:
 
 
 def check_state_lookup() raises:
-    """Finds a state by its name: beside the slot of an older `STATE_NAME`, and in a schedule before anyone reads it."""
+    """Finds a state by its name, beside the slot of an older `STATE_NAME` and after a restore."""
     var w = _world()
     assert_equal(ecs_claim_resource(w.raw_mut(), 1, schema_hash_of[Tour](), size_of[Tour]()), 0)
     ref older = w.raw_mut().resources()[unsafe_offset=0]
@@ -631,19 +631,12 @@ def check_state_lookup() raises:
     assert_equal(ecs_save_resources(w.raw(), data), UInt32(1))
     var fresh = _world()
     assert_true(fresh.insert_resource(Loose(1)))
-    var schedule = fresh.schedule()
-    assert_equal(schedule.add_system[_no_system, ReadRes[Tour]](fresh), -1)
+    assert_true(not fresh.resource[Tour]())
     assert_true(ecs_restore_resources(fresh.raw_mut(), page.unsafe_bitcast[UInt8](), 1))
-    assert_equal(schedule.add_system[_no_system, ReadRes[Tour], MutRes[Loose]](fresh), 0)
-    assert_equal((schedule._raw.systems[0].read_res, schedule._raw.systems[0].write_res), (UInt64(2), UInt64(1)))
     assert_equal(fresh.resource[Tour]().value().get().ticks, UInt64(5))
     _test_free_pages(page, 4096)
     fresh^.destroy()
     w^.destroy()
-
-
-def _no_system(mut ctx: SystemCtx):
-    pass
 
 
 def main() raises:

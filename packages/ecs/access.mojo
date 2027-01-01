@@ -1,19 +1,12 @@
-"""Compile-time AccessSpec aliasing checker and auto-DAG schedule registration."""
+"""Compile-time AccessSpec aliasing checker and typed query masks."""
 
-from std.builtin.rebind import downcast
 from std.reflection import reflect
-from ecs.registry import (
-    CompMask256,
-    EcsSchedule,
-    schedule_add_system_256,
-)
+from ecs.registry import CompMask256
 from ecs.slab import COMP_DISABLED, COMP_PREFAB
 from ecs.archetype import QueryCache
 from ecs.world_core import EcsWorld, ecs_make_query_cache_256
-from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash
-from ecs.planar_meta import _BuiltinMarker, resource_name_hash, schema_hash_of
-from ecs.planar_typed import ecs_wake_resource
-from ecs.saved_state import SavedState
+from ecs.world_storage import ecs_find_component_by_hash
+from ecs.planar_meta import _BuiltinMarker, schema_hash_of
 
 comptime ACCESS_READ: UInt8 = 1
 comptime ACCESS_MUT: UInt8 = 2
@@ -21,8 +14,6 @@ comptime ACCESS_WITH: UInt8 = 3
 comptime ACCESS_WITHOUT: UInt8 = 4
 comptime ACCESS_CHANGED: UInt8 = 5
 comptime ACCESS_OPT_READ: UInt8 = 6
-comptime ACCESS_READ_RES: UInt8 = 7
-comptime ACCESS_MUT_RES: UInt8 = 8
 
 
 # Built-in core planar component marker types (IDs 0..7) for typed AccessSpec declarations
@@ -91,7 +82,7 @@ def _access_target_hash[T: AnyType]() -> UInt64:
 
 
 trait AccessMarker:
-    """Compile-time component/resource access declaration trait (Read/Mut/With/Without/Changed/Opt/Res)."""
+    """Compile-time component access declaration trait (Read/Mut/With/Without/Changed/Opt)."""
     comptime Target: AnyType
     comptime ACCESS_KIND: UInt8
     comptime BUILTIN_CID: Int
@@ -146,27 +137,11 @@ struct Opt[T: AnyType](AccessMarker):
     comptime TARGET_HASH: UInt64 = _access_target_hash[Self.T]()
 
 
-struct ReadRes[R: AnyType](AccessMarker):
-    """Declares shared read-only access to world singleton resource R for schedule DAG waves."""
-    comptime Target = Self.R
-    comptime ACCESS_KIND: UInt8 = ACCESS_READ_RES
-    comptime BUILTIN_CID: Int = -1
-    comptime TARGET_HASH: UInt64 = schema_hash_of[Self.R]()
-
-
-struct MutRes[R: AnyType](AccessMarker):
-    """Declares exclusive mutable access to world singleton resource R for schedule DAG waves."""
-    comptime Target = Self.R
-    comptime ACCESS_KIND: UInt8 = ACCESS_MUT_RES
-    comptime BUILTIN_CID: Int = -1
-    comptime TARGET_HASH: UInt64 = schema_hash_of[Self.R]()
-
-
 def access_is_disjoint[*Ts: AccessMarker]() -> Bool:
     """
     Compile-time aliasing check over an AccessSpec parameter pack:
     returns False if any component appears twice as Mut[T], as both Mut[T] and Read[T]/Opt[T],
-    as conflicting MutRes[R]/ReadRes[R], or as contradictory With/Changed/Read/Mut + Without[T].
+    or as contradictory With/Changed/Read/Mut + Without[T].
     """
     comptime n = len(Ts)
     comptime for i in range(n):
@@ -180,12 +155,6 @@ def access_is_disjoint[*Ts: AccessMarker]() -> Bool:
                         (kj == ACCESS_MUT or kj == ACCESS_READ or kj == ACCESS_OPT_READ)
                         and Ts[j].TARGET_HASH == hi
                     ):
-                        return False
-        comptime if ki == ACCESS_MUT_RES:
-            comptime for j in range(n):
-                comptime if i != j:
-                    comptime kj = Ts[j].ACCESS_KIND
-                    comptime if (kj == ACCESS_MUT_RES or kj == ACCESS_READ_RES) and Ts[j].TARGET_HASH == hi:
                         return False
         comptime if ki == ACCESS_WITHOUT:
             comptime for j in range(n):
@@ -211,56 +180,6 @@ def _resolve_marker_cid[M: AccessMarker](world: EcsWorld) -> Int:
         return M.BUILTIN_CID
     else:
         return ecs_find_component_by_hash(world, M.TARGET_HASH)
-
-
-def ecs_schedule_add_typed[*Ts: AccessMarker](
-    mut world: EcsWorld,
-    mut sched: EcsSchedule,
-    fn_addr: UInt64,
-    ctx_addr: UInt64,
-    read_res: UInt64 = 0,
-    write_res: UInt64 = 0,
-    exclusive: UInt8 = 0,
-    flush_after: UInt8 = 0,
-) -> Int:
-    """
-    Compile-time verified typed DAG system registration:
-    - Enforces assert_disjoint_access[*Ts]() at compile time (zero aliasing UB!)
-    - Automatically populates SystemNode read_comps and write_comps CompMask256 (Opt[T] and Changed[T] are reads)
-    - Returns system index >= 0, or -1 if a referenced component or resource type is not registered in world.
-    """
-    assert_disjoint_access[*Ts]()
-    var r_mask = CompMask256.zero()
-    var w_mask = CompMask256.zero()
-    var eff_r_res = read_res
-    var eff_w_res = write_res
-    comptime n = len(Ts)
-    comptime for i in range(n):
-        comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_OPT_READ or k == ACCESS_CHANGED:
-            var cid = _resolve_marker_cid[Ts[i]](world)
-            if cid < 0:
-                comptime if k != ACCESS_OPT_READ:
-                    return -1
-            else:
-                comptime if k == ACCESS_MUT:
-                    w_mask = w_mask.with_bit(cid)
-                else:
-                    r_mask = r_mask.with_bit(cid)
-        elif k == ACCESS_READ_RES or k == ACCESS_MUT_RES:
-            var rid = ecs_find_resource_by_hash(world, Ts[i].TARGET_HASH, resource_name_hash[Ts[i].Target]())
-            comptime if conforms_to(Ts[i].Target, SavedState & Deinitable):
-                if rid < 0: rid = ecs_wake_resource[downcast[Ts[i].Target, SavedState & Deinitable]](world)
-            if rid < 0:
-                return -1
-            var rbit = UInt64(1) << UInt64(rid & 63)
-            comptime if k == ACCESS_MUT_RES:
-                eff_w_res |= rbit
-            else:
-                eff_r_res |= rbit
-    return schedule_add_system_256(
-        sched, fn_addr, ctx_addr, r_mask, w_mask, eff_r_res, eff_w_res, exclusive, flush_after
-    )
 
 
 def ecs_make_query_typed[*Ts: AccessMarker](

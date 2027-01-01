@@ -57,7 +57,6 @@ from ecs.registry import (
     CompPlanarLayout,
     CompNameEntry,
     FieldDesc,
-    schedule_build,
 )
 from ecs.access import Mut, Without
 from ecs.api import Query, World
@@ -122,7 +121,6 @@ from ecs.access import (
     Without,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_schedule_add_typed,
     ecs_make_query_typed,
 )
 from ecs.world import (
@@ -163,8 +161,6 @@ from ecs.world import (
     ecs_get_comp_name,
     ecs_get_component_field_range,
     ecs_make_query_cache_256,
-    ecs_make_schedule,
-    ecs_schedule_run,
     ecs_propagate_waves,
     ecs_register_relation,
     ecs_reparent,
@@ -522,45 +518,9 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
 
 
 # =========================================================================
-# 3. Compile-Time AccessSpec & Auto-DAG Scheduler
+# 3. Compile-Time AccessSpec & Typed Query Masks
 # =========================================================================
-@fieldwise_init
-struct AutoDagCtx(TrivialRegisterPassable):
-    var trace_ptr: UInt64
-    var count: UInt32
-    var pad0: UInt32
-
-
-def _auto_sys_0(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 0
-    c[].count += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _auto_sys_1(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 0
-    c[].count += 1
-    c[].pad0 += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _auto_sys_2(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 1
-    c[].count += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _auto_sys_3(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[AutoDagCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].trace_ptr))[unsafe_offset=Int(c[].count)] = 2
-    c[].count += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def test_standalone_access_spec_auto_dag() raises:
+def test_standalone_access_spec() raises:
     # Compile-time disjointness & aliasing detection
     comptime assert access_is_disjoint[Read[CoreTransform], Mut[CoreVelocity], With[CoreRender], Without[CoreData]]()
     comptime assert access_is_disjoint[Read[CoreTransform], Read[CoreTransform]]()
@@ -575,33 +535,6 @@ def test_standalone_access_spec_auto_dag() raises:
     assert_equal(ecs_world_init(w, _standalone_alloc, 512, _standalone_free), Int32(0))
     var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
     var cid_bf = ecs_register_typed[BoolFlags](w, _standalone_alloc, _standalone_free)
-
-    var trace = List[UInt32](capacity=8)
-    for _ in range(8):
-        trace.append(99)
-    var ctx = AutoDagCtx(UInt64(Int(trace.unsafe_ptr())), 0, 0)
-    var c_addr = UInt64(Int(Pointer(to=ctx)))
-
-    var f0: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_0
-    var f1: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_1
-    var f2: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_2
-    var f3: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _auto_sys_3
-
-    var sched = ecs_make_schedule(w)
-    assert_equal(ecs_schedule_add_typed[Mut[CoreTransform]](w, sched, Pointer(to=f0).unsafe_bitcast[UInt64]()[], c_addr), 0)
-    assert_equal(ecs_schedule_add_typed[Mut[WrapHealth]](w, sched, Pointer(to=f1).unsafe_bitcast[UInt64]()[], c_addr), 1)
-    assert_equal(ecs_schedule_add_typed[Read[CoreTransform], Mut[CoreVelocity]](w, sched, Pointer(to=f2).unsafe_bitcast[UInt64]()[], c_addr), 2)
-    assert_equal(ecs_schedule_add_typed[Read[CoreVelocity], Read[WrapHealth], Mut[BoolFlags]](w, sched, Pointer(to=f3).unsafe_bitcast[UInt64]()[], c_addr), 3)
-
-    assert_equal(schedule_build(sched), UInt32(3))
-    var waves = ecs_schedule_run(w, sched, _standalone_alloc, _standalone_free, None, False)
-    assert_equal(waves, UInt32(3))
-    assert_equal(ctx.count, UInt32(4))
-    assert_equal(ctx.pad0, UInt32(1))
-    assert_equal(trace[0], UInt32(0))
-    assert_equal(trace[1], UInt32(0))
-    assert_equal(trace[2], UInt32(1))
-    assert_equal(trace[3], UInt32(2))
 
     # Typed query builder
     var qc = ecs_make_query_typed[Read[CoreTransform], With[WrapHealth], Without[BoolFlags]](w, 0)
@@ -618,7 +551,6 @@ def test_standalone_access_spec_auto_dag() raises:
         _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
     assert_true(len(_matches(w, ecs_make_query_typed[Read[CoreTransform]](w, 0))) > 0)
     assert_equal(len(_matches(w, ecs_make_query_typed[Read[CoreTransform], Read[UnregComp]](w, 1))), 0)
-    _ = trace[0]
     ecs_world_destroy(w, _standalone_free)
 
 

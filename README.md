@@ -178,7 +178,7 @@ All 16 packages build independently with zero engine ABI or editor imports (`pix
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |
 | `math` | [`packages/math/`](packages/math/README.md) | - | Transforms, projections, quaternions, bounded SIMD trig and 8-lane tiles |
-| `ecs` | [`packages/ecs/`](packages/ecs/README.md) | `math` | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, `Plugin`/`State`, snapshots, C11 & WASM SDK |
+| `ecs` | [`packages/ecs/`](packages/ecs/README.md) | `math` | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, relations, prefabs, snapshots, C11 & WASM SDK |
 | `vfs` | [`packages/vfs/`](packages/vfs/README.md) | - | MPAK archives, `.mscene` binary scenes and prefab overrides |
 | `input` | [`packages/input/`](packages/input/) | - | Actions, modifier chords, context priority, axes and the `RecordedInput` of replay files |
 

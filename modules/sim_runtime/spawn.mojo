@@ -1,6 +1,6 @@
 """Copies of an object and all below it, for project systems and for Duplicate in Workbench, and the matrix of the game view."""
 
-from ecs import Entity, World
+from ecs import CoreDisabled, Entity, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import STORAGE_TAG_ZERO
 from ecs.slab import (
@@ -14,11 +14,12 @@ from ecs.world_rotation import (
     ecs_turn_children,
 )
 from ecs.world_storage import ecs_get_sparse_component, ecs_set_sparse_component
-from math import Mat4f, Vec3f, Vec4f
+from math import Mat4f, Vec3f
 from math.xform import Quat
 from renderer.planner import SceneView, rhi_view_camera
 from scene.scene_components import Joint, rhi_lookup_scene_comp_ids
 from scene.scene_refs import ecs_role_hash_bytes, ecs_role_target
+from sim_runtime.hud_resource import camera_clip_matrix
 from sim_runtime.joint_resource import sim_set_joint
 from sim_runtime.project_api import set_position, set_yaw
 from sim_runtime.project_runtime import sim_has_body
@@ -42,11 +43,7 @@ def sim_view_projection(world: World, width: Float32, height: Float32) -> Mat4f:
 
     It is that of the camera as it stands now, so place the camera of the tick first.
     """
-    var c = rhi_view_camera(world, width / max(height, Float32(1.0)), SceneView.game)
-    return Mat4f(
-        Vec4f(c.m0, c.m1, c.m2, c.m3), Vec4f(c.m4, c.m5, c.m6, c.m7),
-        Vec4f(c.m8, c.m9, c.m10, c.m11), Vec4f(c.m12, c.m13, c.m14, c.m15),
-    )
+    return camera_clip_matrix(rhi_view_camera(world, width / max(height, Float32(1.0)), SceneView.game))
 
 
 def spawn_copy(
@@ -207,8 +204,10 @@ def _place_joints(mut world: World, root: UInt64, root_copy: UInt64, src: UInt64
         if twin != INVALID_ENTITY:
             joint.target_entity = twin
             _ = sim_set_joint(world, copy, joint)
-        # A hidden parent has its body back once it is shown, so a joint to it stays in its axes.
-        elif src == root or joint.target_entity != 0 or not sim_has_body(world, _parent_of(world.raw(), copy), hidden=True):
+        # A hidden part is shown with its parent, which then has its body back. A visible one holds on to the ground until then.
+        elif src == root or joint.target_entity != 0 or not sim_has_body(
+            world, _parent_of(world.raw(), copy), hidden=world.has[CoreDisabled](Entity.from_raw(copy))
+        ):
             var other = joint_holder_frame(world, copy, joint.target_entity)
             var was = ecs_frame(world.raw(), src)
             var now = ecs_frame(world.raw(), copy)

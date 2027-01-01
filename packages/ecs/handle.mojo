@@ -358,7 +358,7 @@ struct EventIter[Ev: TrivialRegisterPassable, origin: ImmOrigin](Iterator, Movab
 
 
 # =========================================================================
-# Typed Lookup, Commands, Observer `WorldRef`, `SystemCtx` & Internal Bridges
+# Typed Lookup, Commands, Observer `WorldRef` & Internal Bridges
 # =========================================================================
 @always_inline
 def _storage_u8_of[T: AnyType]() -> UInt8:
@@ -538,7 +538,7 @@ struct Commands[origin: MutOrigin](TrivialRegisterPassable):
 
 @fieldwise_init
 struct WorldRef(TrivialRegisterPassable):
-    """Non-owning typed world handle passed to `Observer` and `Schedule` callbacks."""
+    """Non-owning typed world handle passed to `Observer` callbacks."""
 
     var _world_addr: UInt64
 
@@ -569,30 +569,9 @@ struct WorldRef(TrivialRegisterPassable):
         return ecs_set_typed[T](wp[], af, ff, e.raw(), cid, val)
 
 
-@fieldwise_init
-struct SystemCtx(TrivialRegisterPassable):
-    """Execution context handed to typed DAG `Schedule` systems."""
-
-    var world: WorldRef
-    var worker_id: Int
-    var last_epoch: UInt32
-
-    @always_inline
-    def commands(self) -> Commands[MutAnyOrigin]:
-        return Commands[MutAnyOrigin](world_at[MutAnyOrigin](self.world._world_addr), self.worker_id)
-
-
 def _observer_trampoline[cb: def(mut WorldRef, Entity) thin -> None](
     world_addr: UInt64, user_ctx: UInt64, entity_id: UInt64, cid_kind: UInt32
 ) abi("C"):
     _ = user_ctx; _ = cid_kind
     var wref = WorldRef(world_addr)
     cb(wref, Entity.from_raw(entity_id))
-
-
-def _system_trampoline[cb: def(mut SystemCtx) thin -> None](
-    world_addr: UInt64, ctx_addr: UInt64, worker_id: UInt32, last_epoch: UInt32
-) abi("C"):
-    _ = ctx_addr
-    var ctx = SystemCtx(WorldRef(world_addr), Int(worker_id), last_epoch)
-    cb(ctx)

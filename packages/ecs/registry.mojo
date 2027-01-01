@@ -48,7 +48,7 @@ comptime COMP_FLAG_SHARED: UInt8 = 1 << 7      # Its type has these values, and 
 comptime COMP_FLAGS_REPLACED: UInt8 = COMP_FLAG_RETIRED | COMP_FLAG_FOREIGN  # No picker offers them
 comptime MAX_COMPONENTS: Int = 256       # 256-bit CompMask256 (w0:0..63, w1:64..127, w2:128..191, w3:192..255)
 comptime MAX_FIELD_DESCS: Int = 1024     # Runtime FieldDesc introspection table entries
-comptime MAX_RESOURCES: Int = 64         # `SystemNode` keeps their slots in 64-bit masks
+comptime MAX_RESOURCES: Int = 64
 comptime RESOURCE_HELD: UInt32 = 1 << 0  # In `ResourceSlot.flags`: the block holds a value
 comptime RESOURCE_SESSION: UInt32 = 1 << 1  # Its type has the `SessionState` trait
 comptime RESOURCE_PENDING: UInt32 = 1 << 2  # The block holds the `SavedRecord` of a saved game, which its type has not claimed yet
@@ -57,12 +57,9 @@ comptime RESOURCE_HASH: UInt64 = 1
 comptime RESOURCE_SAVE: UInt64 = 2       # The argument is the address of a `StateWriter`
 comptime MAX_EVENT_CHANNELS: Int = 16
 comptime EVENT_CHANNEL_CAP: Int = 512    # 512 events/frame per buffer (double-buffered = 1024 slots)
-comptime MAX_SCHEDULE_SYSTEMS: Int = 32
-comptime MAX_SCHEDULE_WAVES: Int = 32
 
-# Lifecycle & System C-ABI function signatures (<= 4 scalar args per AGENTS.md)
+# Lifecycle C-ABI function signatures (<= 4 scalar args per AGENTS.md)
 comptime LifecycleFn = def(UInt64, UInt64, UInt64, UInt32) thin abi("C") -> None
-comptime SystemRunFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None
 comptime ResourceOpFn = def(OpaquePointer[MutUntrackedOrigin], UInt64, UInt64) thin abi("C") -> UInt64  # Value, operation, argument
 
 
@@ -342,161 +339,6 @@ struct EventReader(TrivialRegisterPassable):
     var next_seq: UInt64
 
 
-@fieldwise_init
-struct SystemNode(TrivialRegisterPassable):
-    """
-    112-byte DAG schedule node: declares 256-bit component + resource read/write masks so
-    schedule_build resolves conflict-free parallel execution waves automatically.
-    """
-    var fn_addr: UInt64
-    var ctx_addr: UInt64
-    var read_comps: CompMask256
-    var write_comps: CompMask256
-    var read_res: UInt64
-    var write_res: UInt64
-    var wave_index: UInt16
-    var exclusive: UInt8
-    var flush_after: UInt8
-    var enabled: UInt8
-    var pad0: UInt8
-    var pad1: UInt16
-    var last_run_epoch: UInt32
-    var pad2: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, CompMask256.zero(), CompMask256.zero(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-
-
-@always_inline
-def systems_conflict(a: SystemNode, b: SystemNode) -> Bool:
-    """Exact RAW / WAR / WAW conflict check across 256-bit components, resources, and exclusive systems."""
-    if a.exclusive != 0 or b.exclusive != 0:
-        return True
-    if a.write_comps.overlaps(b.read_comps) or a.write_comps.overlaps(b.write_comps):
-        return True
-    if b.write_comps.overlaps(a.read_comps):
-        return True
-    if ((a.write_res & (b.read_res | b.write_res)) | (b.write_res & a.read_res)) != 0:
-        return True
-    return False
-
-
-@fieldwise_init
-struct ScheduleWaveDispatchCtx(TrivialRegisterPassable):
-    var world_addr: UInt64
-    var systems: Pointer[SystemNode, ImmUntrackedOrigin]
-    var wave_order: Pointer[UInt16, ImmUntrackedOrigin]
-    var wave_start: UInt32
-    var wave_len: UInt32
-
-
-def _job_run_schedule_wave(
-    ctx_raw: UInt64,
-    begin_idx: UInt32,
-    end_idx: UInt32,
-    worker_id: UInt32,
-) abi("C"):
-    """Freestanding C-ABI worker entrypoint executing independent DAG wave systems concurrently."""
-    if ctx_raw == 0:
-        return
-    var ctx = Pointer[ScheduleWaveDispatchCtx, MutUntrackedOrigin](unsafe_from_address=Int(ctx_raw))
-    var w_addr = ctx[].world_addr
-    var w_start = Int(ctx[].wave_start)
-    for k in range(Int(begin_idx), Int(end_idx)):
-        var s_idx = Int(ctx[].wave_order[unsafe_offset=w_start + k])
-        var node = ctx[].systems[unsafe_offset=s_idx]
-        if node.enabled != 0 and node.fn_addr != 0:
-            var fp = Pointer(to=node.fn_addr).unsafe_bitcast[SystemRunFn]()[]
-            fp(w_addr, node.ctx_addr, worker_id, node.last_run_epoch)
-
-
-struct EcsSchedule(Movable):
-    """Automatic parallel DAG System Scheduler that owns its nodes and wave tables.
-
-    - Computes conflict-free waves in O(S^2) on build (zero per-frame graph allocation)
-    - Dispatches multi-system waves concurrently via host_dispatch_jobs (<=4 C ABI args)
-    - Inserts deterministic command flush barriers between waves
-    """
-    var systems: Array[SystemNode, MAX_SCHEDULE_SYSTEMS]
-    var wave_order: Array[UInt16, MAX_SCHEDULE_SYSTEMS]
-    var wave_starts: Array[UInt16, MAX_SCHEDULE_WAVES + 1]
-    var system_count: UInt32
-    var wave_count: UInt32
-    var built: UInt32
-
-    def __init__(out self):
-        self.systems = Array[SystemNode, MAX_SCHEDULE_SYSTEMS](fill=SystemNode.empty())
-        self.wave_order = Array[UInt16, MAX_SCHEDULE_SYSTEMS](fill=0)
-        self.wave_starts = Array[UInt16, MAX_SCHEDULE_WAVES + 1](fill=0)
-        self.system_count = 0; self.wave_count = 0; self.built = 0
-
-
-def schedule_add_system_256(
-    mut sched: EcsSchedule,
-    fn_addr: UInt64,
-    ctx_addr: UInt64,
-    read_comps: CompMask256,
-    write_comps: CompMask256,
-    read_res: UInt64 = 0,
-    write_res: UInt64 = 0,
-    exclusive: UInt8 = 0,
-    flush_after: UInt8 = 0,
-) -> Int:
-    var n = Int(sched.system_count)
-    if n >= MAX_SCHEDULE_SYSTEMS:
-        return -1
-    sched.systems[n] = SystemNode(
-        fn_addr, ctx_addr, read_comps, write_comps, read_res, write_res,
-        0, exclusive, flush_after, 1, 0, 0, 0, 0,
-    )
-    sched.system_count = UInt32(n + 1)
-    sched.built = 0
-    return n
-
-
-def schedule_build(mut sched: EcsSchedule) -> UInt32:
-    """
-    Greedy list-scheduling preserving registration order dependencies:
-    places each system into the earliest wave >= max(conflicting predecessors' wave + 1).
-    """
-    var n = Int(sched.system_count)
-    if n == 0:
-        sched.wave_count = 0
-        sched.built = 1
-        return 0
-    var max_w = 0
-    for i in range(n):
-        var cur = sched.systems[i]
-        var w = 0
-        for j in range(i):
-            var prev = sched.systems[j]
-            if systems_conflict(prev, cur) or prev.flush_after != 0:
-                var pw = Int(prev.wave_index) + 1
-                if pw > w:
-                    w = pw
-        if w >= MAX_SCHEDULE_WAVES:
-            w = MAX_SCHEDULE_WAVES - 1
-        cur.wave_index = UInt16(w)
-        sched.systems[i] = cur
-        if w > max_w:
-            max_w = w
-
-    var n_waves = max_w + 1
-    var cursor = 0
-    for w in range(n_waves):
-        sched.wave_starts[w] = UInt16(cursor)
-        for i in range(n):
-            if Int(sched.systems[i].wave_index) == w:
-                sched.wave_order[cursor] = UInt16(i)
-                cursor += 1
-    sched.wave_starts[n_waves] = UInt16(cursor)
-    sched.wave_count = UInt32(n_waves)
-    sched.built = 1
-    return UInt32(n_waves)
-
-
 def verify_registry_layouts():
     comptime assert size_of[CompMask256]() == 32, "CompMask256 must be 32 bytes"
     comptime assert size_of[FieldDesc]() == 48, "FieldDesc must be 48 bytes"
@@ -509,4 +351,3 @@ def verify_registry_layouts():
     comptime assert size_of[ResourceSlot]() == 48, "ResourceSlot must be 48 bytes"
     comptime assert size_of[EventRecord]() == 32, "EventRecord must be 32 bytes"
     comptime assert size_of[EventChannel]() == 32, "EventChannel must be 32 bytes"
-    comptime assert size_of[SystemNode]() == 112, "SystemNode must be 112 bytes"

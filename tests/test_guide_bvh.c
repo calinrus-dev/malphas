@@ -81,14 +81,17 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     s->bounds[0] = (GpuMeshBounds32){{-.5f,-.5f,-.5f},0,{.5f,.5f,.5f},0};
 
     /* Without an index, one slot more than ScanSlots turns the scan into a march. The box at z = 40 is past the clipmap. */
-    static const struct { uint32_t slots; float range; int8_t second; uint32_t shadow, hit; } fields[] = {
-        {ScanSlots, 4.0f, 127, 1, Slot},            /* a scan reaches any distance */
-        {ScanSlots + 1, 4.0f, 127, 0, UINT32_MAX},  /* leaves the clipmap */
-        {ScanSlots + 1, 4.0f, -127, 1, UINT32_MAX}, /* meets the second cascade, solid and without an instance */
-        {ScanSlots + 1, 0.5f, -127, 0, UINT32_MAX}, /* runs out of steps before it */
+    enum { Ball = Slot + 1 }; /* The instance that the second cascade names. A sphere is not exact, so the field decides. */
+    static const struct { uint32_t slots; float range; int8_t second; uint16_t closest; uint32_t shadow, hit; } fields[] = {
+        {ScanSlots, 4.0f, 127, Ball, 1, Slot},              /* a scan reaches any distance */
+        {ScanSlots + 1, 4.0f, 127, Ball, 0, UINT32_MAX},    /* leaves the clipmap */
+        {ScanSlots + 1, 4.0f, -127, Ball, 1, Ball},         /* meets the second cascade, which is solid */
+        {ScanSlots + 1, 0.5f, -127, Ball, 0, UINT32_MAX},   /* runs out of steps before it */
+        {ScanSlots + 1, 4.0f, -127, 0xffff, 1, UINT32_MAX}, /* meets it where no instance is close */
     };
     const float voxel = MALPHAS_SDF_BASE_VOXEL_M;
     place(s, Slot, 0, 0, 0, 40);
+    place(s, Ball, 1, 1000, 0, 0);
     memset(s->distance, 127, sizeof(s->distance));
     memset(s->nearest, 0xff, sizeof(s->nearest));
     memcpy(&s->clipmap[3], &voxel, sizeof(voxel));
@@ -97,6 +100,7 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     for (unsigned k = 0; k < sizeof(fields)/sizeof(fields[0]); ++k) {
         memcpy(&s->clipmap[6], &fields[k].range, sizeof(float)); /* range_voxels */
         memset(s->distance[1], fields[k].second, CascadeVoxels);
+        for (unsigned i = 0; i < CascadeVoxels; ++i) s->nearest[1][i] = fields[k].closest;
         push.pad[0] = fields[k].slots;
         dispatch(&push, 1, 1, 1);
         printf("field=%u slots=%u shadow=%u hit=%u\n", k, push.pad[0], s->results[0][0], s->results[0][1]);

@@ -9,7 +9,7 @@ from renderer.planner import SceneView
 from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
-    FIXED_DT, ProjectIo, SimHost, SystemsTick, TapeMode, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
+    FIXED_DT, HudFrame, ProjectIo, SimHost, SystemsTick, TapeMode, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
     LogText, sim_crossed_cues_overflowed, sim_misread_note, sim_motions_overflowed, sim_save_requested, sim_scene_requested,
     WORLD_FULL, sim_settings_note, sim_state_refused, sim_step_frame, sim_take_quit_request, sim_world_full, sim_write_save,
 )
@@ -223,4 +223,5 @@ def draw_project_hud(mut state: EditorWorldState, vp: UiRect):
     """Shows the HUD of the last project tick in the viewport. Edit mode has none: Stop drops the world that held it."""
     var hud = sim_hud(state.ecs)
     if hud:
-        hud_draw_viewport(hud.value()[].view(), vp, state.ui_ctx)
+        var shown = HudFrame(state.ecs, hud.value()[], play_view(state), state.clock.blend, state.clock.alpha())
+        hud_draw_viewport(shown.view(), vp, state.ui_ctx)

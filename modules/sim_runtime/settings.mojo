@@ -5,7 +5,7 @@ The code of the project reads and writes the file itself, through the file table
 
 from std.benchmark import keep
 from std.sys import size_of
-from abi.host import HostIoTable
+from abi.host import FileEntry, HostIoTable
 from ecs import SavedState, StateReader, StateWriter, World
 from ecs.planar_meta import saved_name_hash
 from ecs.saved_state import state_name_valid
@@ -41,6 +41,7 @@ enum SettingsFault(TrivialRegisterPassable, Equatable):
     case newer
     case other_type
     case no_memory
+    case unreadable
 
 
 @fieldwise_init
@@ -83,7 +84,7 @@ def sim_store_settings[T: SavedState & Deinitable](world: World, value: T) -> Bo
 
 def sim_load_settings[T: SavedState & Deinitable](mut world: World) -> Optional[T]:
     """The value that `sim_store_settings` wrote in this session or an earlier one. None without a file. Also None, with a
-    line in the log, for a file that is damaged, over 64 KiB, of a newer Malphas or of another type."""
+    line in the log, for a file that cannot be read, is damaged, over 64 KiB, of a newer Malphas or of another type."""
     comptime assert state_name_valid(T.STATE_NAME), "STATE_NAME takes 1 to 31 bytes of printable ASCII and not malphas.*"
     var folder = _folder(world)
     if not folder: return None
@@ -102,7 +103,8 @@ def sim_load_settings[T: SavedState & Deinitable](mut world: World) -> Optional[
     if rc == -2:
         fault = SettingsFault.too_large
     elif rc != 0:
-        if size != 0: fault = SettingsFault.damaged  # Without a file there is no size.
+        # A host gives no size for a file that is missing or that it may not open. Only the folder tells them apart.
+        if size != 0 or _listed(_link(world).value()[].io, folder.value(), bytes): fault = SettingsFault.unreadable
     else:
         fault = _check(bytes, Int(size), saved_name_hash(T.STATE_NAME.as_bytes()))
         if fault == SettingsFault.none:
@@ -129,6 +131,7 @@ def sim_settings_note(mut world: World) -> StaticString:
         case SettingsFault.newer: return "settings.mset needs a newer Malphas, so the project starts with its default settings"
         case SettingsFault.other_type: return "settings.mset does not fit its type, so the project starts with its default settings"
         case SettingsFault.no_memory: return "Out of memory for settings.mset"
+        case SettingsFault.unreadable: return "Cannot read settings.mset, so the project starts with its default settings"
 
 
 def _link(ref world: World) -> Optional[Pointer[SettingsLink, origin_of(world)]]:
@@ -141,6 +144,18 @@ def _folder(world: World) -> Optional[Pointer[UInt8, ImmAnyOrigin]]:
     var files = link.value()[].io.file_table() if link else None
     if not files or files.value().save_root == 0: return None
     return Pointer(to=files.value().save_root).unsafe_bitcast[Pointer[UInt8, ImmAnyOrigin]]()[]
+
+
+def _listed(io: HostIoTable, folder: Pointer[UInt8, ImmAnyOrigin], scratch: Pointer[UInt8, MutUntrackedOrigin]) -> Bool:
+    """Whether the folder has settings. `scratch` holds `SETTINGS_MAX_BYTES`."""
+    var entries = Span(unsafe_ptr=scratch.unsafe_bitcast[FileEntry](), length=Int(SETTINGS_MAX_BYTES) // size_of[FileEntry]())
+    var found = io.file_table().value().list(folder, StaticString("\0").unsafe_ptr(), entries)
+    var name = _FILE.as_bytes()
+    for entry in entries[: min(max(found, 0), len(entries))]:
+        var i = 0
+        while i < len(name) and entry.name[i] == name[i]: i += 1
+        if i == len(name) and entry.name[i] == 0: return True
+    return False
 
 
 def _check(bytes: Pointer[UInt8, MutUntrackedOrigin], size: Int, name_hash: UInt64) -> SettingsFault:

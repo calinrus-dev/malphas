@@ -138,7 +138,8 @@ class PackRig:
         if any("matrix" in self.nodes[node] for node in new):
             return "a node that moves it stores a matrix"
         # The roots of the first skin have no parent in the table, so a joint added above them would not move them.
-        if not {node for chain in chains for node in self._path(chain[0])[1:]}.isdisjoint(new):
+        moved = {node for chain in chains for node in chain}
+        if not {node for chain in chains for node in self._path(chain[0])[1:]}.isdisjoint(moved):
             return "it has a joint above those of the first skin"
         above = [self._above(chain) for chain in {chain[0]: chain for chain in chains}.values()]
         if any(abs(a - b) > 1e-6 for m in above for a, b in zip(m, above[0])):
@@ -152,13 +153,14 @@ class PackRig:
 
     def swept_box(self, pose: RigidPose, positions: list[Point], ranges: dict[tuple[int, str], tuple[Point, Point]]) -> list[Point]:
         """Corners of a box around a rigid mesh in every frame of a clip, from the least and greatest key of each channel.
-        A joint that turns sweeps a sphere, as the arc between two keys can leave the box around both."""
+        A joint that turns sweeps a sphere, as the arc between two keys can leave the box around both. `ball` carries its
+        radius up the chain, because a box around it at each joint would grow by the root of 3."""
         def corners(low: Point, high: Point) -> list[Point]:
             return list(itertools.product(*zip(low, high)))
 
         axes = list(zip(*positions))
         points = _mat4_points(pose.inverse, corners(tuple(map(min, axes)), tuple(map(max, axes))))
-        joint = pose.joint
+        joint, ball = pose.joint, 0.0
         while joint >= 0:
             node, parent = self.table[joint]
             move, turn, scale = (
@@ -166,15 +168,17 @@ class PackRig:
                 for path, rest in (("translation", (0, 0, 0)), ("rotation", (0, 0, 0, 1)), ("scale", (1, 1, 1)))
             )
             points = [(x * a, y * b, z * c) for x, y, z in points for a, b, c in corners(*scale)]
+            ball *= max(abs(value) for key in scale for value in key)
             if turn[0] == turn[1]:
                 points = _mat4_points(_mat4_from_node({"rotation": turn[0]}), points)
             else:
-                radius = max(math.hypot(*point) for point in points)
-                points = [(-radius,) * 3, (radius,) * 3]
+                ball += max(math.hypot(*point) for point in points)
+                points = [(0.0, 0.0, 0.0)]
             axes = list(zip(*points))
             points = corners(tuple(min(a) + t for a, t in zip(axes, move[0])), tuple(max(a) + t for a, t in zip(axes, move[1])))
             joint = parent
-        return points
+        axes = list(zip(*points))
+        return corners(tuple(min(a) - ball for a in axes), tuple(max(a) + ball for a in axes))
 
     def skin_slots(self, skin: Skin) -> list[int]:
         """Table index of each joint that the glTF skin lists."""

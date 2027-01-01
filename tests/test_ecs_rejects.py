@@ -109,7 +109,7 @@ struct Parts:
 
 CASE = """\
 def case_{i}(mut w: World, var other: World, mut q: Query[{access}[Pos]], e: Entity, snap: Span[UInt8, _],
-    ents: Span[mut=True, Entity, _], rows: Span[Pos, _], spawner: Spawner[Pos], mut schedule: Schedule) raises EcsError:
+    ents: Span[mut=True, Entity, _], rows: Span[Pos, _], spawner: Spawner[Pos]) raises EcsError:
 {body}
 
 """
@@ -127,7 +127,7 @@ CHANGES = (
     "_ = w.set(e, Pos(1.0, 2.0))", "_ = w.remove[Pos](e)", "_ = w.add_tag[Parts](e)", "_ = w.spawn(Pos(1.0, 2.0))",
     "_ = w.spawn_empty_batch[Pos](4, ents)", "_ = w.spawn_batch_into[Pos](rows, ents)", "_ = spawner.spawn(w, Pos(1.0, 2.0))",
     "_ = w.instantiate_prefab(e, 1, ents)", "_ = w.reparent(e, e)", "_ = w.add_relation[Parts](e, e)", "_ = w.flush_commands()",
-    "_ = schedule.run(w)", "_ = ecs_despawn(w.raw_mut(), e.raw())", "w = other^",
+    "_ = ecs_despawn(w.raw_mut(), e.raw())", "w = other^",
 )
 
 TIERS = {
@@ -217,7 +217,7 @@ class StorageViews(unittest.TestCase):
         bodies = [("Mut", KEPT_COLUMN.format(change=change)) for change in CHANGES] + [("Mut", DESPAWNS_ITS_ROW)]
         bodies += [(access, body.format(tier=tier, use=use)) for tier, (access, use) in TIERS.items() for body in TIER_BODIES]
         cases = "\n" + "".join(CASE.format(i=i, access=access, body=body) for i, (access, body) in enumerate(bodies))
-        source, result = self.run_program("Entity, Mut, Query, Read, Schedule, Sparse, Spawner, StorageOrigin, World, EcsError, ecs_despawn", cases)
+        source, result = self.run_program("Entity, Mut, Query, Read, Sparse, Spawner, StorageOrigin, World, EcsError, ecs_despawn", cases)
         lines = source.splitlines()
         uses = [str(i) for i, line in enumerate(lines, 1) if line.endswith("# use")]
         changes = [str(i) for i, line in enumerate(lines, 1) if line.endswith("# change")]

@@ -351,6 +351,7 @@ typedef struct MalphasVkRenderer {
     uint32_t          ui_atlas_initialized;
     uint32_t          ui_atlas_upload_pending;
     BdaBuffer         buf_ui_atlas_staging;
+    uint32_t          ui_atlas_copy_slot; /* Frame slot + 1 whose commands read the staging buffer, or 0 */
     VkImage           ui_blur_src_img;
     MalphasVramAlloc  ui_blur_src_alloc;
     VkImageView       ui_blur_src_view;

@@ -16,17 +16,19 @@ from ecs import ChildOf, CoreDisabled, Entity, World
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_DISABLED, COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import ecs_frame, ecs_spawn_archetype
-from hud import HudMarker, HudRect, project_world_marker
+from hud import HudDrawList, HudMarker, HudRect, project_world_marker
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import INVALID_BODY, PhysicsWorld, physics_world_destroy
+from renderer.planner import SceneView, rhi_keep_poses
+from renderer.pose_blend import PoseBlend
 from scene.scene_components import COLLIDER_BOX, PRIM_CUBE, Collider, Joint, SceneCamera, rhi_register_scene_components
 from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_set_camera, scene_set_root, scene_state_get, scene_state_set
 from sim_runtime import (
-    FIXED_DT, LogText, SimClock, find_role, get_position, sim_body_of, sim_build_physics, sim_change_scene, sim_enter_scene,
-    sim_load_game, sim_save_game, sim_spawn, sim_step_physics_with_audio, sim_view_projection, sim_world_destroy,
+    FIXED_DT, HUD_OVERLAY_ANCHORS, HudBuffer, HudFrame, LogText, SimClock, find_role, get_position, set_position,
+    sim_bind_hud_resource, sim_body_of, sim_build_physics, sim_change_scene, sim_enter_scene, sim_hud, sim_load_game, sim_save_game, sim_spawn, sim_step_physics_with_audio, sim_view_projection, sim_world_destroy,
     sim_write_save, spawn_copy,
 )
 from sim_runtime.replay import ecs_world_state_hash_fnv64
@@ -237,6 +239,37 @@ def test_joint_to_a_hidden_parent_keeps_its_anchor() raises:
     sim_world_destroy(stage.world, _free)
 
 
+def test_visible_child_of_a_hidden_parent_holds_on_to_the_ground() raises:
+    """The parent has no body while it is hidden, so the anchor is in the world and moves with the copy."""
+    var stage = Stage()
+    var origin = Vec3f(0.0, 0.0, 0.0)
+    var visible = _object(stage.world, stage.template.raw(), Vec3f(2.0, 0.0, 0.0))
+    assert_true(stage.world.despawn(stage.child))
+    assert_true(stage.world.insert(visible, Joint.fixed(0, Vec3f(2.0, 2.0, 0.0), origin)))
+    var made = spawn_copy(stage.world, stage.template, Vec3f(5.0, 1.0, 0.0)).value()
+    assert_true(stage.world.has[CoreDisabled](made))
+    var joint = stage.world.get[Joint](_only_child(stage.world, made)).value()
+    assert_almost_equal(joint.anchor_ax, 7.0, atol=1e-5)
+    assert_almost_equal(joint.anchor_ay, 1.0, atol=1e-5)
+    sim_world_destroy(stage.world, _free)
+
+
+def test_copied_parent_counts_as_a_body_where_it_stands() raises:
+    """An object without mesh or collider has a body only above y = -0.2. Here the template is below and its copy above."""
+    var stage = Stage()
+    var origin = Vec3f(0.0, 0.0, 0.0)
+    var bare = Entity.from_raw(ecs_spawn_archetype(
+        stage.world.raw_mut(), _alloc, _free, SOLID, 0, stage.root, 0.0, -5.0, 0.0,
+    ))
+    var child = _object(stage.world, bare.raw(), Vec3f(1.0, 0.0, 0.0))
+    assert_true(stage.world.insert(child, Joint.fixed(0, Vec3f(0.5, 0.0, 0.0), origin)))
+    stage.settle()
+    var made = spawn_copy(stage.world, bare, Vec3f(5.0, 1.0, 0.0)).value()
+    var joint = stage.world.get[Joint](_only_child(stage.world, made)).value()
+    assert_equal((joint.anchor_ax, joint.anchor_ay), (Float32(0.5), Float32(0.0)))
+    sim_world_destroy(stage.world, _free)
+
+
 def test_group_turns_with_its_children() raises:
     """A group is not drawn, so it has no yaw column."""
     var stage = Stage()
@@ -340,6 +373,50 @@ def test_view_projection_in_both_camera_modes() raises:
         var state = scene_state_get(stage.world)
         state.orbit_leads = 0  # As after a restart
         scene_state_set(stage.world, state)
+    sim_world_destroy(stage.world, _free)
+
+
+def test_anchored_quads_follow_the_camera_between_ticks() raises:
+    var stage = Stage()
+    var camera = _object(stage.world, stage.root, Vec3f(0.0, 2.0, 5.0))
+    assert_true(stage.world.insert(camera, SceneCamera.perspective()))
+    var blend = PoseBlend()
+    assert_true(blend.reserve(_alloc))
+    stage.settle()
+    rhi_keep_poses(stage.world, blend)
+    set_position(stage.world, camera, Vec3f(1.0, 2.0, 5.0))
+    stage.settle()
+    rhi_keep_poses(stage.world, blend)
+
+    var buffer = HudBuffer()
+    buffer.reserve(_alloc)
+    sim_bind_hud_resource(stage.world, buffer, 1600, 900, 0, 0, False, InputActionMap.empty())
+    var point = Vec3f(0.5, 2.5, 0.0)
+    var drawn = _mark(stage.world, point).position
+    ref overlay = sim_hud(stage.world).value()[]
+    var list = HudDrawList(overlay.storage(), HudRect(0.0, 0.0, 1600.0, 900.0))
+    for _ in range(3): list.push(HudRect(drawn.x, drawn.y, 10.0, 10.0), 0xFFFFFFFF)
+    overlay.count = list.count
+    overlay.anchor(point, 1, 1)
+    for _ in range(HUD_OVERLAY_ANCHORS): overlay.anchor(Vec3f(0.0, 2.0, 9.0), 0, 3)  # Behind the camera. The last has no room
+    assert_equal(overlay.anchor_count, HUD_OVERLAY_ANCHORS)
+
+    for view in [SceneView.game, SceneView.paused]:
+        for alpha in [Float32(0.5), Float32(1.0)]:
+            var halfway = view == SceneView.game and alpha < 1.0
+            set_position(stage.world, camera, Vec3f(Float32(0.5 if halfway else 1.0), 2.0, 5.0))
+            var expected = _mark(stage.world, point).position
+            set_position(stage.world, camera, Vec3f(1.0, 2.0, 5.0))
+            for _ in range(2):  # Drawing a frame leaves the quads of the tick as they are.
+                var frame = HudFrame(stage.world, sim_hud(stage.world).value()[], view, blend, alpha)
+                assert_equal(len(frame.view()), 3)
+                assert_almost_equal(frame.view()[1].x, expected.x, atol=0.01)
+                assert_almost_equal(frame.view()[1].y, expected.y, atol=0.01)
+                for i in [0, 2]: assert_equal((frame.view()[i].x, frame.view()[i].y), (drawn.x, drawn.y))
+                if not halfway: assert_equal(frame.view()[1].x, drawn.x)
+                else: assert_true(frame.view()[1].x > drawn.x + 10.0)
+    buffer.release(_free)
+    blend.release(_free)
     sim_world_destroy(stage.world, _free)
 
 

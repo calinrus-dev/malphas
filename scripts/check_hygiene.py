@@ -104,6 +104,12 @@ SAFE_USER_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("untracked mutable origin", re.compile(r"\bMutUntracked" + r"Origin\b")),
     ("raw address pointer escape", re.compile(r"\bunsafe_from_" + r"address\b")),
 )
+# What the systems library of a project compiles. Packed for Windows, it links without the runtime behind these names.
+WINDOWS_PACK_SOURCES: tuple[str, ...] = (
+    "samples/*/systems/**/*.mojo", "examples/*/systems/**/*.mojo",
+    "modules/gameplay/**/*.mojo", "modules/scene/**/*.mojo", "modules/sim_runtime/**/*.mojo",
+)
+WINDOWS_PACK_FORBIDDEN = re.compile(r"\b(?:List|Dict|String|tan)\b")
 ECS_PUBLIC_API_FILES: tuple[str, ...] = (
     "packages/ecs/handle.mojo",
     "packages/ecs/views.mojo",
@@ -116,7 +122,7 @@ ECS_PUBLIC_SIG_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 RAW_ADDRESS_BUDGETS: dict[str, int] = {
     "packages/animation": 7,
     "packages/behavior": 0,
-    "packages/ecs": 46,
+    "packages/ecs": 44,
     "packages/foley": 0,
     "packages/hud": 0,
     "packages/input": 0,
@@ -384,6 +390,16 @@ def check_project_imports(root: Path) -> list[str]:
         f"{path.relative_to(root).as_posix()}:{lineno}: a project cannot import '{mod}'"
         for dname in SAFE_USER_MOJO_DIRS for path in sorted((root / dname).rglob("*.mojo"))
         for lineno, mod in _imports(path) if mod.split(".")[0] in PROJECT_FORBIDDEN_DEPS
+    ]
+
+
+def check_windows_pack_sources(root: Path) -> list[str]:
+    """Rejects heap types and `tan`, which only the link of a project packed for Windows would find."""
+    return [
+        f"{path.relative_to(root).as_posix()}:{lineno}: '{match[0]}' does not link in a project packed for Windows"
+        for pattern in WINDOWS_PACK_SOURCES for path in sorted(root.glob(pattern))
+        for lineno, line in enumerate(strip_mojo_comments_and_strings(path.read_text(encoding="utf-8")).splitlines(), start=1)
+        if (match := WINDOWS_PACK_FORBIDDEN.search(line))
     ]
 
 
@@ -833,7 +849,7 @@ def main() -> int:
     layer_fails += check_project_imports(root) + check_import_cycles(root)
     freestanding_fails = check_freestanding_core(root, mojo_files)
     boundary_checked, boundary_fails = check_safe_user_boundaries(root)
-    boundary_fails += check_raw_address_budgets(root)
+    boundary_fails += check_raw_address_budgets(root) + check_windows_pack_sources(root)
     links_checked, link_fails = check_docs(root)
     nomen_checked, nomen_fails = check_clean_nomenclature(root)
     module_metrics, total_metrics = collect_code_metrics(root, all_src_files)

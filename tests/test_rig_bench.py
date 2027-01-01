@@ -145,6 +145,23 @@ class RigTest(unittest.TestCase):
                         self.assertTrue(all(a - 1e-5 <= p <= b + 1e-5 for a, p, b in zip(low, point, high)), (low, high))
                         self.assertLessEqual(math.dist(center, point), radius + 1e-5)
 
+    def test_the_bounds_of_a_turning_chain_match_its_reach(self):
+        """Twelve joints that turn, 1 m apart. The far corner of the triangle's box (1, 1, 0) is sqrt(2) m from the last joint."""
+        spin = self.add("VEC4", "f", 5126, [(0, 0, 0, 1), (0, 1, 0, 0)])
+        self.doc["nodes"] = [{"translation": [1, 0, 0], "children": [i + 1]} for i in range(11)]
+        self.doc["nodes"].append({"translation": [1, 0, 0], "mesh": 1})
+        self.doc["scenes"][0]["nodes"] = [0]
+        del self.doc["skins"]
+        self.doc["animations"] = [{
+            "samplers": [{"input": self.times, "output": spin}],
+            "channels": [{"sampler": 0, "target": {"node": node, "path": "rotation"}} for node in range(12)],
+        }]
+        meshes = self.load(instanced=True)[0][0]
+        *low, _, hx, hy, hz = struct.unpack_from("<7f", baker.pack_mmesh(next(mesh for mesh in meshes if mesh.swept)), 32)
+        reach = 11 + math.sqrt(2)
+        for got, want in zip((*low, hx, hy, hz), (1 - reach, -reach, -reach, 1 + reach, reach, reach)):
+            self.assertAlmostEqual(got, want, places=4)
+
     def test_skins_share_joints(self):
         self.doc["skins"][1]["joints"] = [2, 1]
         baked, _ = self.load(instanced=True)
@@ -160,6 +177,14 @@ class RigTest(unittest.TestCase):
         self.assertIn("skin 1 keep the rest pose: it has a joint above those of the first skin", warnings)
         self.assertEqual(self.first_vertex(baked, TAIL, clip=0), (1, 0, 0))
         self.assertEqual(self.first_vertex(baked, ARM, clip=0), END[ARM])
+
+        # The second skin adds the root and the body, both at the origin, above the head of the first one.
+        root, body, head = 8, 1, 2
+        self.doc["skins"] = [{"joints": [head]}, {"joints": [root, body]}, {"joints": [root, body, head]}]
+        self.doc["scenes"][0]["nodes"].append(len(self.doc["nodes"]))
+        self.doc["nodes"].append({"mesh": 0, "skin": 2})
+        self.doc["animations"].append(self.clip("root", {root: (0, 0, 2)}))
+        self.assertIn("skin 2 keep the rest pose: it has a joint above those of the first skin", self.load(instanced=True)[1])
 
     def test_the_first_skin_keeps_its_indexes(self):
         shared, _ = self.load(instanced=True)

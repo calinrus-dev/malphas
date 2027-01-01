@@ -18,9 +18,7 @@
       "packages/animation/state_machine.mojo:AnimStateMachine.sample_pose",
       "packages/animation/types.mojo:RootMotionDelta",
       "packages/ecs/access.mojo:Changed",
-      "packages/ecs/access.mojo:MutRes",
       "packages/ecs/access.mojo:Opt",
-      "packages/ecs/access.mojo:ReadRes",
       "packages/ecs/access.mojo:With",
       "packages/ecs/access.mojo:Without",
       "packages/ecs/access.mojo:ecs_make_query_typed",
@@ -43,7 +41,6 @@
       "packages/ecs/planar_views.mojo:slab_load_blob_f32_tile",
       "packages/ecs/planar_views.mojo:slab_store_blob_f32_tile",
       "packages/ecs/registry.mojo:EventReader",
-      "packages/ecs/states.mojo:on_exit",
       "packages/ecs/typed_views.mojo:EcsStatus",
       "packages/ecs/typed_views.mojo:ecs_for_each_planar",
       "packages/ecs/typed_views.mojo:ecs_for_each_planar_ctx",
@@ -140,38 +137,6 @@
       "packages/animation/skeleton.mojo:anim_clip_set_keyframe"
     ]
   },
-  "demo:minimal-3d": {
-    "until": "0.9.0",
-    "reason": "Only examples/minimal_3d and examples/sim_batch use App, State, Plugin, and typed World methods.",
-    "symbols": [
-      "packages/ecs/api.mojo:Schedule",
-      "packages/ecs/api.mojo:World.observe",
-      "packages/ecs/api.mojo:World.schedule",
-      "packages/ecs/handle.mojo:TriggerKind",
-      "packages/ecs/handle.mojo:WorldRef",
-      "packages/ecs/plugins.mojo:App",
-      "packages/ecs/plugins.mojo:Plugin",
-      "packages/ecs/registry.mojo:EcsSchedule",
-      "packages/ecs/registry.mojo:ScheduleWaveDispatchCtx",
-      "packages/ecs/registry.mojo:schedule_add_system_256",
-      "packages/ecs/registry.mojo:schedule_build",
-      "packages/ecs/registry.mojo:systems_conflict",
-      "packages/ecs/states.mojo:AppError",
-      "packages/ecs/states.mojo:FixedTime",
-      "packages/ecs/states.mojo:FrameTime",
-      "packages/ecs/states.mojo:NextState",
-      "packages/ecs/states.mojo:ScheduleSet",
-      "packages/ecs/states.mojo:Stage",
-      "packages/ecs/states.mojo:StageSlot",
-      "packages/ecs/states.mojo:State",
-      "packages/ecs/states.mojo:in_state",
-      "packages/ecs/states.mojo:on_enter",
-      "packages/ecs/states.mojo:run_if_state",
-      "packages/ecs/world.mojo:PagePtr",
-      "packages/ecs/world_core.mojo:ecs_register_observer_comp_id",
-      "packages/ecs/world_runtime.mojo:ecs_schedule_run"
-    ]
-  },
   "demo:net-loopback": {
     "until": "0.9.0",
     "reason": "Only samples/net_loopback exercises net links and bitstreams.",
@@ -204,9 +169,13 @@
     ]
   },
   "demo:sim-batch": {
-    "until": "0.9.0",
-    "reason": "Only examples/sim_batch uses vectorized batch physics and sphere helpers.",
+    "until": "0.10.0",
+    "reason": "Only examples/sim_batch uses vectorized batch physics, sphere helpers and a method named observe, which keeps the observers of World.",
     "symbols": [
+      "packages/ecs/api.mojo:World.observe",
+      "packages/ecs/handle.mojo:TriggerKind",
+      "packages/ecs/handle.mojo:WorldRef",
+      "packages/ecs/world_core.mojo:ecs_register_observer_comp_id",
       "packages/physics/batch.mojo:ActionKind",
       "packages/physics/batch.mojo:VectorizedWorld",
       "packages/physics/batch.mojo:physics_batch_destroy",
@@ -220,7 +189,6 @@
     "until": "0.9.0",
     "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
-      "packages/ecs/access.mojo:ecs_schedule_add_typed",
       "packages/ecs/api.mojo:Query.par_each_slab",
       "packages/ecs/api.mojo:Query.read_tiles",
       "packages/ecs/api.mojo:Spawner",
@@ -242,7 +210,6 @@
       "packages/ecs/handle.mojo:Commands.relate",
       "packages/ecs/handle.mojo:Commands.unrelate",
       "packages/ecs/handle.mojo:OnDeletePolicy",
-      "packages/ecs/handle.mojo:SystemCtx",
       "packages/ecs/planar_meta.mojo:GpuPlanarLayoutDesc",
       "packages/ecs/planar_meta.mojo:PlanarSchema.gpu_layout",
       "packages/ecs/planar_typed.mojo:ecs_get_inherited",
@@ -268,7 +235,6 @@
       "packages/ecs/world_core.mojo:EcsWorld.query_scratch",
       "packages/ecs/world_hierarchy.mojo:ecs_propagate_planar_3f",
       "packages/ecs/world_runtime.mojo:ecs_cmd_push_relation_worker",
-      "packages/ecs/world_runtime.mojo:ecs_make_schedule",
       "packages/ecs/world_spawn.mojo:ecs_spawn_planar_arch_0"
     ]
   },
@@ -276,14 +242,8 @@
     "until": "0.9.0",
     "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
-      "packages/math/mat4.mojo:Mat4f.from_mat3x4",
-      "packages/math/mat4.mojo:Mat4f.from_trs",
-      "packages/math/mat4.mojo:Mat4f.inverse_affine",
-      "packages/math/mat4.mojo:Mat4f.orthographic_vk",
       "packages/math/mat4.mojo:Mat4f.perspective_vk",
-      "packages/math/mat4.mojo:Mat4f.transform_dir",
       "packages/math/mat4.mojo:Mat4f.transform_point",
-      "packages/math/vec.mojo:Vec4f.xyz",
       "packages/math/vec.mojo:clarberg_oct_decode",
       "packages/math/vec.mojo:clarberg_oct_encode",
       "packages/math/vec.mojo:pack_rgb9e5",
@@ -291,9 +251,7 @@
       "packages/math/xform.mojo:FrustumSIMD.from_planes",
       "packages/math/xform.mojo:FrustumSIMD.from_view_proj",
       "packages/math/xform.mojo:Mat3x4.inverse_affine",
-      "packages/math/xform.mojo:Mat3x4.transform_dir",
       "packages/math/xform.mojo:Mat3x4.transform_point",
-      "packages/math/xform.mojo:Quat.from_euler_xyz",
       "packages/math/xform.mojo:Quat.to_mat3x4"
     ]
   },

@@ -66,8 +66,12 @@ int32_t malphas_vk_renderer_resize(void* renderer, uint32_t width, uint32_t heig
     return malphas_vk_build_swapchain_resources(r, width, height);
 }
 
-static void read_completed_frame_telemetry(MalphasVkRenderer* r, uint32_t fi, MalphasVkCaps* caps) {
+static void finish_completed_frame(MalphasVkRenderer* r, uint32_t fi, MalphasVkCaps* caps) {
     malphas_vk_capture_slot_completed(r, fi);
+    if (r->ui_atlas_copy_slot == fi + 1u) { /* The next upload creates the staging buffer again. */
+        malphas_vk_destroy_bda_buffer(r, &r->buf_ui_atlas_staging);
+        r->ui_atlas_copy_slot = 0u;
+    }
     if (caps && r->buf_pick[fi].mapped) {
         caps->picked_entity_id = (uint64_t)(((const uint32_t*)r->buf_pick[fi].mapped)[0]);
     }
@@ -93,7 +97,7 @@ int32_t malphas_vk_renderer_begin_frame(void* renderer, uint64_t frame_index, Ma
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
         r->slot_waited[fi] = 1u;
-        read_completed_frame_telemetry(r, fi, caps);
+        finish_completed_frame(r, fi, caps);
     }
     malphas_vk_begin_surfaces(r, fi);
     if (caps && r->instance_capacity > 0u) {
@@ -155,6 +159,7 @@ int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr
         memcpy(staging, rgba, texels * 4u);
     }
     r->ui_atlas_upload_pending = 1u;
+    r->ui_atlas_copy_slot = 0u; /* The wait above ended the last copy. The buffer now holds the next one. */
     return 0;
 }
 
@@ -403,7 +408,7 @@ int32_t malphas_vk_renderer_draw_frame(
     const uint32_t fi = (uint32_t)(frame->frame_index & 1ULL);
     if (r->frame_submitted[fi] && !r->slot_waited[fi]) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
-        read_completed_frame_telemetry(r, fi, caps);
+        finish_completed_frame(r, fi, caps);
     }
     r->slot_waited[fi] = 0u;
 
@@ -477,12 +482,12 @@ int32_t malphas_vk_renderer_draw_frame(
     r->scene_buffers_cleared = 1u;
     r->hiz_valid             = 1u;
     if (dirty_count > 0u) r->scene_seeded = 1u;
-    if (do_atlas_upload) { r->ui_atlas_upload_pending = 0u; r->ui_atlas_initialized = 1u; }
+    if (do_atlas_upload) { r->ui_atlas_upload_pending = 0u; r->ui_atlas_initialized = 1u; r->ui_atlas_copy_slot = fi + 1u; }
 
     int32_t cap_rc = 0;
     if (capture_buf.buf) {
         r->wait_fences(r->device, 1u, &r->fence[fi], VK_TRUE, UINT64_MAX);
-        read_completed_frame_telemetry(r, fi, caps);
+        finish_completed_frame(r, fi, caps);
         cap_rc = malphas_vk_write_ppm(capture_ppm_path, (const uint8_t*)capture_buf.mapped, r->width, r->height, r->swap_format);
         malphas_vk_destroy_bda_buffer(r, &capture_buf);
     }
