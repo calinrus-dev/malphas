@@ -91,6 +91,7 @@ from .scene_request import (
     SaveResult, sim_change_scene, sim_load_game, sim_request_quit, sim_save_game, sim_save_requested, sim_save_result,
     sim_scene_requested, sim_take_quit_request,
 )
+from .session_tape import SessionTape, TapeMode
 from .settings import sim_bind_settings, sim_load_settings, sim_settings_note, sim_store_settings
 from .spawn import joint_holder, joint_holder_frame, sim_spawn, sim_view_projection, spawn_copy
 from .swarm_resource import SwarmLink, sim_configure_voxels, sim_emit_particles, sim_release_voxels, sim_write_voxels

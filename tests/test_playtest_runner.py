@@ -30,11 +30,17 @@ class FakeEditor:
         self.folder, self.requests = folder, []
         self.playing, self.x, self.speed, self.pending, self.errors = False, START_X, 0.0, 0, 0
         self.roles: set[str] = set()
+        self.tape = {"mode": "idle", "ticks": 0, "mismatch_tick": 0}
+        self.ending = "replayed"
 
     def ask(self, request: dict) -> dict:
         self.requests.append(request)
         tool, done = request["tool"], {"ok": True, "tool": request["tool"]}
-        if tool in ("play_toggle", "play_stop"):
+        if tool == "play_replay":
+            self.playing, self.x, self.tape = True, START_X, {"mode": "replaying", "ticks": 0, "mismatch_tick": 0}
+        elif tool == "play_toggle" and self.tape["mode"] == "replaying":
+            self.pending, self.speed = 120, 2.0
+        elif tool in ("play_toggle", "play_stop"):
             self.playing, self.x, self.pending = tool == "play_toggle", START_X, 0
         elif tool == "play_step":
             if not self.playing:
@@ -44,6 +50,11 @@ class FakeEditor:
             ran = min(self.pending, 100)
             self.pending -= ran
             self.x += ran * self.speed / 60
+            if self.tape["mode"] == "replaying" and ran:
+                self.tape["ticks"] += ran
+                if not self.pending:
+                    self.tape |= {"mode": self.ending, "mismatch_tick": 120 if self.ending == "diverged" else 0}
+            done["tape"] = dict(self.tape)
             wanted = {request["role"]} if "role" in request else self.roles
             roles = [{"role": role, "entity_id": 3, "position": [round(self.x, 4), 0.65, 0.0]} for role in wanted & self.roles]
             done |= {"pending_ticks": self.pending, "systems_status": "Systems ready", "error_count": self.errors, "roles": roles}
@@ -137,6 +148,9 @@ class PlaytestRunnerTests(unittest.TestCase):
             (({"capture": "walk.jpg"},), "step 1: `capture` takes the name of a .png file"),
             (({"ticks": 1},), 'step 1: `ticks` needs {"play": true} before it'),
             ((play, {"play": False}, moved(0)), 'step 3: `expect` needs {"play": true} before it'),
+            (({"replay": ""},), "step 1: `replay` takes the name of a recording"),
+            (({"replay": "walk", "hashes": 1},), "step 1: `hashes` takes true or false"),
+            (({"replay": "walk", "keys": ["D"]},), "step 1: `replay` does not take `keys`"),
         ):
             with self.subTest(steps=steps), self.assertRaises(ValueError) as caught:
                 self.runner.load_script(self.script(*steps))
@@ -170,6 +184,29 @@ class PlaytestRunnerTests(unittest.TestCase):
             self.assertEqual(str(caught.exception), message)
         with self.assertRaisesRegex(ValueError, "no entity is bound to role `goal`.*bind_role"):
             test.position("goal")
+
+    def test_a_replay_runs_to_its_end_before_the_next_step(self) -> None:
+        editor = FakeEditor(self.folder)
+        steps = [BIND, {"replay": "walk"}, moved(4.0), {"play": False}, {"replay": "walk", "hashes": True}]
+        self.assertEqual(self.runner.load_script(self.script(*steps))["steps"], steps)
+        test = self.runner.Playtest(steps, editor.ask)
+        for step in steps:
+            test.run(step)
+        self.assertEqual(test.ticks, 240)
+        sent = [request for request in editor.requests if request["tool"] == "play_replay"]
+        self.assertEqual(sent, [
+            {"tool": "play_replay", "name": "walk", "check": check, "paused": True} for check in (False, True)
+        ])
+        for ending, message in (
+            ("diverged", "the replay of `walk` differs at tick 120"), ("idle", "the replay of `walk` ended early at tick 120"),
+        ):
+            editor.ending = ending
+            with self.assertRaises(ValueError) as caught:
+                test.run(steps[-1])
+            self.assertEqual(str(caught.exception), message)
+        editor.ending = "replaying"  # The host runs no more ticks.
+        with mock.patch.object(self.runner, "STALL_S", 0.0), self.assertRaisesRegex(ValueError, "`walk` stalled at tick 120"):
+            test.run(steps[-1])
 
     def test_stalled_ticks_time_out(self) -> None:
         import malphas_ctl

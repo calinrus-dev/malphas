@@ -13,7 +13,6 @@ from input import (
     INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT, INPUT_MOUSE_MIDDLE, INPUT_MOUSE_RIGHT,
     INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_AXIS_RX, INPUT_PAD_AXIS_RY, INPUT_PAD_BTN_A,
     InputActionMap, RawInputEvent, verify_input_layouts,
-    verify_replay_layouts as verify_input_replay_layouts,
 )
 from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
 from math.mat4 import verify_mat4_layout
@@ -50,7 +49,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
+    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SessionTape, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
@@ -313,7 +312,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_mat4_layout()
     verify_xform_layouts()
     verify_input_layouts()
-    comptime assert verify_input_replay_layouts(), "Input replay records changed size"
     verify_audio_layouts()
     verify_physics_layouts()
     verify_constraint_layouts()
@@ -487,8 +485,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
         game.service = _project_service(fp[])
         game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
+    var tape = SessionTape()  # The Player records nothing.
     var ticks = sim_step_frame(
-        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[], game, fp[].dt_seconds,
+        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, tape, fp[], game, fp[].dt_seconds,
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())

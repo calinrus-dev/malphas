@@ -318,7 +318,9 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 | --- | --- |
 | `{"tool":"play_toggle","paused":true}` | Starts Play paused at tick 0, or pauses a running session. Without `paused` it starts, pauses or resumes. `play_stop` ends the session. |
 | `{"tool":"play_step","ticks":60,"keys":["D","SPACE"]}` | Advances 1 to 600 ticks of 1/60 s with up to eight keys held. The default is one tick without keys. Play stays paused or running, and pausing cancels the remaining ticks. |
-| `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `state_hash`, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
+| `{"tool":"play_record","name":"walk"}` | Starts Play in the open scene and records its input. `play_stop` writes `walk.mlrp` in the project folder, in place of an older one. |
+| `{"tool":"play_replay","name":"walk","check":true}` | Starts Play in the open scene with that input and pauses after its last tick. With `check`, the default, it stops where the game differs from the recording. |
+| `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `tape`, `state_hash`, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
 | `{"tool":"read_log","offset":16,"limit":8}` | Returns Console lines from line 16. Without `offset` it returns the newest. `limit` defaults to 16, with a maximum of 64. Pass `next_offset` as `offset` to continue. |
 
 `play_step` replies at once and the editor runs one tick per frame at any frame time, so poll `play_state` until `pending_ticks` is 0. The project reads the keys from the same input map as keyboard input: letters, digits, `SPACE`, `ENTER`, `TAB`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `SHIFT`, `CTRL` and `ALT`. A key named in consecutive steps stays held between them, and the first tick without it sees the release.
@@ -326,6 +328,16 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 Without `role`, `play_state` lists every bound role. Scenes store role hashes, so a role other than `move` and `spin` has a name there only after this session has bound it. Positions are in world space. Velocities come from the physics body, and are zero for an object that the project moves through its transform.
 
 `state_hash` covers the transform, mesh, material, components and relations of every entity. During Play it also covers the bodies, the clocks of the skins, the tick and the world resources whose type is `Hashable`. Compare it from tick 1 on between two sessions of the same build that took the same steps from the same scene: a different value means that they diverged, even if no bound role shows it. It leaves out other resources, contacts, queued motions, crossed cues, pending animation triggers, and the fields of a type that the engine cannot describe.
+
+### Record and replay Play
+
+A recording has the mouse, keys, gamepads and HUD size that each tick read, so a fault found by hand can be played again tick by tick, also in another scene that the game enters. Play by hand after `play_record`, and Stop saves the file. Both tools take a `name` like that of a scene, and `"paused":true` to wait at tick 0 for `play_toggle`. Pausing keeps a tape going, and `play_step` answers `tape_active` until it ends.
+
+`tape` in `play_state` has the `mode` (`idle`, `recording`, `recorded`, `replaying`, `replayed` or `diverged`), the `file`, the `ticks` that ran, its `bytes` and `mismatch_tick`. The recording keeps a state hash every 60 ticks and at the end. A replay that differs pauses there, and `mismatch_tick` is how many ticks had run. Hashes only hold for the build that recorded them: pass `"check":false` after a change to the engine or the project.
+
+- A file holds up to 4 MiB, about 48 minutes of constant mouse movement, or about 12 minutes at 60 Hz (5 at 144 Hz) with two gamepad sticks moving. A full recording is saved with one line in the Console, and the game goes on. Confirm `tape.mode == "recorded"` after `play_stop`, because a failed write returns `ok:true` and logs the error.
+- Edits to objects during Play and moves of the editor orbital camera (when no `SceneCamera` is active) are not recorded. A game that reads a saved game or `settings.mset` needs the same files, and a replay writes its saves again.
+- The packaged Player does not record.
 
 ### Connect an MCP client or the assistant
 
@@ -497,6 +509,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 | `expect` | Checks the displacement of `role` along `axis` since Play or the last restart began, within `tolerance` (0.01 by default). `errors` checks the number of errors logged by the editor. |
 | `restart` | Stops and starts Play that many times. |
 | `capture` | Writes the viewport to a PNG file, relative to the current folder. |
+| `replay` | Starts Play with the [recording](#record-and-replay-play) of that name in the project folder and waits for its end. Play must be stopped before it. `"hashes": true` also compares the state hashes, for a run with the build that recorded them. |
 | `tool` | Sends any other request to the editor. The starter scene binds no roles, so the example binds one. |
 
 The first failed step ends the run and prints the newest Console lines. A run also fails if the game crashes or the editor leaks memory pages. `scene` is optional and defaults to the first scene of the project. The editor opens the project through symlinks and refuses to save through them, so its scenes stay unchanged.

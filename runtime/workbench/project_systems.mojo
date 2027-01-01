@@ -9,7 +9,7 @@ from renderer.planner import SceneView
 from scene.scene_camera import scene_active_camera
 from scene.scene_state import scene_set_sim_running, scene_sim_running, scene_state_get
 from sim_runtime import (
-    FIXED_DT, ProjectIo, SimHost, SystemsTick, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
+    FIXED_DT, ProjectIo, SimHost, SystemsTick, TapeMode, sim_clips_overflowed, sim_drop_closed_systems, sim_hud, sim_joints_refused,
     LogText, sim_crossed_cues_overflowed, sim_misread_note, sim_motions_overflowed, sim_save_requested, sim_scene_requested,
     WORLD_FULL, sim_settings_note, sim_state_refused, sim_step_frame, sim_take_quit_request, sim_world_full, sim_write_save,
 )
@@ -19,7 +19,7 @@ from workbench.state import (
     EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, VIEW_MODE_3D, EditorWorldState, LOG_ERR, LOG_TEXT_CAP, LOG_WARN, LogLine,
     ViewportDrag, append_log_line, editor_set_status,
 )
-from workbench.play_session import log_kept, pie_enter_scene
+from workbench.play_session import drop_play_keys, end_tape, log_kept, pie_enter_scene
 from workbench.project import _launched_root, _project_service, launched_project_io
 
 
@@ -133,6 +133,14 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
     # A key held by consecutive steps stays down in the paused frames between them.
     if state.mode == EDITOR_MODE_EDIT or (state.mode == EDITOR_MODE_PAUSED and not stepping and state.pie_step_has_keys):
         return
+    var full = state.tape.mode == TapeMode.recording and not state.tape.make_room(state.ecs._alloc, state.ecs._free)
+    if full or state.tape.over(): end_tape(state, frame)
+    var replaying = state.tape.mode == TapeMode.replaying
+    if state.tape.active() and state.mode == EDITOR_MODE_PAUSED:  # The tape only has the input of frames that play.
+        drop_play_keys(state)
+        state.clock.debt = 0.0
+        return
+    if replaying: scene_set_sim_running(state.ecs, 1)  # A game that stopped itself goes on where the recording did.
     if stepping != state.pie_step_has_keys:  # Input switches between the user and a step.
         state.pie_step_has_keys = stepping
         state.clock.drop_input(state.play_keys)
@@ -142,13 +150,16 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         state.clock.debt = 0.0
         state.clock.open_input(state.play_keys, state.pie_step_mods)
         state.play_keys.keys_down = state.pie_step_keys.copy()
+    elif replaying:
+        pass  # The tape gives each tick its input.
     elif state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
-        state.clock.drop_input(state.play_keys)
+        drop_play_keys(state)
     else:
         state.clock.open_input(state.play_keys, frame.key_modifiers)
         var events = frame.input_events()
-        if len(events) > 0:
-            state.play_keys.ingest_events(events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64))
+        state.tape.ingest(
+            state.play_keys, frame.key_modifiers, events.unsafe_ptr().unsafe_bitcast[RawInputEvent](), min(len(events), 64),
+        )
     if single: scene_set_sim_running(state.ecs, 1)
     var game = SimHost(
         None, None, state.pie_snapshot_ptr, state.pie_snapshot_cap, state.hud_buffer, frame.vp_w, frame.vp_h,
@@ -161,7 +172,7 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         game.root = _launched_root(service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
     var refused = state.clock.refused
     var ticks = sim_step_frame(
-        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, frame, game,
+        state.ecs, state.physics, state.audio, state.skin, state.play_keys, state.clock, state.tape, frame, game,
         FIXED_DT if stepping else frame.dt_seconds,
     )
     if single: scene_set_sim_running(state.ecs, 0)

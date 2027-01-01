@@ -18,7 +18,7 @@ from audio import MalphasAudioWorld
 from physics import PhysicsWorld
 from renderer.planner import CameraDataGPU
 from anim_runtime.skin_runtime import SkinRuntime
-from sim_runtime import HudBuffer, LiveFiles, SimClock, make_third_person_input_map
+from sim_runtime import HudBuffer, LiveFiles, SessionTape, SimClock, make_third_person_input_map
 from ui.ui import (
     UiColorPickerState,
     UiContext,
@@ -85,10 +85,11 @@ from workbench.state_fmt import (
     ascii_contains_ci,
     ui_label_bytes,
     prefab_display_name,
+    LabelText,
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xFAB8B89B36A737DE
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x143B6C1B20819244
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 
@@ -366,6 +367,8 @@ struct EditorWorldState(Movable):
     var pie_step_keys: Array[UInt64, 4]
     var pie_step_mods: UInt32
     var pie_step_has_keys: Bool  # `play_keys` holds the keys of the last step instead of the user's.
+    var tape: SessionTape
+    var tape_file: LabelText[40]  # In the folder of the project. Set it in Edit before CMD_PLAY_RECORD or CMD_PLAY_REPLAY
     var pie_bounds: Bool
     var log_query: StaticTuple[UInt8, 64]
     var log_query_len: Int32
@@ -543,6 +546,8 @@ struct EditorWorldState(Movable):
         self.pie_step_keys = Array[UInt64, 4](fill=0)
         self.pie_step_mods = 0
         self.pie_step_has_keys = False
+        self.tape = SessionTape()
+        self.tape_file = LabelText[40]()
         self.pie_bounds = False
         self.log_query = StaticTuple[UInt8, 64](fill=0)
         self.log_query_len = 0

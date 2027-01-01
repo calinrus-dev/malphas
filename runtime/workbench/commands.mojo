@@ -29,6 +29,7 @@ from workbench.command_types import (
     CMD_ERR_NOT_PLAYING,
     CMD_ERR_PIE_ACTIVE,
     CMD_ERR_SCENE_NAME,
+    CMD_ERR_TAPE_ACTIVE,
     CMD_ERR_UNSAVED,
     CMD_ERR_WRITES_LOCKED,
     CMD_FLAG_CREATE_ONLY,
@@ -48,6 +49,7 @@ from workbench.command_types import (
     CMD_NEW_SCENE,
     CMD_NONE,
     CMD_OPEN_PROJECT,
+    CMD_PLAY_RECORD, CMD_PLAY_REPLAY,
     CMD_PLAY_STEP,
     CMD_PLAY_STOP,
     CMD_PLAY_TOGGLE,
@@ -102,11 +104,13 @@ from workbench.play_session import (
     scene_create_empty,
     scene_load_default,
     scene_save_default,
+    start_tape,
 )
 from workbench.recovery import recovery_tick
 from workbench.state import (
     EDITOR_MODE_EDIT,
     EDITOR_MODE_PLAY,
+    LOG_ERR,
     LOG_WARN,
     EditorWorldState,
     editor_set_status,
@@ -185,6 +189,7 @@ def editor_dispatch_command(
             or cmd.kind == CMD_SET_MATERIAL_PREVIEW or cmd.kind == CMD_SET_INSPECTOR_SECTION
             or cmd.kind == CMD_SET_CAMERA or cmd.kind == CMD_SET_VIEW_MODE or cmd.kind == CMD_SET_ANIM or cmd.kind == CMD_ANIM_CUE
             or cmd.kind == CMD_PLAY_TOGGLE or cmd.kind == CMD_PLAY_STEP
+            or cmd.kind == CMD_PLAY_RECORD or cmd.kind == CMD_PLAY_REPLAY
         ):
             return CommandResult.fail(CMD_ERR_WRITES_LOCKED)
         if state.mode != EDITOR_MODE_EDIT and is_mut and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP:
@@ -304,6 +309,17 @@ def editor_dispatch_command(
             pie_toggle_pause(state)
         return CommandResult.success()
 
+    if cmd.kind == CMD_PLAY_RECORD or cmd.kind == CMD_PLAY_REPLAY:
+        guard state.mode == EDITOR_MODE_EDIT else:
+            return CommandResult.fail(CMD_ERR_PIE_ACTIVE)
+        _ = recovery_tick(state, frame, alloc_fn, free_fn, force=True)
+        var problem = start_tape(state, frame, cmd.kind == CMD_PLAY_REPLAY, cmd.arg1 != 0, alloc_fn, free_fn)
+        if problem:
+            editor_set_status(state, problem, LOG_ERR)
+            return CommandResult.fail(reason=problem)
+        if cmd.arg0 != 0: pie_toggle_pause(state)
+        return CommandResult.success()
+
     if cmd.kind == CMD_PLAY_STOP:
         guard pie_stop(state, frame, alloc_fn, free_fn) else:
             return CommandResult.fail()
@@ -313,6 +329,9 @@ def editor_dispatch_command(
     if cmd.kind == CMD_PLAY_STEP:
         guard state.mode != EDITOR_MODE_EDIT else:
             return CommandResult.fail(CMD_ERR_NOT_PLAYING)
+        guard not state.tape.active() else:  # A step holds keys without an event that a tape could keep.
+            editor_set_status(state, "No single steps during a recording or a replay", LOG_WARN)
+            return CommandResult.fail(CMD_ERR_TAPE_ACTIVE)
         state.pie_steps = max(cmd.arg0, UInt32(1))
         state.pie_step_mods = UInt32(cmd.flags)
         state.pie_step_keys = Array[UInt64, 4](fill=0)

@@ -10,7 +10,7 @@ from audio import MUSIC_PATH_BYTES, MalphasAudioWorld, audio_play_foley, foley_k
 from ecs import Entity, World
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
-from input import MAX_INPUT_ACTIONS, InputActionMap
+from input import MAX_INPUT_ACTIONS, InputActionMap, RawInputEvent
 from math.vec import Vec3f
 from physics import PhysicsWorld
 from renderer.planner import rhi_keep_poses
@@ -29,6 +29,7 @@ from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
 from sim_runtime.scene_request import sim_quit_requested, sim_save_requested, sim_scene_requested
+from sim_runtime.session_tape import TAPE_DROP, TAPE_VIEW, SessionTape, TapeMode
 from sim_runtime.settings import sim_bind_settings
 
 comptime FIXED_DT: Float32 = 1.0 / 60.0
@@ -233,11 +234,32 @@ def sim_tick(
     rhi_keep_poses(world, clock.blend)
 
 
+def _tape_input(mut tape: SessionTape, mut keys: InputActionMap, mut clock: SimClock, mut host: SimHost):
+    """Records the HUD of the host for the next tick, or replays the input and the HUD of that tick in their order."""
+    if tape.mode == TapeMode.recording:
+        var size = host.hud_width | host.hud_height << 16
+        tape.see(RawInputEvent(TAPE_VIEW | UInt32(host.hud_pointer), size, Float32(host.hud_x), Float32(host.hud_y)))
+    if tape.mode != TapeMode.replaying: return
+    var next = tape.next_input()
+    while next:
+        var event = next.value().event
+        if event.kind == TAPE_DROP:
+            clock.drop_input(keys)
+        else:
+            clock.open_input(keys, next.value().modifiers)
+            keys.push_event(event.kind, event.code, event.x, event.y)
+        next = tape.next_input()
+    host.hud_width = tape.view.code & 0xFFFF; host.hud_height = tape.view.code >> 16
+    host.hud_x = UInt32(tape.view.x); host.hud_y = UInt32(tape.view.y)
+    host.hud_pointer = tape.view.kind & 1 != 0
+
+
 def sim_step_frame(
     mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
-    mut keys: InputActionMap, mut clock: SimClock, frame: FrameState, host: SimHost, seconds: Float32,
+    mut keys: InputActionMap, mut clock: SimClock, mut tape: SessionTape, frame: FrameState, host: SimHost, seconds: Float32,
 ) -> Int:
-    """Runs ticks until the game has caught up with a frame of `seconds`, and returns how many."""
+    """Runs ticks until the game has caught up with a frame of `seconds`, or a replay ends, and returns how many."""
+    var game = host.copy()
     if scene_sim_running(world) == 0:
         clock.debt = 0.0
         clock.drop_input(keys)
@@ -251,15 +273,17 @@ def sim_step_frame(
     var slack = DISPLAY_SLACK if whole > 0 and abs(time - Float32(whole) * FIXED_DT) < DISPLAY_SLACK else Float32(0.0)
     var ticks = 0
     while scene_sim_running(world) != 0 and clock.debt > Float64(-slack if ticks < whole else slack):
+        _tape_input(tape, keys, clock, game)
         if clock.keys_read:
             keys.begin_frame(FIXED_DT, keys.modifiers)
         keys.evaluate(FIXED_DT)
-        sim_tick(world, physics, audio, skin, keys, clock, frame.gpu_telemetry_ptr, host)
+        sim_tick(world, physics, audio, skin, keys, clock, frame.gpu_telemetry_ptr, game)
         if sim_take_input(world, keys): clock.keys_bound = True
         clock.keys_read = True
         clock.keys_held = keys.action_down_mask
         clock.debt -= Float64(FIXED_DT)
         ticks += 1
+        if not tape.end_tick(world, physics, skin, clock.ticks): break
         if sim_scene_requested(world) or sim_quit_requested(world) or sim_save_requested(world)[0] != 0:  # The host acts first.
             break
     if scene_sim_running(world) == 0:  # The last tick stopped it

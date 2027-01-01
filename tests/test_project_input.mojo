@@ -19,7 +19,7 @@ from physics import PhysicsWorld, physics_world_destroy
 from scene.gpu_slots import world_from_hook
 from scene.scene_runtime import scene_world_init
 from sim_runtime import (
-    FIXED_DT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick, make_third_person_input_map, sim_bind_input,
+    FIXED_DT, HudBuffer, LogText, ProjectIo, SessionTape, SimClock, SimHost, SystemsTick, make_third_person_input_map, sim_bind_input,
     sim_change_scene, sim_enter_scene, sim_load_game, sim_load_settings, sim_save_game, sim_settings_note, sim_step_frame,
     sim_store_settings, sim_world_destroy, sim_write_save,
 )
@@ -229,8 +229,9 @@ struct Game(Movable):
         """A frame of one tick with an event before it."""
         self.clock.open_input(self.keys, 0)
         self.keys.push_event(kind, code, 0.0, 0.0)
+        var tape = SessionTape()
         assert_equal(sim_step_frame(
-            self.world, self.physics, self.audio, self.skin, self.keys, self.clock, self.frame, self.host, FIXED_DT,
+            self.world, self.physics, self.audio, self.skin, self.keys, self.clock, tape, self.frame, self.host, FIXED_DT,
         ), 1)
         return self.world.resource[Seen]().value().get()
 

@@ -5,13 +5,14 @@ from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.slab import COL_VEL_X, COL_VEL_Y, COL_VEL_Z, slab_col_f32, slab_has_col, slab_header
 from ecs.world import ecs_get_telemetry
 from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_resolve_role, ecs_role_bindings, ecs_role_hash_bytes
+from sim_runtime import TapeMode
 from sim_runtime.replay import ecs_world_state_hash_fnv64, sim_state_hash
 from workbench.project_systems import systems_status
 from workbench.scene_query import _error, _number, role_name
 from workbench.state import (
     EDITOR_MODE_EDIT, EDITOR_MODE_PAUSED, LOG_CAP, LOG_ERR, LOG_WARN, EditorWorldState, editor_log_at, editor_log_count,
 )
-from workbench.state_fmt import LabelText, fmt_f32, fmt_json_text, fmt_str, fmt_u64, text_ptr
+from workbench.state_fmt import LabelText, fmt_bytes, fmt_f32, fmt_json_text, fmt_str, fmt_u64, text_ptr
 
 comptime LOG_NEWEST: UInt32 = 0xFFFFFFFF  # Default offset: the page that ends at the newest line.
 comptime LOG_PAGE_LINES: UInt32 = 16  # Fits one reply even if every byte needs an escape.
@@ -45,7 +46,19 @@ def ai_serialize_play_state_json(
     fmt_u64(out_buf, pos, cap, UInt64(state.systems_generation))
     fmt_str(out_buf, pos, cap, ',"systems_status":"')
     fmt_str(out_buf, pos, cap, systems_status(state, frame)[0])
-    fmt_str(out_buf, pos, cap, '","state_hash":"')  # As text, because many JSON readers round integers above 2^53.
+    fmt_str(out_buf, pos, cap, '","tape":{"mode":"')  # The last one after it ended. `mismatch_tick` is 0 unless a replay differs.
+    match state.tape.mode:
+        case TapeMode.idle: fmt_str(out_buf, pos, cap, "idle")
+        case TapeMode.recording: fmt_str(out_buf, pos, cap, "recording")
+        case TapeMode.recorded: fmt_str(out_buf, pos, cap, "recorded")
+        case TapeMode.replaying: fmt_str(out_buf, pos, cap, "replaying")
+        case TapeMode.replayed: fmt_str(out_buf, pos, cap, "replayed")
+        case TapeMode.diverged: fmt_str(out_buf, pos, cap, "diverged")
+    fmt_str(out_buf, pos, cap, '","file":"'); fmt_bytes(out_buf, pos, cap, state.tape_file.ptr(), state.tape_file.length)
+    fmt_str(out_buf, pos, cap, '","ticks":'); fmt_u64(out_buf, pos, cap, UInt64(state.tape.ticks))
+    fmt_str(out_buf, pos, cap, ',"bytes":'); fmt_u64(out_buf, pos, cap, UInt64(state.tape.size()))
+    fmt_str(out_buf, pos, cap, ',"mismatch_tick":'); fmt_u64(out_buf, pos, cap, UInt64(state.tape.mismatch))
+    fmt_str(out_buf, pos, cap, '},"state_hash":"')  # As text, because many JSON readers round integers above 2^53.
     var hash = sim_state_hash(state.ecs, state.physics, state.skin, state.clock.ticks) if playing else ecs_world_state_hash_fnv64(state.ecs)
     fmt_u64(out_buf, pos, cap, hash)
     fmt_str(out_buf, pos, cap, '","error_count":')

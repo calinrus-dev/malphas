@@ -1,4 +1,5 @@
-"""Agent tools of a Play session: `play_step` with ticks and held keys, `play_state` and `read_log`."""
+"""Agent tools of a Play session: `play_step` with ticks and held keys, `play_record`, `play_replay`, `play_state` and
+`read_log`."""
 
 from std.benchmark import keep
 from std.testing import assert_equal, assert_true
@@ -6,11 +7,11 @@ from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, VK_CAP_REBAR, FrameState, VkCaps
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_get_pos_checked, ecs_set_local_pos, ecs_spawn_archetype
-from input import INPUT_MOD_SHIFT, InputActionMap
+from input import INPUT_EVENT_KEY, INPUT_MOD_SHIFT, InputActionMap, RawInputEvent
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
 from scene.scene_state import scene_root
-from scene_fixtures import disk_io, run, use_project
+from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, run, use_project
 from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_inspect import _check
@@ -140,6 +141,47 @@ def check_state_hash(mut s: EditorWorldState, mut f: FrameState) raises:
     assert_true(replies[0] != replies[2])
 
 
+def check_tape(mut s: EditorWorldState, mut f: FrameState) raises:
+    """A key of the user comes back in a replay, which pauses at its end. Steps wait for the end of a tape."""
+    for args in ['"name":"../walk"', '"paused":true', '"name":"walk","check":true']:
+        var bad = String('{"tool":"play_record",') + String(args) + "}"
+        _check(s, f, bad, '"error":"unknown_or_malformed_tool"', 0)
+    _check(s, f, '{"tool":"play_replay","name":"walk"}', '"detail":"No recording with this name', 0)
+    _check(s, f, '{"tool":"play_state"}', '"playing":false')
+
+    _check(s, f, '{"tool":"play_record","name":"walk"}', '"ok":true')
+    var press = Array[RawInputEvent, 1](fill=RawInputEvent(INPUT_EVENT_KEY, UInt32(ord("D")), 0.0, 0.0))
+    f.input_events_ptr = UInt64(Int(press.unsafe_ptr()))
+    f.input_count = 1
+    _frames(s, f, 1)
+    f.input_count = 0
+    keep(press)
+    _frames(s, f, 30)
+    _check(s, f, '{"tool":"play_step"}', '"error":"tape_active"', 0)
+    _check(s, f, '{"tool":"play_record","name":"other"}', '"error":"pie_active"', 0)
+    _frames(s, f, 40)
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"recording","file":"walk.mlrp","ticks":71,')
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"recorded","file":"walk.mlrp","ticks":71,')
+
+    _check(s, f, '{"tool":"play_replay","name":"walk","paused":true}', '"ok":true')
+    _frames(s, f, 2)
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"replaying","file":"walk.mlrp","ticks":0,')
+    _check(s, f, '{"tool":"play_toggle"}', '"ok":true')
+    _frames(s, f, 20)
+    _check(s, f, '{"tool":"play_toggle","paused":true}', '"ok":true')
+    _frames(s, f, 3)
+    _check(s, f, '{"tool":"play_toggle"}', '"ok":true')
+    _frames(s, f, 53)
+    _check(s, f, '{"tool":"play_state"}', '"paused":true,"tick":71,')
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"replayed","file":"walk.mlrp","ticks":71,')
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[3.3667,2.0000,0.0000]')
+    _check(s, f, '{"tool":"play_step"}', '"ok":true')
+    _frames(s, f, 2)
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    _frames(s, f, 1)
+
+
 def check_log(mut s: EditorWorldState, mut f: FrameState) raises:
     """The newest page by default, or lines from an offset. Clear keeps the error count."""
     s.log_total = 0
@@ -169,7 +211,8 @@ def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
-    var root = String("/game\0")
+    var folder = disk_temp_dir()
+    var root = folder + "\0"
     var walk: SystemsTick = _walk
     var service = ProjectIo(
         disk_io(), UInt64(Int(root.as_bytes().unsafe_ptr())), Pointer(to=walk).unsafe_bitcast[UInt64]()[],
@@ -179,7 +222,7 @@ def main() raises:
     var prims = _test_alloc_pages(16384 * 64, 64).value()
     f.ui_primitives_ptr = UInt64(Int(prims))
     assert_true(run(s, f, CMD_NEW_SCENE))
-    use_project(s, "/game")
+    use_project(s, folder)
     f.frame_index = 1
     f.frame_flags = FRAME_FLAG_PROJECT
     f.io_table_ptr = UInt64(Int(Pointer(to=service)))
@@ -187,8 +230,10 @@ def main() raises:
     check_play(s, f)
     check_state_hash(s, f)
     check_log(s, f)
+    check_tape(s, f)
     keep(root); keep(service)
     editor_world_destroy(s, _test_free_pages)
+    disk_remove_dir(folder, ["walk.mlrp", "+untitled.mscene.recovery"])
     _test_free_pages(prims, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)
