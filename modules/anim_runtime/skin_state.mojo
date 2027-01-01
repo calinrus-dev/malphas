@@ -4,7 +4,8 @@ from std.math import isfinite
 from std.sys import size_of
 from anim_runtime.skin_instances import _draws_slot, _named_slot, skin_runtime_sync_ecs
 from anim_runtime.skin_runtime import (
-    SKIN_NO_SLOT, SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES, SkinRuntime, _graph_at, _has_pose, _reset_pose, _slots,
+    SKIN_NO_SLOT, SKIN_RUNTIME_MAX_MORPHS, SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES, SkinRuntime, _graph_at, _has_pose,
+    _reset_pose, _slots,
 )
 from ecs import StateReader, StateWriter, World
 from ecs.archetype import INVALID_ENTITY
@@ -116,5 +117,6 @@ def skin_state_load(mut world: World, mut rt: SkinRuntime, mut data: StateReader
         fsm.blend_elapsed_s = p.blend_elapsed_s; fsm.blend_duration_s = p.blend_duration_s
         fsm.pending_trigger = p.pending_trigger
         fsm.inertia.bone_count = 0
+        graph.morph_offset = Array[Float32, SKIN_RUNTIME_MAX_MORPHS](fill=0.0)
         fsm.inertia.elapsed_s = p.inertia_elapsed_s; fsm.inertia.duration_s = p.inertia_duration_s
     return True

@@ -499,6 +499,9 @@ def check_card_limits(mut s: EditorWorldState, mut f: FrameState, driver: UInt64
     _click(s, f, button[0], button[1])
     assert_equal(animator(s, driver).clip_index, UInt32(6))
     draw(s, f)
+    # An edit keeps the weights on screen, which are those of the pack once the 0.25 s of the transition are over.
+    assert_true(skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, driver)).morph[0] > 0.0)
+    for _ in range(16): draw(s, f)
     assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(driver) + ',"action":3,"value":7,"weight":-1}'))
     draw(s, f)
     var weights = skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, driver)).morph

@@ -24,8 +24,8 @@ from .constants import (
     MAX_CLIPS,
     MAX_GPU_LIGHTS,
     MAX_MORPH_TARGETS,
+    MAX_SKIN_JOINTS,
     MMORP_MAGIC,
-    MSKIN_MAGIC,
     MTEX_FMT_RGBA8_SRGB,
     MTEX_FMT_RGBA8_UNORM,
     VK_FORMAT_ASTC_4X4_SRGB_BLOCK,
@@ -44,6 +44,7 @@ from .gltf_math import (
     _gltf_default_material,
     _is_identity_mat4,
     _mat4_cofactor_normals,
+    _mat4_det,
     _mat4_from_node,
     _mat4_ident,
     _mat4_mul,
@@ -57,6 +58,7 @@ from .gltf_math import (
     require_mesh_slot,
     triangle_primitives,
 )
+from .gltf_rig import PackRig, Part, RigidPose, Skin
 from .mesh_opt import (
     compute_smooth_normals,
     compute_tangents,
@@ -73,6 +75,11 @@ from .texture_bc import (
     pack_mtex,
     remap_channel,
 )
+
+def bend_normals(matrices: list[list[float]], normals: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+    """Normals under a matrix for each vertex, as the skinning shader turns them."""
+    return [_mat4_cofactor_normals(m, [n], -1.0 if _mat4_det(m) < 0 else 1.0)[0] for m, n in zip(matrices, normals)]
+
 
 def load_gltf_or_glb_instanced(
     path: Path, normalize_unit: bool = False, max_tex_size: int = 256, instanced: bool = False,
@@ -312,17 +319,20 @@ def load_gltf_or_glb_instanced(
     channel_targets = [ch.get("target", {}) for anim in gltf_anims for ch in anim.get("channels", [])]
     weight_nodes = {int(t["node"]) for t in channel_targets if t.get("path") == "weights" and "node" in t}
     morph_meshes: dict[int, list[tuple[int, int]]] = {}  # Per node with animated weights, its meshes and their target counts
-    primary_skin_joints: list[int] = []
+    path_map = {"translation": 0, "rotation": 1, "scale": 2, "weights": 3}
+    moved_nodes = {int(t["node"]) for t in channel_targets if t.get("path") in ("translation", "rotation", "scale") and "node" in t}
     node_parent = {int(c): i for i, n in enumerate(gltf_nodes) for c in n.get("children", [])}
 
     @functools.cache
-    def skin_rig(s_idx: int) -> tuple[list[int], list[int], list[float]] | None:
-        """Joint nodes parents first, the written index of each listed joint, and the matrix above the roots."""
+    def skin_rig(s_idx: int) -> Skin | None:
         if s_idx < 0 or s_idx >= len(gltf_skins):
             return None
-        listed = [int(j) for j in gltf_skins[s_idx].get("joints", [])][:256]
+        listed = [int(j) for j in gltf_skins[s_idx].get("joints", [])]
         if not listed:
             return None
+        if len(listed) > MAX_SKIN_JOINTS:
+            ignored.add(f"only the first {MAX_SKIN_JOINTS} joints of skin {s_idx} are read")
+            del listed[MAX_SKIN_JOINTS:]
         order: list[int] = []
 
         def place(nid: int) -> None:
@@ -346,50 +356,13 @@ def load_gltf_or_glb_instanced(
                 above.append(world)
         if any(abs(a - b) > 1e-6 for m in above for a, b in zip(m, above[0])):
             raise ValueError(f"Skin {s_idx}: its root joints sit under different transforms")
-        return order, [order.index(nid) for nid in listed], above[0]
+        return Skin(order, [order.index(nid) for nid in listed], above[0])
 
-    def _pack_skin_blob(mesh_idx: int, s_idx: int, joints_raw: list[tuple[float, ...]], weights_raw: list[tuple[float, ...]]) -> bytes:
-        skin = gltf_skins[s_idx]
-        j_nodes, remap, _ = skin_rig(s_idx)
-        if not primary_skin_joints:
-            primary_skin_joints.extend(j_nodes)
-        parents = [j_nodes.index(node_parent[nid]) if node_parent.get(nid) in j_nodes else -1 for nid in j_nodes]
-        inv_binds: list[float] = []
-        if "inverseBindMatrices" in skin:
-            ibm_raw = _decode_accessor(gltf, buffers, int(skin["inverseBindMatrices"]))
-            for j in sorted(range(len(j_nodes)), key=remap.__getitem__):
-                m = list(ibm_raw[j]) if j < len(ibm_raw) else _mat4_ident()
-                inv_binds.extend(_mat4_to_row3x4(m))
-        else:
-            for _ in j_nodes:
-                inv_binds.extend([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-        bind_trs: list[float] = []
-        for nid in j_nodes:
-            nd = gltf_nodes[nid]
-            t = nd.get("translation", [0.0, 0.0, 0.0])
-            r = nd.get("rotation", [0.0, 0.0, 0.0, 1.0])
-            s = nd.get("scale", [1.0, 1.0, 1.0])
-            bind_trs.extend([float(t[0]), float(t[1]), float(t[2]),
-                             float(r[0]), float(r[1]), float(r[2]), float(r[3]),
-                             float(s[0]), float(s[1]), float(s[2])])
-        vcount = min(len(joints_raw), len(weights_raw))
-        buf = bytearray(struct.pack("<Q6I", MSKIN_MAGIC, ASSET_VERSION, mesh_idx, len(j_nodes), vcount, 0, 0))
-        buf.extend(struct.pack(f"<{len(parents)}i", *parents))
-        buf.extend(struct.pack(f"<{len(inv_binds)}f", *inv_binds))
-        buf.extend(struct.pack(f"<{len(bind_trs)}f", *bind_trs))
-        for k in range(vcount):
-            jr = joints_raw[k]
-            wr = weights_raw[k]
-            j4 = [remap[max(0, min(len(j_nodes) - 1, int(jr[c])))] if c < len(jr) else 0 for c in range(4)]
-            w4 = [max(0.0, min(1.0, float(wr[c]))) if c < len(wr) else 0.0 for c in range(4)]
-            wsum = sum(w4)
-            if wsum > 1e-6:
-                w4 = [x / wsum for x in w4]
-            else:
-                w4 = [1.0, 0.0, 0.0, 0.0]
-            wu = [max(0, min(65535, int(round(x * 65535.0)))) for x in w4]
-            buf.extend(struct.pack("<8H", *j4, *wu))
-        return bytes(buf)
+    def inverse_binds(s_idx: int) -> list[list[float]]:
+        """One matrix for each listed joint."""
+        accessor = gltf_skins[s_idx].get("inverseBindMatrices")
+        stored = [] if accessor is None else decode(int(accessor))
+        return [list(stored[j]) if j < len(stored) else _mat4_ident() for j in range(len(skin_rig(s_idx).slots))]
 
     # Primitives of one mesh, and nodes that repeat it, often read the same vertex buffer.
     @functools.lru_cache(maxsize=8)
@@ -402,34 +375,50 @@ def load_gltf_or_glb_instanced(
     unique_map: dict[tuple[int, int, tuple[float, ...], int, int], tuple[int, int]] = {}
     placements: list[list[float]] = []  # Per flattened mesh
     animated_meshes = 0
+    rigid_meshes: list[tuple[BakedMesh, RigidPose]] = []
     morphs = []
+
+    def part_key(mi: int, pi: int, prim: dict, node_weights: list | None, s_idx: int, nidx: int, rigid: dict) -> tuple:
+        """MMORP and MANIM store weights per mesh, so only identical defaults without a channel can share a vertex buffer.
+        A node in `rigid` has vertices of its own."""
+        defaults = node_weights if node_weights is not None else gltf_meshes[mi].get("weights", [])
+        count = len(prim.get("targets", []))
+        weights = tuple(float(defaults[t]) if t < len(defaults) else 0.0 for t in range(count))
+        attrs = prim.get("attributes", {})
+        skin = s_idx if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs and skin_rig(s_idx) else -1
+        alone = (count and nidx in weight_nodes) or (skin < 0 and nidx in rigid)
+        return mi, pi, weights, skin, nidx if alone else -1
+
+    parts: list[Part] = []
+    for order, (mi, _, _, s_idx, node_weights, nidx) in enumerate(node_instances):
+        for pi, prim in enumerate(triangle_primitives(mi, gltf_meshes[mi]) if 0 <= mi < len(gltf_meshes) else []):
+            if "POSITION" in prim.get("attributes", {}):
+                key = part_key(mi, pi, prim, node_weights, s_idx, nidx, {})
+                parts.append(Part(key if instanced else (order, pi), key[3], nidx, bool(key[2])))
+    skins = {part.skin: skin_rig(part.skin) for part in parts if part.skin >= 0}
+    pack_rig = PackRig(gltf_nodes, node_parent, moved_nodes, skins, parts)
+    ignored.update(pack_rig.warnings)
 
     for mi, world_m, label, s_idx, node_weights, nidx in node_instances:
         if mi < 0 or mi >= len(gltf_meshes):
             continue
         mdesc = gltf_meshes[mi]
-        defaults = node_weights if node_weights is not None else mdesc.get("weights", [])
         mname = str(mdesc.get("name", label))
+        node_world = world_m
         for pi, prim in enumerate(triangle_primitives(mi, mdesc)):
             targets = prim.get("targets", [])
             if len(targets) > MAX_MORPH_TARGETS:
                 raise ValueError(f"Mesh {mi}, primitive {pi} exceeds the {MAX_MORPH_TARGETS} morph target limit")
-            weights = tuple(float(defaults[t]) if t < len(defaults) else 0.0 for t in range(len(targets)))
             attrs = prim.get("attributes", {})
-            rig = skin_rig(s_idx) if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs else None
+            key = part_key(mi, pi, prim, node_weights, s_idx, nidx, pack_rig.rigid)
+            weights = key[2]
+            skin = skin_rig(s_idx) if key[3] >= 0 else None
+            rigid = None if skin else pack_rig.rigid.get(nidx)
             # glTF ignores the node transform of a skinned mesh. The joints place it.
-            placement = rig[2] if rig else world_m
-            apply_xf = not instanced and not rig and not _is_identity_mat4(world_m)
-            det_flip = 1.0
-            if apply_xf:
-                m = world_m
-                det = (m[0] * (m[5] * m[10] - m[6] * m[9])
-                       - m[4] * (m[1] * m[10] - m[2] * m[9])
-                       + m[8] * (m[1] * m[6] - m[2] * m[5]))
-                if det < 0:
-                    det_flip = -1.0
-            # MMORP and MANIM store weights per mesh, so only identical defaults without a channel can share a vertex buffer.
-            key = (mi, pi, weights, s_idx if rig else -1, nidx if targets and nidx in weight_nodes else -1)
+            placement = pack_rig.placements.get(s_idx, skin.above) if skin else rigid.above if rigid else node_world
+            world_m = rigid.rest if rigid else node_world
+            apply_xf = (rigid or not instanced) and not skin and not _is_identity_mat4(world_m)
+            det_flip = -1.0 if apply_xf and _mat4_det(world_m) < 0 else 1.0
             if instanced and key in unique_map:
                 uid, u_mat = unique_map[key]
                 instances.append(BakedInstance(_mat4_to_row3x4(placement), uid, u_mat, 1))
@@ -445,10 +434,17 @@ def load_gltf_or_glb_instanced(
 
             # Primitives often share one vertex buffer. With only its own vertices, a mesh also has only its own bounds.
             used = sorted(set(indices))
-            pruned = len(used) < len(positions) and not rig and not targets
+            pruned = len(used) < len(positions) and not skin and not targets
 
             def own(values: list) -> list:
                 return [values[vertex] for vertex in used] if pruned else values
+
+            resting: list[list[float]] = []  # Per vertex of a skin that clips cannot move
+            if skin:
+                influences = inverse_binds(s_idx), decode(int(attrs["JOINTS_0"])), decode(int(attrs["WEIGHTS_0"]))
+                if s_idx not in pack_rig.placements:
+                    resting = pack_rig.rest_matrices(skin, *influences)
+                    positions = [_mat4_points(m, [p])[0] for m, p in zip(resting, positions)]
 
             if pruned:
                 slots = {vertex: slot for slot, vertex in enumerate(used)}
@@ -466,6 +462,8 @@ def load_gltf_or_glb_instanced(
                 nrm_raw = own(decode(int(attrs["NORMAL"])))
                 if apply_xf:
                     nrm_raw = _mat4_cofactor_normals(world_m, nrm_raw, det_flip)
+                elif resting:
+                    nrm_raw = bend_normals(resting, nrm_raw)
                 normals = normalize_all(nrm_raw)
             else:
                 normals = compute_smooth_normals(positions, indices)
@@ -522,6 +520,8 @@ def load_gltf_or_glb_instanced(
                 directions = [t[:3] for t in tan_raw]
                 if apply_xf:
                     directions = _mat4_vectors(world_m, directions)
+                elif resting:
+                    directions = [_mat4_vectors(m, [d])[0] for m, d in zip(resting, directions)]
                 tangents = []
                 for (x, y, z), t in zip(normalize_all(directions), tan_raw):
                     tw = (float(t[3]) if len(t) >= 4 else 1.0) * det_flip
@@ -533,10 +533,11 @@ def load_gltf_or_glb_instanced(
             sub_name = mname if pi == 0 else f"{mname}_{pi}"
             new_id = len(meshes)
             skin_blob: bytes | None = None
-            if rig:
-                j_raw = _decode_accessor(gltf, buffers, int(attrs["JOINTS_0"]))
-                w_raw = _decode_accessor(gltf, buffers, int(attrs["WEIGHTS_0"]))
-                skin_blob = _pack_skin_blob(new_id, s_idx, j_raw, w_raw)
+            if skin and s_idx in pack_rig.placements:
+                skin_blob = pack_rig.skin_blob(new_id, pack_rig.skin_slots(skin), *influences)
+            elif rigid:
+                count = len(positions)
+                skin_blob = pack_rig.skin_blob(new_id, [rigid.joint], [rigid.inverse], [(0,)] * count, [(1,)] * count)
             if skin_blob is not None or targets:
                 animated_meshes += 1
                 if animated_meshes > MAX_ANIMATED_MESHES:
@@ -549,19 +550,24 @@ def load_gltf_or_glb_instanced(
                 if any("NORMAL" in tgt for tgt in targets):
                     if "NORMAL" not in attrs:
                         raise ValueError(f"Mesh {mi}, primitive {pi} requires base normals for NORMAL targets")
-                    if apply_xf:
+                    if apply_xf or resting:
                         lengths = [math.hypot(*n) for n in nrm_raw]
                         if any(length <= 1e-10 for length in lengths):
-                            raise ValueError(f"Mesh {mi}, primitive {pi} has a degenerate morph normal")
-                morphs.append((new_id, weights, targets, world_m if apply_xf else None, det_flip, lengths))
+                            if not (instanced or resting):
+                                raise ValueError(f"Mesh {mi}, primitive {pi} has a degenerate morph normal")
+                            lengths = [length if length > 1e-10 else 1.0 for length in lengths]
+                morphs.append((new_id, weights, targets, world_m if apply_xf else None, det_flip, lengths, resting))
             meshes.append(BakedMesh(sub_name, positions, normals, uvs, tangents, indices, mat_idx, skin_blob))
+            if rigid:
+                rigid_meshes.append((meshes[-1], rigid))
             if instanced:
                 unique_map[key] = (new_id, mat_idx)
                 instances.append(BakedInstance(_mat4_to_row3x4(placement), new_id, mat_idx, 1))
             else:
-                placements.append(placement if rig else _mat4_ident())
+                placements.append(placement if skin or rigid else _mat4_ident())
 
-    if not all(map(_is_identity_mat4, placements)):
+    # Without placements, a unit scale would change the vertices of an animated node and not its joints.
+    if not all(map(_is_identity_mat4, placements)) or (normalize_unit and not instanced and pack_rig.rigid):
         instances = [BakedInstance(_mat4_to_row3x4(m), i, meshes[i].material_index, 1) for i, m in enumerate(placements)]
 
     center, extent = (0.0, 0.0, 0.0), 1.0
@@ -569,7 +575,7 @@ def load_gltf_or_glb_instanced(
         center, extent = _normalize_scene(meshes, instances)
 
     # Decode one target at a time once the scene's unit scale is known.
-    for mesh_id, weights, targets, transform, det_flip, lengths in morphs:
+    for mesh_id, weights, targets, transform, det_flip, lengths, resting in morphs:
         mesh = meshes[mesh_id]
         vcount = len(mesh.positions)
         mb = bytearray(struct.pack("<Q6I", MMORP_MAGIC, ASSET_VERSION, mesh_id, len(weights), vcount, 0, 0))
@@ -584,14 +590,14 @@ def load_gltf_or_glb_instanced(
                 if attr == "POSITION":
                     if transform is not None:
                         deltas = _mat4_vectors(transform, deltas)
+                    elif resting:
+                        deltas = [_mat4_vectors(m, [d])[0] for m, d in zip(resting, deltas)]
                     # Instanced morphs inherit the scene scale from their placement matrix.
                     if not instances and extent != 1.0:
                         deltas = [(x / extent, y / extent, z / extent) for x, y, z in deltas]
-                elif transform is not None:
-                    deltas = [
-                        (x / length, y / length, z / length)
-                        for (x, y, z), length in zip(_mat4_cofactor_normals(transform, deltas, det_flip), lengths)
-                    ]
+                elif transform is not None or resting:
+                    turned = bend_normals(resting, deltas) if resting else _mat4_cofactor_normals(transform, deltas, det_flip)
+                    deltas = [(x / length, y / length, z / length) for (x, y, z), length in zip(turned, lengths)]
                 mb += struct.pack(f"<{3 * vcount}f", *itertools.chain.from_iterable(deltas))
         mesh.morph_blob = bytes(mb)
 
@@ -603,8 +609,27 @@ def load_gltf_or_glb_instanced(
 
     anim_blobs: list[bytes] = []
     if gltf_anims:
-        node_to_joint = {nid: j for j, nid in enumerate(primary_skin_joints)}
-        path_map = {"translation": 0, "rotation": 1, "scale": 2, "weights": 3}
+        empty_clip = struct.pack("<QIIIfII", MANIM_MAGIC, ASSET_VERSION, 0, 0, 0.0, 0, 0)
+
+        def read_channel(samplers: list, ch: dict, path: str, label: str, targets: int) -> tuple[list, list]:
+            s_i = ch.get("sampler", -1)
+            if not isinstance(s_i, int) or not 0 <= s_i < len(samplers):
+                raise ValueError(f"{label} has an invalid sampler index")
+            t_raw, v_raw = _decode_clip_keys(gltf, buffers, samplers[s_i], path, label, targets)
+            last = -1.0
+            for k, ((tv,), vr) in enumerate(zip(t_raw, v_raw)):
+                if not math.isfinite(tv) or tv < 0 or tv <= last:
+                    raise ValueError(f"{label} has invalid time at key {k}. Expected increasing nonnegative times.")
+                if not all(map(math.isfinite, vr)) or (path == "rotation" and not any(vr)):
+                    raise ValueError(f"{label} has an invalid value at key {k}")
+                last = tv
+            return t_raw, v_raw
+
+        def is_added(ch: dict) -> bool:
+            """Whether only a later skin or a rigid node needs a channel. Such a channel is left out if it cannot be read."""
+            tgt = ch.get("target", {})
+            return "node" in tgt and tgt.get("path") != "weights" and int(tgt["node"]) not in pack_rig.first
+
         for clip_idx, anim_obj in enumerate(gltf_anims):
             samplers = anim_obj.get("samplers", [])
             dropped: dict[str, list[str]] = {}
@@ -612,41 +637,43 @@ def load_gltf_or_glb_instanced(
             all_times: list[float] = []
             all_vals: list[float] = []
             max_t = 0.0
-            for ch_idx, ch in enumerate(anim_obj.get("channels", [])):
+            ranges: dict[tuple[int, str], tuple] = {}  # Least and greatest value of each channel of a joint
+            # The added channels come last, so they take only the room that the others leave.
+            for ch_idx, ch in sorted(enumerate(anim_obj.get("channels", [])), key=lambda item: is_added(item[1])):
                 tgt = ch.get("target", {})
                 if "node" not in tgt or tgt.get("path") not in path_map:
                     dropped.setdefault("unsupported target", []).append(str(ch_idx))
                     continue
                 morphed = morph_meshes.get(int(tgt["node"]), []) if tgt["path"] == "weights" else []
-                jidx = node_to_joint.get(int(tgt["node"]))
+                jidx = pack_rig.index.get(int(tgt["node"]))
                 if tgt["path"] == "weights" and not morphed:
                     dropped.setdefault("weights of a node without morph targets in the scene", []).append(str(ch_idx))
                     continue
                 if jidx is None and not morphed:
-                    dropped.setdefault("node is not a joint of the first skin", []).append(str(ch_idx))
+                    dropped.setdefault("node is not a joint of an animated mesh", []).append(str(ch_idx))
                     continue
                 label = f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')}), channel {ch_idx} ({tgt['path']})"
-                s_i = ch.get("sampler", -1)
-                if not isinstance(s_i, int) or not 0 <= s_i < len(samplers):
-                    raise ValueError(f"{label} has an invalid sampler index")
-                samp = samplers[s_i]
-                rotation = tgt["path"] == "rotation"
-                # The primitives of a glTF mesh have the same number of targets.
-                t_raw, v_raw = _decode_clip_keys(gltf, buffers, samp, tgt["path"], label, morphed[0][1] if morphed else 0)
-                last = -1.0
-                for k, ((tv,), vr) in enumerate(zip(t_raw, v_raw)):
-                    if not math.isfinite(tv) or tv < 0 or tv <= last:
-                        raise ValueError(f"{label} has invalid time at key {k}. Expected increasing nonnegative times.")
-                    if not all(map(math.isfinite, vr)) or (rotation and not any(vr)):
-                        raise ValueError(f"{label} has an invalid value at key {k}")
-                    last = tv
+                try:
+                    # The primitives of a glTF mesh have the same number of targets.
+                    t_raw, v_raw = read_channel(samplers, ch, tgt["path"], label, morphed[0][1] if morphed else 0)
+                    if is_added(ch) and (len(ch_recs) >= MAX_CLIP_CHANNELS or len(all_times) + len(t_raw) > MAX_CLIP_KEYS):
+                        raise ValueError(f"{label} exceeds {MAX_CLIP_CHANNELS} channels or {MAX_CLIP_KEYS} keys")
+                except (ValueError, LookupError, TypeError, struct.error) as error:
+                    if not is_added(ch):
+                        raise
+                    dropped.setdefault(str(error).removeprefix(f"{label} "), []).append(str(ch_idx))
+                    continue
+                if rigid_meshes and not morphed:
+                    ranges[jidx, tgt["path"]] = tuple(tuple(map(pick, zip(*v_raw))) for pick in (min, max))
                 for first in range(0, len(v_raw[0]), 4):  # Only weights have more than four values.
                     for index in [mesh_id for mesh_id, _ in morphed] or [jidx]:
                         ch_recs.append((index, path_map[tgt["path"]] + first // 4, len(all_times), len(t_raw)))
                     all_times.extend(tv for (tv,) in t_raw)
                     for vr in v_raw:
                         all_vals.extend((*vr[first:first + 4], 0.0, 0.0, 0.0)[:4])
-                max_t = max(max_t, last)
+                max_t = max(max_t, t_raw[-1][0])
+            for mesh, pose in rigid_meshes if ranges else ():
+                mesh.swept += pack_rig.swept_box(pose, mesh.positions, ranges)
             clip_name = f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')})"
             for reason, channels in dropped.items():
                 print(f"warning: {path.name}: {clip_name} drops channels {', '.join(channels)}: {reason}", file=sys.stderr)
@@ -662,6 +689,10 @@ def load_gltf_or_glb_instanced(
                 ab.extend(struct.pack(f"<{len(all_times)}f", *all_times))
                 ab.extend(struct.pack(f"<{len(all_vals)}f", *all_vals))
                 anim_blobs.append(bytes(ab))
+            else:
+                anim_blobs.append(empty_clip)  # The next clips keep their index.
+        while anim_blobs and anim_blobs[-1] == empty_clip:
+            anim_blobs.pop()
 
     return meshes, materials, instances, anim_blobs
 

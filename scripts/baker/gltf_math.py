@@ -194,6 +194,27 @@ def _mat4_cofactor_normals(
     ]
 
 
+def _mat4_det(m: list[float]) -> float:
+    """Determinant of the linear part."""
+    return (m[0] * (m[5] * m[10] - m[6] * m[9])
+            - m[4] * (m[1] * m[10] - m[2] * m[9])
+            + m[8] * (m[1] * m[6] - m[2] * m[5]))
+
+
+def _mat4_inverse(m: list[float]) -> list[float] | None:
+    """Inverse of an affine matrix, or None if it flattens space."""
+    det = _mat4_det(m)
+    if not abs(det) > 1e-18:
+        return None
+    a, b, c, t = m[0:3], m[4:7], m[8:11], m[12:15]
+    out = _mat4_ident()
+    for r, (p, q) in enumerate(((b, c), (c, a), (a, b))):
+        row = [(p[i - 2] * q[i - 1] - p[i - 1] * q[i - 2]) / det for i in range(3)]
+        out[r], out[4 + r], out[8 + r] = row
+        out[12 + r] = -sum(v * x for v, x in zip(row, t))
+    return out
+
+
 def _is_identity_mat4(m: list[float]) -> bool:
     ident = _mat4_ident()
     return all(abs(m[i] - ident[i]) <= 1e-6 for i in range(16))

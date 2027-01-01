@@ -6,7 +6,7 @@ from std.math import cos, isfinite, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
 from animation import ANIM_TRIGGER_NONE, AnimClipAsset, PoseBuffer
-from ecs import Entity, World
+from ecs import Entity, StateReader, StateWriter, World
 from ecs.slab import COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
     EcsWorld, ecs_despawn, ecs_set_typed, ecs_spawn_archetype, ecs_world_init, ecs_get_planar_leaf_ptr,
@@ -49,6 +49,7 @@ from anim_runtime.skin_runtime import (
     skin_runtime_tick,
     verify_skin_runtime_layouts,
 )
+from anim_runtime.skin_state import skin_state_count, skin_state_load, skin_state_save
 
 comptime OFF_PARENTS = 0
 comptime OFF_TRS = 64
@@ -1270,13 +1271,105 @@ def test_a_clip_moves_the_morph_weights_over_those_of_the_pack() raises:
             assert_almost_equal(shown[unsafe_offset=moving], Float32(5.0 / 8.0), atol=1e-6)
             assert_equal(shown[unsafe_offset=4 - moving], Float32(0.25))
 
-            # Clip 1 has no weights, so those of the pack come back at once.
+            # Clip 1 has no weights, so those of the pack come back in the 0.25 s of the transition.
             var animator = SceneAnimator.default(0)
             animator.clip_index = 1
             _animate(c, None, animator)
-            _ = _step_morphs(c, 1.0)
-            assert_equal((shown[unsafe_offset=moving], shown[unsafe_offset=4 - moving]), (Float32(0.25), Float32(0.25)))
+            for expected in [Float32(0.4375), Float32(0.25)]:
+                _ = _step_morphs(c, 1.0)
+                assert_almost_equal(shown[unsafe_offset=moving], expected, atol=1e-6)
+                assert_equal(shown[unsafe_offset=4 - moving], Float32(0.25))
             c^.close()
+
+
+def test_morph_weights_fade_when_the_clip_changes() raises:
+    """From clip 0, whose weight is its clock, to clip 1, which leaves it at 0.25. Halfway through, half of the offset is left."""
+    for joints in [UInt32(2), UInt32(0)]:
+        for flags in [UInt32(0), ANIM_COMP_FLAG_FSM]:
+            var c = Crowd(1)
+            _morph_clip(c, joints, 3)
+            var shown = _f32p(c.state, OFF_MORPH_W)
+            var animator = SceneAnimator.default(0)
+            animator.flags = flags
+            _animate(c, None, animator)
+            for _ in range(4): _ = _step_morphs(c, 1.0)
+            assert_almost_equal(shown[], Float32(0.5), atol=1e-6)
+            if flags == 0: animator.clip_index = 1
+            else: animator.fsm_trigger = 1
+            _animate(c, None, animator)
+            # The state machine changes at the end of a tick, and the clip at the start of one.
+            var expected: List[Float32] = [0.625, 0.4375, 0.25]
+            if flags == 0: expected = [0.375, 0.25]
+            for weight in expected:
+                assert_equal(_step_morphs(c, 1.0), 1)
+                assert_almost_equal(shown[], weight, atol=1e-6, msg=String("joints ", joints, " flags ", flags))
+            if joints == 0: assert_equal(_step_morphs(c, 1.0), 0)
+            c^.close()
+
+
+def test_an_interrupted_morph_fade_starts_from_the_weights_on_screen() raises:
+    var c = Crowd(1)
+    _morph_clip(c, 0, 3)
+    for _ in range(4): _ = _step_morphs(c, 1.0)
+    var animator = SceneAnimator.default(0)
+    animator.clip_index = 1
+    _animate(c, None, animator)
+    _ = _step_morphs(c, 1.0)
+    animator.clip_index = 0
+    _animate(c, None, animator)
+    _ = skin_runtime_sync_ecs(c.world, c.rt)
+    _ = skin_runtime_tick(c.rt, c.frame, 0.0)
+    assert_almost_equal(_f32p(c.state, OFF_MORPH_W)[], Float32(0.375), atol=1e-6)
+    c^.close()
+
+
+def test_a_loaded_pose_has_the_weights_of_its_saved_clock() raises:
+    """An edit can read them after the sync, before any show. A transition under way is not kept."""
+    for clip in [UInt32(0), UInt32(1)]:
+        var c = Crowd(1)
+        _morph_clip(c, 0, 3)
+        for _ in range(3): _ = c.tick()
+        var animator = SceneAnimator.default(0)
+        animator.clip_index = clip
+        _animate(c, None, animator)
+        _ = c.tick()
+        var page = _test_alloc(4096, 64).value()
+        var writer = StateWriter(page.unsafe_bitcast[UInt8](), 4096, 0)
+        skin_state_save(c.rt, writer)
+        for _ in range(3): _ = c.tick()
+        skin_runtime_rewind(c.rt)
+        var reader = StateReader(page.unsafe_bitcast[UInt8](), writer.size, True)
+        assert_true(skin_state_load(c.world, c.rt, reader, skin_state_count(c.rt)))
+        assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 1)
+        var expected = Float32(0.5) if clip == 0 else Float32(0.25)
+        assert_almost_equal(skin_runtime_get_slot(c.rt, 0).morph[0], expected, atol=1e-6)
+        _ = skin_runtime_show(c.rt, c.frame)
+        assert_almost_equal(_f32p(c.state, OFF_MORPH_W)[], expected, atol=1e-6)
+        _test_free(page, 4096)
+        c^.close()
+
+
+def test_an_empty_clip_shows_the_rest_pose() raises:
+    """The renderer keeps one in the place of a clip that it rejects."""
+    var c = Crowd(0)
+    var clips = Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=c.state + OFF_CLIPS)
+    clips[unsafe_offset=1] = AnimClipDesc.zero()
+    c.add(clip=1)
+    for _ in range(3): assert_equal(c.tick(), 1)
+    assert_equal(skin_runtime_get_slot(c.rt, 0).time_s, Float32(0.0))
+    assert_almost_equal(c.tilt(0), Float32(0.0), atol=1e-6)
+    # It cannot be a sample of a blend space, so clip 0 plays alone.
+    _animate(c, _pace(2.0), SceneAnimator.default(0))
+    for _ in range(3): _ = c.tick()
+    assert_equal(skin_runtime_get_slot(c.rt, 0).time_s, Float32(0.375))
+    assert_true(c.tilt(0) > 0.3)
+    # As a layer it leaves the pose of clip 0.
+    var layered = SceneAnimator.default(0)
+    layered.layer_clip = 1; layered.layer_root_bone = 0; layered.layer_weight = 1.0
+    _animate(c, None, layered)
+    _ = c.tick()
+    assert_true(c.tilt(0) > 0.3)
+    c^.close()
 
 
 def test_a_blend_space_mixes_the_morph_weights_of_its_clips() raises:

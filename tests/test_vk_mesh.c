@@ -199,6 +199,10 @@ static int check_solid_tree(void) {
     CHECK(bounds[0].open_faces == 0u && bounds[1].open_faces == 0u && bounds[2].open_faces == MALPHAS_MESH_HULL);
     BdaBuffer* const made[] = { &r.buf_solid_nodes, &r.buf_guide_nodes, &r.buf_mesh_volumes };
     for (size_t i = 0u; i < 3u; ++i) malphas_vk_destroy_bda_buffer(&r, made[i]);
+    meshes[0].bounds.max_p[0] = 40.0f; /* a box that a clip moves: its bounds hold the path, and its volume the shape */
+    build_mesh_volumes(&r, meshes, 3u);
+    CHECK(assets[0].volume_bda);
+    for (size_t i = 0u; i < 3u; ++i) malphas_vk_destroy_bda_buffer(&r, made[i]);
     g_backed = 0;
     return 0;
 }

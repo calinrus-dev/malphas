@@ -302,6 +302,47 @@ static void put(uint8_t* out, uint64_t value, uint32_t bytes) {
     for (uint32_t i = 0u; i < bytes; ++i) out[i] = (uint8_t)(value >> (8u * i));
 }
 
+/* A rejected clip stays empty in its place, so the next one keeps its index. One after the last valid clip does not count. */
+static int check_clip_index(const uint8_t* clip, size_t size) {
+    static GpuMeshAsset asset;
+    static uint32_t     vertices = VERTICES;
+    static uint8_t      rest[VERTICES * sizeof(GpuVertexAttr32)];
+    static const char* const paths[4] = {"skin/0.mskin", "anim/0.manim", "anim/1.manim", "anim/2.manim"};
+    for (uint32_t bad_size = 8u; bad_size <= size; bad_size += (uint32_t)size - 8u) { /* shorter than a header, and a newer version */
+        static MalphasVkRenderer r;
+        r.mesh_count      = 1u;
+        r.mesh_vcounts    = &vertices;
+        r.buf_mesh_assets = (BdaBuffer){.mapped = &asset, .size = sizeof(asset)};
+        r.buf_verts = r.buf_attrs = (BdaBuffer){.mapped = rest, .size = sizeof(rest)};
+        const uint8_t* const parts[4] = {g_skin, clip, clip, clip};
+        const size_t sizes[4] = {sizeof(g_skin), bad_size, size, bad_size};
+        MpakTocEntryC toc[4];
+        size_t at = sizeof(toc);
+        uint8_t* pack = (uint8_t*)malloc(at + sizeof(g_skin) + 3u * size);
+        CHECK(pack != NULL, "out of memory");
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            const MpakTocEntryC entry = {malphas_fnv1a_64(paths[i], strlen(paths[i])), at, sizes[i], 0u, 0u};
+            uint32_t k = i;
+            for (; k > 0u && toc[k - 1u].path_hash > entry.path_hash; --k) toc[k] = toc[k - 1u];
+            toc[k] = entry;
+            memcpy(pack + at, parts[i], sizes[i]);
+            if ((i == 1u || i == 3u) && bad_size == size) put(pack + at + 8u, MALPHAS_ASSET_VERSION_U32 + 1u, 4u);
+            at += sizes[i];
+        }
+        memcpy(pack, toc, sizeof(toc));
+        const MalphasMpakView view = {.base = pack, .total_size = at, .entry_count = 4u};
+        const int32_t loaded = malphas_vk_skin_load_from_mpak(&r, &view);
+        free(pack);
+        CHECK(loaded == 1 && r.skin->clip_count == 2u, "the clips of a pack moved");
+        const MalphasAnimClipDesc* descs = r.skin->clip_descs;
+        CHECK(descs[0].channel_count == 0u && descs[0].channels_ptr == 0u && descs[0].duration == 0.0f, "a rejected clip is not empty");
+        CHECK(descs[1].channel_count == 2u && descs[1].channels_ptr != 0u, "the clip after a rejected one is not at its index");
+        skin_eval_palette(&r.skin->meshes[0], &r.skin->clips[0], 0.4f, (float*)r.skin->meshes[0].buf_palette[0].mapped);
+        malphas_vk_skin_destroy(&r);
+    }
+    return 0;
+}
+
 int main(void) {
     const uint32_t rounds = MUTATIONS * mutation_scale();
 
@@ -402,7 +443,7 @@ int main(void) {
         || mutate("mskin", load_mskin, g_skin, sizeof(g_skin), sizeof(MskinHeader32) + 4u * JOINTS, rounds)
         || mutate("manim", load_manim, (const uint8_t*)&manim, sizeof(manim), sizeof(manim.header) + sizeof(manim.channels), rounds)
         || mutate("WAV", load_wav, wav, sizeof(wav), 44u, rounds)) return 1;
-    if (check_morph_limit() != 0) return 1;
+    if (check_morph_limit() != 0 || check_clip_index((const uint8_t*)&manim, sizeof(manim)) != 0) return 1;
     if (reject_newer("mpak", load_mpak, (const uint8_t*)&mpak, sizeof(mpak))
         || reject_newer("mmesh", load_mmesh, (const uint8_t*)&mmesh, sizeof(mmesh))
         || reject_newer("mmat", load_mmat, (const uint8_t*)&mmat, sizeof(mmat))
