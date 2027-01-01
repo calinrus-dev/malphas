@@ -37,6 +37,7 @@ from ecs.slab import (
     COL_YAW,
     slab_col_f32,
 )
+from input import INPUT_EVENT_GAMEPAD_AXIS, RawInputEvent, RecordedInput
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_set_sim_running, scene_state_get
 from sim_runtime.replay import (
@@ -48,7 +49,6 @@ from sim_runtime.replay import (
     ReplayCheckpoint,
     ReplayHeader,
     ReplayStatus,
-    ReplayTickEvent,
     ecs_world_state_hash_fnv64,
     replay_decode,
     replay_encode,
@@ -87,14 +87,13 @@ def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
         external_call["free", NoneType](ptr)
 
 
-def _build_scripted_inputs() -> List[ReplayTickEvent]:
-    var events = List[ReplayTickEvent](capacity=TOTAL_TICKS)
+def _build_scripted_inputs() -> List[RecordedInput]:
+    """One event per tick: the actions as its code, the strafe button as a modifier and the stick as its position."""
+    var events = List[RecordedInput](capacity=TOTAL_TICKS)
     for t in range(TOTAL_TICKS):
         var mask: UInt32 = 0
         var ax = Float32(0.0)
         var ay = Float32(0.0)
-        var px = Float32(t) * Float32(0.025) - Float32(1.5)
-        var py = Float32(0.5)
         var btns: UInt32 = 0
         if t >= 4 and t < 40:
             ax = Float32(1.0)
@@ -112,7 +111,7 @@ def _build_scripted_inputs() -> List[ReplayTickEvent]:
             mask |= ACT_BRAKE
         if t >= 60 and t < 90:
             mask |= ACT_SPIN_BOOST
-        events.append(ReplayTickEvent(UInt32(t), mask, ax, ay, px, py, btns, 0))
+        events.append(RecordedInput(UInt32(t), btns, RawInputEvent(INPUT_EVENT_GAMEPAD_AXIS, mask, ax, ay)))
     return events^
 
 
@@ -152,9 +151,10 @@ def _set_entity_yaw(mut world: World, eid: UInt64, yaw: Float32):
 def _apply_input_and_step(
     mut world: World,
     ids: List[UInt64],
-    ev: ReplayTickEvent,
+    ev: RecordedInput,
     dt: Float32,
 ):
+    var actions = ev.event.code
     var hero = ids[1]
     var partner = ids[2]
     var rec_h = world.raw().entities()[unsafe_offset=Int(entity_index(hero))]
@@ -164,21 +164,21 @@ def _apply_input_and_step(
     var vz_h = slab_col_f32(rec_h.slab_ptr, COL_VEL_Z)
     var yaw_h = slab_col_f32(rec_h.slab_ptr, COL_YAW)
 
-    vx_h[unsafe_offset=rh] += ev.axis_x * Float32(4.0) * dt
-    vz_h[unsafe_offset=rh] += ev.axis_y * Float32(3.5) * dt
-    if (ev.action_mask & ACT_IMPULSE_Y) != 0:
+    vx_h[unsafe_offset=rh] += ev.event.x * Float32(4.0) * dt
+    vz_h[unsafe_offset=rh] += ev.event.y * Float32(3.5) * dt
+    if (actions & ACT_IMPULSE_Y) != 0:
         vy_h[unsafe_offset=rh] += Float32(6.0)
-    if (ev.action_mask & ACT_BRAKE) != 0:
+    if (actions & ACT_BRAKE) != 0:
         vx_h[unsafe_offset=rh] *= Float32(0.5)
         vz_h[unsafe_offset=rh] *= Float32(0.5)
-    var spin_rate = Float32(2.0) if (ev.action_mask & ACT_SPIN_BOOST) != 0 else Float32(0.5)
-    yaw_h[unsafe_offset=rh] += (spin_rate + ev.pointer_x * Float32(0.25)) * dt
+    var spin_rate = Float32(2.0) if (actions & ACT_SPIN_BOOST) != 0 else Float32(0.5)
+    yaw_h[unsafe_offset=rh] += spin_rate * dt
     vy_h[unsafe_offset=rh] -= Float32(9.81) * dt
 
-    if (ev.buttons & BTN_STRAFE) != 0:
+    if (ev.modifiers & BTN_STRAFE) != 0:
         var rec_p = world.raw().entities()[unsafe_offset=Int(entity_index(partner))]
         var rp = Int(rec_p.row_in_slab)
-        slab_col_f32(rec_p.slab_ptr, COL_VEL_X)[unsafe_offset=rp] -= ev.axis_x * Float32(2.0) * dt
+        slab_col_f32(rec_p.slab_ptr, COL_VEL_X)[unsafe_offset=rp] -= ev.event.x * Float32(2.0) * dt
 
     _ = scene_step_simulation(world, dt, UInt64(ev.tick), None, False, False)
 
@@ -190,7 +190,7 @@ def _apply_input_and_step(
 
 
 def _run_session(
-    events: List[ReplayTickEvent],
+    events: List[RecordedInput],
     capture_snapshot: Bool,
     mut out_snap_buf: List[UInt8],
     mut out_snap_bytes: UInt64,
@@ -315,7 +315,7 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
     assert_equal(written, need)
 
     var dec_hdr = ReplayHeader.empty()
-    var dec_events = List[ReplayTickEvent](length=TOTAL_TICKS, fill=ReplayTickEvent.empty())
+    var dec_events = List[RecordedInput](length=TOTAL_TICKS, fill=RecordedInput(0, 0, RawInputEvent(0, 0, 0.0, 0.0)))
     var dec_cps = List[ReplayCheckpoint](length=len(cps_a), fill=ReplayCheckpoint.empty())
 
     assert_true(replay_decode(Span(bin)[: REPLAY_HEADER_BYTES - 1], dec_hdr, Span(dec_events), Span(dec_cps)) == ReplayStatus.err_corrupt)
@@ -339,11 +339,12 @@ def test_deterministic_replay_and_midrun_snapshot() raises:
     assert_equal(dec_hdr.tick_count, UInt32(TOTAL_TICKS))
     assert_equal(dec_hdr.initial_hash, init_a)
     assert_equal(dec_hdr.final_hash, final_a)
-    assert_equal(dec_events[52].action_mask, events[52].action_mask)
+    assert_equal(dec_events[52].event.code, ACT_IMPULSE_Y)
+    assert_equal(dec_events[52].modifiers, BTN_STRAFE)
     assert_equal(dec_cps[len(cps_a) - 1].state_hash, cps_a[len(cps_a) - 1].state_hash)
 
     # Perturb a single input tick (tick 47) -> checkpoint verifier detects exact mismatch at tick 59!
-    dec_events[47].axis_x += Float32(0.001)
+    dec_events[47].event.x += Float32(0.001)
     var init_p: UInt64 = 0
     var final_p: UInt64 = 0
     var cps_perturbed = _run_session(dec_events, False, dummy_snap, dummy_bytes, init_p, final_p)

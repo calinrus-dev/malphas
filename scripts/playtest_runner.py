@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import Any
 
-from malphas_ctl import _capture_path, _ipc_request, _parse_ppm_p6, _write_png_rgb, advance_play
+from malphas_ctl import STALL_S, _capture_path, _ipc_request, _parse_ppm_p6, _write_png_rgb, advance_play
 from project_build import _with_systems, build_systems
 
 Ask = Callable[[dict[str, Any]], dict[str, Any]]  # Sends one request to the editor and returns its reply.
@@ -51,7 +51,9 @@ STEPS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "restart": (_is_count, "a positive integer"),
     "capture": (lambda value: isinstance(value, str) and value.endswith(".png"), "the name of a .png file"),
     "tool": (lambda value: isinstance(value, str) and value != "", "the name of an editor tool"),
+    "replay": (lambda value: isinstance(value, str) and value != "", "the name of a recording without .mlrp"),
 }
+OPTIONS = {"ticks": {"keys"}, "replay": {"hashes"}}
 
 
 def load_script(path: Path) -> dict[str, Any]:
@@ -70,13 +72,15 @@ def load_script(path: Path) -> dict[str, Any]:
         accepts, takes = STEPS[verb]
         if not accepts(step[verb]):
             raise ValueError(f"step {number}: `{verb}` takes {takes}")
-        extra = step.keys() - {verb, *(("keys",) if verb == "ticks" else ())}
+        extra = step.keys() - {verb} - OPTIONS.get(verb, set())
         if extra and verb != "tool":
             raise ValueError(f"step {number}: `{verb}` does not take `{min(extra)}`")
         keys = step.get("keys", []) if verb == "ticks" else []
         if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
             raise ValueError(f"step {number}: `keys` takes a list of key names")
-        started = step[verb] if verb == "play" else started
+        if verb == "replay" and not isinstance(step.get("hashes", False), bool):
+            raise ValueError(f"step {number}: `hashes` takes true or false")
+        started = step[verb] if verb == "play" else started or verb == "replay"
         if not started and (verb in ("ticks", "restart") or verb == "expect" and "role" in step[verb]):
             raise ValueError(f'step {number}: `{verb}` needs {{"play": true}} before it')
     return script
@@ -106,10 +110,26 @@ class Playtest:
             raise ValueError(f"`{role}` has no finite position")
         return found[0]["position"]
 
-    def begin(self) -> None:
+    def begin(self, tool: str = "play_toggle", **arguments: Any) -> None:
         """Starts Play paused at tick 0 and records the start position of every role in the script."""
-        self.send("play_toggle", paused=True)
+        self.send(tool, **arguments, paused=True)
         self.start = {role: self.position(role) for role in self.roles}
+
+    def replay(self, name: str, hashes: bool) -> None:
+        """Plays a recording to its end, where the editor pauses. Fails after STALL_S without a tick."""
+        self.begin("play_replay", name=name, check=hashes)
+        self.send("play_toggle")
+        ran, deadline = -1, 0.0
+        while (tape := self.send("play_state")["tape"])["mode"] == "replaying":
+            if tape["ticks"] != ran:
+                ran, deadline = tape["ticks"], time.monotonic() + STALL_S
+            elif time.monotonic() > deadline:
+                break
+            time.sleep(0.01)
+        self.ticks += tape["ticks"]
+        if tape["mode"] != "replayed":
+            problem = {"diverged": "differs", "replaying": "stalled"}.get(tape["mode"], "ended early")
+            raise ValueError(f"the replay of `{name}` {problem} at tick {tape['ticks']}")
 
     def expect(self, role: str = "", axis: str = "x", delta: float = 0.0, tolerance: float = 0.01, errors: int | None = None) -> None:
         if role:
@@ -139,6 +159,8 @@ class Playtest:
             self.ticks += step["ticks"]
         elif "expect" in step:
             self.expect(**step["expect"])
+        elif "replay" in step:
+            self.replay(step["replay"], step.get("hashes", False))
         elif "capture" in step:
             self.capture(Path(step["capture"]))
         elif "tool" in step:

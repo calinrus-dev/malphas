@@ -293,7 +293,7 @@ class MalphasMcpSessionTests(unittest.TestCase):
     def _session(self, sid: str):
         return self.mcp.MalphasMcpSession(str(self.tmp / "s.sock"), session_id=sid)
 
-    def _tool(self, session, name: str, **arguments: object) -> dict:
+    def _tool(self, session, name: str, /, **arguments: object) -> dict:
         reply = session.handle_message(_call(1, name, arguments))
         return json.loads(reply["result"]["content"][0]["text"]) if "result" in reply else reply
 
@@ -444,6 +444,21 @@ class MalphasMcpSessionTests(unittest.TestCase):
         ])
         for limit in (0, 65):
             self.assertEqual(self._tool(self.a, "malphas_read_log", limit=limit)["error"]["code"], -32602)
+
+    def test_recording_and_replay_reach_the_editor(self) -> None:
+        self._tool(self.a, "malphas_play_record", name="walk")
+        self._tool(self.a, "malphas_play_replay", name="walk", check=False, paused=True)
+        self._scene(self.a, "play_replay", name="walk", check=False)
+        sent = [{key: value for key, value in request.items() if key != "session_id"} for request in self.srv.received]
+        self.assertEqual(sent, [
+            {"tool": "play_record", "name": "walk"}, {"tool": "play_replay", "name": "walk", "check": False, "paused": True},
+            {"tool": "play_replay", "name": "walk", "check": False},
+        ])
+        for name, arguments in (
+            ("record", {}), ("record", {"name": "walk", "check": True}), ("record", {"name": True}),
+            ("replay", {"name": "walk", "check": 1}), ("replay", {"name": "walk", "paused": "yes"}),
+        ):
+            self.assertEqual(self._tool(self.a, f"malphas_play_{name}", **arguments)["error"]["code"], -32602, arguments)
 
     def test_component_and_role_tools_reach_the_editor(self) -> None:
         steps = [

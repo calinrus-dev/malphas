@@ -59,6 +59,8 @@ comptime CMD_ANIM_CUE: UInt16 = 58
 comptime CMD_IMPORT_GLB: UInt16 = 59  # The file at EditorWorldState.import_path
 comptime CMD_REMOVE_COMPONENT: UInt16 = 60  # arg0: component id
 comptime CMD_UNBIND_ROLE: UInt16 = 61  # arg0, arg1: the role, as in CMD_BIND_ROLE
+comptime CMD_PLAY_RECORD: UInt16 = 62  # Starts Play. arg0: 1 = paused. The file is EditorWorldState.tape_file
+comptime CMD_PLAY_REPLAY: UInt16 = 63  # The same. arg1: 1 = compare the state hashes
 
 comptime MAX_STEP_TICKS: UInt32 = 600  # Per agent request: 10 s of game time.
 
@@ -85,6 +87,7 @@ comptime CMD_ERR_UNSAVED: UInt32 = 7
 comptime CMD_ERR_FILE_EXISTS: UInt32 = 8
 comptime CMD_ERR_SCENE_NAME: UInt32 = 9
 comptime CMD_ERR_NOT_PLAYING: UInt32 = 10
+comptime CMD_ERR_TAPE_ACTIVE: UInt32 = 11
 
 
 @fieldwise_init

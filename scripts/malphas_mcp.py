@@ -39,7 +39,7 @@ MAX_FRAME_BYTES = 1 << 20
 
 # Top-level arguments read by the Workbench command parser and the PAL read tools.
 SCENE_ARG_KEYS = frozenset(
-    """accent_hex action after axis blend bone clip comp_id component confirm dist enabled entity_id field field_idx hex id
+    """accent_hex action after axis blend bone check clip comp_id component confirm dist enabled entity_id field field_idx hex id
     keep_world keys kind label light limit max_w mode name offset ortho_zoom parent_id path paused pitch prefab role roll scale
     scope section slot target target_x target_y target_z ticks time value visible weight x y yaw z""".split()
 )
@@ -56,7 +56,7 @@ HISTORY_TOOLS = frozenset(
 VIEW_TOOLS = frozenset(
     """checkpoint_list file_history focus_selected inspect_entity inspect_scene list_files play_state play_step play_stop play_toggle
     read_file read_log save_scene set_camera set_inspector_section set_material_preview set_scene_icons set_selection
-    set_sirius_gi set_theme set_view_mode spatial_view""".split()
+    set_sirius_gi set_theme set_view_mode spatial_view play_record play_replay""".split()
 )
 # The editor may still run a request that ended with one of these.
 UNCERTAIN_ERRORS = ("ipc_error", "editor_tool_timeout", "cancelled", "empty_ipc_reply", "invalid_json_reply")
@@ -68,7 +68,13 @@ SECRET_NAMES = (
     "*.pfx",
 )
 READ_ONLY_NAMES = (".github", ".claude", ".mcp.json")
-_JSON_TYPES = {"integer": int, "string": str, "object": dict, "array": list}
+_JSON_TYPES = {"boolean": bool, "integer": int, "string": str, "object": dict, "array": list}
+
+
+def _tape_schema(**extra: dict[str, Any]) -> dict[str, Any]:
+    properties = {"name": {"type": "string"}, "paused": {"type": "boolean", "default": False}, **extra}
+    return {"type": "object", "properties": properties, "required": ["name"], "additionalProperties": False}
+
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -149,9 +155,21 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "malphas_play_record",
+        "description": "Start Play in the open scene and record its input. play_stop writes `name`.mlrp in the project folder, in "
+        "place of an older one. With `paused`, play_toggle starts tick 0.",
+        "inputSchema": _tape_schema(),
+    },
+    {
+        "name": "malphas_play_replay",
+        "description": "Start Play in the open scene with the input of `name`.mlrp, at normal speed. Poll malphas_play_state until "
+        "tape.mode is replayed or diverged. `check` compares the state hashes, which only hold for the build that recorded them.",
+        "inputSchema": _tape_schema(check={"type": "boolean", "default": True}),
+    },
+    {
         "name": "malphas_play_state",
-        "description": "Read the Play session: tick, systems generation and status, a hash of the world state, error count, and the "
-        "position and velocity of the entity bound to `role`, or of every bound role.",
+        "description": "Read the Play session: tick, systems generation and status, its recording or replay (`tape`), a hash of the "
+        "world state, error count, and the position and velocity of the entity bound to `role`, or of every bound role.",
         "inputSchema": {
             "type": "object",
             "properties": {"role": {"type": "string"}},
@@ -228,7 +246,7 @@ def _argument_error(name: str, arguments: dict[str, Any]) -> str | None:
         if key not in properties:
             return f"unknown argument: {key}"
         kind = properties[key]["type"]
-        if not isinstance(value, _JSON_TYPES[kind]) or isinstance(value, bool):
+        if not isinstance(value, _JSON_TYPES[kind]) or isinstance(value, bool) != (kind == "boolean"):
             return f"argument {key} must be of type {kind}"
         if kind == "array" and not all(isinstance(item, str) for item in value):
             return f"argument {key} must list strings"
@@ -434,7 +452,7 @@ class MalphasMcpSession:
             return self._text_result(self._scene_request({"tool": tool, **args}))
         if name == "malphas_play_step":
             return self._text_result(advance_play(self._call_ipc, arguments.get("ticks", 1), arguments.get("keys", ())))
-        if name in ("malphas_play_state", "malphas_read_log"):
+        if name in ("malphas_play_record", "malphas_play_replay", "malphas_play_state", "malphas_read_log"):
             return self._text_result(self._call_ipc({"tool": name.removeprefix("malphas_"), **arguments}))
         if name == "malphas_checkpoint_save":
             label = str(arguments.get("label", "mcp"))

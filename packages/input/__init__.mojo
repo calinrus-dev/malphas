@@ -1,4 +1,4 @@
-"""Standalone Mojo 1.3 Action/Axis Input & Deterministic Replay Library (zero internal dependencies)."""
+"""Standalone Mojo 1.3 Action/Axis Input Library (zero internal dependencies)."""
 
 from .input import (
     INPUT_CTX_GAMEPLAY,
@@ -80,22 +80,8 @@ from .input import (
 from .replay import (
     FNV64_OFFSET_BASIS,
     FNV64_PRIME,
-    REPLAY_MAGIC,
-    REPLAY_MAX_CHECKPOINTS,
-    REPLAY_MAX_EVENTS,
-    REPLAY_VERSION,
     RecordedInput,
-    ReplayCheckpoint,
-    ReplayHeader,
-    ReplayMode,
-    ReplayRecord,
-    ReplayStatus,
-    ReplayStream,
-    fnv1a_64_bytes,
-    fnv1a_64_init,
-    fnv1a_64_mix_f32,
     fnv1a_64_mix_u32,
     fnv1a_64_mix_u64,
     fnv1a_64_mix_u8,
-    verify_replay_layouts,
 )

@@ -1,3 +1,4 @@
+from std.benchmark import keep
 from std.memory import OpaquePointer
 from abi.host import AllocPagesFn, FrameState, FreePagesFn, HostIoTable, HostRenderTable
 from anim_runtime.skin_runtime import skin_runtime_rewind
@@ -27,11 +28,12 @@ from physics import (
 )
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
-    LogText, component_note, make_third_person_input_map, scene_name, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
+    LogText, SessionTape, TapeMode, component_note, make_third_person_input_map, scene_name, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
     sim_release_voxels, sim_unbind_project_components, sim_world_destroy,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY, MeshAssetLoad
 from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
+from sim_runtime.replay import sim_state_hash
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, migrate_scene, scene_schema_table, sim_next_note
 from ui.ui import UiRect, rgba8, ui_line_2d
 from vfs.vfs import (
@@ -107,6 +109,7 @@ def pie_destroy(mut state: EditorWorldState, free_fn: FreePagesFn):
     state.pie_snapshot_ptr = 0
     state.pie_snapshot_cap = 0
     state.hud_buffer.release(free_fn)
+    state.tape.release(free_fn)
     state.pie_authored.destroy_in_place()
 
 
@@ -228,9 +231,59 @@ def pie_enter(
     return True
 
 
+def drop_play_keys(mut state: EditorWorldState):
+    """Forgets the input that no tick has read. A replay only forgets what its recording did."""
+    if state.tape.mode == TapeMode.replaying: return
+    state.tape.drop()
+    state.clock.drop_input(state.play_keys)
+
+
+def start_tape(
+    mut state: EditorWorldState, mut frame: FrameState, replay: Bool, check: Bool, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> StaticString:
+    """Starts Play in the open scene with the recording `tape_file`. Returns why it did not."""
+    var io = frame.io_table()
+    if not io or state.document.project.length == 0: return "Open a project to record or replay Play"
+    var tape = SessionTape(); var problem = StaticString("")
+    if replay:
+        var path = state.document.project.path(state.tape_file.ptr(), state.tape_file.length)
+        problem = tape.load(io.value(), path.unsafe_ptr().as_imm(), check, alloc_fn, free_fn)
+        keep(path)
+    elif tape.make_room(alloc_fn, free_fn): tape.mode = TapeMode.recording
+    else: problem = "Out of memory for the recording"
+    if not problem and not pie_enter(state, alloc_fn, free_fn, frame.render_table()): problem = "Play did not start"
+    if problem:
+        tape.release(free_fn)
+    else:
+        state.tape = tape^
+        editor_set_status(state, "Replaying a recording" if replay else "Recording. Stop saves it")
+    return problem
+
+
+def end_tape(mut state: EditorWorldState, frame: FrameState, stopping: Bool = False):
+    """Saves a recording, or pauses the game after a replay. Call it while the world is that of the last tick."""
+    var recorded = state.tape.mode == TapeMode.recording
+    state.tape.finish(sim_state_hash(state.ecs, state.physics, state.skin, state.clock.ticks))
+    if not recorded and not stopping and state.mode == EDITOR_MODE_PLAY: pie_toggle_pause(state)
+    var note = LabelText[95](); var failed = state.tape.mode == TapeMode.diverged
+    if recorded:
+        var path = state.document.project.path(state.tape_file.ptr(), state.tape_file.length)
+        failed = not state.tape.save(frame.io_table().value(), path.unsafe_ptr().as_imm(), state.ecs._alloc, state.ecs._free)
+        keep(path)
+        if failed: state.tape.mode = TapeMode.idle
+        note.text("Cannot write " if failed else ("Recorded " if stopping else "Recording is full. Saved "))
+    elif failed:
+        note.text("Differs at tick "); note.u64(UInt64(state.tape.mismatch)); note.text(" from ")
+    else:
+        note.text("Replayed " if state.tape.mode == TapeMode.replayed else "Stopped the replay of ")
+    note.text(state.tape_file.span())
+    state.tape.release(state.ecs._free)
+    editor_set_status(state, StringSpan(unsafe_from_utf8=note.span()), LOG_ERR if failed else LOG_INFO)
+
+
 def pie_toggle_pause(mut state: EditorWorldState):
     state.pie_steps = 0
-    state.clock.drop_input(state.play_keys)
+    drop_play_keys(state)
     if state.mode == EDITOR_MODE_PLAY:
         state.mode = EDITOR_MODE_PAUSED
         scene_set_sim_running(state.ecs, 0)
@@ -291,6 +344,7 @@ def pie_stop(
         scene_set_sim_running(state.ecs, 0)
         editor_set_status(state, "Stop failed. Original scene unavailable", LOG_ERR)
         return False
+    if state.tape.active(): end_tape(state, frame, stopping=True)
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     _keep_registrations(state, alloc_fn, free_fn)

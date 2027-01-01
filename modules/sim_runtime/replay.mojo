@@ -7,7 +7,7 @@ and pointer-free deterministic FNV-1a 64-bit world hashing in entity slot order.
 from std.memory import bitcast
 from std.reflection import reflect
 from std.sys import size_of
-from input import FNV64_OFFSET_BASIS, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
+from input import FNV64_OFFSET_BASIS, RawInputEvent, RecordedInput, fnv1a_64_mix_u8, fnv1a_64_mix_u32, fnv1a_64_mix_u64
 from anim_runtime.skin_runtime import SKIN_RUNTIME_POSES, SkinRuntime, _has_pose, skin_runtime_get_slot, skin_runtime_state
 from ecs import World
 from ecs.archetype import INVALID_ENTITY, make_entity_id
@@ -32,9 +32,9 @@ from scene.scene_components import LevelColliderRef
 from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 
 comptime REPLAY_MAGIC: UInt64 = 0x3130303050524C4D  # "MLRP0001"
-comptime REPLAY_VERSION: UInt32 = 1
+comptime REPLAY_VERSION: UInt32 = 2
 comptime REPLAY_HEADER_BYTES: Int = 64
-comptime REPLAY_EVENT_BYTES: Int = 32
+comptime REPLAY_EVENT_BYTES: Int = 24
 comptime REPLAY_CHECKPOINT_BYTES: Int = 24
 
 
@@ -61,7 +61,7 @@ struct ReplayHeader(Copyable, Movable, TrivialRegisterPassable):
     var checkpoint_count: UInt32
     var initial_hash: UInt64
     var final_hash: UInt64
-    var payload_hash: UInt64
+    var payload_hash: UInt64  # Of the whole file except this field
 
     @staticmethod
     @always_inline
@@ -70,24 +70,6 @@ struct ReplayHeader(Copyable, Movable, TrivialRegisterPassable):
             REPLAY_MAGIC, REPLAY_VERSION, Float32(1.0 / 60.0), 0,
             0, 0, 0, 0, FNV64_OFFSET_BASIS, FNV64_OFFSET_BASIS, FNV64_OFFSET_BASIS,
         )
-
-
-@fieldwise_init
-struct ReplayTickEvent(Copyable, Movable, TrivialRegisterPassable):
-    """32-byte fixed-layout deterministic tick input snapshot."""
-    var tick: UInt32
-    var action_mask: UInt32
-    var axis_x: Float32
-    var axis_y: Float32
-    var pointer_x: Float32
-    var pointer_y: Float32
-    var buttons: UInt32
-    var pad: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty(tick: UInt32 = 0) -> Self:
-        return Self(tick, 0, 0.0, 0.0, 0.0, 0.0, 0, 0)
 
 
 @fieldwise_init
@@ -132,11 +114,12 @@ def replay_fnv64_mix_f32(h_in: UInt64, v: Float32) -> UInt64:
 
 
 @always_inline
-def _fnv64_records(data: Span[UInt8, _]) -> UInt64:
-    """FNV-1a over the bytes of records whose fields are all 4-byte words."""
+def _fnv64_file(data: Span[UInt8, _]) -> UInt64:
+    """FNV-1a over the 4-byte words of a file, except the hash at the end of its header."""
     var h = FNV64_OFFSET_BASIS
     for off in range(0, len(data), 4):
-        h = replay_fnv64_mix_u32(h, _get_u32_le(data, off))
+        if off < REPLAY_HEADER_BYTES - 8 or off >= REPLAY_HEADER_BYTES:
+            h = replay_fnv64_mix_u32(h, _get_u32_le(data, off))
     return h
 
 
@@ -339,12 +322,12 @@ def replay_encoded_size(event_count: Int, checkpoint_count: Int) -> Int:
 
 def replay_encode[o: MutOrigin, //](
     header: ReplayHeader,
-    events: Span[ReplayTickEvent, _],
+    events: Span[RecordedInput, _],
     checkpoints: Span[ReplayCheckpoint, _],
     dst: Span[UInt8, o],
     mut out_written: Int,
 ) -> ReplayStatus:
-    """Serializes header, tick events, and checkpoints into a caller-provided byte buffer."""
+    """Serializes header, input events, and checkpoints into a caller-provided byte buffer."""
     out_written = 0
     var total = replay_encoded_size(len(events), len(checkpoints))
     guard total <= len(dst) else:
@@ -352,10 +335,9 @@ def replay_encode[o: MutOrigin, //](
     var off = REPLAY_HEADER_BYTES
     for i in range(len(events)):
         var ev = events[i]
-        _put_u32_le(dst, off + 0, ev.tick); _put_u32_le(dst, off + 4, ev.action_mask)
-        _put_f32_le(dst, off + 8, ev.axis_x); _put_f32_le(dst, off + 12, ev.axis_y)
-        _put_f32_le(dst, off + 16, ev.pointer_x); _put_f32_le(dst, off + 20, ev.pointer_y)
-        _put_u32_le(dst, off + 24, ev.buttons); _put_u32_le(dst, off + 28, ev.pad)
+        _put_u32_le(dst, off + 0, ev.tick); _put_u32_le(dst, off + 4, ev.modifiers)
+        _put_u32_le(dst, off + 8, ev.event.kind); _put_u32_le(dst, off + 12, ev.event.code)
+        _put_f32_le(dst, off + 16, ev.event.x); _put_f32_le(dst, off + 20, ev.event.y)
         off += REPLAY_EVENT_BYTES
     for i in range(len(checkpoints)):
         var cp = checkpoints[i]
@@ -363,13 +345,12 @@ def replay_encode[o: MutOrigin, //](
         _put_u64_le(dst, off + 8, cp.state_hash); _put_f32_le(dst, off + 16, cp.sim_time)
         _put_u32_le(dst, off + 20, cp.pad)
         off += REPLAY_CHECKPOINT_BYTES
-    var payload_hash = _fnv64_records(dst[REPLAY_HEADER_BYTES:total])
     _put_u64_le(dst, 0, REPLAY_MAGIC); _put_u32_le(dst, 8, REPLAY_VERSION)
     _put_f32_le(dst, 12, header.fixed_dt); _put_u64_le(dst, 16, header.seed)
     _put_u32_le(dst, 24, header.tick_count); _put_u32_le(dst, 28, header.checkpoint_interval)
     _put_u32_le(dst, 32, UInt32(len(events))); _put_u32_le(dst, 36, UInt32(len(checkpoints)))
     _put_u64_le(dst, 40, header.initial_hash); _put_u64_le(dst, 48, header.final_hash)
-    _put_u64_le(dst, 56, payload_hash)
+    _put_u64_le(dst, 56, _fnv64_file(dst[:total]))
     out_written = total
     return ReplayStatus.ok
 
@@ -377,10 +358,11 @@ def replay_encode[o: MutOrigin, //](
 def replay_decode[eo: MutOrigin, co: MutOrigin, //](
     src: Span[UInt8, _],
     mut out_header: ReplayHeader,
-    out_events: Span[ReplayTickEvent, eo],
+    out_events: Span[RecordedInput, eo],
     out_checkpoints: Span[ReplayCheckpoint, co],
 ) -> ReplayStatus:
-    """Deserializes and FNV-64-verifies a canonical replay buffer into caller storage."""
+    """Deserializes and FNV-64-verifies a canonical replay buffer into caller storage. After `err_overflow`, the file is
+    sound and `out_header` has the counts that the caller needs room for."""
     out_header = ReplayHeader.empty()
     guard len(src) >= REPLAY_HEADER_BYTES else:
         return ReplayStatus.err_corrupt
@@ -398,20 +380,24 @@ def replay_decode[eo: MutOrigin, co: MutOrigin, //](
     guard total >= REPLAY_HEADER_BYTES and len(src) >= total else:
         return ReplayStatus.err_corrupt
 
-    var actual_payload_hash = _fnv64_records(src[REPLAY_HEADER_BYTES:total])
-    guard actual_payload_hash == _get_u64_le(src, 56) else:
+    var actual_hash = _fnv64_file(src[:total])
+    guard actual_hash == _get_u64_le(src, 56) else:
         return ReplayStatus.err_corrupt
+    out_header = ReplayHeader(
+        magic, version, _get_f32_le(src, 12), _get_u64_le(src, 16),
+        _get_u32_le(src, 24), _get_u32_le(src, 28), UInt32(ev_cnt), UInt32(cp_cnt),
+        _get_u64_le(src, 40), _get_u64_le(src, 48), actual_hash,
+    )
 
     guard ev_cnt <= len(out_events) and cp_cnt <= len(out_checkpoints) else:
         return ReplayStatus.err_overflow
 
     var off = REPLAY_HEADER_BYTES
     for i in range(ev_cnt):
-        out_events[i] = ReplayTickEvent(
-            _get_u32_le(src, off + 0), _get_u32_le(src, off + 4),
-            _get_f32_le(src, off + 8), _get_f32_le(src, off + 12),
-            _get_f32_le(src, off + 16), _get_f32_le(src, off + 20),
-            _get_u32_le(src, off + 24), _get_u32_le(src, off + 28),
+        out_events[i] = RecordedInput(
+            _get_u32_le(src, off + 0), _get_u32_le(src, off + 4), RawInputEvent(
+                _get_u32_le(src, off + 8), _get_u32_le(src, off + 12), _get_f32_le(src, off + 16), _get_f32_le(src, off + 20),
+            ),
         )
         off += REPLAY_EVENT_BYTES
 
@@ -422,12 +408,6 @@ def replay_decode[eo: MutOrigin, co: MutOrigin, //](
             _get_u32_le(src, off + 20),
         )
         off += REPLAY_CHECKPOINT_BYTES
-
-    out_header = ReplayHeader(
-        magic, version, _get_f32_le(src, 12), _get_u64_le(src, 16),
-        _get_u32_le(src, 24), _get_u32_le(src, 28), UInt32(ev_cnt), UInt32(cp_cnt),
-        _get_u64_le(src, 40), _get_u64_le(src, 48), actual_payload_hash,
-    )
     return ReplayStatus.ok
 
 
@@ -454,5 +434,5 @@ def replay_verify_checkpoints(
 def verify_replay_layouts():
     """Compile-time ABI layout assertions for replay binary records."""
     comptime assert size_of[ReplayHeader]() == REPLAY_HEADER_BYTES, "ReplayHeader must be 64 bytes"
-    comptime assert size_of[ReplayTickEvent]() == REPLAY_EVENT_BYTES, "ReplayTickEvent must be 32 bytes"
+    comptime assert size_of[RecordedInput]() == REPLAY_EVENT_BYTES, "RecordedInput must be 24 bytes"
     comptime assert size_of[ReplayCheckpoint]() == REPLAY_CHECKPOINT_BYTES, "ReplayCheckpoint must be 24 bytes"

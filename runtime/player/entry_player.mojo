@@ -50,7 +50,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SimClock, SimHost, make_third_person_input_map,
+    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SessionTape, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
@@ -487,8 +487,9 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     if wp[].project_mode != 0 and (fp[].frame_flags & FRAME_FLAG_PROJECT) != 0 and fp[].io_table_ptr != 0:
         game.service = _project_service(fp[])
         game.root = _project_root(game.service.value()).unsafe_origin_cast[ImmUntrackedOrigin]()
+    var tape = SessionTape()  # The Player records nothing.
     var ticks = sim_step_frame(
-        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[], game, fp[].dt_seconds,
+        wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, tape, fp[], game, fp[].dt_seconds,
     )
     if ticks > 0 and game.service:
         _log_tick(wp[], h, game.service.value())

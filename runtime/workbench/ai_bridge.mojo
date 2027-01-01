@@ -29,6 +29,7 @@ from workbench.light_properties import light_property_command
 from workbench.rotation import DEGREES, object_angles
 from ui.ui import ui_parse_hex_color
 from workbench.documents import agent_file_action
+from workbench.project import valid_scene_name
 from scene.scene_components import rhi_lookup_scene_comp_ids
 from workbench.play_query import LOG_NEWEST, LOG_PAGE_LINES, ai_serialize_log_json, ai_serialize_play_state_json
 from workbench.scene_query import SCENE_PAGE_SIZE, ai_serialize_entity_json, ai_serialize_scene_json
@@ -38,13 +39,13 @@ from workbench.command_types import CMD_FLAG_HAS_SLOT, MAX_STEP_TICKS
 from workbench.commands import (
     CMD_SET_SCENE_CHOICE, CMD_SET_MATERIAL_PREVIEW, CMD_SET_INSPECTOR_SECTION, CMD_SET_SCENE_ICONS,
     CMD_ERR_FILE_EXISTS, CMD_ERR_SCENE_NAME, CMD_ERR_INVALID_ENTITY, CMD_ERR_NON_FINITE,
-    CMD_ERR_NOT_PLAYING, CMD_ERR_PIE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
+    CMD_ERR_NOT_PLAYING, CMD_ERR_PIE_ACTIVE, CMD_ERR_TAPE_ACTIVE, CMD_ERR_WRITES_LOCKED, CMD_ERR_UNSAVED,
     CMD_CHECKPOINT_RESTORE, CMD_CHECKPOINT_SAVE, CMD_CYCLE_MATERIAL, CMD_DELETE, CMD_DUPLICATE,
     CMD_FLAG_HAS_ACCENT, CMD_FLAG_HAS_LIGHT, CMD_FLAG_HAS_SCALE,
     CMD_FLAG_HAS_X, CMD_FLAG_HAS_Y, CMD_FLAG_HAS_YAW, CMD_FLAG_HAS_Z,
     CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
     CMD_ALIGN, CMD_BIND_ROLE, CMD_UNBIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
-    CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
+    CMD_PLAY_RECORD, CMD_PLAY_REPLAY, CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
     CMD_ANIM_CUE, CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
     CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
@@ -54,6 +55,7 @@ from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.state import (
     AI_ROLE_ASSISTANT, AI_ROLE_TOOL,
     CHECKPOINT_MAX_SLOTS,
+    EDITOR_MODE_EDIT,
     LOG_INFO,
     LOG_WARN,
     VIEW_MODE_2D, VIEW_MODE_3D, VIEW_MODE_UI,
@@ -85,6 +87,7 @@ def _err_str(code: UInt32) -> StaticString:
     if code == CMD_ERR_WRITES_LOCKED: return "writes_locked"
     if code == CMD_ERR_PIE_ACTIVE: return "pie_active"
     if code == CMD_ERR_NOT_PLAYING: return "not_playing"
+    if code == CMD_ERR_TAPE_ACTIVE: return "tape_active"
     if code == CMD_ERR_INVALID_ENTITY: return "invalid_entity"
     if code == CMD_ERR_UNSAVED: return "unsaved_changes"
     if code == CMD_ERR_SCENE_NAME: return "invalid_scene_name"
@@ -531,6 +534,17 @@ def ai_execute_tool_json(
         known = paused >= 0; cmd.arg0 = UInt32(max(paused, 0))
     elif tool == "play_stop":
         cmd.kind = CMD_PLAY_STOP
+    elif tool == "play_record" or tool == "play_replay":
+        cmd.kind = CMD_PLAY_RECORD if tool == "play_record" else CMD_PLAY_REPLAY
+        var name = json_text[40](req_ptr, req_len, "name", unique=True)
+        var paused = parse_opt_bool_arg(req_ptr, req_len, "paused")
+        var check = parse_opt_bool_arg(req_ptr, req_len, "check", tool == "play_replay")
+        known = valid_scene_name(name.ptr(), name.length) and paused >= 0 and check >= 0
+        known = known and (check == 0 or tool == "play_replay")  # A recording has nothing to compare.
+        cmd.arg0 = UInt32(max(paused, 0)); cmd.arg1 = UInt32(max(check, 0))
+        if known and state.mode == EDITOR_MODE_EDIT:  # Play still needs the file of its own tape.
+            state.tape_file = LabelText[40]()
+            state.tape_file.text(name.span()); state.tape_file.text(".mlrp")
     elif tool == "play_step":
         cmd.kind = CMD_PLAY_STEP
         cmd.arg0 = 1
@@ -647,6 +661,7 @@ def ai_execute_tool_json(
     elif (
         cmd.kind != CMD_SET_SIRIUS_GI and cmd.kind != CMD_SET_THEME and cmd.kind != CMD_SET_SELECTION
         and cmd.kind != CMD_PLAY_TOGGLE and cmd.kind != CMD_PLAY_STOP and cmd.kind != CMD_PLAY_STEP
+        and cmd.kind != CMD_PLAY_RECORD and cmd.kind != CMD_PLAY_REPLAY
     ):
         editor_set_status(state, "Ready", LOG_INFO)
     return 1 if res.ok else 0
