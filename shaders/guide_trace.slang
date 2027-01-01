@@ -30,7 +30,8 @@ bool guide_march(float3 ro, float3 rd, float t_end, out float t) {
 }
 
 // Only packs have an index. Past this many slots a full scan per ray costs more than a march of the clipmap, which blurs
-// walls thinner than a voxel. tests/test_guide_bvh.c scans 4,097 slots as its reference.
+// walls thinner than a voxel. tests/test_guide_bvh.c covers both sides of the limit. DIRTY_AABB_CAPACITY has the same value
+// but is unrelated.
 static const uint GUIDE_SCAN_SLOTS = 8192u;
 
 bool guide_marches(uint inst_cap) {
@@ -38,6 +39,8 @@ bool guide_marches(uint inst_cap) {
 }
 
 // Closest surface that the clipmap shows. An exact shape does not end its own rays. Other origins start past their voxel.
+// field_trace also returns false when a ray runs out of its 72 steps or leaves the clipmap, about 30 m from its center along
+// an axis. Callers take that as a miss: a shadow ray is unoccluded, sirius_guide bounces see the sky, and bounce_probe keeps the probe where it was.
 bool guide_field(SdfScene s, float3 ro, float3 rd, uint ignore_inst, out float t, out uint slot, out float3 n) {
     t = instance_is_exact(s, ignore_inst) ? 0.0f : 1.65f * sdf_voxel_size((SdfClipmapHeader64*)s.clipmap, ro);
     return field_trace(s, ro, rd, 64.0f, t, slot, n);

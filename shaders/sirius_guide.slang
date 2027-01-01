@@ -30,6 +30,8 @@ typedef GpuMeshBounds32     SiriusMeshBounds32;
 typedef GpuInstanceXform    SiriusInstanceXformGPU;
 typedef GpuInstanceMeta     SiriusInstanceMetaGPU;
 
+static const uint DIRTY_AABB_CAPACITY_GPU = 8192u;
+
 struct DirtyWorldAabbGPU {
     float3 min_p;
     uint   gpu_slot;
@@ -543,8 +545,8 @@ void cs_sirius_invalidate(uint3 tid : SV_DispatchThreadID) {
     float3 cell_max = cell_min + float3(cell_size, cell_size, cell_size);
 
     DirtyWorldAabbGPU* dirty = (DirtyWorldAabbGPU*)g.bda_dirty_aabbs;
-    // The buffer holds DIRTY_AABB_CAPACITY boxes. When more changed, some are missing, so every cell counts as hit.
-    bool hit = dirty_count > 8192u;
+    // When more boxes changed than the buffer holds, some are missing, so every cell counts as hit.
+    bool hit = dirty_count > DIRTY_AABB_CAPACITY_GPU;
     for (uint i = 0u; !hit && i < dirty_count; ++i) {
         DirtyWorldAabbGPU aabb = dirty[i];
         if (aabb.flags == 0u) continue;
