@@ -1,2 +1,0 @@
-- Physics: a step asks the host for one share per job instead of 16, so the updated Stolas job pool wakes only the threads that have work (an older pool gives the same bits with fewer helpers). Results keep their bits.
-- Packages: `sirius`, `physics`, `vfs` and `tween` drop 32 functions, types and methods that no product called. The migration note lists them with their replacements.

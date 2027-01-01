@@ -1,3 +1,0 @@
-- Projects: `sim_emit_particles`, `sim_configure_voxels` and `sim_write_voxels` from `sim_runtime` reach the GPU particles and voxels without raw addresses. The voxels of a world now go away on a scene change, on a restart and when Play stops. Code that reads the swarm table address from its resource still works, but voxels that it configures itself stay until the host exits. Rebuild the project library together with the host.
-- Procgen: `layer_seed(seed, layer)` gives each layer of a world its own 32-bit seed from one 64-bit seed.
-- Samples: `procgen_nav_terrain` is now a project, with a voxel landscape and walkers that cross it.
