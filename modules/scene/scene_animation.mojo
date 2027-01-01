@@ -19,6 +19,7 @@ struct AnimCues(Copyable, Movable, PersistedComponent):
     var kind: StaticTuple[UInt32, SCENE_CUE_CAPACITY]
     var payload_u32: StaticTuple[UInt32, SCENE_CUE_CAPACITY]
     var payload_f32: StaticTuple[Float32, SCENE_CUE_CAPACITY]
+    var clip: StaticTuple[UInt32, SCENE_CUE_CAPACITY]
 
     def __init__(out self):
         self.count = 0
@@ -28,6 +29,15 @@ struct AnimCues(Copyable, Movable, PersistedComponent):
         self.kind = StaticTuple[UInt32, SCENE_CUE_CAPACITY](fill=0)
         self.payload_u32 = StaticTuple[UInt32, SCENE_CUE_CAPACITY](fill=0)
         self.payload_f32 = StaticTuple[Float32, SCENE_CUE_CAPACITY](fill=0.0)
+        self.clip = StaticTuple[UInt32, SCENE_CUE_CAPACITY](fill=0)
+
+
+def cue_tag(name: StringSpan) -> UInt64:
+    """FNV-1a 64 of a name, the `tag_hash` of its cues."""
+    var hash: UInt64 = 0xCBF29CE484222325
+    var bytes = name.as_bytes()
+    for i in range(len(bytes)): hash = (hash ^ UInt64(bytes[i])) * 0x00000100000001B3
+    return hash
 
 
 @fieldwise_init

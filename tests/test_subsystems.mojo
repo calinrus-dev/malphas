@@ -4,6 +4,7 @@ from std.ffi import external_call
 from std.math import cos, sin, sqrt
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
 from std.utils import StaticTuple
+from anim_runtime.skin_cues import AnimCue
 from anim_runtime.skin_runtime import SkinRuntime
 from input import InputActionMap
 from abi.host import FileTable, FrameState, GlbImport, GlbInstance, GlbMesh, HostIoTable, HostRenderTable
@@ -229,6 +230,10 @@ from sim_runtime import (
     sim_tick_project_systems,
     sim_world_destroy,
     translate,
+)
+from sim_runtime.crossed_cue_resource import (
+    CROSSED_CUE_CAPACITY, CrossedCue, sim_bind_crossed_cues, sim_clear_crossed_cues, sim_crossed_cues,
+    sim_crossed_cues_overflowed, sim_push_crossed_cue,
 )
 from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address, sim_level_shape
@@ -3577,6 +3582,40 @@ def test_motion_queue_refuses_what_does_not_fit_and_forgets_old_bodies() raises:
     _tracked_free(pages, 65536)
     physics_world_destroy(physics, _tracked_free)
     sim_world_destroy(w, _tracked_free)
+
+
+def _cross(mut w: World, entity: UInt32, tag: Int):
+    sim_push_crossed_cue(w, CrossedCue(Entity.from_parts(entity, 0), AnimCue(UInt64(tag), 0.0, 3, 0, 0.0)))
+
+
+def test_crossed_cues_keep_the_order_of_their_entities() raises:
+    var w = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 1, 64, _tracked_free), Int32(0))
+    _cross(w, 1, 1)  # No project has ticked yet.
+    assert_equal(len(sim_crossed_cues(w)), 0)
+    sim_bind_crossed_cues(w)
+    assert_equal(len(sim_crossed_cues(w)), 0)
+    for crossed in [(9, 1), (4, 2), (9, 3), (4, 4), (6, 5)]: _cross(w, UInt32(crossed[0]), crossed[1])
+    var order = String()
+    for crossed in sim_crossed_cues(w): order += String(crossed.entity.index(), ":", crossed.cue.tag_hash, " ")
+    assert_equal(order, "4:2 4:4 6:5 9:1 9:3 ")
+    sim_bind_crossed_cues(w)
+    assert_equal(len(sim_crossed_cues(w)), 5)
+
+    # Past the capacity the last cue of the highest entity goes, also when that is the new one. The host logs it once.
+    sim_clear_crossed_cues(w)
+    for i in range(CROSSED_CUE_CAPACITY): _cross(w, 9, i)
+    assert_false(sim_crossed_cues_overflowed(w))
+    _cross(w, 9, 1000)
+    _cross(w, 4, 2000)
+    var cues = sim_crossed_cues(w)
+    assert_equal(len(cues), CROSSED_CUE_CAPACITY)
+    assert_equal((cues[0].cue.tag_hash, cues[1].cue.tag_hash), (UInt64(2000), UInt64(0)))
+    assert_equal(cues[CROSSED_CUE_CAPACITY - 1].cue.tag_hash, UInt64(CROSSED_CUE_CAPACITY - 2))
+    assert_true(sim_crossed_cues_overflowed(w))
+    _cross(w, 9, 1000)
+    assert_false(sim_crossed_cues_overflowed(w))
+    w^.destroy()
 
 
 struct Words[count: Int](Movable):

@@ -63,14 +63,14 @@ from physics import PhysicsWorld, body_handle_index, physics_world_destroy
 from player.entry_player import PLAYER_SCHEMA_HASH, PlayerWorldState, malphas_init, malphas_reload, malphas_shutdown, malphas_tick
 from renderer.planner import CameraDataGPU, SceneView, rhi_keep_poses, rhi_sync_scene
 from renderer.pose_blend import DirtyXformPacket, PoseBlend
-from scene.scene_animation import AnimBlend, MorphWeights
+from scene.scene_animation import AnimBlend, AnimCues, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM, COLLIDER_NONE, PRIM_CAMERA, PRIM_CUBE, PRIM_SPHERE, Collider, Joint, SceneAnimator,
     SceneCamera, ecs_spawn_primitive, rhi_register_scene_components,
 )
 from sim_runtime import (
     FIXED_DT, GAMEPLAY_ACTION_JUMP, GAMEPLAY_ACTION_SPRINT, HudBuffer, LogText, ProjectIo, SimClock, SimHost, SystemsTick,
-    make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_change_scene, sim_hud, sim_load_mscene, sim_register_level_hull,
+    cue_tag, make_third_person_input_map, set_scale, sim_body_of, sim_build_physics, sim_change_scene, sim_crossed_cues, sim_hud, sim_load_mscene, sim_register_level_hull,
     sim_set_joint, sim_sync_skins, sim_tick, sim_tick_project_systems, sim_world_destroy,
 )
 from sim_runtime.clip_resource import sim_play_clip, sim_set_bus_gain
@@ -313,12 +313,13 @@ comptime WALKER: Vec3f = Vec3f(0.0, 0.5, 8.0)
 
 def _author_tick_scene(
     mut pio: ProjectIo, scene: String, speed: Float32, animator_flags: UInt32, joined: Bool = False, twins: Int = 0,
-    blend: Optional[AnimBlend] = None, layer: Float32 = 0.0,
+    blend: Optional[AnimBlend] = None, layer: Float32 = 0.0, scoped: Bool = False,
 ) raises:
     """Saves a tilted box that falls with a child on it, a ball for `_shove` and a skin at `WALKER`. The skin has two
     morph weights and a cue of each kind at 0.5 s, `gameplay` only with a state machine. With `joined`, also a door on a
     hinge and an entity with a velocity and no body. The `twins` share the skin and play clip 1. The skin also gets a
-    `blend` and clip 1 as a `layer` of that weight on joint 1."""
+    `blend` and clip 1 as a `layer` of that weight on joint 1. With `scoped`, the skin and the twins have the custom cues of
+    `check_clip_cues` instead, and the skin also a footstep in clip 1."""
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var f = _make_empty_frame()
@@ -346,14 +347,25 @@ def _author_tick_scene(
     assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, walker, cid, animator))
     assert_true(s.ecs.insert(Entity.from_raw(walker), MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
     if blend: assert_true(s.ecs.insert(Entity.from_raw(walker), blend.value()))
+    var cues = AnimCues()
+    var names: Array[StaticString, 4] = ["any", "first", "second", "step"]
+    for i in range(4):
+        cues.tag_hash[i] = cue_tag(names[i])
+        cues.time_s[i] = 0.51 if i == 0 else 0.26
+        cues.kind[i] = CueKind.audio.to_u32() if i == 3 else CueKind.custom.to_u32()
+        cues.clip[i] = UInt32(min(i, 2))
+    cues.count = 4
+    if scoped: assert_true(s.ecs.insert(Entity.from_raw(walker), cues))
+    cues.count = 3
     animator.clip_index = 1
     for i in range(twins):
         var twin = ecs_spawn_archetype(
             s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, root, Float32(i) - 9.0, 0.5, 8)
         assert_true(ecs_set_authored_mesh(s.ecs, _test_alloc_pages, _test_free_pages, twin, PRIM_CUBE))
         assert_true(ecs_set_typed(s.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, twin, cid, animator))
+        if scoped: assert_true(s.ecs.insert(Entity.from_raw(twin), cues))
     for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay]:
-        if kind == CueKind.gameplay and animator_flags != ANIM_COMP_FLAG_FSM:
+        if scoped or (kind == CueKind.gameplay and animator_flags != ANIM_COMP_FLAG_FSM):
             continue
         var cue = EditorCommand.make(CMD_ANIM_CUE)
         cue.f0 = 0.5
@@ -1829,6 +1841,104 @@ def check_blend_space(mut pio: ProjectIo, scene: String, stage: Stage, bursts: U
     assert_true(clocks[0] != clocks[1])
 
 
+comptime WALKER_ID: UInt32 = 5  # In the scene of `_author_tick_scene`. Two twins follow it
+comptime HEARD: Int = 64
+
+
+struct Heard(Movable):
+    """The custom cues that a project read: tick, entity and the low half of the tag, in order."""
+
+    var ticks: UInt64
+    var count: Int
+    var log: Array[UInt64, HEARD]
+
+    def __init__(out self):
+        self.ticks = 0
+        self.count = 0
+        self.log = Array[UInt64, HEARD](fill=0)
+
+
+def _heard_word(tick: UInt64, entity: UInt32, tag: UInt64) -> UInt64:
+    return tick << 48 | UInt64(entity) << 32 | (tag & 0xFFFFFFFF)
+
+
+def _listen(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Notes every cue, and sends the walker to clip 1 in tick 121."""
+    ref w = world_from_hook(world)
+    var kept = w.take_resource[Heard]()
+    if not kept: kept = Heard()
+    var heard = kept.take()
+    heard.ticks += 1
+    for crossed in sim_crossed_cues(w):
+        if heard.count < HEARD: heard.log[heard.count] = _heard_word(heard.ticks, crossed.entity.index(), crossed.cue.tag_hash)
+        heard.count += 1
+    if heard.ticks == 121:
+        var walker = Entity.from_raw(make_entity_id(WALKER_ID, w.raw().generation_of(Int(WALKER_ID))))
+        var animator = w.get[SceneAnimator](walker).value()
+        animator.clip_index = 1
+        _ = w.insert(walker, animator)
+    _ = w.insert_resource(heard^)
+    return 0
+
+
+def _heard(mut rig: Rig) raises -> List[UInt64]:
+    """The ticks of the project, and then what it noted."""
+    var found = rig.world()[].resource[Heard]()
+    var notes: List[UInt64] = [found.value().get().ticks]
+    assert_true(found.value().get().count <= HEARD)
+    for i in range(found.value().get().count): notes.append(found.value().get().log[i])
+    return notes^
+
+
+def check_clip_cues(mut pio: ProjectIo, scene: String, stage: Stage, mock: Int) raises:
+    """A project reads each custom cue once, in the tick after the one that crossed it, in order of entity and only from the
+    clip of the cue. The times lie between two ticks."""
+    _author_tick_scene(pio, scene, 1.0, 0, twins=2, scoped=True)
+    _u32p(mock, OFF_TAKES)[] = 1
+    var tags: Array[UInt64, 3] = [cue_tag("any"), cue_tag("first"), cue_tag("second")]
+    var expected = List[UInt64]()
+    for tick in range(2, 601):
+        for object in range(3):  # The walker plays clip 0 up to tick 120. Each clip lasts 60 ticks.
+            var on_second = object > 0 or tick > 121
+            var entity = WALKER_ID + UInt32(object)
+            if tick % 60 == 17: expected.append(_heard_word(UInt64(tick), entity, tags[2 if on_second else 1]))
+            if tick % 60 == 32: expected.append(_heard_word(UInt64(tick), entity, tags[0]))
+    assert_equal(len(expected), 60)
+    _use(pio, _listen)
+    for player in [False, True]:
+        for fps in [30, 60, 144]:
+            var rig = Rig(stage, player)
+            for session in range(2 if fps == 60 else 1):
+                if session == 1 and player:
+                    rig.send(EVENT_KEY, UInt32(ord("R")))  # The next frame restarts and runs tick 1.
+                elif session == 1:
+                    rig.command(CMD_PLAY_STOP)
+                    rig.command(CMD_PLAY_TOGGLE)
+                rig.run(10 * fps, Float32(1.0) / Float32(fps))
+                var what = String("player ", player, " fps ", fps, " session ", session)
+                var notes = _heard(rig)
+                assert_equal(notes.pop(0), UInt64(600), what)
+                assert_equal(notes, expected, what)
+                assert_equal(skin_runtime_owner(rig.world()[], rig.skin()[], 0) & 0xFFFFFFFF, UInt64(WALKER_ID + 2))
+                assert_equal(rig.voices(), 8, what)
+            rig.close()
+
+        # A library that loads after a tick with three cues reads none of them, in either host.
+        var rig = Rig(stage, player)
+        pio.tick = 0; pio.status = 1
+        rig.run(16, FIXED_DT)
+        assert_equal(rig.clock()[].ticks, UInt64(16))
+        _use(pio, _listen)
+        pio.status = 0
+        keep(pio)
+        rig.run(1, FIXED_DT)
+        assert_equal(_heard(rig), [UInt64(1)])
+        rig.run(15, FIXED_DT)
+        assert_equal(len(_heard(rig)), 4)
+        rig.close()
+    _u32p(mock, OFF_TAKES)[] = 0
+
+
 def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt64) raises:
     var mock = _make_mock_state()
     var tbl = 0
@@ -1861,6 +1971,7 @@ def check_fixed_step(mut pio: ProjectIo, scene: String, ui: UInt64, camera: UInt
     check_instance_packets(stage, mock)
     check_twins(pio, scene, stage, mock)
     check_first_poses(pio, scene, stage, mock)
+    check_clip_cues(pio, scene, stage, mock)
     check_blend_space(pio, scene, stage, UInt64(Int(Pointer(to=bursts))), mock)
     keep(bursts); keep(tables); keep(gpu); keep(pio)
     _test_free_pages(ring, RING_BYTES)

@@ -20,6 +20,7 @@ from scene.scene_prefabs import (
     PREFAB_LIGHT_CANOPY, PREFAB_MONOLITH, PREFAB_PEDESTAL, PREFAB_WALL_BACK,
     PREFAB_WALL_CRIMSON, PREFAB_WALL_TEAL,
 )
+from scene.scene_animation import cue_tag
 from scene.scene_refs import ecs_role_hash_bytes
 from scene.scene_state import scene_root, scene_state_get
 from renderer.planner import project_world_to_screen
@@ -44,7 +45,7 @@ from workbench.commands import (
     CMD_FOCUS_SELECTED, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_OPEN_PROJECT, CMD_SAVE_SCENE,
     CMD_ALIGN, CMD_BIND_ROLE, CMD_UNBIND_ROLE, CMD_DISTRIBUTE, CMD_GROUP, CMD_UNGROUP, CMD_REPARENT,
     CMD_PLAY_STEP, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_UNDO,
-    CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
+    CMD_ANIM_CUE, CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
     CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
     CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
@@ -582,6 +583,25 @@ def ai_execute_tool_json(
         _ = _json_get_f32(req_ptr, req_len, "blend", cmd.f1); _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f1)
         _ = _json_get_f32(req_ptr, req_len, "bone", cmd.f2); _ = _json_get_f32(req_ptr, req_len, "x", cmd.f3)
         _ = _json_get_f32(req_ptr, req_len, "y", cmd.f4); _ = _json_get_f32(req_ptr, req_len, "z", cmd.f5)
+    elif tool == "add_cue":
+        cmd.kind = CMD_ANIM_CUE
+        cmd.entity_id = target
+        var kind = json_text[16](req_ptr, req_len, "kind", unique=True)
+        known = target != INVALID_ENTITY and _json_get_f32(req_ptr, req_len, "time", cmd.f0)
+        if kind == "audio": cmd.f1 = 0.0
+        elif kind == "vfx": cmd.f1 = 1.0
+        elif kind == "gameplay": cmd.f1 = 2.0
+        elif kind == "custom": cmd.f1 = 3.0
+        else: known = False
+        var name = json_text[32](req_ptr, req_len, "name", unique=True)
+        if kind == "custom" or _json_find_val_start(req_ptr, req_len, "name", True) != -1: known &= name.length > 0
+        cmd.merge_key = cue_tag(StringSpan(unsafe_from_utf8=name.span())) if name.length > 0 else cue_tag("cue_default")
+        var value = UInt32(0); var clip = UInt32(0)
+        known &= _json_get_u32(req_ptr, req_len, "value", value, True) and _json_get_u32(req_ptr, req_len, "clip", clip, True)
+        known &= value <= UInt32(16777216)  # Exact integer range of Float32 cmd.f3.
+        cmd.f3 = Float32(value)
+        if _json_find_val_start(req_ptr, req_len, "clip", True) != -1: cmd.f4 = Float32(clip) + 1.0
+        _ = _json_get_f32(req_ptr, req_len, "weight", cmd.f2)
     else:
         known = False
 

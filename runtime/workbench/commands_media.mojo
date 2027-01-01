@@ -231,11 +231,19 @@ def _cmd_anim_cue(
     var track = skin_cue_track(state.ecs, owner, Span(places))
     var status = StaticString("Animation: Cue added")
     if cmd.arg1 == 0:
-        guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) else:
+        guard finite_value(cmd.f0) and finite_value(cmd.f1) and finite_value(cmd.f2) and finite_value(cmd.f3) and finite_value(cmd.f4) else:
             return CommandResult.fail(CMD_ERR_NON_FINITE)
+        guard cmd.entity_id == INVALID_ENTITY or state.ecs.has[SceneAnimator](object) else:
+            return _refuse(state, "Animation: Add Animation to this object first", CMD_ERR_INVALID_ENTITY)
+        # `f4` is the scope: 0 for every clip, or 1 plus the clip.
+        if cmd.f4 != 0.0:
+            var pose = _edited_pose(state, cmd)
+            guard cmd.f4 >= Float32(1.0) and cmd.f4 <= Float32(skin_runtime_get_slot(state.skin, pose).desc.clip_count) else:
+                return _refuse(state, "Animation: Unknown clip")
         guard cmd.f0 >= Float32(0.0) and cmd.f1 >= Float32(0.0) and cmd.f1 <= Float32(3.0) and cmd.f3 >= Float32(0.0) and cmd.f3 <= Float32(2147483520.0) else:
             return CommandResult.fail(CMD_ERR_FAILED)
-        guard track.insert(AnimCue(cmd.merge_key, cmd.f0, UInt32(Int(cmd.f1)), UInt32(Int(cmd.f3)), cmd.f2)) else:
+        var cue = AnimCue(cmd.merge_key, cmd.f0, UInt32(Int(cmd.f1)), UInt32(Int(cmd.f3)), cmd.f2, UInt32(Int(cmd.f4)))
+        guard track.insert(cue) else:
             return CommandResult.fail(CMD_ERR_FAILED)
     elif cmd.arg1 == 1:
         guard finite_value(cmd.f0) and cmd.f0 >= Float32(0.0) else:
@@ -256,7 +264,7 @@ def _cmd_anim_cue(
     for i in range(track.count):
         var cue = track.storage[i]
         cues.tag_hash[i] = cue.tag_hash; cues.time_s[i] = cue.time_s; cues.kind[i] = cue.kind
-        cues.payload_u32[i] = cue.payload_u32; cues.payload_f32[i] = cue.payload_f32
+        cues.payload_u32[i] = cue.payload_u32; cues.payload_f32[i] = cue.payload_f32; cues.clip[i] = cue.clip
     var stored = state.ecs.insert(object, cues) if track.count > 0 else state.ecs.remove[AnimCues](object)
     guard stored else:
         return CommandResult.fail(CMD_ERR_FAILED)

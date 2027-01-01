@@ -240,7 +240,8 @@ class InvariantTest(unittest.TestCase):
         blend, archetype = "modules/renderer/pose_blend.mojo", "packages/ecs/archetype.mojo"
         audio, clips = (f"modules/audio/{name}.mojo" for name in ("audio", "clip_voices"))
         scene, slots = (f"modules/scene/{name}.mojo" for name in ("scene_state", "gpu_slots"))
-        motions, cues, plays = (f"modules/sim_runtime/{name}_resource.mojo" for name in ("motion", "cue", "clip"))
+        motions, cues, plays, crossed = (
+            f"modules/sim_runtime/{name}_resource.mojo" for name in ("motion", "cue", "clip", "crossed_cue"))
         request, bank = "modules/sim_runtime/scene_request.mojo", "packages/physics/joint_bank.mojo"
         joints, levels = (f"modules/sim_runtime/{name}.mojo" for name in ("joint_resource", "level_colliders"))
         registry, relations, offsets = (f"packages/ecs/{name}.mojo" for name in ("registry", "sparse_rel", "world_layout"))
@@ -278,6 +279,9 @@ class InvariantTest(unittest.TestCase):
             ("GpuSlotTable type", slots, "    var pad0: UInt64", "    var pad0: Int64"),
             ("MotionQueue field", motions, "    var reported: Bool", "    var added: UInt32\n    var reported: Bool"),
             ("CueQueue type", cues, "    var count: Int\n", "    var count: UInt32\n"),
+            ("CrossedCues type", crossed, "    var count: Int\n", "    var count: UInt32\n"),
+            ("CrossedCue field", crossed, "    var entity: Entity  # The", "    var added: UInt64\n    var entity: Entity  # The"),
+            ("AnimCue type", "packages/animation/cues.mojo", "    var clip: UInt32  #", "    var clip: Int32  #"),
             ("ClipQueue type", plays, "    var music_path: UInt64", "    var music_path: UInt32"),
             ("SceneRequest field order", request, "    var quit: Bool\n    var load: Bool", "    var load: Bool\n    var quit: Bool"),
             ("JointBankHandle type", joints, "    var bytes: UInt64", "    var bytes: Int64"),
@@ -1255,6 +1259,8 @@ class ContractTest(unittest.TestCase):
         rows, found = self.tables["components"], set()
         for path in self.tables["formats"]["mscene"]["fixtures"]:
             data = (ROOT / path).read_bytes()
+            if struct.unpack_from("<I", data, 68)[0] != 0:
+                continue  # Files with a field table migrate by name, not by the `released` list.
             count = struct.unpack_from("<I", data, 64)[0]
             entries = (struct.unpack_from("<HHIQ", data, 96 + 48 * i) for i in range(count))
             found |= {f"0x{schema:016X}" for component, _, _, schema in entries if component >= 64}

@@ -548,6 +548,7 @@ def _fired(times: List[Float32], wrap: CurveWrap) raises -> String:
 
 def test_cue_track_insertion() raises:
     verify_cue_layouts()
+    assert_equal((_cue(1, 0.0).clip, AnimCue(1, 0.0, 0, 0, 0.0, 2).clip), (UInt32(0), UInt32(2)))
     for kind in [CueKind.audio, CueKind.vfx, CueKind.gameplay, CueKind.custom]:
         assert_true(CueKind.from_u32(kind.to_u32()) == kind)
     assert_true(CueKind.from_u32(77) == CueKind.custom)

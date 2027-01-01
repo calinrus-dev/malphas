@@ -127,6 +127,12 @@ struct SkinBlend(Copyable, Movable):
     def replaces(self, clip: UInt32) -> Bool:
         return self.space.count > 0 and clip == self.clips[0]
 
+    def heaviest(self, clip: UInt32) -> UInt32:
+        """The clip that weighs most while `clip` plays, and the first of two alike."""
+        if not self.replaces(clip): return clip
+        var w = self.space.evaluate(self.param)
+        return self.clips[Int(w.indices[1 if w.weights[1] > w.weights[0] else 0])]
+
 
 struct SkinGraphSlot(Copyable, Movable):
     """Per-slot animation graph state (AnimStateMachine + blend space + partial-body layer + IK)."""

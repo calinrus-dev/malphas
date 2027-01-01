@@ -8,7 +8,7 @@ from workbench.commands import (
     CMD_SET_COLOR, CMD_CYCLE_MATERIAL, CMD_TOGGLE_VELOCITY, CMD_TOGGLE_DATA, CMD_SET_VISIBILITY,
     CMD_CHECKPOINT_RESTORE, CMD_LOAD_SCENE, CMD_NEW_SCENE, CMD_ATTACH_SCENE_COMP, CMD_REPARENT,
     CMD_GROUP, CMD_UNGROUP, CMD_ALIGN, CMD_DISTRIBUTE, CMD_REPLACE_MESH, CMD_SET_LIGHT_FLAG,
-    CMD_SET_ANIM, CMD_REMOVE_COMPONENT, CMD_BIND_ROLE, CMD_UNBIND_ROLE,
+    CMD_ANIM_CUE, CMD_SET_ANIM, CMD_REMOVE_COMPONENT, CMD_BIND_ROLE, CMD_UNBIND_ROLE,
 )
 from workbench.state import EditorWorldState, UndoEntry
 from workbench.state_fmt import LabelText, ui_label_span
@@ -49,6 +49,8 @@ def describe_edit(action: UInt16) -> StaticString:
         return "Edit light"
     if action == CMD_SET_ANIM:
         return "Edit animation"
+    if action == CMD_ANIM_CUE:
+        return "Edit cue"
     if action == CMD_SET_VISIBILITY:
         return "Change visibility"
     if action == CMD_CHECKPOINT_RESTORE:

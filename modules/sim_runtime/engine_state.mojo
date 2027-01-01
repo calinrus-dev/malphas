@@ -4,9 +4,10 @@ from std.benchmark import keep
 from std.math import isfinite
 from std.sys import size_of
 from abi.host import HostRenderTable
+from anim_runtime.skin_cues import AnimCue
 from anim_runtime.skin_runtime import SkinRuntime
 from anim_runtime.skin_state import SAVED_POSE_BYTES, skin_state_count, skin_state_load, skin_state_save
-from ecs import StateReader, StateWriter, World
+from ecs import Entity, StateReader, StateWriter, World
 from ecs.archetype import entity_index
 from ecs.planar_meta import saved_name_hash
 from ecs.saved_state import SavedRecord
@@ -19,6 +20,9 @@ from physics.saved_state import (
     PhysicsStateHeader, physics_state_bytes, physics_state_check, physics_state_entities, physics_state_load, physics_state_save,
 )
 from scene.scene_components import LevelColliderRef
+from sim_runtime.crossed_cue_resource import (
+    CROSSED_CUE_CAPACITY, CrossedCue, sim_bind_crossed_cues, sim_crossed_cues, sim_push_crossed_cue,
+)
 from sim_runtime.frame_step import SimClock
 from sim_runtime.joint_resource import _ensure_joints, _scene_joints
 from sim_runtime.level_colliders import sim_bind_mesh_host, sim_level_scale, sim_level_shape, sim_take_mesh_collider
@@ -30,10 +34,12 @@ from vfs.vfs import MSCENE_STATE_HEADER_BYTES
 comptime _LAYOUT: UInt32 = 1
 comptime _MOTION_BYTES: Int = 24
 comptime _SHAPE_BYTES: Int = 16
+comptime _CUE_BYTES: Int = 40
 comptime _CLOCK: StaticString = "malphas.clock"
 comptime _ENTITIES: StaticString = "malphas.entities"
 comptime _PHYSICS: StaticString = "malphas.physics"
 comptime _MOTIONS: StaticString = "malphas.motions"
+comptime _CUES: StaticString = "malphas.cues"
 comptime _SKINS: StaticString = "malphas.skins"
 
 
@@ -101,6 +107,16 @@ def sim_save_engine_state(
             data.write(motion.entity)
             data.write(motion.x); data.write(motion.y); data.write(motion.z)
             data.write(UInt32(Int(motion.kind == MotionKind.velocity)))
+        count += 1
+
+    var cues = sim_crossed_cues(world)
+    if len(cues) != 0:
+        _begin(data, _CUES, 8 + len(cues) * _CUE_BYTES)
+        data.write(UInt32(len(cues)))
+        for i in range(len(cues)):
+            var cue = cues[i].cue
+            data.write(cues[i].entity.raw()); data.write(cue.tag_hash); data.write(cue.time_s); data.write(cue.kind)
+            data.write(cue.payload_u32); data.write(cue.payload_f32); data.write(cue.clip); data.write(UInt32(0))
         count += 1
 
     var poses = skin_state_count(skin)
@@ -200,6 +216,27 @@ def _load_motions(mut data: StateReader, mut world: World) -> Bool:
     return True
 
 
+def _read_cue(mut data: StateReader, world: World) -> Optional[CrossedCue]:
+    var entity = data.read[UInt64](); var tag = data.read[UInt64](); var time_s = data.read[Float32]()
+    var kind = data.read[UInt32](); var value = data.read[UInt32](); var weight = data.read[Float32]()
+    var clip = data.read[UInt32](); var reserved = data.read[UInt32]()
+    if entity_index(entity) >= world.raw().max_entities or not isfinite(time_s) or not isfinite(weight) or reserved != 0:
+        return None
+    return CrossedCue(Entity.from_raw(entity), AnimCue(tag, time_s, kind, value, weight, clip))
+
+
+def _load_cues(mut data: StateReader, mut world: World) -> Bool:
+    """Checks every cue before the first one reaches the world."""
+    var count = Int(data.read[UInt32]())
+    if not data.ok or count > CROSSED_CUE_CAPACITY or data.remaining != count * _CUE_BYTES: return False
+    var ahead = StateReader(data.place, data.remaining, True)
+    for _ in range(count):
+        if not _read_cue(ahead, world): return False
+    sim_bind_crossed_cues(world)  # Without memory the host logs `sim_state_refused`.
+    for _ in range(count): sim_push_crossed_cue(world, _read_cue(data, world).value())
+    return True
+
+
 def _load_skins(mut data: StateReader, mut world: World, mut skin: SkinRuntime) -> Bool:
     var count = Int(data.read[UInt32]())
     return data.ok and skin_state_load(world, skin, data, count)
@@ -209,11 +246,11 @@ def sim_restore_world(
     section: Pointer[UInt8, MutUntrackedOrigin], mut world: World, mut physics: PhysicsWorld, alloc_fn: AllocPagesFn,
     free_fn: FreePagesFn, host: Optional[HostRenderTable], mut refused: LogText, mut note: LogText,
 ) -> Bool:
-    """Gives a world just read from a saved game its entity order, bodies and motions. `physics` is empty. A record that does
-    not fit changes nothing, and its name goes to `refused`. Without that of the physics the bodies start from the entities,
+    """Gives a world just read from a saved game its entity order, bodies, motions and crossed cues. `physics` is empty. A record
+    that does not fit changes nothing, and its name goes to `refused`. Without that of the physics the bodies start from the entities,
     and `note` says so if it was memory that lacked. False without memory for them."""
     if host: sim_bind_mesh_host(world, host.value())
-    var names: Array[StaticString, 3] = [_ENTITIES, _PHYSICS, _MOTIONS]
+    var names: Array[StaticString, 4] = [_ENTITIES, _PHYSICS, _MOTIONS, _CUES]
     for i in range(len(names)):
         var name = names[i]; var found = _find(section, name); var fits = Bool(found); var no_memory = False
         if found:
@@ -222,7 +259,8 @@ def sim_restore_world(
             if fits:
                 if name == _ENTITIES: fits = _load_entities(data, world)
                 elif name == _PHYSICS: fits = _load_physics(data, world, physics, alloc_fn, no_memory)
-                else: fits = _load_motions(data, world)
+                elif name == _MOTIONS: fits = _load_motions(data, world)
+                else: fits = _load_cues(data, world)
             if no_memory:
                 if note.view(): note.append("; ")
                 note.append("Out of memory for the saved bodies, which start anew")

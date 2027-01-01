@@ -39,16 +39,16 @@ MAX_FRAME_BYTES = 1 << 20
 
 # Top-level arguments read by the Workbench command parser and the PAL read tools.
 SCENE_ARG_KEYS = frozenset(
-    """accent_hex action after axis blend bone comp_id component confirm dist enabled entity_id field field_idx hex id keep_world
-    keys kind label light limit max_w mode name offset ortho_zoom parent_id path paused pitch prefab role roll scale scope
-    section slot target target_x target_y target_z ticks value visible weight x y yaw z""".split()
+    """accent_hex action after axis blend bone clip comp_id component confirm dist enabled entity_id field field_idx hex id
+    keep_world keys kind label light limit max_w mode name offset ortho_zoom parent_id path paused pitch prefab role roll scale
+    scope section slot target target_x target_y target_z ticks time value visible weight x y yaw z""".split()
 )
 # Writes and their approval stay with the editor's user.
 BLOCKED_SCENE_TOOLS = ("write_file", "approve_write", "reject_write", "file_rollback", "capture_viewport")
 # On success each of these adds exactly one entry to the editor's undo history.
 HISTORY_TOOLS = frozenset(
-    """add_animation add_camera add_collider add_component add_coverage add_environment add_light add_material align bind_role
-    checkpoint_restore delete_entity distribute duplicate_entity group remove_component reparent set_color set_coverage
+    """add_animation add_camera add_collider add_component add_coverage add_cue add_environment add_light add_material align
+    bind_role checkpoint_restore delete_entity distribute duplicate_entity group remove_component reparent set_color set_coverage
     set_field set_light set_rotation set_scene_choice set_transform spawn_child spawn_entity spawn_primitive toggle_data
     toggle_velocity unbind_role ungroup""".split()
 )

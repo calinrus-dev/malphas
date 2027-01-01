@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import shutil
 import signal
 import subprocess
 import sys
@@ -193,20 +194,36 @@ class FpsIntegrationTest(unittest.TestCase):
         return log
 
     def play_ticks(self, name: str, turn: int, idle: int = 0, shots: int = 0) -> tuple[list[str], str]:
-        """Plays a script in a new Workbench. Returns the state hashes and what the game printed."""
+        def script(ask, step) -> None:
+            for _ in range(shots):  # At foe_0, straight ahead
+                step(2, "F")
+                step(2)
+            step(60, "W")
+            step(turn, "LEFT")
+            step(2, "F")
+            step(100 - turn)
+            if idle:
+                step(idle)
+
+        return self.play(name, script)
+
+    def play(self, name: str, script) -> tuple[list[str], str]:
+        """Plays a new game in a new Workbench. Returns the state hashes and what the game printed."""
         folder = self.folder / name
         project = folder / "game"
         project.mkdir(parents=True)
         for file in SAMPLE.glob("*.mscene"):
             (project / file.name).write_bytes(file.read_bytes())
         (project / "malphas.project").write_bytes((SAMPLE / "malphas.project").read_bytes())
+        shutil.copytree(SAMPLE / "assets", project / "assets")
         command = build_host_command("editor", [
-            "--shaders", str(ROOT / "build/shaders"), "--pak", "@builtin", "--project", str(project), "--headless-render",
-            "--width", "320", "--height", "180", "--max-frames", "4294967295",
+            "--shaders", str(ROOT / "build/shaders"), "--pak", str(project / "assets/foe.mpak"),
+            "--project", str(project), "--headless-render", "--width", "320", "--height", "180", "--max-frames", "4294967295",
         ], root=ROOT)
         library = next((self.bundle / "lib").glob("libmalphas_project_systems*"))
         hashes = []
-        with _editor(_with_systems(command, library), dict(os.environ), folder) as ask:
+        env = {**os.environ, "MALPHAS_SAVE_DIR": str(folder)}
+        with _editor(_with_systems(command, library), env, folder) as ask:
             def step(ticks: int, *keys: str) -> None:
                 for done in range(0, ticks, 600):
                     reply = advance_play(ask, min(600, ticks - done), keys)
@@ -221,15 +238,7 @@ class FpsIntegrationTest(unittest.TestCase):
             self.assertTrue(reply.get("ok"), reply)
             for keys in ((), ("DOWN",), (), ("ENTER",)):
                 step(2, *keys)
-            for _ in range(shots):  # At foe_0, straight ahead
-                step(2, "F")
-                step(2)
-            step(60, "W")
-            step(turn, "LEFT")
-            step(2, "F")
-            step(100 - turn)
-            if idle:
-                step(idle)
+            script(ask, step)
         return hashes[4:], (folder / "host.log").read_text(encoding="utf-8", errors="replace")
 
     def test_same_ticks_give_the_same_game(self) -> None:
@@ -252,10 +261,34 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, output)
 
     def test_foes_kill_an_idle_player(self) -> None:
-        log = self.play_ticks("idle", 31, idle=700)[1].splitlines()
+        log = self.play_ticks("idle", 31, idle=900)[1].splitlines()
         dead = log.index("DEAD")
         self.assertEqual(log[dead - 1].split()[7:9], ["0", "0"])
         self.assertIn("MENU title", log[dead:])
+
+    def test_a_blow_lands_on_the_cue_of_its_strike(self) -> None:
+        """foe_0 comes within reach and strikes. The blow lands 0.42 s later, on a player who is still there."""
+        def script(ask, step, keys) -> None:
+            def gap() -> float:
+                (x, _, z), (u, _, w) = (
+                    ask({"tool": "play_state", "role": role})["roles"][0]["position"] for role in ("player", "foe_0"))
+                return math.hypot(x - u, z - w)
+
+            for _ in range(600):
+                if gap() < 1.6:
+                    break
+                step(1)
+            self.assertLess(gap(), 1.6)
+            step(18)
+            step(50, *keys)
+            for pressed in (("P",), (), ("DOWN",), (), ("ENTER",), ()):  # SAVE prints the health.
+                step(2, *pressed)
+
+        for name, keys, health in (("stays", (), "90"), ("steps_back", ("S",), "100")):
+            with self.subTest(name):
+                log = self.play(name, lambda ask, step, keys=keys: script(ask, step, keys))[1].splitlines()
+                states = [line.split() for line in log if line.startswith("STATE")]
+                self.assertEqual((len(states), states[-1][7]), (2, health))
 
 
 if __name__ == "__main__":

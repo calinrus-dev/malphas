@@ -1,15 +1,16 @@
 """First-person game: the player walks, turns and shoots, and the foes close in on a player that they see."""
 
-from std.math import cos, sin, sqrt
+from std.math import atan2, cos, sin, sqrt
 from ecs import Entity, World
 from hud import HudAnchor, HudBarStyle, HudCanvas, HudDrawList, HudText, draw_bar, draw_text_ascii, rgba8
 from input import INPUT_KEY_LEFT, INPUT_KEY_RIGHT, InputActionMap
 from math.vec import Vec3f
 from physics import physics_raycast
+from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    HUD_ACTION_PRESS, ThirdPersonController, find_role, get_position, set_position, sim_change_scene, sim_hud, sim_physics,
-    third_person_input_from_map,
+    HUD_ACTION_PRESS, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_change_scene,
+    sim_crossed_cues, sim_hud, sim_physics, third_person_input_from_map,
 )
 
 from .menu import end_run
@@ -22,8 +23,9 @@ comptime MAX_PITCH: Float32 = 1.4
 comptime RANGE: Float32 = 40.0
 comptime FOE_SPEED: Float32 = 0.8
 comptime REACH: Float32 = 1.6
-comptime BLOW: UInt32 = 10
-comptime BLOW_PAUSE: Float32 = 0.5
+comptime WALK: UInt32 = 0  # Clips of a foe
+comptime STRIKE: UInt32 = 1
+comptime BLOW: UInt64 = cue_tag("blow")  # The cue of the strike that hits. Its value is the damage
 comptime EXIT_RADIUS: Float32 = 1.0
 
 
@@ -33,7 +35,6 @@ struct Hero(Movable):
 
     var controller: ThirdPersonController
     var trigger_held: Bool
-    var pause: Float32  # Seconds until the next blow
 
 
 def _foe_role(i: Int) -> StaticString:
@@ -45,18 +46,49 @@ def _flat_distance(a: Vec3f, b: Vec3f) -> Float32:
     return sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z))
 
 
+def _blows(world: World) -> Array[UInt32, FOES]:
+    """The damage of the strikes that landed in the last tick, for each foe."""
+    var blows = Array[UInt32, FOES](fill=0)
+    for crossed in sim_crossed_cues(world):
+        if crossed.cue.tag_hash != BLOW: continue
+        for i in range(FOES):
+            var foe = find_role(world, _foe_role(i))
+            if foe and foe.value() == crossed.entity: blows[i] += crossed.cue.payload_u32
+    return blows^
+
+
+def _play_clip(mut world: World, foe: Entity, clip: UInt32):
+    var animator = world.get[SceneAnimator](foe).value()
+    if animator.clip_index == clip and animator.playing == 1: return
+    animator.clip_index = clip
+    animator.playing = 1
+    _ = world.insert(foe, animator)
+
+
+def stand_foes(mut world: World):
+    """While a menu is open the foes hold still, and their clips cross no cue."""
+    for i in range(FOES):
+        var foe = find_role(world, _foe_role(i))
+        if not foe: continue
+        var animator = world.get[SceneAnimator](foe.value()).value()
+        if animator.playing == 0: continue
+        animator.playing = 0
+        _ = world.insert(foe.value(), animator)
+
+
 def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     var physics = sim_physics(world)
     var player = find_role(world, "player")
     guard physics and player else:
         return
+    var blows = _blows(world)
     ref bodies = physics.value()[]
     var going = world.take_resource[Run]()
     var run = going.take()
     var exit = find_role(world, "exit")
     var kept = world.take_resource[Hero]()
     if not kept:
-        kept = Hero(ThirdPersonController.spawn(get_position(world, player.value()).value()), False, 0.0)
+        kept = Hero(ThirdPersonController.spawn(get_position(world, player.value()).value()), False)
         var level = YARD if exit else VAULT
         if run.level != level:
             run.level = level
@@ -95,21 +127,21 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
         print("SHOT", struck, run.foes[0], run.foes[1], run.foes[2], run.kills, flush=True)
     hero.trigger_held = trigger
 
-    hero.pause = max(hero.pause - dt, 0.0)
     for i in range(FOES):
         var foe = find_role(world, _foe_role(i))
         if not foe: continue
         var stands = get_position(world, foe.value()).value()
         var gap = _flat_distance(at, stands)
         if gap < REACH:
-            if hero.pause == 0.0 and run.health != 0:
-                run.health -= BLOW
-                hero.pause = BLOW_PAUSE
-            continue
-        var seen = physics_raycast(bodies, eye, stands - eye, RANGE)
-        if seen.hit != 0 and Entity.from_raw(seen.user_entity_id) == foe.value():
+            run.health -= min(run.health, blows[i])
+            _play_clip(world, foe.value(), STRIKE)
+        else:
+            _play_clip(world, foe.value(), WALK)
+            var seen = physics_raycast(bodies, eye, stands - eye, RANGE)
+            if seen.hit == 0 or Entity.from_raw(seen.user_entity_id) != foe.value(): continue
             var step = FOE_SPEED * dt / gap
             set_position(world, foe.value(), stands + Vec3f((at.x - stands.x) * step, 0.0, (at.z - stands.z) * step))
+        set_yaw(world, foe.value(), atan2(at.x - stands.x, at.z - stands.z))
 
     _draw(world, run)
     if run.health != 0 and run.cleared() and exit:

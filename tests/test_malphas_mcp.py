@@ -452,6 +452,7 @@ class MalphasMcpSessionTests(unittest.TestCase):
             ("bind_role", {"entity_id": 3, "role": "door"}),
             ("unbind_role", {"role": "door"}),
             ("remove_component", {"entity_id": 3, "component": "Joint"}),
+            ("add_cue", {"entity_id": 7, "clip": 1, "time": 0.42, "kind": "custom", "name": "blow", "value": 10}),
         ]
         for tool, args in steps:
             self.assertEqual(self._scene(self.a, tool, **args), "ok", tool)
