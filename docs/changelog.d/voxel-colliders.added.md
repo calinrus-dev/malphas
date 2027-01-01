@@ -1,0 +1,1 @@
+- Physics: `sim_set_voxel_collider` gives a chunk of voxels a collider for bodies, characters and rays. Call it again after an edit or a load. `CueQueue.strike` takes a pitch, and `sim_set_velocity` an `Entity`. In `procgen_nav_terrain`, Space blasts a crater whose fragments come to rest in it.

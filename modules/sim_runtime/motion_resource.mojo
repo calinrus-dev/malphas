@@ -2,7 +2,7 @@
 
 from std.math import isfinite
 from std.sys import size_of
-from ecs import World
+from ecs import Entity, World
 from ecs.world import ecs_has_component, ecs_register_resource
 from math.vec import Vec3f
 from physics import PhysicsWorld, physics_apply_impulse, physics_set_velocity
@@ -81,6 +81,10 @@ def sim_set_velocity(mut world: World, entity: UInt64, velocity: Vec3f) -> Bool:
     A value written to the Velocity component does not move a body that exists: each step writes the component from it.
     """
     return _queue_motion(world, entity, velocity, MotionKind.velocity)
+
+
+def sim_set_velocity(mut world: World, entity: Entity, velocity: Vec3f) -> Bool:
+    return sim_set_velocity(world, entity.raw(), velocity)
 
 
 def _queue_motion(mut world: World, entity: UInt64, value: Vec3f, kind: MotionKind) -> Bool:

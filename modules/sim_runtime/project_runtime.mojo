@@ -55,7 +55,7 @@ from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
 from sim_runtime.level_colliders import (
     LevelShape, body_level_address, sim_bind_mesh_host, sim_drop_level_shape, sim_level_colliders_destroy, sim_level_shape,
-    sim_take_mesh_collider,
+    sim_level_scale, sim_take_mesh_collider,
 )
 from sim_runtime.mesh_assets import sim_load_mesh_assets
 from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_motions, sim_motions
@@ -380,7 +380,7 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: World, mut physics: PhysicsWorld
                     physics_set_angular_velocity(physics, resized, spin)
                 if idx < slots:
                     has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
-            if same and old != 0 and old != address:
+            if old != 0 and old != address and (same or sim_level_scale(ecs, old).x == 0.0):  # 0 once it is retired
                 sim_drop_level_shape(ecs, physics, old)
             continue
         if idx < slots:
@@ -599,8 +599,8 @@ def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
         var at = Vec3f(cue.x, cue.y, cue.z)
         if cue.material < 0:
             _ = audio_play_foley(audio, cue.kind, at, cue.level, cue.seed, cue.occlusion)
-        elif isfinite(at.x + at.y + at.z + cue.level):  # The modal banks would ring with NaN from then on.
-            _ = audio_trigger_modal_impact(audio, cue.material, at, cue.level)
+        elif isfinite(at.x + at.y + at.z + cue.level + cue.occlusion):  # The modal banks would ring with NaN from then on.
+            _ = audio_trigger_modal_impact(audio, cue.material, at, cue.level, cue.occlusion)
 
 
 def sim_drop_closed_systems(mut ecs: World, service: ProjectIo, seen: UInt32):

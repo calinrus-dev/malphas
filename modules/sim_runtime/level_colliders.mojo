@@ -4,7 +4,7 @@ from std.math import isfinite
 from std.memory import Pointer
 from std.sys import size_of
 from abi.host import GlbImport, GlbMesh, HostRenderTable
-from ecs import World
+from ecs import Entity, World
 from ecs.archetype import entity_index, make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.slab import COL_PACKED_META, slab_col_u32, slab_has_col, slab_header, unpack_mesh_asset_id
@@ -23,6 +23,7 @@ from scene.scene_components import (
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_SPHERE, COLLIDER_TRIMESH, Collider,
     LevelColliderRef,
 )
+from sim_runtime.physics_resource import sim_physics
 
 comptime RESOURCE_LEVEL_COLLIDERS_HASH: UInt64 = 0x4D4C50484C434F4C  # "MLPHLCOL"
 comptime LEVEL_REF_FROM_MESH: UInt32 = 1  # In LevelColliderRef.flags: the mesh that the entity shows chose the collider
@@ -62,13 +63,15 @@ struct LevelGeometry(ImplicitlyCopyable, Movable):
     """Points without a scale, followed in memory by three indices per triangle."""
 
     var points: Pointer[Vec3f, MutUntrackedOrigin]
-    var bytes: UInt64  # 0 once `sim_drop_mesh_geometries` has emptied it, until the next one registered takes its place
+    var bytes: UInt64  # 0 once `_retire` has emptied it, until the next one registered takes its place
     var point_count: UInt32
     var triangle_count: UInt32
     var source: Optional[Pointer[Float32, ImmUntrackedOrigin]]
     """The positions of the imported mesh that this copies."""
     var shapes: Optional[Pointer[LevelShape, MutUntrackedOrigin]]
     """The one found last. Bodies ask in the same order in every tick, so the next one is seldom far from it."""
+    var owner: UInt64
+    """The entity of a voxel chunk, or 0. The id in its `LevelColliderRef` can come from another session."""
 
     def indices(self) -> Pointer[UInt32, MutUntrackedOrigin]:
         return self.points.unsafe_offset(Int(self.point_count)).unsafe_bitcast[UInt32]()
@@ -186,7 +189,7 @@ def _register(
         _free_shape(built.value(), free_fn)
         return 0
     var kept = LevelGeometry(
-        pages.value().unsafe_bitcast[Vec3f](), bytes, UInt32(point_count), UInt32(triangle_count), None, built,
+        pages.value().unsafe_bitcast[Vec3f](), bytes, UInt32(point_count), UInt32(triangle_count), None, built, 0,
     )
     for i in range(point_count):
         kept.points[unsafe_offset=i] = points[unsafe_offset=i]
@@ -281,12 +284,19 @@ def sim_level_scale(ecs: World, address: UInt64) -> Vec3f:
     return Vec3f(0.0, 0.0, 0.0)
 
 
-def sim_drop_level_shape(mut ecs: World, physics: PhysicsWorld, address: UInt64):
-    """Frees a shape that no body has any more, because the scale of its entity changed."""
+def _in_use(physics: PhysicsWorld, address: UInt64) -> Bool:
+    """Whether a body has the shape at an address."""
     for b in range(physics.high_water):
         var alive = (physics.u32_col(physics.off_flags)[unsafe_offset=b] & BODY_FLAG_ALIVE) != 0
         if alive and body_level_address(physics, b) == address:
-            return
+            return True
+    return False
+
+
+def sim_drop_level_shape(mut ecs: World, physics: PhysicsWorld, address: UInt64):
+    """Frees a shape that no body has any more, because its entity changed its scale or its voxels."""
+    if _in_use(physics, address):
+        return
     var free_fn = _free_of(ecs)
     ref bank = _bank_of(ecs).value()[]
     for i in range(Int(bank.count)):
@@ -406,6 +416,52 @@ def sim_take_mesh_collider(mut ecs: World, desc: BodyDesc) -> Bool:
     return ecs_set_typed(ecs.raw_mut(), _alloc_of(ecs), _free_of(ecs), entity, col_cid, look)
 
 
+def _retire(mut geometry: LevelGeometry, free_fn: FreePagesFn):
+    """Frees the points of a geometry. Its shapes wait for their last body to go."""
+    free_fn(geometry.points.unsafe_bitcast[NoneType](), geometry.bytes)
+    geometry.bytes = 0; geometry.source = None; geometry.owner = 0
+    var shape = geometry.shapes
+    while shape:  # No entity has the scale 0, so no body takes these shapes again.
+        shape.value()[].scale = Vec3f(0.0, 0.0, 0.0)
+        var next = shape.value()[].next
+        shape = Optional(next) if next != geometry.shapes.value() else None
+
+
+def _free_idle_shapes(mut geometry: LevelGeometry, physics: PhysicsWorld, free_fn: FreePagesFn):
+    """Frees the shapes of a retired geometry that no body has. No later step would find them."""
+    var first = geometry.shapes
+    var at = first
+    geometry.shapes = None
+    while at:
+        var shape = at.value()
+        var next = shape[].next
+        at = Optional(next) if next != first.value() else None
+        if not _in_use(physics, shape[].address()):
+            _free_shape(shape, free_fn)
+            continue
+        shape[].next = shape
+        if geometry.shapes:
+            shape[].next = geometry.shapes.value()[].next
+            geometry.shapes.value()[].next = shape
+        geometry.shapes = shape
+
+
+def sim_own_geometry(mut ecs: World, entity: UInt64, id: UInt32):
+    """Makes the geometry `id` the only one that `entity` owns, or leaves it none if `id` is 0. Those of dead owners go too."""
+    var found = _bank_of(ecs)
+    if not found or not found.value()[].table: return
+    var table = found.value()[].table.value(); var count = Int(found.value()[].count)
+    var free_fn = _free_of(ecs)
+    var physics = sim_physics(ecs)
+    for i in range(count):
+        ref geometry = table[unsafe_offset=i]
+        if i + 1 == Int(id):
+            geometry.owner = entity
+        elif geometry.owner != 0 and (geometry.owner == entity or not ecs.is_alive(Entity.from_raw(geometry.owner))):
+            _retire(geometry, free_fn)
+            if physics: _free_idle_shapes(geometry, physics.value()[], free_fn)
+
+
 def sim_drop_mesh_geometries(mut ecs: World, file: GlbImport):
     """Forgets the geometries that the meshes of a file gave, before the host frees those. The next tick builds the bodies
     of their entities again, and frees each shape with its last body."""
@@ -417,14 +473,7 @@ def sim_drop_mesh_geometries(mut ecs: World, file: GlbImport):
         ref geometry = table[unsafe_offset=i]
         for k in range(Int(file.mesh_count)):
             var mesh = file.mesh_of(file.first_mesh_id + UInt32(k)).value()
-            if not geometry.source or geometry.source.value() != mesh.positions: continue
-            free_fn(geometry.points.unsafe_bitcast[NoneType](), geometry.bytes)
-            geometry.bytes = 0; geometry.source = None
-            var shape = geometry.shapes
-            while shape:  # No entity has the scale 0, so no body takes these shapes again.
-                shape.value()[].scale = Vec3f(0.0, 0.0, 0.0)
-                var next = shape.value()[].next
-                shape = Optional(next) if next != geometry.shapes.value() else None
+            if geometry.source and geometry.source.value() == mesh.positions: _retire(geometry, free_fn)
     var cid = ecs_find_component_by_hash(ecs.raw(), schema_hash_of[LevelColliderRef]())
     for idx in range(1, Int(ecs.raw().next_entity_index)):
         var entity = make_entity_id(UInt32(idx), ecs.raw().generation_of(idx))
