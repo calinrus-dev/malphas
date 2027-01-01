@@ -62,14 +62,23 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
 
 
 def _spawn_walkers(mut world: World):
-    var stale = List[Entity]()
-    var old = world.query[Read[Walker]]()
-    for slab in old.read_slabs(world):
-        var ents = slab.entities()
-        for i in range(len(ents)):
-            stale.append(ents[i])
-    for i in range(len(stale)):
-        _ = world.despawn(stale[i])
+    while True:
+        var stale = Array[Entity, WALKERS](fill=Entity.INVALID)
+        var count = 0
+        var old = world.query[Read[Walker]]()
+        for slab in old.read_slabs(world):
+            var ents = slab.entities()
+            for i in range(len(ents)):
+                if count == WALKERS:
+                    break
+                stale[count] = ents[i]
+                count += 1
+            if count == WALKERS:
+                break
+        if count == 0:
+            break
+        for i in range(count):
+            _ = world.despawn(stale[i])
     var crowd = Array[Walker, WALKERS](fill=Walker(0.0, 0.0, 0.0, 0))
     for i in range(WALKERS):
         crowd[i].slot = UInt32(i)
