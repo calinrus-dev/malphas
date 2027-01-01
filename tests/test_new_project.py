@@ -1,5 +1,6 @@
 """Exercise the standalone project generator without a built editor."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,10 @@ class NewProject(unittest.TestCase):
                          b"schema=1\nscenes=main\nassets=assets\nsystems=systems\nwidth=1280\nheight=720\n")
         self.assertTrue((project / "systems" / "__init__.mojo").is_file())
         self.assertTrue((project / "systems" / "gameplay.mojo").is_file())
+        self.assertIn("from systems import tick", (project / "tests" / "test_gameplay.mojo").read_text(encoding="utf-8"))
+        # `malphas update` owns the recorded files, and the test belongs to the project.
+        recorded = json.loads((project / ".malphas-template.json").read_text(encoding="utf-8"))["files"]
+        self.assertEqual(set(recorded), {"systems/__init__.mojo", "systems/gameplay.mojo"})
         self.assertEqual(list((project / "assets").iterdir()), [])
         scene = (project / "main.mscene").read_bytes()
         self.assertEqual(scene[:8], b"MSCENE01")

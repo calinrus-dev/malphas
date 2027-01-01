@@ -8,12 +8,12 @@ Every x86-64 build of the engine cores, prebuilt or from source, targets `x86-64
 
 ### Linux x86-64
 
-Download `malphas-0.5.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
+Download `malphas-0.6.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-mkdir malphas-0.5.0
-tar -xzf malphas-0.5.0-linux-x86_64.tar.gz -C malphas-0.5.0 --strip-components=1
-cd malphas-0.5.0
+mkdir malphas-0.6.0
+tar -xzf malphas-0.6.0-linux-x86_64.tar.gz -C malphas-0.6.0 --strip-components=1
+cd malphas-0.6.0
 ./install.sh
 ```
 
@@ -112,6 +112,7 @@ malphas dev      # opens at once, builds the systems and builds them again after
 malphas play     # builds the systems if something changed, then runs the game
 malphas build    # only builds
 malphas check    # builds, loads the first scene and runs one tick without a window
+malphas test     # runs tests/test_*.mojo without a host
 malphas playtest walk.json    # builds, then runs a scripted playtest without a window
 ```
 
@@ -155,6 +156,24 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
         rotate_y(world, door.value(), 0.5 * dt)
 ```
 
+### Test systems
+
+`malphas test` compiles and runs each `tests/test_*.mojo` in name order, from the project folder. New projects start with `test_gameplay.mojo` there, which runs `tick` over a small world. A test imports the systems folder by its name, as in `from systems import tick`, and any engine module, but no other folder of the project. `v0.6.0` does not have this command.
+
+```bash
+malphas test                      # every test at -O3 for the host CPU
+malphas test --only gameplay      # only tests/test_gameplay.mojo
+malphas test --profile debug      # at -O1
+malphas test --json
+```
+
+The exit code is 0 if all tests pass, 1 if one fails or does not compile, if there are none or if Mojo is missing or of another version, and 2 for wrong arguments. `--json` prints the same kind of diagnostics as `build --json`, one list per test. The output of the tests goes to stderr:
+
+```json
+{"schema": 1, "ok": true, "passed": 1, "failed": 0, "tests": [
+  {"file": "tests/test_gameplay.mojo", "ok": true, "seconds": 9.5, "diagnostics": []}]}
+```
+
 ---
 
 ## 5. Package for Distribution (`malphas pack`)
@@ -167,13 +186,16 @@ malphas pack ~/games/my-game --profile debug --out ~/games/my-game/dist/debug
 
 # Shipping release bundle (assets in a compressed MPAK archive, O3 systems, SHA256SUMS)
 malphas pack ~/games/my-game --profile release --out ~/games/my-game/dist/release
+
+# The same bundle in one file, under a top folder named game
+malphas pack ~/games/my-game -o game.tar.gz
 ```
 
 Inside the project folder, `malphas pack` alone writes the release bundle to `dist/<project>-release`.
 
 In a source checkout, build the PAL, shaders and Player first, and run `pixi run --frozen python3 scripts/malphas_cli.py pack` with the same arguments.
 
-`--out` must be a new or empty directory, or an earlier bundle, which is replaced.
+`--out` must be a new or empty directory, or an earlier bundle, which is replaced. A name that ends in `.tar.gz`, or in `.zip` with `--target win64`, writes an archive and replaces an earlier file only after the new bundle passes its checks. Other archive suffixes are an error. `v0.6.0` and earlier write a directory with that name instead, which `malphas pack` does not delete.
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player opens that pack, other packs and WAV files where they are, and never unpacks the archive with the other assets.
 
