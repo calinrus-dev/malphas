@@ -16,7 +16,7 @@ var ground = field.sample(3.5, -12.0)  # ground.height, ground.normal
 
 ## Main Exports
 
-- Deterministic randomness and noise (`random.mojo`, `noise.mojo`): `Pcg32`, `hash_mix`, `NoiseBasis`, `GradientNoise`, `SimplexNoise`, `ValueNoise`, `WorleySample`, `worley_noise`.
+- Deterministic randomness and noise (`random.mojo`, `noise.mojo`): `Pcg32`, `hash_mix`, `layer_seed`, `NoiseBasis`, `GradientNoise`, `SimplexNoise`, `ValueNoise`, `WorleySample`, `worley_noise`.
 - Fractals (`fractal.mojo`): `FractalParams`, `fbm`, `ridged_fbm`, `domain_warp`.
 - Terrain, curves and scatter (`heightfield.mojo`, `spline.mojo`, `scatter.mojo`): `Heightfield`, `HeightSample`, `TerrainParams`, `terrain_height`, `Spline3D`, `poisson_disk_capacity`, `poisson_disk_scatter`.
 
@@ -33,4 +33,3 @@ Verified at `-O0` and `-O3` with `--Werror` (`tests/test_procgen_standalone.mojo
 - Every output is a pure function of its seed and inputs; all heightfield and scatter buffers belong to the caller.
 - Seamless chunk stitching in `Heightfield` is guaranteed for power-of-two cell sizes.
 - `Spline3D.tangent` returns `-Z` (`(0, 0, -1)`, engine forward) on a degenerate zero-velocity segment.
-- Currently tested standalone without an engine-runtime terrain or foliage consumer yet.

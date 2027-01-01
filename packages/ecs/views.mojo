@@ -12,7 +12,7 @@ from math.vec import TILE_WIDTH, TileF32
 from ecs.access import ACCESS_CHANGED, ACCESS_MUT, ACCESS_OPT_READ, ACCESS_READ, AccessMarker
 from ecs.handle import Entity, is_sparse_type
 from ecs.planar_meta import MAX_PLANAR_SOA_LEAVES, PlanarSchema, is_cold_type, schema_hash_of
-from ecs.planar_views import _add_tiles_4x, _copy_tiles_4x, _leaf_ptr, slab_fma_col_4x, slab_scale_col_4x
+from ecs.planar_views import _add_tiles_4x, _leaf_ptr, slab_fma_col_4x, slab_scale_col_4x
 from ecs.slab import COLD_UNWRITTEN, align_up_64, slab_col_entity_ids, slab_mark_cold_row_epoch
 from ecs.slab_ops import slab_slot_mark_row
 from ecs.world_core import world_at
@@ -185,12 +185,6 @@ def _tile_in_column[W: Int, size: Int](tile: Int, count: UInt32, cap: UInt32) ->
         return inside and (tile + 1) * W * size <= align_up_64(Int(cap) * size)
 
 
-@always_inline
-def _leaf_holds[T: AnyType, leaf_idx: Int, dt: DType]() -> Bool:
-    comptime sizes = PlanarSchema[T].leaf_sizes()
-    return leaf_idx < PlanarSchema[T].LEAF_COUNT and size_of[Scalar[dt]]() == Int(sizes[leaf_idx])
-
-
 # =========================================================================
 # Tracked-Origin Planar SoA Column Views (`ReadPlanar` / `MutPlanar`)
 # =========================================================================
@@ -205,8 +199,6 @@ struct ReadPlanar[T: AnyType, origin: ImmOrigin](TrivialRegisterPassable, Sized)
 
     @always_inline
     def __len__(self) -> Int: return Int(self._count)
-    @always_inline
-    def full_tiles(self) -> Int: return Int(self._count) >> 3
     @always_inline
     def tile_count(self) -> Int: return (Int(self._count) + TILE_WIDTH - 1) >> 3
     @always_inline
@@ -231,17 +223,6 @@ struct ReadPlanar[T: AnyType, origin: ImmOrigin](TrivialRegisterPassable, Sized)
         _check_field_dtype[Self.T, name, dt]()
         return _leaf_ptr[dt, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()).unsafe_load[width=W](tile * W)
 
-    @always_inline
-    def load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
-        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
-        if likely(_tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap)):
-            return self.unsafe_load_tile_idx[leaf_idx, dt, W](tile)
-        return SIMD[dt, W]()
-
-    @always_inline
-    def unsafe_load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
-        return _leaf_ptr[dt, Self.origin](self._addrs, leaf_idx).unsafe_load[width=W](tile * W)
-
 
 struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
     """Mutable 64B-aligned per-field planar SoA view bound to `origin`."""
@@ -254,8 +235,6 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
 
     @always_inline
     def __len__(self) -> Int: return Int(self._count)
-    @always_inline
-    def full_tiles(self) -> Int: return Int(self._count) >> 3
     @always_inline
     def tile_count(self) -> Int: return (Int(self._count) + TILE_WIDTH - 1) >> 3
     @always_inline
@@ -292,34 +271,6 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
         _leaf_ptr[dt, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()).unsafe_store(tile * W, val)
 
     @always_inline
-    def load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
-        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
-        if likely(_tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap)):
-            return self.unsafe_load_tile_idx[leaf_idx, dt, W](tile)
-        return SIMD[dt, W]()
-
-    @always_inline
-    def unsafe_load_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int) -> SIMD[dt, W]:
-        return _leaf_ptr[dt, Self.origin](self._addrs, leaf_idx).unsafe_load[width=W](tile * W)
-
-    @always_inline
-    def store_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
-        comptime assert _leaf_holds[Self.T, leaf_idx, dt](), "no leaf of that index and size"
-        if likely(_tile_in_column[W, size_of[Scalar[dt]]()](tile, self._count, self._cap)):
-            self.unsafe_store_tile_idx[leaf_idx, dt, W](tile, val)
-
-    @always_inline
-    def unsafe_store_tile_idx[leaf_idx: Int, dt: DType = DType.float32, W: Int = TILE_WIDTH](self, tile: Int, val: SIMD[dt, W]):
-        _leaf_ptr[dt, Self.origin](self._addrs, leaf_idx).unsafe_store(tile * W, val)
-
-    @always_inline
-    def fma_field[name: StringLiteral, U: AnyType, u_name: StringLiteral, so: ImmOrigin](self, src: ReadPlanar[U, so], scale: Float32):
-        _check_field_dtype[Self.T, name, DType.float32](); _check_field_dtype[U, u_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            slab_fma_col_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles, scale)
-
-    @always_inline
     def fma_all[U: AnyType, so: ImmOrigin](self, src: ReadPlanar[U, so], scale: Float32):
         """Coalesced 4x-unrolled AVX2 FMA across all matching Float32 leaves of `Self.T` and `U`."""
         comptime n_leaves = min(PlanarSchema[Self.T].LEAF_COUNT, MAX_PLANAR_SOA_LEAVES)
@@ -348,13 +299,6 @@ struct MutPlanar[T: AnyType, origin: MutOrigin](TrivialRegisterPassable, Sized):
         if n_tiles > 0:
             _add_tiles_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles)
 
-    @always_inline
-    def copy_field[name: StringLiteral, U: AnyType, u_name: StringLiteral, so: ImmOrigin](self, src: ReadPlanar[U, so]):
-        _check_field_dtype[Self.T, name, DType.float32](); _check_field_dtype[U, u_name, DType.float32]()
-        var n_tiles = self.tile_count()
-        if n_tiles > 0:
-            _copy_tiles_4x(_leaf_ptr[DType.float32, Self.origin](self._addrs, _leaf_index_of[Self.T, name]()), _leaf_ptr[DType.float32, so](src._addrs, _leaf_index_of[U, u_name]()), n_tiles)
-
 
 # =========================================================================
 # Query Slab, Tile, and Row Views (3 Zero-Unsafe Consumption Tiers)
@@ -377,10 +321,6 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         return Int(self._count)
 
     @always_inline
-    def full_tiles(self) -> Int:
-        return Int(self._count) >> 3
-
-    @always_inline
     def tile_count(self) -> Int:
         return (Int(self._count) + TILE_WIDTH - 1) >> 3
 
@@ -397,15 +337,6 @@ struct ReadSlab[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
     @always_inline
     def col[T: AnyType, name: StringLiteral, dt: DType = DType.float32](self) -> Span[Scalar[dt], Self.origin]:
         return self.planar[T]().col[name, dt]()
-
-    @always_inline
-    def opt_planar[T: AnyType](self) -> Optional[ReadPlanar[T, Self.origin]]:
-        comptime m_idx = _marker_index_opt[T, *Self.Ts]()
-        comptime assert m_idx >= 0, "Component T not declared in Query"
-        var base = self._slot_bases[m_idx]
-        if base == 0:
-            return None
-        return ReadPlanar[T, Self.origin](_planar_leaf_addrs[T](base, Int(self._cap)), self._count, self._cap)
 
     @always_inline
     def blob[T: AnyType](self) -> ImmSpan[T, Self.origin]:
@@ -430,10 +361,6 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
     @always_inline
     def __len__(self) -> Int:
         return Int(self._count)
-
-    @always_inline
-    def full_tiles(self) -> Int:
-        return Int(self._count) >> 3
 
     @always_inline
     def tile_count(self) -> Int:
@@ -464,15 +391,6 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         return self.mut_planar[T]().col[name, dt]()
 
     @always_inline
-    def opt_planar[T: AnyType](self) -> Optional[ReadPlanar[T, origin_of(Self.origin)]]:
-        comptime m_idx = _marker_index_opt[T, *Self.Ts]()
-        comptime assert m_idx >= 0, "Component T not declared in Query"
-        var base = self._slot_bases[m_idx]
-        if base == 0:
-            return None
-        return ReadPlanar[T, origin_of(Self.origin)](_planar_leaf_addrs[T](base, Int(self._cap)), self._count, self._cap)
-
-    @always_inline
     def blob[T: AnyType](self) -> ImmSpan[T, origin_of(Self.origin)]:
         comptime m_idx = _marker_index_read[T, *Self.Ts]()
         comptime assert m_idx >= 0, "Component T not declared in Query"
@@ -497,20 +415,12 @@ struct MutSlab[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable, Sized):
         self.mut_planar[DstT]().fma_all(self._source_of[DstT, SrcT](), scale)
 
     @always_inline
-    def fma_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self, scale: Float32):
-        self.mut_planar[DstT]().fma_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT](), scale)
-
-    @always_inline
     def scale_field[DstT: AnyType, d_name: StringLiteral](self, scale: Float32):
         self.mut_planar[DstT]().scale_field[d_name](scale)
 
     @always_inline
     def add_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self):
         self.mut_planar[DstT]().add_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT]())
-
-    @always_inline
-    def copy_field[DstT: AnyType, d_name: StringLiteral, SrcT: AnyType, s_name: StringLiteral](self):
-        self.mut_planar[DstT]().copy_field[d_name, SrcT, s_name](self._source_of[DstT, SrcT]())
 
 
 struct ReadTile[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable):
@@ -535,7 +445,7 @@ struct ReadTile[origin: ImmOrigin, *Ts: AccessMarker](Copyable, Movable):
 
 
 struct MutTile[origin: MutOrigin, *Ts: AccessMarker](Copyable, Movable):
-    """W=8 SIMD tile view yielded by `Query.tiles` / `Query.each_tiles`."""
+    """W=8 SIMD tile view yielded by `Query.tiles`."""
 
     var slab: MutSlab[Self.origin, *Self.Ts]
     var index: Int

@@ -281,6 +281,8 @@ MALPHAS_STATIC_ASSERT(UPLOAD_RING_CAPACITY == SURFACE_CAPACITY, "One frame can m
 #define DIRTY_AABB_CAPACITY  8192u /* cs_sirius_invalidate takes more boxes than these as the whole scene */
 #define UI_ATLAS_DEFAULT_W   256u
 #define UI_ATLAS_DEFAULT_H   128u
+#define VK_FORMAT_R8_UNORM      9
+#define VK_COMPONENT_SWIZZLE_R  3u
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -345,6 +347,7 @@ typedef struct MalphasVkRenderer {
     VkSampler         ui_atlas_sampler;
     uint32_t          ui_atlas_w;
     uint32_t          ui_atlas_h;
+    int32_t           ui_atlas_format;
     uint32_t          ui_atlas_initialized;
     uint32_t          ui_atlas_upload_pending;
     BdaBuffer         buf_ui_atlas_staging;
@@ -609,7 +612,7 @@ int32_t malphas_vk_device_init_wayland(MalphasVkRenderer* r, MalphasVkRuntime* r
 int32_t malphas_vk_device_init_headless(MalphasVkRenderer* r, MalphasVkRuntime* rt, MalphasVkCaps* caps);
 int32_t malphas_vk_create_descriptors(MalphasVkRenderer* r);
 int32_t malphas_vk_alloc_renderer_buffers(MalphasVkRenderer* r, MalphasVkCaps* caps);
-int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h);
+int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt);
 void    malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r);
 int32_t malphas_vk_build_gfx_pipeline(
     MalphasVkRenderer* r, VkShaderModule vs, VkShaderModule fs,

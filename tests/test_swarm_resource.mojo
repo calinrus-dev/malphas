@@ -227,10 +227,14 @@ def test_scene_change_and_restart_drop_the_voxels() raises:
         assert_equal(host[].configures - before, 2 if configures != 0 else 0)
         assert_equal(host[].slots, 0)
 
-    # The renderer may be gone when the core shuts down, so the end of a world does not call it.
     _bind(world, UInt64(Int(host)))
     assert_true(sim_configure_voxels(world, 16))
     var calls = host[].configures
+    # A restart from a damaged snapshot leaves the game as it was, with its voxels.
+    assert_false(sim_restart_authored(world, physics, audio, authored.ptr, authored.len // 2, authored.cam, _alloc, _free))
+    assert_equal((_slots(world), host[].configures), (16, calls))
+
+    # The renderer may be gone when the core shuts down, so the end of a world does not call it.
     sim_world_destroy(world, _free)
     assert_equal(host[].configures, calls)
     physics_world_destroy(physics, _free)

@@ -54,20 +54,6 @@ enum StorageClass(Copyable, Movable, Equatable):
             case StorageClass.tag_zero:
                 return STORAGE_TAG_ZERO
 
-    @staticmethod
-    def from_u8(v: UInt8) -> Self:
-        if v == STORAGE_TABLE_PLANAR_SOA:
-            return StorageClass.planar_soa
-        if v == STORAGE_TABLE_BLOB:
-            return StorageClass.table_blob
-        if v == STORAGE_TABLE_COLD:
-            return StorageClass.table_cold
-        if v == STORAGE_SPARSE_SET:
-            return StorageClass.sparse_set
-        if v == STORAGE_TAG_ZERO:
-            return StorageClass.tag_zero
-        return StorageClass.auto
-
 
 enum EcsStatus(Copyable, Movable, Equatable):
     """Typed Mojo 1.3 ECS operation status enum mirroring negative Int32 codes."""

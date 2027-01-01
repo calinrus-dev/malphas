@@ -4,7 +4,7 @@ A Malphas project that generates a 32 m landscape from one seed, draws it with G
 
 - [`systems/terrain.mojo`](systems/terrain.mojo) uses `malphas_procgen` for the heights, the colors, the road with its lamps and the boulders. Each of them takes its own seed from `layer_seed`. The heights, the gate and the boulders go into a `NavGrid`. A boulder that shuts the road moves outwards, or goes away if that does not help.
 - [`systems/walkers.mojo`](systems/walkers.mojo) plans with `nav_find_path` and steers a `NavCrowd`. A walker plans again when it arrives, and when the others have pushed it out of sight of its next waypoint.
-- [`systems/__init__.mojo`](systems/__init__.mojo) asks for the voxels with `sim_configure_voxels`, writes the landscape once and the walkers in every tick with `sim_write_voxels`, and marks each arrival with `sim_emit_particles`. The host frees the voxels when the world goes.
+- [`systems/__init__.mojo`](systems/__init__.mojo) asks for the voxels with `sim_configure_voxels`, writes the landscape once and the walkers in every tick with `sim_write_voxels`, and marks each arrival with `sim_emit_particles`. Each walker is an entity with a `Walker` component: `spawn_batch_into` creates them, one query writes their columns and another reads them to fill the voxels. The host frees the voxels when the world goes.
 
 `main.mscene` is the starter scene of `malphas new`. It gives the light and the sky.
 

@@ -158,4 +158,4 @@ def _road_open(grid: NavGrid) raises NavError -> Bool:
 def argb(color: Vec3f, shade: Float32) -> UInt32:
     """The color of a voxel, `shade` times as bright. The top byte 255 is a matte surface."""
     var lit = color * (255.0 * min(max(shade, 0.0), 1.0))
-    return UInt32(0xFF000000) |UInt32(Int(lit.x)) << 16 | UInt32(Int(lit.y)) << 8 | UInt32(Int(lit.z))
+    return UInt32(0xFF000000) | UInt32(Int(lit.x)) << 16 | UInt32(Int(lit.y)) << 8 | UInt32(Int(lit.z))

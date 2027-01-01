@@ -15,6 +15,16 @@ comptime PAIRS: Int = nav_crowd_storage(WALKERS)[0]
 comptime INTS: Int = nav_crowd_storage(WALKERS)[1]
 
 
+@fieldwise_init
+struct Walker(TrivialRegisterPassable):
+    """The component of a walker: where it stands on the ground, and its number in the crowd and among the voxels."""
+
+    var x: Float32
+    var y: Float32
+    var z: Float32
+    var slot: UInt32
+
+
 struct Walkers(Movable):
     """The columns of a `NavCrowd`, which only borrows them, and how many times each walker has set out."""
 

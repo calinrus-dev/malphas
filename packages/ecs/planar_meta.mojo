@@ -4,7 +4,6 @@ from std.sys import size_of, align_of
 from std.traits import is_trivially_copyable, is_trivially_deinitable
 from math.vec import TILE_WIDTH, TileF32
 from ecs.saved_state import SavedState
-from ecs.types import PlanarSchemaInfo
 from ecs.registry import (
     DTYPE_UNKNOWN,
     DTYPE_F32,
@@ -636,20 +635,6 @@ struct PlanarSchema[T: AnyType]:
             col_offs_64,
             sizes,
             dtypes,
-        )
-
-    @staticmethod
-    @always_inline
-    def abi_schema(type_id: UInt32) -> PlanarSchemaInfo:
-        """Emits 32B C-ABI PlanarSchemaInfo (binary identical to MalphasComponentSchema)."""
-        var flags: UInt32 = (FIELD_FLAG_COLD if Self.IS_COLD else UInt32(0)) | (FIELD_FLAG_GPU_POD if Self.IS_GPU_POD else UInt32(0))
-        return PlanarSchemaInfo(
-            Self.SCHEMA_HASH,
-            type_id,
-            UInt32(Self.SIZE_BYTES),
-            UInt32(Self.ALIGN_BYTES),
-            flags,
-            0,
         )
 
     @staticmethod

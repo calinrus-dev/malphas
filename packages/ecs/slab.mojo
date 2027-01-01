@@ -267,27 +267,6 @@ struct ColumnDirtyMasks(TrivialRegisterPassable):
     var changed_sim_mask: UInt64
     var changed_editor_mask: UInt64
 
-    @always_inline
-    def mark_tile_written(mut self, tile_index: Int):
-        var bit = UInt64(1) << UInt64(tile_index & 63)
-        self.changed_sim_mask |= bit
-        self.changed_editor_mask |= bit
-
-    @always_inline
-    def mark_row_written(mut self, row: Int):
-        self.mark_tile_written(row >> 3)
-
-    @always_inline
-    def clear_editor(mut self):
-        self.changed_editor_mask = 0
-
-    @always_inline
-    def mark_all_tiles(mut self, entity_count: Int):
-        var m = tile_bitmask_all(entity_count)
-        if m != 0:
-            self.changed_sim_mask |= m
-            self.changed_editor_mask |= m
-
 
 @fieldwise_init
 struct SlabHeader(TrivialRegisterPassable):

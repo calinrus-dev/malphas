@@ -7,6 +7,7 @@ from std.utils import StaticTuple
 from abi.host import (
     EVENT_KEY, EVENT_KEY_UP, EVENT_POINTER_BTN, EVENT_POINTER_MOV, FRAME_FLAG_CLOSE_APPROVED, FRAME_FLAG_POINTER_CAPTURE,
     KEY_ENTER, KEY_UP, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT, GpuTelemetry, HostIoTable,
+    SwarmTable,
 )
 from ecs import SessionState, World
 from ecs.archetype import INVALID_ENTITY
@@ -16,7 +17,9 @@ from ecs.world import ecs_spawn_archetype
 from input import INPUT_KEY_SPACE, InputActionMap
 from scene.gpu_slots import world_from_hook
 from scene.scene_state import scene_capture_pointer, scene_root, scene_sim_running
-from sim_runtime import FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_change_scene, sim_cues, sim_request_quit
+from sim_runtime import (
+    FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_change_scene, sim_configure_voxels, sim_cues, sim_request_quit,
+)
 from foley import FoleyKind
 from math.vec import Vec3f
 from std.memory import OpaquePointer
@@ -350,6 +353,49 @@ def check_workbench(mut pio: ProjectIo, stage: Stage, flow: String) raises:
     assert_equal(registry[0], registry[2])
 
 
+@fieldwise_init
+struct VoxelHost(TrivialRegisterPassable):
+    """The voxel pool of a renderer, and how it was last configured."""
+
+    var swarm: SwarmTable
+    var configures: UInt64
+    var slots: UInt32
+
+
+def _configure(ctx: OpaquePointer[MutUntrackedOrigin], count: UInt32, mode: UInt32) abi("C") -> Int32:
+    ref host = ctx.unsafe_bitcast[VoxelHost]()[]
+    host.configures += 1
+    host.slots = count
+    return 0
+
+
+def _no_write(
+    ctx: OpaquePointer[MutUntrackedOrigin], first: UInt32, voxels: OpaquePointer[ImmAnyOrigin], count: UInt32
+) abi("C") -> Int32:
+    return -1
+
+
+def check_voxels(mut pio: ProjectIo, stage: Stage, flow: String) raises:
+    """Stop frees the voxels of the game once, and leaves a pool alone that the game did not configure."""
+    var page = _test_alloc_pages(4096, 64).value()
+    ref host = page.unsafe_bitcast[VoxelHost]()[]
+    ref gpu = Pointer[GpuTelemetry, MutUntrackedOrigin](unsafe_from_address=Int(stage.gpu))[]
+    gpu.swarm_table_ptr = UInt64(Int(page))
+    for slots in [0, 32]:
+        host = VoxelHost(SwarmTable(page, _configure, _no_write, 1024, 0), 0, 0)
+        var rig = _open(pio, flow, stage, False, 0)
+        rig.run(2, FIXED_DT)
+        if slots != 0:
+            assert_true(sim_configure_voxels(rig.world()[], slots))
+            assert_equal((host.configures, host.slots), (UInt64(1), UInt32(32)))
+        rig.command(CMD_PLAY_STOP)
+        rig.run(2, FIXED_DT)
+        rig.close()
+        assert_equal((host.configures, host.slots), (UInt64(2 if slots != 0 else 0), UInt32(0)))
+    gpu.swarm_table_ptr = 0
+    _test_free_pages(page, 4096)
+
+
 def _check_quit(mut rig: Rig, authored: UInt64, selected: UInt64) raises:
     """After the frame that quits. The next one must not find the request again."""
     ref f = rig.frame()[]
@@ -445,6 +491,7 @@ def main() raises:
     if part == "all" or part == "refusals": check_refusals(pio, stage, flow)
     if part == "all" or part == "input": check_input(pio, stage, flow)
     if part == "all" or part == "workbench": check_workbench(pio, stage, flow)
+    if part == "all" or part == "workbench": check_voxels(pio, stage, flow)
     if part == "all" or part == "quit": check_quit(pio, stage, flow)
     _use(pio, _menu)
     if part == "all" or part == "quit": check_slice_menu(pio, stage, flow)

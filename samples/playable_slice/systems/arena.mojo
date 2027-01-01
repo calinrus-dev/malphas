@@ -7,7 +7,7 @@ from foley import FoleyKind
 from gameplay import CheckpointTracker, CollectibleSet, RespawnPose, TriggerContacts, TriggerSystem
 from math.vec import Vec3f
 from scene.acoustic_material import AcousticMaterial
-from sim_runtime import CueQueue, find_role, get_position, set_position, set_scale
+from sim_runtime import find_role, get_position, set_position, set_scale
 
 from .effects import CHECKPOINT, PICKUP, emit_burst, emit_foley, emit_strike
 from .motion import BEACONS, BeaconPose, SliceMotion
@@ -45,7 +45,7 @@ struct SliceArena(Movable):
                 _ = self.triggers.add_sphere(at, BEACON_RADIUS)
                 self.beacons.add(i)
 
-    def touch(mut self, position: Vec3f, radius: Float32, swarm: UInt64, mut cues: CueQueue) -> Bool:
+    def touch(mut self, position: Vec3f, radius: Float32, mut world: World) -> Bool:
         """Moves the player to `position` and returns whether it collected a beacon or reached the checkpoint."""
         self.triggers.update(self.contacts, position, radius)
         var fresh = self.beacons.collect(self.contacts.entered)
@@ -53,12 +53,12 @@ struct SliceArena(Movable):
         var changed = fresh != 0 or reached
         while fresh != 0:
             var beacon = Int(count_trailing_zeros(fresh))
-            emit_burst(swarm, PICKUP, self.centers[beacon], 0.0)
-            emit_foley(cues, FoleyKind.pickup_chime, self.centers[beacon], 0.8, UInt32(beacon))
+            emit_burst(world, PICKUP, self.centers[beacon], 0.0)
+            emit_foley(world, FoleyKind.pickup_chime, self.centers[beacon], 0.8, UInt32(beacon))
             fresh &= fresh - 1
         if reached:
-            emit_burst(swarm, CHECKPOINT, self.centers[PAD], 0.0)
-            emit_strike(cues, "pad", AUDIO_MAT_METAL, self.centers[PAD], PAD_STRIKE)
+            emit_burst(world, CHECKPOINT, self.centers[PAD], 0.0)
+            emit_strike(world, "pad", AUDIO_MAT_METAL, self.centers[PAD], PAD_STRIKE)
         return changed
 
     def show(mut self, mut world: World, respawned: Bool, dt: Float32) -> Tuple[Float32, Float32]:

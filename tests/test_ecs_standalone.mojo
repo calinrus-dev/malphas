@@ -994,10 +994,10 @@ def _sweep_kin13_count(view: PlanarView[Kin13], mut total: Int):
 
 
 def test_mojo_13_typed_views_spans_and_annotations() raises:
-    # 1. Enum roundtrips
-    assert_true(StorageClass.from_u8(StorageClass.planar_soa.to_u8()) == StorageClass.planar_soa)
-    assert_true(StorageClass.from_u8(StorageClass.table_cold.to_u8()) == StorageClass.table_cold)
-    assert_true(StorageClass.from_u8(StorageClass.sparse_set.to_u8()) == StorageClass.sparse_set)
+    # 1. Enum codes
+    assert_equal(StorageClass.planar_soa.to_u8(), STORAGE_TABLE_PLANAR_SOA)
+    assert_equal(StorageClass.table_cold.to_u8(), STORAGE_TABLE_COLD)
+    assert_equal(StorageClass.sparse_set.to_u8(), STORAGE_SPARSE_SET)
     assert_true(EcsStatus.from_code(0) == EcsStatus.ok)
     assert_true(EcsStatus.from_code(-1) == EcsStatus.invalid_entity)
     assert_true(EcsStatus.from_code(-4) == EcsStatus.corrupt_snapshot)
@@ -1725,11 +1725,6 @@ def _knock[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]]):
         refused[i] += Int64(Int(world.flush_commands() == 0))
 
 
-def _knock_and_count[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]], mut rows: Int):
-    _knock(slab)
-    rows += len(slab)
-
-
 def _knock_from_worker[o: MutOrigin](slab: MutSlab[o, Mut[LoopDoor]], tag: Int):
     _knock(slab)
 
@@ -1746,15 +1741,11 @@ def test_slab_callbacks_refuse_changes_of_their_world() raises:
     var q = world.query[Mut[LoopDoor]]()
     _ = world.commands().despawn(ents[0])
 
-    q.each_slab[_knock](world)
-    var rows = 0
-    q.each_slab_ctx[Int, _knock_and_count](world, rows)
-    assert_equal(rows, 20)
     _ = q.par_each_slab[Int, _knock_from_worker](world, 0)
     for i in range(20):
-        assert_equal(world.get[LoopDoor](ents[i]).value().refused, Int64(12))
+        assert_equal(world.get[LoopDoor](ents[i]).value().refused, Int64(4))
 
-    # The callbacks are over: the command that waited runs, and so does a direct change.
+    # The callback is over: the command that waited runs, and so does a direct change.
     assert_equal(world.flush_commands(), 1)
     assert_true(world.despawn(ents[1]))
     assert_equal(world.entity_count(), 18)

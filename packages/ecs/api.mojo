@@ -2,7 +2,7 @@
 
 Encapsulates PAL allocators, auto-registers user component/resource/event/relation
 types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
-3 zero-unsafe consumption tiers (`iter`, `slabs`/`each_slab`, `tiles`/`each_tiles`).
+3 zero-unsafe consumption tiers (`iter`, `slabs`/`par_each_slab`, `tiles`).
 """
 
 from std.benchmark import keep
@@ -33,7 +33,7 @@ from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
 from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
-from ecs.views import MutSlab, MutTile, _query_has_changed, _query_has_mut, _query_writes_cold
+from ecs.views import MutSlab, _query_has_changed, _query_has_mut, _query_writes_cold
 from ecs.world_core import EcsWorld, ecs_advance_epoch, ecs_is_alive, ecs_register_observer_comp_id, ecs_world_destroy, ecs_world_init, world_at
 from ecs.world_hierarchy import ecs_propagate_planar_3f, ecs_remove_parent, ecs_reparent
 from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
@@ -265,22 +265,6 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         comptime assert not _query_has_mut[*Self.Ts](), "Query has Mut[T]; use tiles(mut world)"
         return ReadTileIter[ImmOrigin(StorageOrigin[o]), *Self.Ts](self._begin_slabs(world))
 
-    def each_slab[func: def[o: MutOrigin](MutSlab[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        for slab in self.slabs(world):
-            func(slab)
-
-    def each_slab_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        for slab in self.slabs(world):
-            func(slab, ctx)
-
-    def each_tiles[func: def[o: MutOrigin](MutTile[o, *Self.Ts]) thin -> None](mut self, mut world: World):
-        for tile in self.tiles(world):
-            func(tile)
-
-    def each_tiles_ctx[Ctx: AnyType, func: def[o: MutOrigin](MutTile[o, *Self.Ts], mut Ctx) thin -> None](mut self, mut world: World, mut ctx: Ctx):
-        for tile in self.tiles(world):
-            func(tile, ctx)
-
     def par_each_slab[Ctx: AnyType, func: def[o: MutOrigin](MutSlab[o, *Self.Ts], Ctx) thin -> None](mut self, mut world: World, ctx: Ctx) -> UInt32:
         var cur = self._begin_slabs(world); var comp_ids = self._comp_ids.copy()
         var reading = _Reading(cur.world_addr)
@@ -441,10 +425,6 @@ struct World(Movable):
         var af = Pointer(to=raw.alloc_fn_addr).unsafe_bitcast[AllocPagesFn]()[]
         var ff = Pointer(to=raw.free_fn_addr).unsafe_bitcast[FreePagesFn]()[]
         return Self(raw^, af, ff, dispatch_jobs)
-
-    def into_raw(deinit self) -> EcsWorld:
-        """Transfers ownership of the underlying `EcsWorld` out without destroying it."""
-        return self._raw^
 
     def __deinit__(deinit self):
         if self._alive:

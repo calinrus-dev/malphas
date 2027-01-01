@@ -84,24 +84,6 @@ struct CompMask256(TrivialRegisterPassable):
     def from_lo(lo: UInt64) -> Self:
         return Self(lo, 0, 0, 0)
 
-    @staticmethod
-    @always_inline
-    def from_128(lo: UInt64, hi: UInt64) -> Self:
-        return Self(lo, hi, 0, 0)
-
-    @staticmethod
-    @always_inline
-    def bit(comp_id: Int) -> Self:
-        var b = UInt64(1) << UInt64(comp_id & 63)
-        var word = (comp_id >> 6) & 3
-        if word == 0:
-            return Self(b, 0, 0, 0)
-        if word == 1:
-            return Self(0, b, 0, 0)
-        if word == 2:
-            return Self(0, 0, b, 0)
-        return Self(0, 0, 0, b)
-
     @always_inline
     def has(self, comp_id: Int) -> Bool:
         var b = UInt64(1) << UInt64(comp_id & 63)
@@ -158,10 +140,6 @@ struct CompMask256(TrivialRegisterPassable):
     @always_inline
     def equals(self, other: Self) -> Bool:
         return self.w0 == other.w0 and self.w1 == other.w1 and self.w2 == other.w2 and self.w3 == other.w3
-
-    @always_inline
-    def is_zero(self) -> Bool:
-        return (self.w0 | self.w1 | self.w2 | self.w3) == 0
 
 
 @fieldwise_init

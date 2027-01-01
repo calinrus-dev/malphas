@@ -22,6 +22,7 @@ INSTALL_PS1 = SCRIPTS_DIR / "install.ps1"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import package_dist  # noqa: E402
+from build_core import host_cpu_flags  # noqa: E402
 from package_common import LAUNCHER_PROLOGUE  # noqa: E402
 
 
@@ -375,6 +376,7 @@ class TestMalphasCLI(unittest.TestCase):
         includes = [value for option, value in zip(rest, rest[1:]) if option == "-I"]
         engine = [str(repo.resolve() / name) for name in ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")]
         self.assertEqual(includes[1:], engine)
+        self.assertEqual(rest[2 * len(includes):-2], host_cpu_flags())  # As `malphas build` does.
         self.assertEqual(rest[-2:], [str(proj.resolve() / "tests" / "test_gameplay.mojo"), "systems"])
         self.assertFalse(Path(includes[0]).exists())
 
@@ -398,6 +400,14 @@ class TestMalphasCLI(unittest.TestCase):
             self.assertEqual(log.read_text(encoding="utf-8").splitlines()[2], "-O1")
         self.assertIn("No tests/test_lost.mojo", run("--only", "lost", code=1).stderr)
         run("--profile", "fast", code=2)
+
+        manifest = proj / "malphas.project"
+        fields = manifest.read_text(encoding="ascii")
+        (repo / "modules" / "audio").mkdir(parents=True)
+        manifest.write_text(fields.replace("systems=systems", "systems=audio"), encoding="ascii")
+        self.assertRegex(run(code=1).stderr, r"\Aerror: systems=audio hides the engine module `audio` .*\n\Z")
+        self.assertFalse(log.exists())
+        manifest.write_text(fields, encoding="ascii")
 
         env |= {"PATH": str(self.tmp), "HOME": str(self.tmp)}
         job = run("--json", code=1)

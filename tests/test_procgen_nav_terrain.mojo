@@ -7,13 +7,13 @@ from std.sys import size_of
 from std.testing import TestSuite, assert_equal, assert_true
 
 from abi.host import GpuTelemetry, ParticleEmitter, ParticleTable, SwarmTable, VoxelInstance32
-from ecs import World
+from ecs import Read, World
 from input import InputActionMap
 from scene.scene_runtime import scene_world_init
 from sim_runtime import sim_bind_host_swarm_resource, sim_world_destroy
 from systems import FIRST_WALKER, SLOTS, tick
 from systems.terrain import CELLS
-from systems.walkers import WALKERS
+from systems.walkers import WALKERS, Walker
 
 comptime DT: Float32 = 1.0 / 60.0
 
@@ -86,6 +86,11 @@ def test_walkers_cross_the_voxel_terrain() raises:
     for i in range(WALKERS):
         assert_true(farthest[i] > 10.0, String("walker ", i, " stopped at x = ", farthest[i]))
     assert_true(host.bursts >= WALKERS, String("bursts ", host.bursts))
+    var entities = 0
+    var found = world.query[Read[Walker]]()
+    for slab in found.read_slabs(world):
+        entities += len(slab)
+    assert_equal(entities, WALKERS)
     sim_world_destroy(world, _free)
     assert_equal(host.configured, SLOTS)
     _free(pages, 0)
