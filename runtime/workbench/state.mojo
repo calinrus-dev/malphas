@@ -89,7 +89,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0xE443F6203881FB7A
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x4E171E6C540416BC
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 

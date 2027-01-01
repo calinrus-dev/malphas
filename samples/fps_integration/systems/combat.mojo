@@ -4,7 +4,7 @@ from std.math import atan2, cos, sin, sqrt
 from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
 )
-from ecs import Entity, EventReader, Mut, World
+from ecs import Entity, EventReader, Mut, Read, World
 from gameplay import NavAgents, nav_block_bodies, nav_reachable
 from hud import (
     HudAnchor, HudBarStyle, HudBlip, HudCanvas, HudDrawList, HudMinimap, HudRect, HudText, draw_bar, draw_minimap,
@@ -17,13 +17,14 @@ from physics import PhysicsWorld, physics_raycast
 from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_body_of, sim_change_scene,
-    sim_crossed_cues, sim_hud, sim_physics, sim_spawn, sim_view_projection, third_person_input_from_map,
+    RagdollBone, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw,
+    sim_apply_impulse, sim_body_of, sim_change_scene, sim_crossed_cues, sim_hud, sim_physics, sim_ragdoll_pose,
+    sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
 from .controls import ACTION_FIRE
 from .menu import end_run
-from .run import FOE_HEALTH, FULL_HEALTH, MAX_FOES, Foe, Run, Squad, VAULT, WAVES, YARD
+from .run import FOE_HEALTH, FULL_HEALTH, MAX_CORPSES, MAX_FOES, Corpse, Foe, Run, Squad, VAULT, WAVES, YARD
 
 comptime EYE_HEIGHT: Float32 = 0.65  # Over the center of the capsule
 comptime EYE_ARM: Float32 = 0.2  # The shortest orbit that `scene_set_camera` draws
@@ -35,6 +36,11 @@ comptime FOE_CENTER: Float32 = 0.9  # Half its height
 comptime REACH: Float32 = 1.6
 comptime WALK: UInt32 = 0  # Clips of a foe
 comptime STRIKE: UInt32 = 1
+comptime IDLE: UInt32 = 2  # Of a corpse, until its bodies have all of its bones
+comptime CHEST: UInt32 = 1  # A bone of a foe
+comptime BONES: Int = 7  # Each has a body in `fallen`
+comptime FALL_TIME: Float32 = 0.15  # From the clip to the bodies
+comptime PUSH: Float32 = 60.0  # Of the last shot, in N s
 comptime BLOW: UInt64 = cue_tag("blow")  # The cue of the strike that hits. Its value is the damage
 comptime EXIT_RADIUS: Float32 = 1.0
 comptime BAR_RATE: Float32 = 8.0  # A bar covers most of the way in 1/8 s
@@ -236,9 +242,14 @@ def _move_foes(
 ) raises NavError:
     """Lets each foe choose what it does, and then moves all of them at once."""
     hunt.muster(world, squad, run.level)
-    var skip = Array[UInt64, MAX_FOES + 1](fill=sim_body_of(bodies, player))
+    var skip = Array[UInt64, MAX_FOES + 1 + BONES * MAX_CORPSES](fill=sim_body_of(bodies, player))
     for i in range(squad.count):
         skip[i] = sim_body_of(bodies, squad.foes[i])
+    var limbs = world.query[Read[RagdollBone]]()  # Foes walk over the corpses.
+    var next = squad.count
+    for row in limbs.read_iter(world):
+        skip[next] = sim_body_of(bodies, row.entity())
+        next += 1
     var cells = Array[UInt32, SIDE * SIDE](fill=0)
     var nodes = Array[NavNode, SIDE * SIDE](fill=NavNode.empty())
     var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
@@ -314,9 +325,48 @@ def _next_wave(mut world: World, mut run: Run, at: Vec3f):
         print("FOE", place.x, place.z, flush=True)
 
 
-def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run):
+def _fall(mut world: World, place: Vec3f, yaw: Float32, aim: Vec3f, kill: UInt32):
+    """Leaves a corpse in place of a foe, pushed along the shot, and removes the oldest one beyond `MAX_CORPSES`."""
+    var body = sim_spawn(world, "fallen", place, yaw)
+    if not body: return
+    _play_clip(world, body.value(), IDLE)
+    _ = world.insert(body.value(), Corpse(kill))
+    var oldest = Entity.INVALID
+    var oldest_kill = ~UInt32(0)
+    var corpse_count = 0
+    var corpses = world.query[Read[Corpse]]()
+    for row in corpses.read_iter(world):
+        corpse_count += 1
+        var k = row.get[Corpse]().kill
+        if k <= oldest_kill:
+            oldest_kill = k
+            oldest = row.entity()
+    if corpse_count <= MAX_CORPSES: oldest = Entity.INVALID
+    var chest = Entity.INVALID
+    var limbs = world.query[Read[RagdollBone]]()
+    for row in limbs.read_iter(world):
+        var bone = row.get[RagdollBone]()
+        if bone.bone == CHEST and bone.weight == 0.0: chest = row.entity()  # Those of older corpses have a weight.
+    if chest.is_valid(): _ = sim_apply_impulse(world, chest, aim * PUSH)
+    if oldest.is_valid(): _ = world.despawn_recursive(oldest)
+
+
+def loosen_corpses(mut world: World, dt: Float32):
+    """Hands the bones of new corpses over to their bodies."""
+    var limbs = world.query[Mut[RagdollBone]]()
+    for row in limbs.iter(world):
+        var bone = row.get[RagdollBone]()
+        if bone.weight == 1.0: continue
+        bone.weight = min(bone.weight + dt / FALL_TIME, Float32(1.0))
+        row.set(bone)
+
+
+def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run, aim: Vec3f):
     """Applies the hits sent since the last call. The world changes at the flush, as the loop still reads it."""
     var left = Squad(world).count
+    var places = Array[Vec3f, MAX_FOES](fill=Vec3f(0.0, 0.0, 0.0))
+    var yaws = Array[Float32, MAX_FOES](fill=0.0)
+    var dead = 0
     var commands = world.commands()
     for hit in hits.read(world):
         var foe = world.get[Foe](hit.foe).value()
@@ -324,11 +374,13 @@ def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run):
         if foe.health == 0:
             run.kills += 1
             left -= 1
+            if sim_ragdoll_pose(world, hit.foe, places[dead], yaws[dead]): dead += 1
             _ = commands.despawn_recursive(hit.foe)
         else:
             _ = commands.insert(hit.foe, foe)
         print("SHOT", foe.health, left, run.kills, flush=True)
     _ = world.flush_commands()
+    for i in range(dead): _fall(world, places[i], yaws[i], aim, run.kills - UInt32(dead - 1 - i))
 
 
 def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
@@ -377,7 +429,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
             _ = world.event_writer[Hit]().send(Hit(struck, 1))
         else:
             print("SHOT none", Squad(world).count, run.kills, flush=True)
-    _take_hits(world, hero.hits, run)
+    _take_hits(world, hero.hits, run, aim)
     _next_wave(world, run, at)
 
     var squad = Squad(world)

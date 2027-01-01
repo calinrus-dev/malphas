@@ -1,6 +1,6 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
-from scene.scene_animation import cue_tag
+from scene.scene_animation import RagdollBone, cue_tag
 from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
 from .clip_resource import (
     CLIP_CAPACITY,
@@ -86,6 +86,7 @@ from .project_runtime import (
     sim_tick_project_systems,
     sim_world_destroy,
 )
+from .ragdoll import sim_ragdoll_owner, sim_ragdoll_pose
 from .savegame import sim_write_save
 from .scene_change import AuthoredScene, sim_enter_scene
 from .scene_ids import LogText, component_note, match_scene_components, scene_note, sim_next_kept, sim_unbind_project_components

@@ -33,17 +33,6 @@ struct RagdollBoneMap(Copyable, Movable):
         self.offset_rot[bone] = offset_rot.normalized()
         return True
 
-    def bind_at_rest(
-        mut self, bone: Int, body: Int, bone_pos: Vec3f, bone_rot: Quat, body_pos: Vec3f, body_rot: Quat
-    ) -> Bool:
-        """Drive `bone` with `body`, taking the offset from a world-space pose where the two match."""
-        var inv = body_rot.normalized().conjugate()
-        return self.bind(bone, body, inv.rotate_vec3(bone_pos - body_pos), inv.mul(bone_rot))
-
-    def unbind(mut self, bone: Int):
-        if bone >= 0 and bone < MAX_ANIM_BONES:
-            self.bodies[bone] = -1
-
 
 @fieldwise_init
 struct RagdollBlendConfig(Copyable, Movable, TrivialRegisterPassable):

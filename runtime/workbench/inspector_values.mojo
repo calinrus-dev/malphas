@@ -3,7 +3,7 @@
 from std.math import acos, cos
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import Entity, World
-from ecs.archetype import entity_index
+from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
     DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_I64, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
@@ -24,6 +24,7 @@ from scene.scene_components import (
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
+from sim_runtime import sim_ragdoll_owner
 from workbench.joints import JOINT_TARGET, hold_joint, joint_of, write_joint_target
 from workbench.mesh_sources import object_mesh
 from workbench.property_names import field_named
@@ -41,6 +42,7 @@ def attachment_id(world: World, eid: UInt64, ids: SceneCompIds, kind: UInt32) ->
     if kind == 8: return ids.joint_cid
     if kind == 9: return ids.acoustic_cid
     if kind == 10: return ids.blend_cid if ecs_has_component(world.raw(), eid, ids.animator_cid) else -1
+    if kind == 11: return ids.ragdoll_cid if sim_ragdoll_owner(world, eid) != INVALID_ENTITY else -1
     return Int(kind) if project_component(world, ids, Int(kind)) else -1
 
 
@@ -52,7 +54,7 @@ def of_project(ids: SceneCompIds, cid: Int) -> Bool:
 def typed_whole(ids: SceneCompIds, cid: Int, fd: FieldDesc) -> Bool:
     """Whether the Inspector types this Bool or integer as a number. The others of the scene are choices, flags and slots."""
     if cid == ids.animator_cid: return field_named(fd, "layer_clip") or field_named(fd, "layer_root_bone")
-    return cid == ids.blend_cid or of_project(ids, cid)
+    return cid == ids.blend_cid or cid == ids.ragdoll_cid or of_project(ids, cid)
 
 
 def project_component(world: World, ids: SceneCompIds, cid: Int) -> Bool:
@@ -77,7 +79,7 @@ def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
 def attachable(world: World, eid: UInt64, ids: SceneCompIds, cid: Int) -> Bool:
     """Whether + Components adds a component to this object, so that the Inspector can also remove it. Morph weights come
     with the first edit in the animation card, and without them the clip plays again."""
-    for kind in range(1, 11):
+    for kind in range(1, 12):
         if cid >= 0 and attachment_id(world, eid, ids, UInt32(kind)) == cid:
             return True
     return cid == ids.morphs_cid or project_component(world, ids, cid)
@@ -279,7 +281,7 @@ def numeric_range(cid: Int, ids: SceneCompIds, fd: FieldDesc) -> PropertyRange:
         if field_named(fd, "color_r") or field_named(fd, "color_g") or field_named(fd, "color_b"):
             return unit
         return PropertyRange(-1, 1, 0.005)
-    if cid == ids.coverage_cid: return unit
+    if cid == ids.coverage_cid or (cid == ids.ragdoll_cid and field_named(fd, "weight")): return unit
     if cid == ids.morphs_cid: return PropertyRange(-2, 2, 0.01)
     if cid == ids.material_cid:
         if field_named(fd, "emissive_strength") or field_named(fd, "uv_scale"):

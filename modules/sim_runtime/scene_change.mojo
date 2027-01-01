@@ -125,5 +125,5 @@ def sim_enter_scene(
             save_note.append(refused.view())
         free_pages(free_fn, pages, page_bytes)
     # The host draws this frame without another tick.
-    sim_sync_skins(world, skin, clock.blend, take_triggers=False)
+    sim_sync_skins(world, skin, clock.blend, physics, take_triggers=False)
     return authored

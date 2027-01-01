@@ -107,8 +107,9 @@ def check_anim_cues(dir: String) raises:
 
     var owner = state.selected_entity_id
     var attach = EditorCommand.make(CMD_ATTACH_SCENE_COMP)
-    attach.arg0 = 10  # A blend space needs an animation.
-    assert_false(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
+    for kind in [UInt32(10), UInt32(11)]:  # A blend space and a ragdoll bone need an animation.
+        attach.arg0 = kind
+        assert_false(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
     attach.arg0 = 5
     assert_true(editor_dispatch_command(state, frame, attach, _test_alloc_pages, _test_free_pages).ok)
     assert_true(run(state, frame, CMD_SAVE_SCENE))
