@@ -186,7 +186,7 @@ def _sum_relations(raw: EcsWorld) -> UInt64:
     return total
 
 
-def _sum_components(raw: EcsWorld, entity: UInt64) -> UInt64:
+def _sum_components(raw: EcsWorld, entity: UInt64, engine_only: Bool) -> UInt64:
     """Adds up the components from id 8 on, as ids follow registration. Padding and the ids of a session do not enter."""
     comptime MESH_ASSET_HASH = schema_hash_of[MeshAssetRef]()
     comptime MATERIAL_OFFSET = reflect[MeshAssetRef].field_offset[name="material"]()
@@ -194,6 +194,7 @@ def _sum_components(raw: EcsWorld, entity: UInt64) -> UInt64:
     comptime SHAPE_OFFSET = reflect[LevelColliderRef].field_offset[name="shape_id"]()
     var total = UInt64(0)
     for cid in range(8, Int(raw.comp_count)):
+        if engine_only and not raw.comp_names()[unsafe_offset=cid].is_engine(): continue
         var desc = raw.comp_descs()[unsafe_offset=cid]
         var sparse = desc.storage_kind == STORAGE_SPARSE_SET
         var value = ecs_get_sparse_component(raw, entity, cid) if sparse else UInt64(0)
@@ -265,9 +266,9 @@ def sim_state_hash(world: World, physics: PhysicsWorld, skin: SkinRuntime, tick:
     return replay_fnv64_mix_u64(h, _sum_poses(skin))
 
 
-def ecs_world_state_hash_fnv64(world: World) -> UInt64:
+def ecs_world_state_hash_fnv64(world: World, engine_only: Bool = False) -> UInt64:
     """Hash of the live entities, their components and their relations. GPU slots, epochs and the mesh slots of a session
-    do not enter."""
+    do not enter. `engine_only` leaves out the components of the project."""
     ref raw = world.raw()
     var h = replay_fnv64_mix_u32(FNV64_OFFSET_BASIS, raw.alive_entity_count)
     guard raw.entities_ptr != 0 else:
@@ -292,7 +293,7 @@ def ecs_world_state_hash_fnv64(world: World) -> UInt64:
         var entity = make_entity_id(UInt32(idx), raw.generation_of(idx))
         h = replay_fnv64_mix_u64(h, entity)
         h = replay_fnv64_mix_u64(h, hdr.comp_mask & 0xFF)
-        h = replay_fnv64_mix_u64(h, _sum_components(raw, entity))
+        h = replay_fnv64_mix_u64(h, _sum_components(raw, entity, engine_only))
         if slab_has_col(hdr, COL_LOCAL_X):
             h = _mix_vec3_cols(h, slab, row, COL_LOCAL_X, COL_LOCAL_Y, COL_LOCAL_Z)
         if slab_has_col(hdr, COL_WORLD_X):

@@ -49,13 +49,12 @@ from workbench.commands import (
     CMD_ANIM_CUE, CMD_SET_ANIM, CMD_SET_CAMERA, CMD_SET_COLOR, CMD_SET_FIELD_F32, CMD_SET_SELECTION,
     CMD_SET_ROTATION, CMD_SET_SIRIUS_GI, CMD_SET_THEME, CMD_SET_TRANSFORM, CMD_SET_VIEW_MODE, CMD_SET_VISIBILITY,
     CMD_SPAWN, CMD_SPAWN_PRIMITIVE, CMD_SPAWN_CHILD, CMD_SRC_AGENT,
-    CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, editor_dispatch_command,
+    CMD_TOGGLE_DATA, CMD_TOGGLE_VELOCITY, CommandResult, EditorCommand, dispatch_tape_command, editor_dispatch_command,
 )
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.state import (
     AI_ROLE_ASSISTANT, AI_ROLE_TOOL,
     CHECKPOINT_MAX_SLOTS,
-    EDITOR_MODE_EDIT,
     LOG_INFO,
     LOG_WARN,
     VIEW_MODE_2D, VIEW_MODE_3D, VIEW_MODE_UI,
@@ -542,9 +541,6 @@ def ai_execute_tool_json(
         known = valid_scene_name(name.ptr(), name.length) and paused >= 0 and check >= 0
         known = known and (check == 0 or tool == "play_replay")  # A recording has nothing to compare.
         cmd.arg0 = UInt32(max(paused, 0)); cmd.arg1 = UInt32(max(check, 0))
-        if known and state.mode == EDITOR_MODE_EDIT:  # Play still needs the file of its own tape.
-            state.tape_file = LabelText[40]()
-            state.tape_file.text(name.span()); state.tape_file.text(".mlrp")
     elif tool == "play_step":
         cmd.kind = CMD_PLAY_STEP
         cmd.arg0 = 1
@@ -628,6 +624,9 @@ def ai_execute_tool_json(
     var res = CommandResult.fail()
     if cmd.kind == CMD_SAVE_SCENE or cmd.kind == CMD_LOAD_SCENE:
         res = agent_file_action(state, frame, cmd, req_ptr, req_len, alloc_fn, free_fn)
+    elif cmd.kind == CMD_PLAY_RECORD or cmd.kind == CMD_PLAY_REPLAY:
+        var name = json_text[40](req_ptr, req_len, "name", unique=True)
+        res = dispatch_tape_command(state, frame, cmd, name.span(), alloc_fn, free_fn)
     else:
         res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
     if res.ok:
@@ -640,6 +639,9 @@ def ai_execute_tool_json(
             fmt_str(out_res, pos, out_cap, ",\"entity_id\":"); fmt_u64(out_res, pos, out_cap, UInt64(entity_index(res.entity_id)))
         if cmd.kind == CMD_CHECKPOINT_SAVE or cmd.kind == CMD_CHECKPOINT_RESTORE:
             fmt_str(out_res, pos, out_cap, ",\"checkpoint_id\":"); fmt_u64(out_res, pos, out_cap, UInt64(res.val_u32))
+        if res.reason:
+            fmt_str(out_res, pos, out_cap, ",\"detail\":\""); fmt_str(out_res, pos, out_cap, res.reason)
+            fmt_str(out_res, pos, out_cap, "\"")
         fmt_str(out_res, pos, out_cap, "}")
     else:
         fmt_str(out_res, pos, out_cap, "{\"ok\":false,\"tool\":\""); fmt_bytes(out_res, pos, out_cap, tool.ptr(), tool.length)

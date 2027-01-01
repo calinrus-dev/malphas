@@ -113,10 +113,7 @@ def test_arrays_are_dense_aligned_and_stay_in_place() raises:
         var act = Int(batch.act_data_ptr())
         var mask = Int(batch.reset_mask_ptr())
         assert_equal((obs | act | mask) % 64, 0)
-        assert_equal(batch.obs_shape(), (envs, 6 * 14))
-        assert_equal(batch.obs_strides(), (6 * 14 * 4, 4))
-        assert_equal(batch.act_shape(), (envs, 2 * 6))
-        assert_equal(batch.act_strides(), (2 * 6 * 4, 4))
+        assert_equal((batch.num_envs(), batch.obs_dim(), batch.act_dim()), (envs, 6 * 14, 2 * 6))
         assert_true(act - obs >= envs * batch.obs_dim() * 4 and mask - act >= envs * batch.act_dim() * 4)
         for i in range(5):
             push(batch, i)

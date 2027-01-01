@@ -1526,6 +1526,14 @@ def check_blend(stage: Stage) raises:
     assert_almost_equal(_shown(frame, ids[2]).c3x, Float32(188.5), atol=1e-4)
     assert_equal((_shown(frame, ids[2]).gpu_slot, _shown(frame, ids[1]).gpu_slot), (UInt32(0), UInt32(1)))
 
+    # One that moved in the last tick and goes before the frame is not shown in a slot that is no longer its own.
+    var gone = ecs_spawn_archetype(world.raw_mut(), _test_alloc_pages, _test_free_pages, solid, 0, 0, 0, 9, 0)
+    _tick(world, blend)
+    assert_true(ecs_despawn(world.raw_mut(), gone))
+    _ = _show(world, blend, frame, 0.5)
+    for i in range(Int(frame.dirty_packet_count)):
+        assert_true(_packet(stage.ring, i)[unsafe_offset=19] != entity_index(gone))
+
     # The camera of the scene blends, and so does an orbit that the project leads with. One that the user moved does not.
     var eye = ecs_spawn_primitive(world, cids, PRIM_CAMERA, 0.0, 1.0, 9.0, _test_alloc_pages, _test_free_pages)
     _tick(world, blend)
@@ -1534,6 +1542,12 @@ def check_blend(stage: Stage) raises:
     for alpha in [Float32(0.5), Float32(1.0)]:
         _ = _show(world, blend, frame, alpha)
         assert_almost_equal(camera.cam_local_z, 9 + alpha, atol=1e-5)
+    # Another camera that takes over 1 m away cuts.
+    _ = ecs_spawn_primitive(world, cids, PRIM_CAMERA, 0.0, 1.0, 11.0, _test_alloc_pages, _test_free_pages)
+    assert_true(ecs_despawn(world.raw_mut(), eye))
+    _tick(world, blend)
+    _ = _show(world, blend, frame, 0.5)
+    assert_almost_equal(camera.cam_local_z, Float32(11), atol=1e-5)
     for x in range(2):
         scene_set_camera(world, 0.0, 0.0, 5.0, Float32(x), 0.0, 0.0)
         _tick(world, blend)

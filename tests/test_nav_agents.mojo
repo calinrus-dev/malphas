@@ -6,7 +6,7 @@ from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from gameplay import NavAgents, nav_block_bodies
 from math import Vec3f
-from nav import NavAgentShape, NavError, NavGrid, NavNode, NavScratch
+from nav import NavAgentShape, NavError, NavGrid, NavNode, NavPathStatus, NavScratch
 from physics import (
     INVALID_BODY, SHAPE_PLANE, BodyDesc, PhysicsWorld, physics_body_of, physics_despawn_body, physics_spawn_body,
     physics_world_destroy, physics_world_init,
@@ -63,7 +63,8 @@ def test_path_around_a_wall_never_enters_its_box() raises:
     agents.add(1, Vec3f(-5.0, 0.0, 0.0), AGENT.radius, SPEED)
     # The second goal lies inside the wall, so the agent stops beside it.
     for goal in [Vec3f(5.0, 0.0, 0.0), Vec3f(0.2, 0.0, 0.0)]:
-        agents.send(1, goal, grid, scratch)
+        var status = agents.send(1, goal, grid, scratch)
+        assert_true(status == (NavPathStatus.found if goal.x == 5.0 else NavPathStatus.unreachable))
         for _ in range(600):
             agents.step(grid, DT)
             var at = _at(agents, 1)
@@ -85,11 +86,65 @@ def test_agent_walks_out_of_an_obstacle() raises:
     var scratch = NavScratch(Span(nodes))
     var agents = NavAgents[1](neighbor_range=2.0)
     agents.add(1, Vec3f(0.7, 0.0, 0.0), AGENT.radius, SPEED)
+    assert_true(agents.send(1, Vec3f(5.0, 0.0, 2.0), grid, scratch) == NavPathStatus.start_blocked)
     for _ in range(600):
-        agents.send(1, Vec3f(5.0, 0.0, 2.0), grid, scratch)
+        _ = agents.send(1, Vec3f(5.0, 0.0, 2.0), grid, scratch)
         agents.step(grid, DT)
     assert_true(_at(agents, 1).distance(Vec3f(5.0, 0.0, 2.0)) < 0.1)
     physics_world_destroy(room, _free)
+
+
+def test_wall_across_the_grid_keeps_an_agent_on_its_side() raises:
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var grid = _grid(Span(cells))
+    grid.block_aabb(Vec3f(-0.5, 0.0, -8.0), Vec3f(0.5, 2.0, 8.0), AGENT)
+    grid.build()
+    var scratch = NavScratch(Span(nodes))
+    var agents = NavAgents[1](neighbor_range=2.0)
+    agents.add(1, Vec3f(-5.0, 0.0, 0.0), AGENT.radius, SPEED)
+    assert_true(agents.send(1, Vec3f(5.0, 0.0, 3.0), grid, scratch) == NavPathStatus.unreachable)
+    for _ in range(600):
+        agents.step(grid, DT)
+    var at = _at(agents, 1)
+    assert_true(-1.6 < at.x < -0.899 and abs(at.z - 3.0) < 0.5, String("stopped at ", at.x, " ", at.z))
+    assert_true(agents.send(1, Vec3f(-5.0, 0.0, 0.0), grid, scratch) == NavPathStatus.found)
+    assert_true(agents.send(2, Vec3f(-5.0, 0.0, 0.0), grid, scratch) == NavPathStatus.unreachable)  # No such agent
+
+
+def test_long_path_to_the_closest_place_is_truncated() raises:
+    """A box stands between the agent and the closest place, so the path there has a corner."""
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var grid = _grid(Span(cells))
+    grid.block_aabb(Vec3f(-0.5, 0.0, -8.0), Vec3f(0.5, 2.0, 8.0), AGENT)
+    grid.block_aabb(Vec3f(-4.0, 0.0, -2.0), Vec3f(-3.0, 2.0, 2.0), AGENT)
+    grid.build()
+    var scratch = NavScratch(Span(nodes))
+    var start = Vec3f(-6.0, 0.0, 0.0)
+    var goal = Vec3f(5.0, 0.0, 0.0)
+    var short = NavAgents[1, 1](neighbor_range=2.0)
+    short.add(1, start, AGENT.radius, SPEED)
+    assert_true(short.send(1, goal, grid, scratch) == NavPathStatus.truncated)
+    var long = NavAgents[1](neighbor_range=2.0)
+    long.add(1, start, AGENT.radius, SPEED)
+    assert_true(long.send(1, goal, grid, scratch) == NavPathStatus.unreachable)
+
+
+def test_grid_without_an_open_cell_holds_an_agent() raises:
+    var cells = List[UInt32](length=SIDE * SIDE, fill=0)
+    var nodes = List[NavNode](length=SIDE * SIDE, fill=NavNode.empty())
+    var grid = _grid(Span(cells))
+    grid.block_aabb(Vec3f(-8.0, 0.0, -8.0), Vec3f(8.0, 2.0, 8.0), AGENT)
+    grid.build()
+    var scratch = NavScratch(Span(nodes))
+    var agents = NavAgents[1](neighbor_range=2.0)
+    var start = Vec3f(-5.0, 0.0, 0.0)
+    agents.add(1, start, AGENT.radius, SPEED)
+    assert_true(agents.send(1, Vec3f(5.0, 0.0, 0.0), grid, scratch) == NavPathStatus.start_blocked)
+    for _ in range(60):
+        agents.step(grid, DT)
+    assert_equal(_at(agents, 1).distance(start), 0.0)
 
 
 def test_skip_leaves_out_the_bodies_of_an_entity() raises:
@@ -126,7 +181,7 @@ def test_agents_leave_while_the_others_walk() raises:
     for i in range(3):
         var z = Float32(3 * i) - 3.0
         agents.add(UInt64(10 * (i + 1)), Vec3f(-5.0, 0.0, z), AGENT.radius, SPEED)
-        agents.send(UInt64(10 * (i + 1)), Vec3f(5.0, 0.0, z), grid, scratch)
+        _ = agents.send(UInt64(10 * (i + 1)), Vec3f(5.0, 0.0, z), grid, scratch)
     var full = False
     try:
         agents.add(40, Vec3f(0.0, 0.0, 7.0), AGENT.radius, SPEED)
@@ -159,7 +214,7 @@ def test_two_agents_meet_head_on() raises:
     var ends: List[Vec3f] = [Vec3f(-4.0, 0.0, 0.0), Vec3f(4.0, 0.0, 0.0)]
     for i in range(2):
         agents.add(UInt64(i + 1), ends[i], AGENT.radius, SPEED)
-        agents.send(UInt64(i + 1), ends[1 - i], grid, scratch)
+        _ = agents.send(UInt64(i + 1), ends[1 - i], grid, scratch)
     var closest = Float32.max
     for _ in range(600):
         agents.step(grid, DT)

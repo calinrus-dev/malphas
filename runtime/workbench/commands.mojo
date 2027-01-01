@@ -5,7 +5,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs.archetype import INVALID_ENTITY
 from ecs.registry import COMP_FLAG_FOREIGN, MAX_COMPONENTS
 from ecs.world_storage import ecs_component_rows
-from sim_runtime import sim_unbind_project_components
+from sim_runtime import TapeMode, sim_unbind_project_components
 from vfs.vfs import VFS_ERR_DUPLICATE, VFS_OK
 from workbench.command_types import (
     CMD_ALIGN,
@@ -115,7 +115,7 @@ from workbench.state import (
     EditorWorldState,
     editor_set_status,
 )
-from workbench.state_fmt import text_ptr, text_span
+from workbench.state_fmt import LabelText, text_ptr, text_span
 from workbench.undo import (
     checkpoint_restore_by_id,
     checkpoint_save_named,
@@ -321,10 +321,13 @@ def editor_dispatch_command(
         return CommandResult.success()
 
     if cmd.kind == CMD_PLAY_STOP:
+        var recording = state.tape.mode == TapeMode.recording
         guard pie_stop(state, frame, alloc_fn, free_fn) else:
             return CommandResult.fail()
         state.editor_ids.reconcile(state.ecs)
-        return CommandResult.success()
+        var stopped = CommandResult.success()
+        if recording and state.tape.mode != TapeMode.recorded: stopped.reason = "The recording was not written"
+        return stopped
 
     if cmd.kind == CMD_PLAY_STEP:
         guard state.mode != EDITOR_MODE_EDIT else:
@@ -374,3 +377,18 @@ def editor_dispatch_command(
         return CommandResult.success() if loaded else CommandResult.fail(CMD_ERR_FAILED)
 
     return CommandResult.fail(CMD_ERR_FAILED)
+
+
+def dispatch_tape_command(
+    mut state: EditorWorldState, mut frame: FrameState, cmd: EditorCommand, name: Span[UInt8, _], alloc_fn: AllocPagesFn,
+    free_fn: FreePagesFn,
+) -> CommandResult:
+    """CMD_PLAY_RECORD or CMD_PLAY_REPLAY with the file `name`.mlrp. If it is refused, `tape_file` stays that of the last
+    tape."""
+    var last = LabelText[40]()
+    last.text(state.tape_file.span())
+    state.tape_file = LabelText[40]()
+    state.tape_file.text(name); state.tape_file.text(".mlrp")
+    var res = editor_dispatch_command(state, frame, cmd, alloc_fn, free_fn)
+    if not res.ok: state.tape_file = last^
+    return res

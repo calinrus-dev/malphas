@@ -135,7 +135,7 @@ struct CommandResult(TrivialRegisterPassable):
     var entity_id: UInt64
     var val_u32: UInt32
     var err_code: UInt32
-    var reason: StaticString  # Why it failed, in the words of the status line, or empty. JSON takes it without escapes
+    var reason: StaticString  # Why it failed, or what a success left undone, or empty. JSON takes it without escapes
 
     @staticmethod
     @always_inline

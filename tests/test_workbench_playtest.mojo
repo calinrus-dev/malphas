@@ -5,14 +5,15 @@ from std.benchmark import keep
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, VK_CAP_REBAR, FrameState, VkCaps
+from ecs import Entity, PersistedComponent
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_get_pos_checked, ecs_set_local_pos, ecs_spawn_archetype
-from input import INPUT_EVENT_KEY, INPUT_MOD_SHIFT, InputActionMap, RawInputEvent
+from input import INPUT_EVENT_KEY, INPUT_KEY_ENTER, INPUT_MOD_SHIFT, InputActionMap, RawInputEvent
 from scene.gpu_slots import world_from_hook
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
 from scene.scene_state import scene_root
-from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, run, use_project
-from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick
+from scene_fixtures import WRITE_FAILS, disk_counter, disk_io, disk_remove_dir, disk_temp_dir, run, use_project
+from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_unbind_project_components
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_inspect import _check
 from ui.ui import UIPrimitive
@@ -43,6 +44,28 @@ def _walk(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C")
     z += Float32(1) if held.action_just_pressed(GAMEPLAY_ACTION_JUMP) else Float32(0)
     ecs_set_local_pos(w.raw_mut(), hero, x + step, y, z)
     return 0
+
+
+@fieldwise_init
+struct Stamina(TrivialRegisterPassable, PersistedComponent):
+    """A component of the project when it saved its scene."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Stamina"
+    var points: Float32
+
+
+@fieldwise_init
+struct StaminaNow(TrivialRegisterPassable, PersistedComponent):
+    """The same component in a later build."""
+
+    comptime COMPONENT_NAME: StaticString = "game.Stamina"
+    var points: Float32
+    var rest: Float32
+
+
+def _walk_later(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    _ = world_from_hook(world).register[StaminaNow]()
+    return _walk(world, keys, dt_bits, layout)
 
 
 def _frames(mut s: EditorWorldState, mut f: FrameState, count: Int):
@@ -181,6 +204,72 @@ def check_tape(mut s: EditorWorldState, mut f: FrameState) raises:
     _check(s, f, '{"tool":"play_stop"}', '"ok":true')
     _frames(s, f, 1)
 
+    # A refused request leaves the result of the last tape. Another scene is refused before its first tick.
+    var hero = ecs_resolve_role(s.ecs, ROLE_MOVE)
+    ecs_set_local_pos(s.ecs.raw_mut(), hero, 1, 2, 5)
+    _check(s, f, '{"tool":"play_replay","name":"none"}', '"detail":"No recording with this name', 0)
+    _check(s, f, '{"tool":"play_replay","name":"walk"}', '"detail":"The recording started from another scene"', 0)
+    _check(s, f, '{"tool":"play_state"}', '"playing":false')
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"replayed","file":"walk.mlrp","ticks":71,')
+    _check(s, f, '{"tool":"play_replay","name":"walk","check":false}', '"ok":true')
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    ecs_set_local_pos(s.ecs.raw_mut(), hero, 1, 2, 0)
+
+    _check(s, f, '{"tool":"play_record","name":"lost"}', '"ok":true')
+    _frames(s, f, 3)
+    disk_counter(WRITE_FAILS)[] = 1
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true,"tool":"play_stop","detail":"The recording was not written"}')
+    disk_counter(WRITE_FAILS)[] = 0
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"idle","file":"lost.mlrp"')
+
+
+def check_migrating_tape(mut s: EditorWorldState, mut f: FrameState) raises:
+    """The first tick of the recording moves a component to a newer type, and Stop keeps that. It is still the same scene."""
+    var hero = Entity.from_raw(ecs_resolve_role(s.ecs, ROLE_MOVE))
+    assert_true(s.ecs.insert(hero, Stamina(5)))
+    sim_unbind_project_components(s.ecs)  # As if an earlier build had saved the scene
+    ref io = Pointer[ProjectIo, MutUntrackedOrigin](unsafe_from_address=Int(f.io_table_ptr))[]
+    var tick = io.tick
+    var later: SystemsTick = _walk_later
+    io.tick = Pointer(to=later).unsafe_bitcast[UInt64]()[]
+    _check(s, f, '{"tool":"play_record","name":"walk"}', '"ok":true')
+    _frames(s, f, 5)
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    assert_equal(s.ecs.get[StaminaNow](hero).value().points, Float32(5))
+    _check(s, f, '{"tool":"play_replay","name":"walk"}', '"ok":true')
+    _frames(s, f, 8)
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"replayed","file":"walk.mlrp","ticks":5,')
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+    _frames(s, f, 1)
+    io.tick = tick
+
+
+def check_palette_tape(mut s: EditorWorldState, mut f: FrameState) raises:
+    """The palette records and replays the file with the name of the open scene, which has none yet."""
+    for replay in [False, True]:
+        s.cmd_palette_open = 1
+        var typed: StaticString = "record play"
+        var expected: StaticString = '"tape":{"mode":"recording","file":"scene.mlrp"'
+        if replay:
+            typed = "replay rec"
+            expected = '"tape":{"mode":"replaying","file":"scene.mlrp"'
+        var query = typed.as_bytes()
+        for i in range(len(query)): s.cmd_palette_buf[i] = query[i]
+        s.cmd_palette_len = Int32(len(query))
+        _frames(s, f, 1)
+        assert_equal(s.palette_count, 1)
+        var enter = Array[RawInputEvent, 1](fill=RawInputEvent(INPUT_EVENT_KEY, INPUT_KEY_ENTER, 0.0, 0.0))
+        f.input_events_ptr = UInt64(Int(enter.unsafe_ptr()))
+        f.input_count = 1
+        _frames(s, f, 1)
+        f.input_count = 0
+        keep(enter)
+        assert_equal(s.cmd_palette_open, UInt32(0))
+        _check(s, f, '{"tool":"play_state"}', expected)
+        _frames(s, f, 3)
+        _check(s, f, '{"tool":"play_stop"}', '"ok":true,"tool":"play_stop"}')
+        _frames(s, f, 1)
+
 
 def check_log(mut s: EditorWorldState, mut f: FrameState) raises:
     """The newest page by default, or lines from an offset. Clear keeps the error count."""
@@ -231,9 +320,11 @@ def main() raises:
     check_state_hash(s, f)
     check_log(s, f)
     check_tape(s, f)
+    check_migrating_tape(s, f)
+    check_palette_tape(s, f)
     keep(root); keep(service)
     editor_world_destroy(s, _test_free_pages)
-    disk_remove_dir(folder, ["walk.mlrp", "+untitled.mscene.recovery"])
+    disk_remove_dir(folder, ["walk.mlrp", "scene.mlrp","+untitled.mscene.recovery"])
     _test_free_pages(prims, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)

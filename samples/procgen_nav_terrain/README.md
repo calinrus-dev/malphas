@@ -8,7 +8,7 @@ A Malphas project that generates a 32 m landscape from one seed, draws it with G
 
 The ground is made of voxels of 1 x 0.5 x 1 m, in four chunks. `sim_set_voxel_collider` gives each one a collider. Space, or A on a gamepad, blasts a crater under the next walker: the chunks that it touches get a new collider, `sim_spawn` throws a fragment from each voxel that went away, up to 24, and the `NavGrid` is baked again. The crater rises by one voxel per cell, so the walkers cross it.
 
-`main.mscene` has the light, the sky, the objects `ground_0` to `ground_3` where the chunks start, and the hidden `fragment`. [`build_scene.py`](build_scene.py) writes it:
+`main.mscene` has the light, the sky, the objects `ground_0` to `ground_3` where the chunks start, and the hidden `fragment`. A masked material with opacity 0 keeps the ground objects out of the picture, because hiding them would also take their bodies. [`build_scene.py`](build_scene.py) writes the scene, and with `--check` only compares it:
 
 ```bash
 pixi run build-shaders && pixi run build-editor && pixi run build-pal

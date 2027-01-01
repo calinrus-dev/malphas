@@ -15,9 +15,9 @@ from scene.scene_state import SceneState, scene_state_get, scene_state_set
 
 comptime CAMERA_FLAG_ACTIVE: UInt32 = 1
 comptime MIN_ORBIT_DISTANCE: Float32 = 0.2  # As in `build_orbit_camera_gpu`
+comptime ORBIT_ENTITY: UInt64 = UInt64.max  # No entity has this handle, and 0 stands for no camera
 
 
-@fieldwise_init
 struct CameraView(TrivialRegisterPassable):
     """A camera with the position and the rotation that its entity gives it.
 
@@ -27,6 +27,13 @@ struct CameraView(TrivialRegisterPassable):
     var lens: SceneCamera
     var eye: Vec3f
     var turn: Quat
+    var entity: UInt64  # Of the camera, or `ORBIT_ENTITY`
+
+    def __init__(out self, lens: SceneCamera, eye: Vec3f, turn: Quat, entity: UInt64 = ORBIT_ENTITY):
+        self.lens = lens
+        self.eye = eye
+        self.turn = turn
+        self.entity = entity
 
     @staticmethod
     def on_orbit(lens: SceneCamera, st: SceneState) -> Self:
@@ -75,7 +82,7 @@ def scene_active_camera(world: World) -> Optional[CameraView]:
     if first == INVALID_ENTITY:
         return None
     var stands = ecs_frame(raw, first)
-    return CameraView(lens, stands.at, stands.turn)
+    return CameraView(lens, stands.at, stands.turn, first)
 
 
 def scene_game_view(world: World) -> Optional[CameraView]:

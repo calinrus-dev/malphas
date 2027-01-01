@@ -31,7 +31,7 @@ pixi run test-wasm
 
 ## Limits
 
-- Components and resources must be trivial value types that do not own heap memory (enforced at compile time).
+- Components must be trivial value types that do not own heap memory (enforced at compile time). A resource can own heap memory, and the world destroys it. After a hot reload, the new build does not find such a resource and has to insert it again.
 - Structural changes (`despawn`, `remove`, `load_snapshot`, `flush_commands`, or adding a new component) are rejected while a query or slab callback is active; record mutations into `world.commands()` before iterating and flush after.
 - Keeping a row, tile, slab, or `Span` across a mutable `World` call is rejected at compile time (verified by `tests/test_ecs_rejects.py`).
 - Raw `EcsWorld` is an internal storage handle used by the engine runtime; external callers should use `World` or the C SDK.

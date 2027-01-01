@@ -52,7 +52,7 @@ Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `net` and `procgen` are verified by their standalone test suites and C SDK tests where applicable, and do not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `procgen` generates the terrain of the `samples/procgen_nav_terrain/` project. `net` is verified by its standalone test suite and does not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
 
 ## Consuming Packages
 

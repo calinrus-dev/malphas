@@ -14,7 +14,7 @@ from ecs import Entity, Read, World
 from ecs.archetype import INVALID_ENTITY
 from ecs.slab import COMP_DISABLED, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_propagate_waves, ecs_spawn_archetype
-from input import INPUT_EVENT_KEY, INPUT_KEY_SPACE, InputActionMap
+from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, InputActionMap
 from math import Vec3f
 from physics import INVALID_BODY, PhysicsWorld, physics_get_position, physics_raycast, physics_world_destroy
 from scene.scene_components import rhi_register_scene_components
@@ -177,6 +177,21 @@ def test_fragments_rest_in_the_crater_of_a_blast() raises:
             slowest = max(slowest, UInt64(perf_counter_ns() - start))
     print("BENCH VOXEL |", slowest // 1000, "us for the slowest of 40 rebuilds of a 16 x 12 x 16 chunk")
     physics_world_destroy(physics, _free)
+    sim_world_destroy(world, _free)
+
+
+def test_second_press_within_a_tick_blasts_again() raises:
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 256, _free), Int32(0))
+    var keys = InputActionMap.empty()
+    for frame in range(3):
+        keys.begin_frame(FIXED_DT, 0)
+        if frame == 2: keys.push_event(INPUT_EVENT_KEY_UP, INPUT_KEY_SPACE, 0.0, 0.0)
+        if frame > 0: keys.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)
+        keys.evaluate(FIXED_DT)
+        tick(world, keys, FIXED_DT)
+        _ = sim_take_input(world, keys)
+    assert_equal(world.resource[Trek]().value().get().blasts, 2)
     sim_world_destroy(world, _free)
 
 

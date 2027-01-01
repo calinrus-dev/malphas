@@ -117,21 +117,26 @@ struct NavAgents[capacity: Int, turns: Int = 16](Movable):
         self.keys[i] = self.keys[last]
         self.count = last
 
-    def send(mut self, key: UInt64, goal: Vec3f, grid: NavGrid, mut scratch: NavScratch) raises NavError:
+    def send(mut self, key: UInt64, goal: Vec3f, grid: NavGrid, mut scratch: NavScratch) raises NavError -> NavPathStatus:
         """Plans a path to `goal`, or to the closest place that the agent can reach. Its own place stops it.
 
-        An agent inside an obstacle first walks out, so send it again after that, and after a change of the grid.
+        `found` leads to `goal`. `truncated` takes more than `turns` waypoints, to `goal` or to the closest place, so send
+        the agent again on the way. `unreachable` leads to the closest place, and is also the answer without that agent. `start_blocked` walks out
+        of an obstacle first: send the agent again after that, and after a change of the grid.
         """
         var i = self._find(key)
-        if i < 0: return
+        if i < 0: return NavPathStatus.unreachable
         var crowd = self._crowd()
         var here = Vec3f(crowd.pos[i].x, 0.0, crowd.pos[i].y)
-        var path = nav_find_path(grid, scratch, here, nav_reachable(grid, here, goal), crowd.path_storage(i))
-        var count = path.count
+        var place = nav_reachable(grid, here, goal)
+        var path = nav_find_path(grid, scratch, here, place, crowd.path_storage(i))
         if path.status == NavPathStatus.start_blocked:
             crowd.path_storage(i)[0] = nav_reachable(grid, here, here)
-            count = 1
-        crowd.follow(i, count)
+            crowd.follow(i, 1)
+            return NavPathStatus.start_blocked
+        crowd.follow(i, path.count)
+        var leads = (place.x == goal.x and place.z == goal.z) or path.status == NavPathStatus.truncated
+        return path.status.copy() if leads else NavPathStatus.unreachable
 
     def step(mut self, grid: NavGrid, dt: Float32) raises NavError:
         """Moves every agent along its path and out of the way of the others."""

@@ -9,7 +9,7 @@ from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_equal, assert_true
 
 from abi.host import HostIoTable
-from ecs import SessionState
+from ecs import SessionState, World
 from input import (
     FNV64_OFFSET_BASIS, INPUT_EVENT_GAMEPAD_AXIS, INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, INPUT_EVENT_POINTER_BTN,
     INPUT_EVENT_POINTER_DELTA, INPUT_EVENT_POINTER_MOV, INPUT_KEY_SPACE, INPUT_MOD_SHIFT, INPUT_MOUSE_LEFT,
@@ -116,6 +116,7 @@ def _session(mut game: Game, mut tape: SessionTape) raises:
     """Pointer, button, gamepad, keys, dropped input, another HUD and a scene change."""
     assert_true(tape.make_room(_alloc, _free))
     tape.mode = TapeMode.recording
+    assert_true(tape.begin(game.world))
     for i in range(FRAMES):
         assert_true(tape.make_room(_alloc, _free))
         if i == 200: game.host.hud_width = 800
@@ -145,6 +146,8 @@ def _replay(mut tape: SessionTape, file: List[UInt8], check: Bool) raises -> UIn
     var game = _open(320)
     tape = SessionTape()
     assert_equal(tape.decode(Span(file), check, _alloc, _free), "")
+    assert_equal(tape.begin(World.empty()), not check)  # Only a replay that compares hashes needs the recorded world.
+    assert_true(tape.begin(game.world))
     while not tape.over(): _step(game, tape, 1.0 / 30.0)
     var last = _hash(game)
     tape.finish(last)

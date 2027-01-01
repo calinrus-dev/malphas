@@ -172,14 +172,14 @@ var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
 nav_block_bodies(grid, sim_physics(world).value()[], SHAPE, Span(skip))
 grid.build()
 var scratch = NavScratch(Span(nodes))
-agents.send(slot_key, goal, grid, scratch)
+var status = agents.send(slot_key, goal, grid, scratch)
 agents.step(grid, dt)
 var at = agents.position(slot_key)
 ```
 
 - Call `add` once per character and `remove` when it goes. `add` raises `NavError.storage_too_small` when the agents are as many as `NavAgents[capacity]` holds.
 - Put the body handles of the characters in `skip` with `sim_body_of`, or each one starts inside a blocked cell. A triangle mesh blocks its whole box, so skip the terrain too and add it with `NavGrid.bake_heights`.
-- An agent sent to a place that it cannot reach on the built grid stops at the closest one that it can. Send it again after the grid changes, if a path needs more than `turns` waypoints, or when others have pushed it off its path.
+- An agent sent to a place that it cannot reach on the built grid stops at the closest one that it can, and `send` returns `NavPathStatus.unreachable`. Send it again after the grid changes, after `truncated` (the path needs more than `turns` waypoints) or `start_blocked`, or when others have pushed it off its path.
 - The agents have x and z only. Write the position to the entity yourself. A saved game does not have them, so add them again after a load.
 
 [`combat.mojo`](../samples/fps_integration/systems/combat.mojo) of the first-person sample moves its foes this way.
@@ -348,7 +348,7 @@ Each entity has a `parent_id` from the scene tree. A zero means no visible paren
 | `{"tool":"play_toggle","paused":true}` | Starts Play paused at tick 0, or pauses a running session. Without `paused` it starts, pauses or resumes. `play_stop` ends the session. |
 | `{"tool":"play_step","ticks":60,"keys":["D","SPACE"]}` | Advances 1 to 600 ticks of 1/60 s with up to eight keys held. The default is one tick without keys. Play stays paused or running, and pausing cancels the remaining ticks. |
 | `{"tool":"play_record","name":"walk"}` | Starts Play in the open scene and records its input. `play_stop` writes `walk.mlrp` in the project folder, in place of an older one. |
-| `{"tool":"play_replay","name":"walk","check":true}` | Starts Play in the open scene with that input and pauses after its last tick. With `check`, the default, it stops where the game differs from the recording. |
+| `{"tool":"play_replay","name":"walk","check":true}` | Starts Play in the open scene with that input and pauses after its last tick. With `check`, the default, it refuses to start if the recording started from another scene, and stops where the game differs from it. |
 | `{"tool":"play_state","role":"move"}` | Returns `playing`, `paused`, `tick`, `pending_ticks`, the `generation` and `systems_status` of the project systems, `tape`, `state_hash`, `error_count`, and the `position` and `velocity` of the entity bound to that role. |
 | `{"tool":"read_log","offset":16,"limit":8}` | Returns Console lines from line 16. Without `offset` it returns the newest. `limit` defaults to 16, with a maximum of 64. Pass `next_offset` as `offset` to continue. |
 
@@ -360,11 +360,11 @@ Without `role`, `play_state` lists every bound role. Scenes store role hashes, s
 
 ### Record and replay Play
 
-A recording has the mouse, keys, gamepads and HUD size that each tick read, so a fault found by hand can be played again tick by tick, also in another scene that the game enters. Play by hand after `play_record`, and Stop saves the file. Both tools take a `name` like that of a scene, and `"paused":true` to wait at tick 0 for `play_toggle`. Pausing keeps a tape going, and `play_step` answers `tape_active` until it ends.
+A recording has the mouse, keys, gamepads and HUD size that each tick read, so a fault found by hand can be played again tick by tick, also in another scene that the game enters. Play by hand after `play_record`, and Stop saves the file. Both tools take a `name` like that of a scene, and `"paused":true` to wait at tick 0 for `play_toggle`. Pausing keeps a tape going, and `play_step` answers `tape_active` until it ends. By hand, **Record Play** and **Replay Recording** in the command palette use the file with the name of the open scene.
 
-`tape` in `play_state` has the `mode` (`idle`, `recording`, `recorded`, `replaying`, `replayed` or `diverged`), the `file`, the `ticks` that ran, its `bytes` and `mismatch_tick`. The recording keeps a state hash every 60 ticks and at the end. A replay that differs pauses there, and `mismatch_tick` is how many ticks had run. Hashes only hold for the build that recorded them: pass `"check":false` after a change to the engine or the project.
+`tape` in `play_state` has the `mode` (`idle`, `recording`, `recorded`, `replaying`, `replayed` or `diverged`), the `file`, the `ticks` that ran, its `bytes` and `mismatch_tick`. The recording keeps a state hash at its start, every 60 ticks and at the end. `play_replay` refuses to start from another scene. The hash at the start leaves out the components of the project, which its first tick can move to newer types. A replay that differs later pauses there, and `mismatch_tick` is how many ticks had run. Hashes only hold for the build that recorded them: pass `"check":false` after a change to the engine or the project.
 
-- A file holds up to 4 MiB, about 48 minutes of constant mouse movement, or about 12 minutes at 60 Hz (5 at 144 Hz) with two gamepad sticks moving. A full recording is saved with one line in the Console, and the game goes on. Confirm `tape.mode == "recorded"` after `play_stop`, because a failed write returns `ok:true` and logs the error.
+- A file holds up to 4 MiB, about 48 minutes of constant mouse movement, or about 12 minutes at 60 Hz (5 at 144 Hz) with two gamepad sticks moving. A full recording is saved with one line in the Console, and the game goes on. If Stop cannot write the file, `play_stop` still returns `ok:true`, with a `detail` that says so.
 - Edits to objects during Play and moves of the editor orbital camera (when no `SceneCamera` is active) are not recorded. A game that reads a saved game or `settings.mset` needs the same files, and a replay writes its saves again.
 - The packaged Player does not record.
 

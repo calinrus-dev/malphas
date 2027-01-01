@@ -5,7 +5,7 @@ from behavior import (
     BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
 )
 from ecs import Entity, EventReader, Mut, Read, World
-from gameplay import NavAgents, nav_block_bodies, nav_reachable
+from gameplay import NavAgents, NavPathStatus, nav_block_bodies, nav_reachable
 from hud import (
     HudAnchor, HudBarStyle, HudBlip, HudCanvas, HudDrawList, HudMinimap, HudRect, HudText, draw_bar, draw_minimap,
     draw_text_ascii, draw_world_marker, ease_bar_fill, project_world_marker, rgba8,
@@ -135,6 +135,7 @@ struct Mind(BtHooks, Copyable, Movable):
     var yaw: Optional[Float32]  # None until it first turns
     var clip: UInt32
     var dt: Float32
+    var stuck: Bool  # No path leads to its goal
 
     def __init__(out self, foe: Entity, level: UInt32, at: Vec3f):
         """Its post is the closest place where a foe comes in, which for a new foe is where it stands."""
@@ -146,6 +147,7 @@ struct Mind(BtHooks, Copyable, Movable):
         self.yaw = None
         self.clip = WALK
         self.dt = 0.0
+        self.stuck = False
         var post = 0
         for i in range(1, Int(level) + 1):
             if _flat_distance(at, _place(level, i)) < _flat_distance(at, _place(level, post)): post = i
@@ -163,7 +165,7 @@ struct Mind(BtHooks, Copyable, Movable):
             self.goal = self.board.get_vec3(LAST)
             var gap = _flat_distance(self.at, self.goal)
             # Another foe can stand on that place, so half of the search time is enough to get there.
-            if gap < ARRIVED or (gap < CLOSE and self._wait() < 0.5 * SEARCH_TIME):
+            if gap < ARRIVED or ((gap < CLOSE or self.stuck) and self._wait() < 0.5 * SEARCH_TIME):
                 self.goal = self.at
                 return BtStatus.success
         elif hook == SEARCH:
@@ -277,7 +279,7 @@ def _move_foes(
         _ = hunt.tree.tick(hunt.runtimes[m], mind, m, 0)
         if mind.clip == STRIKE: run.health -= min(run.health, _blows(world, mind.foe))
         _play_clip(world, mind.foe, mind.clip)
-        hunt.agents.send(UInt64(m + 1), mind.goal, grid, scratch)
+        mind.stuck = hunt.agents.send(UInt64(m + 1), mind.goal, grid, scratch) == NavPathStatus.unreachable
     hunt.agents.step(grid, dt)
 
     for m in range(MAX_FOES):

@@ -46,7 +46,7 @@ from workbench.commands import (
     CMD_FLAG_HAS_LIGHT,
     CMD_FOCUS_SELECTED,
     CMD_LOAD_SCENE, CMD_NEW_SCENE,
-    CMD_PLAY_STEP, CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
+    CMD_PLAY_RECORD, CMD_PLAY_REPLAY, CMD_PLAY_STEP, CMD_PLAY_TOGGLE, CMD_PLAY_STOP,
     CMD_REDO,
     CMD_SAVE_SCENE,
     CMD_SET_SIRIUS_GI,
@@ -55,8 +55,10 @@ from workbench.commands import (
     CMD_SRC_HUMAN,
     CMD_UNDO,
     EditorCommand,
+    dispatch_tape_command,
     editor_dispatch_command,
 )
+from workbench.play_session import scene_file
 from workbench.state import (
     EditorWorldState, EDITOR_MODE_PAUSED, EDITOR_MODE_EDIT, BOTTOM_TAB_HISTORY,
     ascii_contains_ci,
@@ -221,6 +223,15 @@ def _pal_item(
     return clicked or (current and state.ui_ctx.input.key_pressed(UI_KEY_ENTER))
 
 
+def _play_tape(mut state: EditorWorldState, mut frame: FrameState, kind: UInt16, alloc_fn: AllocPagesFn, free_fn: FreePagesFn):
+    """Records or replays the tape that has the name of the open scene. A replay compares its hashes."""
+    var cmd = EditorCommand.make(kind, CMD_SRC_HUMAN)
+    cmd.arg1 = UInt32(kind == CMD_PLAY_REPLAY)
+    var file = scene_file(state)
+    _ = dispatch_tape_command(state, frame, cmd, file.span()[: file.length - StaticString(".mscene").byte_length()], alloc_fn, free_fn)
+    state.cmd_palette_open = 0
+
+
 def draw_command_palette(
     mut state: EditorWorldState,
     mut frame: FrameState,
@@ -343,6 +354,11 @@ def draw_command_palette(
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_play", String("Play / Pause Simulation"), String("F5 / Space"), ICON_PLAY):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_PLAY_TOGGLE, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.cmd_palette_open = 0
+    if state.mode == EDITOR_MODE_EDIT:
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_record", String("Record Play"), String(""), ICON_PLAY):
+            _play_tape(state, frame, CMD_PLAY_RECORD, alloc_fn, free_fn)
+        if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_replay", String("Replay Recording"), String(""), ICON_PLAY):
+            _play_tape(state, frame, CMD_PLAY_REPLAY, alloc_fn, free_fn)
     if _pal_item(state, q_im, q_len, iy, shown, ix, iw, ih, max_items, "cp_undo", String("Undo Last Action"), String("Ctrl+Z"), ICON_UNDO):
         _ = editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO, CMD_SRC_HUMAN), alloc_fn, free_fn)
         state.cmd_palette_open = 0

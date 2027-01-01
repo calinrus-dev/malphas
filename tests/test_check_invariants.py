@@ -521,6 +521,9 @@ class InvariantTest(unittest.TestCase):
             ("program that a workflow builds with demo exception", program | {workflow: "run: mojo build -O3 samples/area/main.mojo -o area\n"} | demo_listed, []),
             ("project", project | {rules: call.format("def tick():")}, []),
             ("starter project", {"scripts/new_project.py": f"GAMEPLAY = '''{call.format('def tick():')}'''\n"}, []),
+            ("library that a host language loads", {
+                "examples/sim_batch/sim_batch.mojo": call.format('@export("sim_area")\ndef sim_area() abi("C"):'),
+            }, []),
             ("SDK export through a sibling", {
                 "sdk/capi/geo_capi.mojo": 'from geo_handle import size\n\n@export("geo_size")\ndef geo_size() abi("C"): _ = size()\n',
                 "sdk/capi/geo_handle.mojo": call.format("def size():"),

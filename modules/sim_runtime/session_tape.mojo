@@ -9,8 +9,8 @@ from input import INPUT_EVENT_NONE, INPUT_EVENT_POINTER_DELTA, INPUT_EVENT_POINT
 from physics import PhysicsWorld
 from scene.scene_state import scene_state_get
 from .replay import (
-    REPLAY_EVENT_BYTES, ReplayCheckpoint, ReplayHeader, ReplayStatus, replay_decode, replay_encode, replay_encoded_size,
-    replay_verify_checkpoints, sim_state_hash,
+    REPLAY_EVENT_BYTES, ReplayCheckpoint, ReplayHeader, ReplayStatus, ecs_world_state_hash_fnv64, replay_decode,
+    replay_encode, replay_encoded_size, replay_verify_checkpoints, sim_state_hash,
 )
 
 comptime TAPE_MAX_BYTES: UInt64 = 4194304  # Of the file
@@ -99,6 +99,14 @@ struct SessionTape(Movable):
         var events = self._event_count + _FRAME_RECORDS; var checks = self._check_count + 1
         if UInt64(replay_encoded_size(events, checks)) > TAPE_MAX_BYTES: return False
         return self._events.grow(events, alloc_fn, free_fn) and self._checks.grow(checks, alloc_fn, free_fn)
+
+    def begin(mut self, world: World) -> Bool:
+        """Call it before the first tick. A recording keeps the hash of `world`. False for a replay that compares its hashes
+        and was recorded from another world."""
+        # The first tick can move the components of a project to newer types, which Stop keeps. Later hashes cover them.
+        var hash = ecs_world_state_hash_fnv64(world, engine_only=True)
+        if self.mode == TapeMode.recording: self.header.initial_hash = hash
+        return not self.checked or self.header.initial_hash == hash
 
     def ingest(mut self, mut keys: InputActionMap, modifiers: UInt32, events: Pointer[RawInputEvent, _], count: Int):
         """Gives the map the events of a live frame, after `SimClock.open_input`, and records them. A motion joins the one

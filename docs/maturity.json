@@ -104,7 +104,7 @@
         { "label": "examples/sim_batch", "path": "examples/sim_batch/README.md" },
         { "label": "bench/PHYSICS", "path": "bench/PHYSICS.md" }
       ],
-      "known_limit": "Unbraced 40-box columns sag 108 mm with sleep disabled; threads share ball joints in loops from 512 on, at most four of them in the 870-net, and other joints in loops stay on one.",
+      "known_limit": "Unbraced 40-box columns sag 108 mm with sleep disabled; threads share ball joints in loops from 512 on, at most four of them in the 870-net, and other joints in loops stay on one. Each edit of a voxel chunk rebuilds its whole collider, and after a load the chunk is a box of one voxel for one step, until the project sets it again. Voxel chunks, hulls and meshes share one table of geometry ids, a copy made with sim_spawn shares the id of its original, and the points of a despawned chunk stay allocated until the next sim_set_voxel_collider.",
       "checks": {
         "file_exists": [
           "packages/physics/world.mojo",
@@ -218,7 +218,7 @@
         { "label": "test_playable_slice", "path": "tests/test_playable_slice.py" },
         { "label": "test_project_parity", "path": "tests/test_project_play_player_parity.mojo" }
       ],
-      "known_limit": "Tests play the packaged slice only on Linux, under Xvfb and Lavapipe; none plays a project on Win64 or macOS. Android has no folder for project settings.",
+      "known_limit": "Tests play the packaged slice only on Linux, under Xvfb and Lavapipe; none plays a project on Win64 or macOS. Android has no folder for project settings. In fps_integration, the body of a dead foe blocks its cells for one tick, the navigation grid is rebuilt every tick, and foes that stand still play the walk clip.",
       "checks": {
         "file_exists": [
           "modules/gameplay/__init__.mojo",
@@ -253,7 +253,7 @@
         { "label": "test_malphas_mcp", "path": "tests/test_malphas_mcp.py" },
         { "label": "test_pal_watcher", "path": "tests/test_pal_watcher.c" }
       ],
-      "known_limit": "14 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC remains open.",
+      "known_limit": "14 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC remains open. A Play recording does not store the name of its scene, edits to objects during Play or moves of the editor camera, and keeps every gamepad axis event, so two moving sticks fill its 4 MiB in about 12 minutes at 60 Hz. Replays run at wall-clock speed, and the packaged Player does not record.",
       "checks": {
         "file_exists": [
           "runtime/workbench/documents.mojo",
