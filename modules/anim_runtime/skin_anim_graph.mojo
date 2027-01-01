@@ -144,6 +144,7 @@ struct SkinGraphSlot(Copyable, Movable):
     var blend_before: SkinBlend  # That of the last tick, whose pose a transition starts from
     var layer: SkinLayerConfig
     var ik: SkinIkConfig
+    var morph_offset: Array[Float32, TILE_WIDTH]  # What a transition adds to the morph weights at its start. `fsm.inertia` has its clock
 
     def __init__(out self):
         self.fsm = AnimStateMachine()
@@ -153,6 +154,7 @@ struct SkinGraphSlot(Copyable, Movable):
         self.blend_before = SkinBlend()
         self.layer = SkinLayerConfig.empty()
         self.ik = SkinIkConfig.empty()
+        self.morph_offset = Array[Float32, TILE_WIDTH](fill=0.0)
 
     @staticmethod
     def empty() -> Self:
@@ -326,8 +328,18 @@ def skin_graph_sample_morphs(d: SkinDesc, blend: SkinBlend, clip: UInt32, time_s
     return MorphWeights.of(mixed).lanes()
 
 
-def skin_graph_moves_morphs(d: SkinDesc, blend: SkinBlend, clip: UInt32) -> Bool:
-    """Whether `clip`, or a clip of the blend space that plays in its place, has morph weights for the mesh of `d`."""
+def skin_graph_morph_fade(g: SkinGraphSlot, lag_s: Float32 = 0.0) -> TileF32:
+    """What is left of the morph offset of a transition, as it was `lag_s` seconds ago. It decays like the offset of a bone."""
+    if g.fsm.inertia.duration_s <= 0.0:
+        return TileF32(0.0)
+    return g.morph_offset.unsafe_ptr().unsafe_load[width=TILE_WIDTH](0) * g.fsm.inertia._weights(lag_s)[0]
+
+
+def skin_graph_moves_morphs(d: SkinDesc, g: SkinGraphSlot, clip: UInt32) -> Bool:
+    """Whether a transition, `clip` or a clip of the blend space that plays in its place has morph weights for the mesh of `d`."""
+    if skin_graph_morph_fade(g).ne(TileF32(0.0)).reduce_or():
+        return True
+    ref blend = g.blend
     var blended = blend.replaces(clip)
     for i in range(blend.space.count if blended else 1):
         var c = skin_get_clip_desc(d, blend.clips[i] if blended else clip)
@@ -411,7 +423,7 @@ def skin_graph_inertialize(
     duration_s: Float32,
     from_holding: Bool,
 ):
-    """Start a decay from what `from_clip` shows, offset included, to `to_clip`. `from_holding` says that a
+    """Start a decay of the pose and morph weights from what `from_clip` shows, offset included, to `to_clip`. `from_holding` says that a
     one-shot source already stands still at an end."""
     var a = skin_get_clip_desc(d, from_clip)
     var b = skin_get_clip_desc(d, to_clip)
@@ -432,6 +444,9 @@ def skin_graph_inertialize(
     skin_graph_sample_base(skel, d, g.blend_before, from_clip, back[0], source_other)
     skin_graph_sample_base(skel, d, g.blend, to_clip, to_time_s, target)
     skin_graph_sample_base(skel, d, g.blend, to_clip, ahead[0], target_other)
+    if d.morph_target_count > 0:
+        var shown = skin_graph_sample_morphs(d, g.blend_before, from_clip, time_s) + skin_graph_morph_fade(g)
+        g.morph_offset.unsafe_ptr().unsafe_store(0, shown - skin_graph_sample_morphs(d, g.blend, to_clip, to_time_s))
     g.fsm.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], duration_s)
 
 
@@ -539,4 +554,4 @@ def verify_skin_graph_layouts():
     comptime assert size_of[SkinChannel]() == 16
     comptime assert size_of[SkinLayerConfig]() == 32
     comptime assert size_of[SkinIkConfig]() == 64
-    comptime assert size_of[SkinGraphSlot]() == 19904
+    comptime assert size_of[SkinGraphSlot]() == 19936

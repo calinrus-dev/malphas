@@ -39,6 +39,7 @@ from anim_runtime.skin_anim_graph import (
     skin_graph_inertialize,
     skin_graph_init_default_fsm,
     skin_graph_measure_pending,
+    skin_graph_morph_fade,
     skin_graph_moves_morphs,
     skin_graph_rate,
     skin_graph_sample_base,
@@ -47,6 +48,7 @@ from anim_runtime.skin_anim_graph import (
     skin_pack_morphs,
     verify_skin_graph_layouts,
 )
+from scene.scene_animation import MorphWeights
 
 comptime SKIN_RUNTIME_MAX_SLOTS: Int = 16
 comptime SKIN_RUNTIME_MAX_INSTANCES: Int = 64
@@ -273,9 +275,13 @@ def _base_clock(rt: SkinRuntime, slot: Int, alpha: Float32) -> Tuple[UInt32, Flo
 
 
 def _clip_morphs(rt: SkinRuntime, slot: Int, alpha: Float32 = 1.0) -> TileF32:
-    """The morph weights without the component of the owner. They step at a change of clip."""
+    """The morph weights without the component of the owner, with what is left of a transition."""
     var clock = _base_clock(rt, slot, alpha)
-    return skin_graph_sample_morphs(_slots(rt)[slot].desc, _graph_at(rt, slot)[].blend, clock[0], clock[1], alpha)
+    var s = _slots(rt)[slot]
+    var gp = _graph_at(rt, slot)
+    var weights = skin_graph_sample_morphs(s.desc, gp[].blend, clock[0], clock[1], alpha)
+    var lag_s = min(s.tick_s, gp[].fsm.inertia.elapsed_s) * (Float32(1.0) - alpha)
+    return MorphWeights.of(weights + skin_graph_morph_fade(gp[], lag_s)).lanes()
 
 
 def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, alpha: Float32 = 1.0) -> Bool:
@@ -344,7 +350,7 @@ def skin_runtime_set_playback(mut rt: SkinRuntime, slot: Int, speed: Float32, pl
 def skin_runtime_crossfade_clip(
     mut rt: SkinRuntime, slot: Int, target_clip: UInt32, blend_duration_s: Float32 = 0.25
 ) -> Bool:
-    """Switches `slot` to `target_clip`, decaying the pose offset over `blend_duration_s` seconds. Returns False
+    """Switches `slot` to `target_clip`, decaying the pose and morph offsets over `blend_duration_s` seconds. Returns False
     for a bad slot or clip, and while the state machine owns the slot."""
     if not _has_pose(rt, slot):
         return False
@@ -356,12 +362,13 @@ def skin_runtime_crossfade_clip(
         return False
     if target_clip == s.active_clip:
         return True
-    if blend_duration_s > Float32(1e-4) and s.skel.bone_count > 0:
+    if blend_duration_s > Float32(1e-4) and s.has_clock():
         var speed = s.speed if s.playing != 0 else Float32(0.0)
         skin_graph_inertialize(
             s.skel, s.desc, gp[], s.active_clip, s.time_s, speed, target_clip, 0.0, speed, blend_duration_s,
             gp[].fsm.holding,
         )
+        if s.morph_stale: gp[].morph_offset = Array[Float32, SKIN_RUNTIME_MAX_MORPHS](fill=0.0)  # Not on screen for this owner
     else:
         gp[].fsm.inertia.reset()
     s.active_clip = target_clip
@@ -417,7 +424,7 @@ def skin_runtime_set_layer(
     weight: Float32,
     additive: Bool = False,
 ):
-    """Plays `clip_idx` over the branch of `root_bone`. A weight of 0 or a clip that the skin lacks turns the layer off."""
+    """Plays `clip_idx` over the branch of `root_bone`. A weight of 0 or a clip that is missing or empty turns the layer off."""
     if not _has_pose(rt, slot):
         return
     var gp = _graph_at(rt, slot)
@@ -429,7 +436,8 @@ def skin_runtime_set_layer(
     gp[].layer.root_bone = root_bone
     gp[].layer.weight = w
     gp[].layer.additive = UInt32(1) if additive else UInt32(0)
-    gp[].layer.enabled = UInt32(Int(w > Float32(1e-4) and clip_idx < _slots(rt)[slot].desc.clip_count))
+    var channels = skin_get_clip_desc(_slots(rt)[slot].desc, clip_idx).channel_count
+    gp[].layer.enabled = UInt32(Int(w > Float32(1e-4) and channels > 0))
 
 
 def skin_runtime_set_look_at_ik(
@@ -568,9 +576,9 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
                 _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
                 updated = True
             elif not s.morph_held:
-                updated = skin_graph_moves_morphs(s.desc, _graph_at(rt, i)[].blend, _base_clock(rt, i, alpha)[0])
+                updated = skin_graph_moves_morphs(s.desc, _graph_at(rt, i)[], _base_clock(rt, i, alpha)[0])
             s.morph = weights
-            s.morph_dirty = 0
+            s.morph_dirty = 0; s.morph_stale = False
         if alpha >= 1.0: s.pose_dirty = 0
         slots[i] = s
         if moved and skin_runtime_sample_pose(rt, i, pose, alpha) and skin_runtime_submit_pose(rt, frame, i, pose):

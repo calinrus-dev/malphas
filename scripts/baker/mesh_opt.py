@@ -188,14 +188,15 @@ def pack_mmesh(mesh: BakedMesh, flags: int = 0) -> bytes:
             f"{MAX_MESH_VERTICES}, {MAX_MESH_INDICES} and {MAX_MESHLETS}. Split the mesh."
         )
 
-    axes = list(zip(*mesh.positions))
+    points = [*mesh.positions, *mesh.swept]
+    axes = list(zip(*points))
     mn = [min(chain((1e30,), axis)) for axis in axes]
     mx = [max(chain((-1e30,), axis)) for axis in axes]
     if vcount == 0:
         mn = [-0.5, -0.5, -0.5]
         mx = [0.5, 0.5, 0.5]
     cx, cy, cz = (mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5
-    rad = math.sqrt(max(chain((0.0,), ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 for x, y, z in mesh.positions))))
+    rad = math.sqrt(max(chain((0.0,), ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 for x, y, z in points))))
 
     header = struct.pack(
         "<QIIIIII4f3fI",

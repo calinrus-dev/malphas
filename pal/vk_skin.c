@@ -389,12 +389,14 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         sk->mesh_count++;
     }
 
-    /* Load all baked animation clips anim/0.manim .. anim/15.manim */
+    /* Load all baked animation clips anim/0.manim .. anim/15.manim. A rejected one before a valid one stays empty, without
+       channels or duration, so that the next clips keep their index. */
     for (uint32_t ci = 0u; sk->mesh_count > 0u && ci < MALPHAS_SKIN_MAX_CLIPS; ++ci) {
         char apath[64];
         snprintf(apath, sizeof(apath), "anim/%u.manim", ci);
         MalphasMpakSlice asl;
-        if (malphas_mpak_find_path(mpak, apath, &asl) != 0 || asl.size < sizeof(ManimHeader32)) break;
+        if (malphas_mpak_find_path(mpak, apath, &asl) != 0) break;
+        if (asl.size < sizeof(ManimHeader32)) continue;
         ManimHeader32 ah;
         memcpy(&ah, asl.data, sizeof(ah));
         if (ah.magic != MALPHAS_MANIM_MAGIC_U64 || ah.version != MALPHAS_ASSET_VERSION_U32 ||
@@ -406,7 +408,7 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         const size_t sz_vl = (size_t)ah.keyframe_count * 4u * sizeof(float);
         if ((size_t)asl.size < sizeof(ManimHeader32) + sz_ch + sz_tm + sz_vl) continue;
 
-        SkinClipData* dst = &sk->clips[sk->clip_count];
+        SkinClipData* dst = &sk->clips[ci];
         dst->channels = (ManimChannel16*)malloc(sz_ch);
         dst->times    = (float*)malloc(sz_tm);
         dst->values   = (float*)malloc(sz_vl);
@@ -435,7 +437,7 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         dst->duration       = ah.duration > 1e-4f ? ah.duration : 1.0f;
         dst->looping        = ah.looping;
 
-        MalphasAnimClipDesc* cd = &sk->clip_descs[sk->clip_count];
+        MalphasAnimClipDesc* cd = &sk->clip_descs[ci];
         cd->channels_ptr   = (uint64_t)(uintptr_t)dst->channels;
         cd->times_ptr      = (uint64_t)(uintptr_t)dst->times;
         cd->values_ptr     = (uint64_t)(uintptr_t)dst->values;
@@ -443,7 +445,7 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
         cd->keyframe_count = dst->keyframe_count;
         cd->duration       = dst->duration;
         cd->looping        = dst->looping;
-        sk->clip_count++;
+        sk->clip_count = ci + 1u;
     }
 
     if (sk->mesh_count > 0u) {

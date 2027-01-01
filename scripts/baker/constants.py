@@ -62,6 +62,7 @@ MAX_CLIPS = 16  # MALPHAS_SKIN_MAX_CLIPS in pal/vk_skin.h
 MAX_CLIP_CHANNELS = 2048  # Clip loader in pal/vk_skin.c
 MAX_CLIP_KEYS = 1 << 18
 MAX_ANIMATED_MESHES = 16  # MALPHAS_SKIN_MAX_SLOTS in pal/malphas_abi.h
+MAX_SKIN_JOINTS = 256  # MALPHAS_SKIN_MAX_BONES in pal/vk_skin.h
 MAX_MORPH_TARGETS = 8
 MAX_GPU_MATERIALS = 512
 MAX_GPU_LIGHTS = 1024
@@ -118,6 +119,7 @@ class BakedMesh:
     material_index: int  # 1-based material ID (matches ECS convention)
     skin_blob: bytes | None = field(default=None, repr=False)
     morph_blob: bytes | None = field(default=None, repr=False)
+    swept: list[tuple[float, float, float]] = field(default_factory=list, repr=False)  # Corners of what clips move it through
 
 
 def fnv1a_64(data: bytes) -> int:

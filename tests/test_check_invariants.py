@@ -1199,7 +1199,7 @@ class ContractTest(unittest.TestCase):
         fixture = "tests/fixtures/scenes/v0.1.0.mscene"
         self.check([
             ("layout", [reordered, FIX], "DATA-004"),
-            ("layout and another constant", [reordered, (SKIN, "MAX_BONES   256u", "MAX_BONES   512u"), FIX], "DATA-004"),
+            ("layout and another constant", [reordered, (SKIN, "MAX_CLIPS   16u", "MAX_CLIPS   32u"), FIX], "DATA-004"),
             ("layout and version", [reordered, *assets, FIX], ""),
             ("version that the baker does not write", [reordered, *assets[:2], FIX], "DATA-001"),
             ("C copy of a limit", [("pal/vk_internal.h", "MAX_MESH_ASSETS      2048u", "MAX_MESH_ASSETS      4096u"), FIX], "DATA-001"),

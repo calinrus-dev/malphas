@@ -457,6 +457,16 @@ typedef struct MeshVolume {
     uint8_t*           out;
 } MeshVolume;
 
+/* The baker widens the box of a mesh that clips move to hold its whole path. That box cannot stand for the surface. */
+static int mesh_box_is_wider(const GpuMeshBounds32* box, const float b[6]) {
+    float size = 0.0f, excess = 0.0f;
+    for (unsigned k = 0u; k < 3u; ++k) {
+        size   = fmaxf(size, b[3u + k] - b[k]);
+        excess = fmaxf(excess, (box->max_p[k] - box->min_p[k]) - (b[3u + k] - b[k]));
+    }
+    return excess > 1e-3f * size;
+}
+
 static void mesh_volume_measure_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker) {
     (void)worker;
     for (MeshVolume* v = (MeshVolume*)ctx + begin; v < (MeshVolume*)ctx + end; ++v) {
@@ -464,7 +474,8 @@ static void mesh_volume_measure_job(void* ctx, uint32_t begin, uint32_t end, uin
         float* b = v->bounds;
         if ((m->bounds.proxy_flags & (MALPHAS_MESH_SPHERE_PROXY | MALPHAS_MESH_SKYLIGHT)) != 0u ||
             !mesh_volume_bounds(m->pos, m->idx, m->icount, b, b + 3) ||
-            mesh_volume_is_box(m->pos, m->idx, m->icount, b, b + 3, v->open_faces)) memset(b, 0, sizeof(v->bounds));
+            (!mesh_box_is_wider(&m->bounds, b) &&
+             mesh_volume_is_box(m->pos, m->idx, m->icount, b, b + 3, v->open_faces))) memset(b, 0, sizeof(v->bounds));
     }
 }
 

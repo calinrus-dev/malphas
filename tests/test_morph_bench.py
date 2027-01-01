@@ -107,7 +107,7 @@ class MorphTest(unittest.TestCase):
         with contextlib.redirect_stderr(errors):
             _, _, instances, clips = baker.load_gltf_or_glb_instanced(self.path, instanced=True)
         self.assertEqual([i.mesh_id for i in instances], [0, 1, 0])
-        self.assertIn("animation 0 (smile) drops channels 0: node is not a joint", errors.getvalue())
+        self.assertIn("animation 0 (smile) drops channels 0: requires VEC3 values", errors.getvalue())
         self.assertEqual(struct.unpack_from("<8I", clips[0], 32), (1, 3, 0, 2, 1, 4, 2, 2))
         self.assertEqual(struct.unpack_from("<20f", clips[0], 64), (0, 1, 0, 1, *[0] * 4, *end[:4], *[0] * 4, end[4], 0, 0, 0))
 
