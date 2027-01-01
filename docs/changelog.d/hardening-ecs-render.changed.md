@@ -1,3 +1,0 @@
-- CLI: `malphas test` compiles for the same CPU as `malphas build`, and refuses a `systems=` name that an engine module has, because that folder would hide the module. Rename the folder.
-- Renderer: a font atlas whose four channels match takes one byte per texel on the GPU instead of four, and the same in its staging buffer. macOS keeps four. `ui_atlas_rgba_ptr` still takes RGBA8.
-- ECS: 30 methods that no product used are gone, such as `Query.each_slab`, `MutSlab.fma_field` and `World.into_raw`. The migration notes give the replacement of each.
