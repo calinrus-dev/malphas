@@ -136,10 +136,6 @@ def take_bound(mut world: World) -> Bound:
     return bound^
 
 
-def pressed(keys: InputActionMap, action: Int) -> Bool:
-    return keys.action_just_pressed(action)
-
-
 def _pressed(keys: InputActionMap) -> UInt32:
     """The first key, mouse button or gamepad button that is down and that a row can take, or 0. Codes up to 32 after Down
     include the function keys, which belong to the host. The D-pad walks, and GUIDE belongs to the system."""

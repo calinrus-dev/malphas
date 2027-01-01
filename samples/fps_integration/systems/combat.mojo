@@ -21,7 +21,7 @@ from sim_runtime import (
     sim_crossed_cues, sim_hud, sim_physics, sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
-from .controls import ACTION_FIRE, pressed
+from .controls import ACTION_FIRE
 from .menu import end_run
 from .run import FOE_HEALTH, FULL_HEALTH, MAX_FOES, Foe, Run, Squad, VAULT, WAVES, YARD
 
@@ -370,7 +370,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     var focus = eye + aim * EYE_ARM
     scene_set_camera(world, run.yaw, run.pitch, EYE_ARM, focus.x, focus.y, focus.z)
 
-    if pressed(keys, ACTION_FIRE):
+    if keys.action_just_pressed(ACTION_FIRE):
         var hit = physics_raycast(bodies, eye, aim, RANGE)
         var struck = Entity.from_raw(hit.user_entity_id)
         if hit.hit != 0 and world.has[Foe](struck):
@@ -416,16 +416,20 @@ def _draw(mut world: World, run: Run, shown_health: Float32, at: Vec3f, aim: Vec
     var green = rgba8(120, 220, 110)
     var view = sim_view_projection(world, overlay.width, overlay.height)
     var blips = Array[HudBlip, MAX_FOES + 1](fill=HudBlip(Vec3f(0.0, 0.0, 0.0), green))
+    overlay.anchor_count = 0
     for i in range(squad.count):
         var stands = get_position(world, squad.foes[i]).value()
         blips[i] = HudBlip(stands, amber)
-        var marker = project_world_marker(view, stands + Vec3f(0.0, FOE_CENTER + 0.4, 0.0), canvas.area, canvas.px(40.0))
+        var point = stands + Vec3f(0.0, FOE_CENTER + 0.4, 0.0)
+        var marker = project_world_marker(view, point, canvas.area, canvas.px(40.0))
+        var first = list.count
         draw_world_marker(list, marker, canvas.px(18.0), amber)
         if marker.on_screen:
             var fill = world.get[Foe](squad.foes[i]).value().shown
             var w = canvas.px(90.0)
             var over = HudRect(marker.position.x - w * 0.5, marker.position.y - canvas.px(30.0), w, canvas.px(12.0))
             draw_bar(list, over, fill, HudBarStyle(amber, canvas.px(2.0)))
+            overlay.anchor(point, first, list.count - first)
     var shown = squad.count
     var exit = find_role(world, "exit")
     if cleared and exit:

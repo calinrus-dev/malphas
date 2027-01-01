@@ -28,7 +28,7 @@ A foe walks straight to a player it sees and around what stands in its way. When
 
 ## Limits
 
-A saved game does not hold the velocity of the player, so a load starts at rest. It does not hold the trees and the agents of the foes either. After a load, a foe stands where the save has it, forgets its search and walks to the nearest post, unless it sees the player. The markers move once per tick and the camera is drawn between two ticks, so they can trail a foe by up to a tick while the player turns. The time until the next blow is the clock of the clip, which the saved game has. The sample has no dynamic bodies. It therefore says nothing about spin, sleep, contacts, joint impulses or the order in which freed entity slots are reused after a load, which issue #669 tracks.
+A saved game does not hold the velocity of the player, so a load starts at rest. It does not hold the trees and the agents of the foes either. After a load, a foe stands where the save has it, forgets its search and walks to the nearest post, unless it sees the player. The time until the next blow is the clock of the clip, which the saved game has. The sample has no dynamic bodies. It therefore says nothing about spin, sleep, contacts, joint impulses or the order in which freed entity slots are reused after a load, which issue #669 tracks.
 
 ## Verify it
 

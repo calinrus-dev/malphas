@@ -9,7 +9,7 @@ from sim_runtime import (
     sim_save_result,
 )
 
-from .controls import ACTION_PAUSE, ACTION_RESTART, ROWS, Bound, pressed, take_bound
+from .controls import ACTION_PAUSE, ACTION_RESTART, ROWS, Bound, take_bound
 from .run import Run, Squad
 
 comptime BOOT: Int = 0  # Before the first tick of a world
@@ -44,7 +44,7 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
     var menu = kept.take() if kept else Menu(BOOT, TITLE, False, False, GAME_NAME, 0)
     var bound = take_bound(world)
     var was = menu.screen
-    if was == PLAY and pressed(keys, ACTION_RESTART) and Bool(world.resource[Run]()):
+    if was == PLAY and keys.action_just_pressed(ACTION_RESTART) and Bool(world.resource[Run]()):
         _ = world.take_resource[Run]()
         menu.heading = GAME_NAME
     if was == CONTROLS:
@@ -53,7 +53,7 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
         menu.screen = TITLE
     elif was == BOOT or was == TITLE:
         menu.screen = PLAY
-    elif pressed(keys, ACTION_PAUSE):
+    elif keys.action_just_pressed(ACTION_PAUSE):
         menu.screen = PLAY if was == PAUSE else PAUSE
         menu.heading = "PAUSED"
 
