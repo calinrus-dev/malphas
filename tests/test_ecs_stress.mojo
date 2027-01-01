@@ -135,7 +135,6 @@ from ecs.world import (
     DTYPE_U16,
     DTYPE_U8,
     FIELD_FLAG_COLD,
-    FIELD_FLAG_GPU_POD,
     Cold,
     PlanarSchema,
     schema_hash_of,
@@ -1842,7 +1841,7 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
     assert_equal(Int(sizes[5]), 2)
     assert_equal(Int(sizes[6]), 1)
 
-    # B. GPU_SWARM GpuPlanarLayoutDesc + standalone PlanarSchemaInfo
+    # B. GPU_SWARM GpuPlanarLayoutDesc
     var gpu_desc = PlanarSchema[StressKinematics].gpu_layout(512)
     assert_equal(gpu_desc.schema_hash, h_kin_a)
     assert_equal(gpu_desc.leaf_count, UInt32(8))
@@ -1852,12 +1851,6 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
     for i in range(8):
         assert_equal(Int(gpu_desc.leaf_byte_offset(i)) & 63, 0)
     assert_true(gpu_desc.total_chunk_bytes >= UInt64(512 * size_of[StressKinematics]()))
-
-    var abi_sc = PlanarSchema[Cold[StressInventoryCold]].abi_schema(77)
-    assert_equal(abi_sc.schema_hash, h_cold_inv)
-    assert_equal(abi_sc.type_id, UInt32(77))
-    assert_true((abi_sc.flags & FIELD_FLAG_COLD) != 0)
-    assert_true((abi_sc.flags & FIELD_FLAG_GPU_POD) != 0)
 
     # C. Typed registration (auto STORAGE_TABLE_PLANAR_SOA), FieldDesc introspection, lazy Cold sibling, PlanarView[T]
     var ecs = EcsWorld.empty()

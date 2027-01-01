@@ -12,7 +12,7 @@ from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_fal
 from math.vec import TILE_WIDTH, TileF32
 from ecs import (
     AccessMarker, Changed, ChildOf, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab,
-    MutTile, OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind,
+    OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind,
     With, Without, World, WorldRef, scale_col_4x,
 )
 
@@ -209,14 +209,6 @@ def test_world_lifecycle_spawn_and_crud() raises:
 # =========================================================================
 # 2. All 3 Zero-Unsafe Query Tiers + With/Without/Opt + Auto-Dirty Changed[T]
 # =========================================================================
-def _slab_integrate_kernel[o: MutOrigin](slab: MutSlab[o, Mut[Pos], Read[Vel], Without[FrozenTag]]):
-    slab.fma_all[Pos, Vel](Float32(0.5))
-
-
-def _tile_scale_kernel[o: MutOrigin](tile: MutTile[o, Mut[DataVal]]):
-    tile.store[DataVal, "v"](tile.load[DataVal, "v"]() * TileF32(2.0))
-
-
 def _slab_par_kernel[o: MutOrigin](slab: MutSlab[o, Mut[Pos], Read[Vel], Without[FrozenTag]], dt: Float32):
     slab.fma_all[Pos, Vel](dt)
 
@@ -247,24 +239,24 @@ def test_query_three_tiers_and_filters() raises:
     assert_almost_equal(world.get[Pos](active_ents[0]).value().x, Float32(1.0), atol=1e-5)
     assert_almost_equal(world.get[Pos](frozen).value().x, Float32(100.0), atol=1e-5)
 
-    # Tier 2: Named Span per slab + each_slab + par_each_slab callback
+    # Tier 2: Named Span per slab, column kernel + par_each_slab callback
     for slab in q_slab.slabs(world):
         var px = slab.mut_col[Pos, "x"]()
         var vx = slab.col[Vel, "vx"]()
         for i in range(len(slab)):
             px[i] += vx[i] * Float32(0.5)
     assert_almost_equal(world.get[Pos](active_ents[0]).value().x, Float32(2.0), atol=1e-5)
-    q_slab.each_slab[_slab_integrate_kernel](world)
+    for slab in q_slab.slabs(world):
+        slab.fma_all[Pos, Vel](Float32(0.5))
     assert_almost_equal(world.get[Pos](active_ents[0]).value().x, Float32(3.0), atol=1e-5)
     assert_almost_equal(world.get[Pos](shielded).value().x, Float32(6.5), atol=1e-5)
     assert_true(q_slab.par_each_slab[Float32, _slab_par_kernel](world, Float32(0.5)) >= 1)
     assert_almost_equal(world.get[Pos](active_ents[0]).value().x, Float32(4.0), atol=1e-5)
 
-    # Tier 3: W=8 SIMD tiles (`for tile in q.tiles(world)` + `each_tiles`)
+    # Tier 3: W=8 SIMD tiles
     var q_data = world.query[Mut[DataVal]]()
     for tile in q_data.tiles(world):
-        tile.store[DataVal, "v"](tile.load[DataVal, "v"]() + TileF32(0.5))
-    q_data.each_tiles[_tile_scale_kernel](world)
+        tile.store[DataVal, "v"]((tile.load[DataVal, "v"]() + TileF32(0.5)) * TileF32(2.0))
     assert_almost_equal(world.get[DataVal](active_ents[15]).value().v, Float32(4.0), atol=1e-5)
 
     # Read-only query on immutable world
@@ -797,12 +789,11 @@ def test_tiles_outside_the_view_read_zeros_and_write_nothing() raises:
             if t == 0:
                 continue
             p.store_tile["x"](t, junk)
-            p.store_tile_idx[1](t, junk)
             assert_equal(p.load_tile["x"](t)[0], 0.0)
-            assert_equal(slab.planar[Pos]().load_tile_idx[0](t)[0], 0.0)
+            assert_equal(slab.planar[Pos]().load_tile["x"](t)[0], 0.0)
         assert_equal(p.load_tile["x"](0)[2], 2.0)
         assert_equal(p.load_tile["x", DType.float32, 16](0)[2], 2.0)
-        assert_equal(p.load_tile_idx[1](0)[0], 0.0)
+        assert_equal(p.load_tile["y"](0)[0], 0.0)
     assert_equal(world.get[DataVal](other).value().v, 5.0)
 
 

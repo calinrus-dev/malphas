@@ -257,8 +257,9 @@ void malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r) {
     r->ui_atlas_upload_pending = 0u;
 }
 
-/* Replaces the atlas, which the GPU must not be reading. After a failure the last one stays bound. */
-int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h) {
+/* Replaces the atlas, which the GPU must not be reading. After a failure the last one stays bound.
+ * `fmt` is RGBA8, or R8 for an atlas whose four channels all hold the byte of R. */
+int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h, int32_t fmt) {
     if (!r || w == 0u || h == 0u || w > 4096u || h > 4096u) return -1;
     VkImage          image   = 0;
     VkImageView      view    = 0;
@@ -268,11 +269,29 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
     memset(&alloc, 0, sizeof(alloc));
     memset(&staging, 0, sizeof(staging));
     if (malphas_vk_create_image_2d(
-            r, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+            r, w, h, fmt,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
             &image, &alloc, &view) != 0) {
         return -1;
+    }
+    int32_t rc = 0;
+    if (fmt == VK_FORMAT_R8_UNORM) {
+        r->destroy_image_view(r->device, view, NULL);
+        view = 0;
+        VkImageViewCreateInfo vci;
+        memset(&vci, 0, sizeof(vci));
+        vci.sType                       = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image                       = image;
+        vci.viewType                    = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format                      = fmt;
+        vci.components                  = (VkComponentMapping){
+            VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R
+        };
+        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vci.subresourceRange.levelCount = 1u;
+        vci.subresourceRange.layerCount = 1u;
+        if (r->create_image_view(r->device, &vci, NULL, &view) != VK_SUCCESS) rc = -4;
     }
 
     VkSamplerCreateInfo sci;
@@ -287,12 +306,11 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
     sci.maxLod       = 1.0f;
     sci.borderColor  = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
 
-    const VkDeviceSize byte_sz = (VkDeviceSize)w * (VkDeviceSize)h * 4ULL;
+    const VkDeviceSize byte_sz = (VkDeviceSize)w * (VkDeviceSize)h * (fmt == VK_FORMAT_R8_UNORM ? 1ULL : 4ULL);
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    int32_t rc = 0;
-    if (r->create_sampler(r->device, &sci, NULL, &sampler) != VK_SUCCESS) {
+    if (rc == 0 && r->create_sampler(r->device, &sci, NULL, &sampler) != VK_SUCCESS) {
         rc = -2;
-    } else if (malphas_vk_create_bda_buffer_ex(
+    } else if (rc == 0 && malphas_vk_create_bda_buffer_ex(
             r, byte_sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_vis, host_vis, 1u, &staging) != 0) {
         r->destroy_sampler(r->device, sampler, NULL);
         rc = -3;
@@ -329,6 +347,7 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
 
     r->ui_atlas_w              = w;
     r->ui_atlas_h              = h;
+    r->ui_atlas_format         = fmt;
     r->ui_atlas_initialized    = 0u;
     r->ui_atlas_upload_pending = 1u;
     return 0;

@@ -2,17 +2,15 @@
 
 from std.hash import Hasher
 from std.math import cos, sin, sqrt
-from abi.host import RESOURCE_HOST_SWARM_HASH
 from ecs import World
 from foley import FoleyKind
 from gameplay import SpringArmCamera
 from input import InputActionMap
 from math.vec import Vec3f
 from physics import PhysicsWorld
-from scene.gpu_slots import scene_resource
 from scene.scene_state import scene_capture_pointer, scene_set_camera
 from sim_runtime import (
-    GAMEPLAY_ACTION_JUMP, CueQueue, LocomotionState, ThirdPersonController, ThirdPersonInput, find_role, get_position,
+    GAMEPLAY_ACTION_JUMP, LocomotionState, ThirdPersonController, ThirdPersonInput, find_role, get_position,
     set_position, sim_cues, sim_physics, third_person_input_from_map,
 )
 
@@ -68,9 +66,7 @@ struct SlicePlayer(Hashable, Movable):
         self.stamina.__hash__(hasher); self.seconds.__hash__(hasher); self.steps.__hash__(hasher)
         self.arena.beacons.collected.__hash__(hasher)
 
-    def step(
-        mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, swarm: UInt64, mut cues: CueQueue, respawn: Bool
-    ):
+    def step(mut self, physics: PhysicsWorld, inp: ThirdPersonInput, dt: Float32, mut world: World, respawn: Bool):
         """Advances one step, with its bursts, sounds and camera shake. Prints a line when something happens to the player."""
         self.steps += 1
         var before = self.controller.body.position
@@ -85,7 +81,7 @@ struct SlicePlayer(Hashable, Movable):
             self.controller = ThirdPersonController.spawn(pose.position, grounded=False)
             self.camera.yaw = pose.yaw
             self.camera.snap_to(pose.position)
-            emit_burst(swarm, CHECKPOINT, pose.position, 0.0)
+            emit_burst(world, CHECKPOINT, pose.position, 0.0)
             self.respawned = True
 
         ref body = self.controller.body
@@ -98,19 +94,19 @@ struct SlicePlayer(Hashable, Movable):
         self.blocked = speed > 0.5 and sqrt(dx * dx + dz * dz) < 0.25 * speed * dt
         if self.blocked and not was_blocked:
             self.camera.add_trauma(BUMP_TRAUMA)
-            emit_foley(cues, FoleyKind.wall_thud, body.position, speed / LOUDEST_IMPACT, self.steps)
+            emit_foley(world, FoleyKind.wall_thud, body.position, speed / LOUDEST_IMPACT, self.steps)
         var changed_gait = gait != self.controller.locomotion
         if self.controller.last_step_emitted_footstep:
-            emit_burst(swarm, FOOTSTEP, feet, feet.y)
-            emit_foley(cues, FoleyKind.footstep, feet, speed / LOUDEST_IMPACT, self.steps)
+            emit_burst(world, FOOTSTEP, feet, feet.y)
+            emit_foley(world, FoleyKind.footstep, feet, speed / LOUDEST_IMPACT, self.steps)
         elif self.controller.last_step_emitted_landing:
             self.camera.add_trauma(LANDING_TRAUMA * self.controller.last_landing_speed)
-            emit_burst(swarm, LANDING, feet, feet.y)
-            emit_foley(cues, FoleyKind.land, feet, self.controller.last_landing_speed / LOUDEST_IMPACT, self.steps)
+            emit_burst(world, LANDING, feet, feet.y)
+            emit_foley(world, FoleyKind.land, feet, self.controller.last_landing_speed / LOUDEST_IMPACT, self.steps)
         elif changed_gait and self.controller.locomotion == LocomotionState.jump:
-            emit_burst(swarm, TAKEOFF, feet, feet.y)
-            emit_foley(cues, FoleyKind.jump, feet, 0.6, self.steps)
-        var touched = self.arena.touch(body.position, shape.radius, swarm, cues)
+            emit_burst(world, TAKEOFF, feet, feet.y)
+            emit_foley(world, FoleyKind.jump, feet, 0.6, self.steps)
+        var touched = self.arena.touch(body.position, shape.radius, world)
 
         var shaking = self.camera.trauma > 0.0
         self.camera.update(physics, body.position, dt)
@@ -154,8 +150,6 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32, respawn:
     var inp = third_person_input_from_map(keys)
     inp.jump_pressed = inp.jump_pressed and not player.jump_held  # X11 repeats a held key as a release and a press.
     player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
-    var table = scene_resource[UInt64](world, RESOURCE_HOST_SWARM_HASH)
-    var swarm = table.value()[] if table else UInt64(0)
     inp.sprint = inp.sprint and not player.winded
     var running = inp.sprint and (inp.move_x != 0.0 or inp.move_y != 0.0)
     var change = -dt / SPRINT_TIME if running else dt / RECOVERY_TIME
@@ -163,7 +157,7 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32, respawn:
     player.winded = player.stamina == 0.0 or (player.winded and player.stamina < SECOND_WIND)
     player.seconds += dt
     player.respawned = False
-    player.step(physics.value()[], inp, dt, swarm, sim_cues(world).value()[], respawn)
+    player.step(physics.value()[], inp, dt, world, respawn)
 
     var at = player.controller.body.position
     var eye = player.camera.eye - at

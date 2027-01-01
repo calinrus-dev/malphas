@@ -16,8 +16,8 @@ import time
 from typing import NamedTuple
 
 from build_core import (
-    ROOT, build_project_systems, fingerprint, host_core_ext, host_cpu_flags, mojo_include_flags, mojo_version,
-    parse_diagnostics, project_paths, run_mojo,
+    MOJO_SOURCE_FOLDERS, ROOT, build_project_systems, fingerprint, host_core_ext, host_cpu_flags, mojo_include_flags,
+    mojo_version, parse_diagnostics, project_paths, run_mojo,
 )
 from project_update import read_manifest, validate_project
 
@@ -127,7 +127,7 @@ def report(project: Path, as_json: bool, launch: Callable[[], tuple[list[str], d
 def _run_test(file: Path, project: Path, stage: Path, opt: str) -> dict:
     """Compiles and runs one test from the project folder and prints its output to stderr."""
     start = time.monotonic()
-    job = run_mojo("run", opt, "-I", str(stage), *mojo_include_flags(), str(file), cwd=project)
+    job = run_mojo("run", opt, "-I", str(stage), *mojo_include_flags(), *host_cpu_flags(), str(file), cwd=project)
     seconds = round(time.monotonic() - start, 3)
     output = job.stderr + job.stdout
     for folder in (stage, project, ROOT):
@@ -153,6 +153,8 @@ def run_tests(project: Path, only: str | None, profile: str, as_json: bool) -> i
     results: list[dict] = []
     try:
         systems = read_manifest(project / "malphas.project")["systems"]
+        if any((ROOT / folder / name).exists() for folder in MOJO_SOURCE_FOLDERS for name in (systems, f"{systems}.mojo")):
+            raise ValueError(f"systems={systems} hides the engine module `{systems}` from the tests. Rename that folder")
         files = [file for file in sorted((project / "tests").glob("test_*.mojo"))
                  if only in (None, file.name, file.stem, file.stem.removeprefix("test_"))]
         if not files:

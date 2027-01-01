@@ -12,7 +12,7 @@ from ecs import Entity, World
 from math.vec import Vec3f
 from nav import NavAgentShape, NavGrid, NavNode, NavPathStatus, NavScratch, nav_find_path
 from physics import BODY_FLAG_ALIVE, PhysicsWorld
-from sim_runtime import find_role, get_position, set_position, sim_cues
+from sim_runtime import find_role, get_position, set_position
 from tween import Spring, SpringFloat
 
 from .effects import emit_strike
@@ -270,6 +270,6 @@ def tick_drone(mut world: World, physics: PhysicsWorld, player: Vec3f, dt: Float
     var chasing = sentry.drone.mode == DroneMode.chase
     if sentry.drone.alarmed:
         sentry.drone.alarmed = False
-        emit_strike(sim_cues(world).value()[], "alert", AUDIO_MAT_GLASS, at, ALERT_STRIKE)
+        emit_strike(world, "alert", AUDIO_MAT_GLASS, at, ALERT_STRIKE)
     set_position(world, entity, at)
     return chasing

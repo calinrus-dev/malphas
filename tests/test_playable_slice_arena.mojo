@@ -19,7 +19,7 @@ from renderer.planner import build_orbit_camera_gpu
 from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_world_init
 from scene.scene_state import scene_set_root
-from sim_runtime import CueQueue, ThirdPersonController, ThirdPersonInput, sim_world_destroy
+from sim_runtime import ThirdPersonController, ThirdPersonInput, sim_bind_cue_resource, sim_cues, sim_world_destroy
 from systems.arena import PAD, ROLES
 from systems.character import SlicePlayer
 from systems.drone import CHASE, DroneMode, SliceGuard
@@ -71,26 +71,27 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
         placed.append(_entity(world, Float32(3 * (PAD - i))))
         assert_true(ecs_bind_role(world, _alloc, _free, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()), placed[i]))
     var player = SlicePlayer(world, Vec3f(-3.0, 0.9, 0.0))
-    var cues = CueQueue()
-    assert_true(player.arena.touch(Vec3f(0.0, 0.9, 0.0), 0.35, 0, cues))
-    assert_equal(cues.count, 1)
-    assert_equal(cues.cues[0].material, AUDIO_MAT_METAL)  # The pad.
+    sim_bind_cue_resource(world)
+    assert_true(player.arena.touch(Vec3f(0.0, 0.9, 0.0), 0.35, world))
+    assert_equal(sim_cues(world).value()[].count, 1)
+    assert_equal(sim_cues(world).value()[].cues[0].material, AUDIO_MAT_METAL)  # The pad.
 
     var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(0.0, 2.0, 1.6), Vec3f(9.0, 2.0, 0.1))])
     player.controller = ThirdPersonController.spawn(Vec3f(6.0, 0.9, 0.0))
     player.camera.add_trauma(1.0)
     for tick in range(60):
-        player.step(room, ThirdPersonInput.idle(), DT, 0, cues, False)
+        player.step(room, ThirdPersonInput.idle(), DT, world, False)
         _check_eye(room, player.camera)
         assert_true(abs(player.controller.body.position.x) < 0.01 and player.camera.eye.distance(Vec3f(0.0, 1.4, 0.0)) < 2.0)
         assert_true(tick > 0 or player.camera.trauma > 0.9)
     assert_equal(player.camera.trauma, 0.0)
 
-    cues.count = 0
-    assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, 0, cues))
-    assert_equal(cues.count, 1)
-    assert_true(cues.cues[0].material < 0 and cues.cues[0].kind == FoleyKind.pickup_chime)
-    assert_equal(cues.cues[0].x, 9.0)
+    sim_bind_cue_resource(world)
+    assert_true(player.arena.touch(Vec3f(9.0, 0.0, 0.0), 0.35, world))
+    assert_equal(sim_cues(world).value()[].count, 1)
+    var cue = sim_cues(world).value()[].cues[0]
+    assert_true(cue.material < 0 and cue.kind == FoleyKind.pickup_chime)
+    assert_equal(cue.x, 9.0)
     _ = player.arena.show(world, False, DT)
     assert_true(ecs_is_alive(world.raw(), placed[0]))  # It shrinks before it goes.
     for _ in range(30):
@@ -108,15 +109,17 @@ def test_respawn_at_full_trauma_and_beacon_entity_reuse() raises:
     sim_world_destroy(world, _free)
 
 
-def _sounds(mut player: SlicePlayer, room: PhysicsWorld, inp: ThirdPersonInput, steps: Int) -> List[FoleyKind]:
+def _sounds(
+    mut player: SlicePlayer, room: PhysicsWorld, mut world: World, inp: ThirdPersonInput, steps: Int
+) -> List[FoleyKind]:
     """What the player makes heard in `steps` steps, with a jump at the first one if `inp` asks for it."""
     var heard = List[FoleyKind]()
     var now = inp
     for _ in range(steps):
-        var cues = CueQueue()
-        player.step(room, now, DT, 0, cues, False)
-        for i in range(cues.count):
-            heard.append(cues.cues[i].kind)
+        sim_bind_cue_resource(world)
+        player.step(room, now, DT, world, False)
+        for i in range(sim_cues(world).value()[].count):
+            heard.append(sim_cues(world).value()[].cues[i].kind)
         now.jump_pressed = False
     return heard^
 
@@ -126,15 +129,15 @@ def test_jump_landing_wall_and_steps_sound() raises:
     assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
     var room = _walls([(Vec3f(0.0, -0.5, 0.0), Vec3f(9.0, 0.5, 9.0)), (Vec3f(4.0, 2.0, 0.0), Vec3f(0.1, 2.0, 9.0))])
     var player = SlicePlayer(world, Vec3f(0.0, 0.915, 0.0))
-    _ = _sounds(player, room, ThirdPersonInput.idle(), 30)
+    _ = _sounds(player, room, world, ThirdPersonInput.idle(), 30)
     var jump = ThirdPersonInput.idle()
     jump.jump_pressed = True
-    var heard = _sounds(player, room, jump, 90)
+    var heard = _sounds(player, room, world, jump, 90)
     assert_equal(len(heard), 2)
     assert_true(heard[0] == FoleyKind.jump and heard[1] == FoleyKind.land)
     var right = ThirdPersonInput.idle()
     right.move_x = 1.0
-    heard = _sounds(player, room, right, 120)
+    heard = _sounds(player, room, world, right, 120)
     assert_true(heard[0] == FoleyKind.footstep)
     var thuds = 0
     for kind in heard:

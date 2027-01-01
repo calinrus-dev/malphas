@@ -14,7 +14,7 @@ int32_t malphas_vk_renderer_create_finish(
 ) {
     int32_t rc = malphas_vk_create_descriptors(r);
     if (rc == 0) rc = malphas_vk_alloc_renderer_buffers(r, caps);
-    if (rc == 0 && malphas_vk_create_ui_atlas(r, UI_ATLAS_DEFAULT_W, UI_ATLAS_DEFAULT_H) != 0) rc = -15;
+    if (rc == 0 && malphas_vk_create_ui_atlas(r, UI_ATLAS_DEFAULT_W, UI_ATLAS_DEFAULT_H, VK_FORMAT_R8G8B8A8_UNORM) != 0) rc = -15;
     if (rc == 0) {
         if (malphas_vk_mesh_pool_init(r, pak_path) != 0) rc = -15;
         if (rc == 0 && malphas_vk_build_swapchain_resources(r, width, height) != 0) rc = -16;
@@ -136,10 +136,24 @@ int32_t malphas_vk_renderer_upload_ui_atlas(void* renderer, const void* rgba_ptr
     if (r->ui_atlas_initialized && r->device_wait_idle) {
         r->device_wait_idle(r->device);
     }
-    if (w != r->ui_atlas_w || h != r->ui_atlas_h || !r->buf_ui_atlas_staging.mapped) {
-        if (malphas_vk_create_ui_atlas(r, w, h) != 0) return -2;
+    const uint8_t* rgba = (const uint8_t*)rgba_ptr;
+    const size_t texels = (size_t)w * (size_t)h;
+    /* One byte per texel if the channels match. A portability-subset device may lack the view swizzle that R8 needs. */
+    uint32_t one_channel = !r->rt->has_portability_subset;
+    for (size_t i = 0u; one_channel && i < texels; ++i) {
+        const uint8_t* t = rgba + i * 4u;
+        one_channel = t[0] == t[1] && t[0] == t[2] && t[0] == t[3];
     }
-    memcpy(r->buf_ui_atlas_staging.mapped, rgba_ptr, (size_t)w * (size_t)h * 4u);
+    const int32_t fmt = one_channel ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    if (w != r->ui_atlas_w || h != r->ui_atlas_h || fmt != r->ui_atlas_format || !r->buf_ui_atlas_staging.mapped) {
+        if (malphas_vk_create_ui_atlas(r, w, h, fmt) != 0) return -2;
+    }
+    uint8_t* staging = (uint8_t*)r->buf_ui_atlas_staging.mapped;
+    if (one_channel) {
+        for (size_t i = 0u; i < texels; ++i) staging[i] = rgba[i * 4u];
+    } else {
+        memcpy(staging, rgba, texels * 4u);
+    }
     r->ui_atlas_upload_pending = 1u;
     return 0;
 }
@@ -185,7 +199,7 @@ static void pack_frame_constants(
     sg->inv_base_cell_size      = 1.0f / 0.45f;
     sg->ema_min_alpha           = 0.04f;
     sg->defensive_bsdf_prob     = 0.25f;
-    sg->dirty_aabb_count        = dirty_count * 2u; /* may exceed DIRTY_AABB_CAPACITY */
+    sg->dirty_aabb_count        = dirty_count * 2u; /* exceeds DIRTY_AABB_CAPACITY above 4096 moved instances */
     sg->staging_count           = frame->sirius_guiding_enabled ? malphas_vk_sirius_denoised_slot(r) : MALPHAS_BINDLESS_INVALID_SLOT;
     sg->active_instance_count   = draw_instances;
     sg->total_cell_count        = GUIDE_BUFFER_CAP;

@@ -1,14 +1,14 @@
 """A generated landscape of GPU voxels, with walkers that find their way across it."""
 
 from abi.host import VOXEL_FLAG_EMISSIVE, ParticleEmitter, VoxelInstance32
-from ecs import World
+from ecs import Entity, Mut, Read, World
 from input import InputActionMap
 from math import Vec3f
 from scene.scene_state import scene_set_camera
 from sim_runtime import sim_configure_voxels, sim_emit_particles, sim_write_voxels
 
 from .terrain import CELL, CELLS, CORNER, LAMPS, MAX_BOULDERS, SIDE, Terrain, argb
-from .walkers import WALKERS, Walkers
+from .walkers import WALKERS, Walker, Walkers
 
 comptime SEED: UInt64 = 0x4D616C7068617321
 # Slots of the voxels: one for each cell of the ground, then the things on it, then the walkers.
@@ -43,20 +43,64 @@ struct Trek(Movable):
 def tick(mut world: World, keys: InputActionMap, dt: Float32):
     if not world.resource[Trek]():
         if not world.insert_resource(Trek(SEED)): return  # The host logs it.
+        _spawn_walkers(world)
         scene_set_camera(world, 0.6, 0.65, 34.0, 0.0, 3.0, 0.0)
         if sim_configure_voxels(world, SLOTS):  # Without a GPU the walkers still walk.
             _draw_terrain(world, world.resource[Trek]().value().get().terrain)
     ref trek = world.resource_mut[Trek]().value().get()
     var arrived = trek.step(dt)
-    var bodies = Array[VoxelInstance32, WALKERS](fill=VoxelInstance32.empty())
+    var places = trek.walkers.places.copy()
+    _move_walkers(world, places)
+    _draw_walkers(world)
     for i in range(WALKERS):
-        var at = trek.walkers.places[i]
-        bodies[i] = _cube(at + Vec3f(0.0, 0.35, 0.0), 0.7, argb(COAT, 1.0))
         if arrived & (UInt32(1) << UInt32(i)) != 0:
+            var at = places[i]
             print("WALKER", i, "arrives", at.x, at.y, at.z, flush=True)
             _ = sim_emit_particles(world, ParticleEmitter(
                 at.x, at.y + 0.7, at.z, 0.2, 0.0, 1.0, 0.0, 3.0, 4.0, 1.6, 0.5, 0.03, 0.6, 1.2, 4.0, 1.0, 0.4, at.y, 0.02, 400,
             ))
+
+
+def _spawn_walkers(mut world: World):
+    var stale = List[Entity]()
+    var old = world.query[Read[Walker]]()
+    for slab in old.read_slabs(world):
+        var ents = slab.entities()
+        for i in range(len(ents)):
+            stale.append(ents[i])
+    for i in range(len(stale)):
+        _ = world.despawn(stale[i])
+    var crowd = Array[Walker, WALKERS](fill=Walker(0.0, 0.0, 0.0, 0))
+    for i in range(WALKERS):
+        crowd[i].slot = UInt32(i)
+    var ids = Array[Entity, WALKERS](fill=Entity.INVALID)
+    _ = world.spawn_batch_into[Walker](Span(crowd), Span(ids))
+
+
+def _move_walkers(mut world: World, places: Array[Vec3f, WALKERS]):
+    var moved = world.query[Mut[Walker]]()
+    for slab in moved.slabs(world):
+        var slot = slab.col[Walker, "slot", DType.uint32]()
+        var x = slab.mut_col[Walker, "x"]()
+        var y = slab.mut_col[Walker, "y"]()
+        var z = slab.mut_col[Walker, "z"]()
+        for i in range(len(slab)):
+            var at = places[Int(slot[i])]
+            x[i] = at.x
+            y[i] = at.y
+            z[i] = at.z
+
+
+def _draw_walkers(mut world: World):
+    var bodies = Array[VoxelInstance32, WALKERS](fill=VoxelInstance32.empty())
+    var drawn = world.query[Read[Walker]]()
+    for slab in drawn.read_slabs(world):
+        var slot = slab.col[Walker, "slot", DType.uint32]()
+        var x = slab.col[Walker, "x"]()
+        var y = slab.col[Walker, "y"]()
+        var z = slab.col[Walker, "z"]()
+        for i in range(len(slab)):
+            bodies[Int(slot[i])] = _cube(Vec3f(x[i], y[i] + 0.35, z[i]), 0.7, argb(COAT, 1.0))
     _ = sim_write_voxels(world, FIRST_WALKER, Span(bodies))
 
 
