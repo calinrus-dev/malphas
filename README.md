@@ -58,8 +58,8 @@
 Prebuilt Linux x86-64 release archive ([releases](https://github.com/calinrus-dev/malphas/releases), [Getting Started](docs/GETTING_STARTED.md), Windows [`scripts/install.ps1`](scripts/install.ps1)). The engine cores need an `x86-64-v3` CPU, with AVX2, FMA and BMI2:
 
 ```bash
-curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.7.0/malphas-0.7.0-linux-x86_64.tar.gz
-mkdir malphas-0.7.0 && tar -xzf malphas-0.7.0-linux-x86_64.tar.gz -C malphas-0.7.0 --strip-components=1 && cd malphas-0.7.0
+curl -fsSLO https://github.com/calinrus-dev/malphas/releases/download/v0.8.0/malphas-0.8.0-linux-x86_64.tar.gz
+mkdir malphas-0.8.0 && tar -xzf malphas-0.8.0-linux-x86_64.tar.gz -C malphas-0.8.0 --strip-components=1 && cd malphas-0.8.0
 ./install.sh                                           # links malphas, malphas-editor, malphas-player, malphas-baker, malphas-ctl
 malphas doctor                                         # verify Vulkan loader/ICDs, shaders, PAL and cores
 malphas new ~/games/my-game --template third-person    # blank | third-person

@@ -63,7 +63,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xE3C9E011DE942F7B
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x16B1BCEBBF22D2EF
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0

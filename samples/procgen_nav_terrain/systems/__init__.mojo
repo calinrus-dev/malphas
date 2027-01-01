@@ -1,16 +1,24 @@
-"""A generated landscape of GPU voxels, with walkers that find their way across it."""
+"""A generated landscape of GPU voxels that blasts can dig, with walkers that find their way across it."""
 
 from abi.host import VOXEL_FLAG_EMISSIVE, ParticleEmitter, VoxelInstance32
+from audio import AUDIO_MAT_STONE
 from ecs import Entity, Mut, Read, World
-from input import InputActionMap
+from input import INPUT_KEY_SPACE, INPUT_PAD_BTN_A, InputActionMap
 from math import Vec3f
 from scene.scene_state import scene_set_camera
-from sim_runtime import sim_configure_voxels, sim_emit_particles, sim_write_voxels
+from sim_runtime import (
+    find_role, sim_bind_input, sim_configure_voxels, sim_cues, sim_emit_particles, sim_set_velocity, sim_set_voxel_collider,
+    sim_spawn, sim_write_voxels,
+)
 
-from .terrain import CELL, CELLS, CORNER, LAMPS, MAX_BOULDERS, SIDE, Terrain, argb
+from .terrain import (
+    CELL, CELLS, CHUNKS, CHUNK_SIDE, CORNER, LAMPS, LAYERS, MAX_BOULDERS, SIDE, Crater, Terrain, argb,
+)
 from .walkers import WALKERS, Walker, Walkers
 
 comptime SEED: UInt64 = 0x4D616C7068617321
+comptime ACTION_BLAST: Int = 0
+comptime MAX_FRAGMENTS: Int = 64  # One more takes the place of the oldest.
 # Slots of the voxels: one for each cell of the ground, then the things on it, then the walkers.
 comptime PILLAR_CUBES: Int = 3
 comptime PROPS: Int = MAX_BOULDERS + LAMPS + 2 * PILLAR_CUBES
@@ -27,10 +35,34 @@ struct Trek(Movable):
 
     var terrain: Terrain
     var walkers: Walkers
+    var blasts: Int
+    var fragments: Array[Entity, MAX_FRAGMENTS]
+    var thrown: Int
 
     def __init__(out self, seed: UInt64):
         self.terrain = Terrain(seed)
         self.walkers = Walkers()
+        self.blasts = 0
+        self.fragments = Array[Entity, MAX_FRAGMENTS](fill=Entity.INVALID)
+        self.thrown = 0
+
+    def blast(mut self) -> Crater:
+        """Digs under the walkers in turn, and gives them the new ground to plan on."""
+        var crater = self.terrain.dig(self.walkers.places[self.blasts % WALKERS])
+        self.blasts += 1
+        try:
+            self.terrain.bake()
+        except error:
+            print("TERRAIN error", error)
+        return crater^
+
+    def keep_fragment(mut self, fragment: Entity) -> Entity:
+        """Returns the one that has to go for it."""
+        var slot = self.thrown % MAX_FRAGMENTS
+        var old = self.fragments[slot]
+        self.fragments[slot] = fragment
+        self.thrown += 1
+        return old
 
     def step(mut self, dt: Float32) -> UInt32:
         try:
@@ -45,8 +77,16 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
         if not world.insert_resource(Trek(SEED)): return  # The host logs it.
         _spawn_walkers(world)
         scene_set_camera(world, 0.6, 0.65, 34.0, 0.0, 3.0, 0.0)
+        var map = InputActionMap.empty()
+        _ = map.bind_key_action(ACTION_BLAST, INPUT_KEY_SPACE)
+        _ = map.bind_gamepad_action(ACTION_BLAST, INPUT_PAD_BTN_A)
+        _ = sim_bind_input(world, map)
+        _set_chunks(world, (UInt32(1) << UInt32(CHUNKS)) - 1)
         if sim_configure_voxels(world, SLOTS):  # Without a GPU the walkers still walk.
             _draw_terrain(world, world.resource[Trek]().value().get().terrain)
+    elif keys.action_just_pressed(ACTION_BLAST) and (keys.action_prev_mask >> UInt32(ACTION_BLAST)) & 1 == 0:
+        # X11 repeats a held key as a release and a press, an edge of an action that was already down.
+        _blast(world)
     ref trek = world.resource_mut[Trek]().value().get()
     var arrived = trek.step(dt)
     var places = trek.walkers.places.copy()
@@ -59,6 +99,36 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
             _ = sim_emit_particles(world, ParticleEmitter(
                 at.x, at.y + 0.7, at.z, 0.2, 0.0, 1.0, 0.0, 3.0, 4.0, 1.6, 0.5, 0.03, 0.6, 1.2, 4.0, 1.0, 0.4, at.y, 0.02, 400,
             ))
+
+
+def _set_chunks(mut world: World, chunks: UInt32):
+    """Gives the ground objects of the scene the voxels of the chunks whose bits are set."""
+    var names: Array[StaticString, CHUNKS] = ["ground_0", "ground_1", "ground_2", "ground_3"]
+    for chunk in range(CHUNKS):
+        var ground = find_role(world, names[chunk])
+        if (chunks >> UInt32(chunk)) & 1 == 0 or not ground:
+            continue
+        var solid = world.resource[Trek]().value().get().terrain.chunk_voxels(chunk)
+        if not sim_set_voxel_collider(world, ground.value(), Span(solid), CHUNK_SIDE, LAYERS, CHUNK_SIDE):
+            print("GROUND has no collider in chunk", chunk, flush=True)
+
+
+def _blast(mut world: World):
+    """Opens a crater and throws its voxels up. Physics takes the new ground and the fragments in the same step."""
+    var crater = world.resource_mut[Trek]().value().get().blast()
+    print("BLAST", crater.center.x, crater.center.y, crater.center.z, flush=True)
+    _set_chunks(world, crater.chunks)
+    _draw_terrain(world, world.resource[Trek]().value().get().terrain)
+    for i in range(crater.loose_count):
+        var made = sim_spawn(world, "fragment", crater.loose[i], 0.0)
+        if not made:
+            break
+        var away = crater.loose[i] - crater.center
+        _ = sim_set_velocity(world, made.value(), Vec3f(0.5 * away.x, 3.0 + away.y, 0.5 * away.z))
+        var oldest = world.resource_mut[Trek]().value().get().keep_fragment(made.value())
+        _ = world.despawn(oldest)
+    var sounds = sim_cues(world)
+    if sounds: _ = sounds.value()[].strike(AUDIO_MAT_STONE, crater.center, 1.8, 0.5)
 
 
 def _spawn_walkers(mut world: World):
@@ -114,7 +184,7 @@ def _draw_walkers(mut world: World):
 
 
 def _draw_terrain(world: World, terrain: Terrain):
-    """Writes what stands still. Empty slots stay hidden."""
+    """Writes what stands still until a blast. Empty slots stay hidden."""
     for row in range(SIDE):
         var cubes = Array[VoxelInstance32, SIDE](fill=VoxelInstance32.empty())
         for column in range(SIDE):
@@ -127,12 +197,13 @@ def _draw_terrain(world: World, terrain: Terrain):
 
     var props = Array[VoxelInstance32, PROPS](fill=VoxelInstance32.empty())
     for i in range(terrain.boulder_count):
-        props[i] = _cube(terrain.boulders[i] + Vec3f(0.0, 0.4, 0.0), 1.1, argb(STONE, 0.8))
+        props[i] = _cube(terrain.on_ground(terrain.boulders[i]) + Vec3f(0.0, 0.4, 0.0), 1.1, argb(STONE, 0.8))
     for i in range(LAMPS):
-        props[MAX_BOULDERS + i] = _cube(terrain.lamps[i] + Vec3f(0.0, 0.15, 0.0), 0.3, argb(LAMP, 1.0), VOXEL_FLAG_EMISSIVE)
+        var lamp = terrain.on_ground(terrain.lamps[i]) + Vec3f(0.0, 0.15, 0.0)
+        props[MAX_BOULDERS + i] = _cube(lamp, 0.3, argb(LAMP, 1.0), VOXEL_FLAG_EMISSIVE)
     for i in range(2 * PILLAR_CUBES):
         var lift = Vec3f(0.0, Float32(i % PILLAR_CUBES) + 0.5, 0.0)
-        props[MAX_BOULDERS + LAMPS + i] = _cube(terrain.pillars[i // PILLAR_CUBES] + lift, 1.0, argb(STONE, 1.0))
+        props[MAX_BOULDERS + LAMPS + i] = _cube(terrain.on_ground(terrain.pillars[i // PILLAR_CUBES]) + lift, 1.0, argb(STONE, 1.0))
     _ = sim_write_voxels(world, CELLS, Span(props))
 
 

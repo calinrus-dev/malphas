@@ -1,18 +1,31 @@
-"""Plays samples/procgen_nav_terrain over a fake swarm table: every voxel slot is written and every walker arrives."""
+"""Plays samples/procgen_nav_terrain over a fake swarm table: every voxel slot is written, every walker arrives, and the
+fragments of a blast come to rest in its crater."""
 
 from std.benchmark import keep
 from std.ffi import external_call
 from std.memory import OpaquePointer
 from std.sys import size_of
-from std.testing import TestSuite, assert_equal, assert_true
+from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
+from std.time import perf_counter_ns
 
 from abi.host import GpuTelemetry, ParticleEmitter, ParticleTable, SwarmTable, VoxelInstance32
-from ecs import Read, World
-from input import InputActionMap
+from audio import MalphasAudioWorld
+from ecs import Entity, Read, World
+from ecs.archetype import INVALID_ENTITY
+from ecs.slab import COMP_DISABLED, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
+from ecs.world import ecs_propagate_waves, ecs_spawn_archetype
+from input import INPUT_EVENT_KEY, INPUT_KEY_SPACE, InputActionMap
+from math import Vec3f
+from physics import INVALID_BODY, PhysicsWorld, physics_get_position, physics_raycast, physics_world_destroy
+from scene.scene_components import rhi_register_scene_components
+from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_world_init
-from sim_runtime import sim_bind_host_swarm_resource, sim_world_destroy
-from systems import FIRST_WALKER, SLOTS, tick
-from systems.terrain import CELLS
+from sim_runtime import (
+    FIXED_DT, sim_bind_host_swarm_resource, sim_bind_motion_resource, sim_bind_physics_resource, sim_body_of,
+    sim_build_physics, sim_set_voxel_collider, sim_step_physics_with_audio, sim_take_input, sim_world_destroy,
+)
+from systems import FIRST_WALKER, MAX_FRAGMENTS, SLOTS, Trek, tick
+from systems.terrain import CELLS, CHUNKS, CHUNK_SIDE, LAYER, LAYERS
 from systems.walkers import WALKERS, Walker
 
 comptime DT: Float32 = 1.0 / 60.0
@@ -94,6 +107,77 @@ def test_walkers_cross_the_voxel_terrain() raises:
     sim_world_destroy(world, _free)
     assert_equal(host.configured, SLOTS)
     _free(pages, 0)
+
+
+def _object(mut world: World, role: StaticString, at: Vec3f, size: Vec3f, mask: UInt64) raises -> Entity:
+    var made = ecs_spawn_archetype(
+        world.raw_mut(), _alloc, _free, COMP_TRANSFORM | COMP_WORLD | COMP_RENDER | mask, 0, INVALID_ENTITY,
+        at.x, at.y, at.z, 0, 0, 0, size.x, size.y, size.z,
+    )
+    if role.byte_length() != 0:
+        assert_true(ecs_bind_role(world, _alloc, _free, ecs_role_hash_bytes(role.unsafe_ptr(), role.byte_length()), made))
+    return Entity.from_raw(made)
+
+
+def test_fragments_rest_in_the_crater_of_a_blast() raises:
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 256, _free), Int32(0))
+    _ = rhi_register_scene_components(world, _alloc, _free)
+    _ = _object(world, "", Vec3f(0.0, 0.0, 0.0), Vec3f(1.0, 1.0, 1.0), COMP_DISABLED)  # The root
+    # As build_scene.py places them.
+    var names: List[StaticString] = ["ground_0", "ground_1", "ground_2", "ground_3"]
+    var ground = List[Entity]()
+    for i in range(CHUNKS):
+        var at = Vec3f(Float32(i % 2) * 16.0 - 16.0, 0.0, Float32(i // 2) * 16.0 - 16.0)
+        ground.append(_object(world, names[i], at, Vec3f(1.0, 0.5, 1.0), 0))
+    var template = _object(world, "fragment", Vec3f(0.0, 1.0, 0.0), Vec3f(0.4, 0.4, 0.4), COMP_VELOCITY | COMP_DISABLED)
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, world, _alloc, _free))
+    sim_bind_motion_resource(world)
+    var audio = MalphasAudioWorld.empty()
+    var scratch = Array[UInt8, 64](fill=0)
+    var keys = InputActionMap.empty()
+    var digs = Vec3f(0.0, 0.0, 0.0)
+    var before = Float32(0.0)
+    for frame in range(400):
+        _ = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch.unsafe_ptr())), 64, FIXED_DT)
+        sim_bind_physics_resource(world, physics)
+        keys.begin_frame(FIXED_DT, 0)
+        if frame == 60:  # Walker 0 is on its way, and the ground has its bodies.
+            digs = world.resource[Trek]().value().get().walkers.places[0]
+            before = physics_raycast(physics, Vec3f(digs.x, 20.0, digs.z), Vec3f(0.0, -1.0, 0.0), 30.0).point.y
+            keys.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)
+        keys.evaluate(FIXED_DT)
+        tick(world, keys, FIXED_DT)
+        _ = sim_take_input(world, keys)
+        _ = ecs_propagate_waves(world.raw_mut())
+    keep(scratch)
+
+    ref trek = world.resource[Trek]().value().get()
+    assert_equal(trek.blasts, 1)
+    assert_true(10 < trek.thrown <= MAX_FRAGMENTS, String(trek.thrown, " fragments"))
+    var hole = trek.terrain.on_ground(digs).y
+    assert_almost_equal(before - hole, 1.5, atol=1e-4)
+    assert_equal(hole % LAYER, 0.0)
+    for i in range(trek.thrown):
+        var body = sim_body_of(physics, trek.fragments[i])
+        assert_true(body != INVALID_BODY)
+        var at = physics_get_position(physics, body)
+        var floor_height = trek.terrain.on_ground(at).y
+        # Its center is half of its size over the ground, or more if it lies on a step or another fragment.
+        assert_true(floor_height + 0.15 < at.y < before + 1.5, String("fragment ", i, " at ", at.x, " ", at.y, " ", at.z))
+    assert_true(world.is_alive(template))
+
+    var slowest = UInt64(0)
+    for _ in range(10):
+        for i in range(CHUNKS):
+            var solid = world.resource[Trek]().value().get().terrain.chunk_voxels(i)
+            var start = perf_counter_ns()
+            assert_true(sim_set_voxel_collider(world, ground[i], Span(solid), CHUNK_SIDE, LAYERS, CHUNK_SIDE))
+            slowest = max(slowest, UInt64(perf_counter_ns() - start))
+    print("BENCH VOXEL |", slowest // 1000, "us for the slowest of 40 rebuilds of a 16 x 12 x 16 chunk")
+    physics_world_destroy(physics, _free)
+    sim_world_destroy(world, _free)
 
 
 def main() raises:

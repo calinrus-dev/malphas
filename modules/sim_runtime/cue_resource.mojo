@@ -21,6 +21,7 @@ struct SoundCue(TrivialRegisterPassable):
     var level: Float32
     """Intensity of a one-shot from 0 to 1, or speed of a strike in m/s."""
     var occlusion: Float32
+    """Or the pitch of a strike, where 1 is that of the material."""
     var seed: UInt32
     var kind: FoleyKind
     var material: Int32
@@ -45,9 +46,9 @@ struct CueQueue(Copyable, Movable):
         """Takes the arguments of `audio_play_foley`. Returns False when the queue is full."""
         return self._push(SoundCue(at.x, at.y, at.z, intensity, occlusion, seed, kind, -1))
 
-    def strike(mut self, material: Int32, at: Vec3f, speed: Float32) -> Bool:
-        """Strikes an `AUDIO_MAT_*` material at `speed` in m/s. Returns False when the queue is full."""
-        return self._push(SoundCue(at.x, at.y, at.z, speed, 0.0, 0, FoleyKind.footstep, material))
+    def strike(mut self, material: Int32, at: Vec3f, speed: Float32, pitch: Float32 = 1.0) -> Bool:
+        """Strikes an `AUDIO_MAT_*` material at `speed` in m/s. `pitch` goes from 0.35 to 3. Returns False when the queue is full."""
+        return self._push(SoundCue(at.x, at.y, at.z, speed, pitch, 0, FoleyKind.footstep, material))
 
     def _push(mut self, cue: SoundCue) -> Bool:
         if self.count >= CUE_CAPACITY:

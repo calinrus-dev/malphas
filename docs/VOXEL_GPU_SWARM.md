@@ -116,6 +116,10 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 2. **Sub-Range Compute Scatter:** `SwarmPushConstantsGPU` (`120 B <= 128 B`) now passes `(dirty_first, dirty_count)`. `malphas_vk_swarm_write_voxels()` keeps up to 32 half-open ranges of written slots, joined when fewer than 1,024 slots lie between them. The next frame copies and dispatches each on its own, `ceil(dirty_count / 64)` workgroups, so two blocks edited at both ends of the world cost two workgroups. Meanwhile `ctrl->alive_count` uses the exact CPU-cached visibility counter (zero write-combined BAR reads and zero global atomics).
 3. **Live `VkCaps.max_gpu_instances` Sync & `maxDrawIndirectCount` Clamp:** `malphas_vk_renderer_begin_frame()` refreshes `caps->max_gpu_instances = r->instance_capacity` so dynamic buffer growth beyond `65,536` slots propagates cleanly to Mojo, and `malphas_vk_effective_max_draws()` clamps both Hi-Z cull dispatches and `vkCmdDrawIndexedIndirectCount` against `VkPhysicalDeviceLimits::maxDrawIndirectCount` (offset `560`).
 
+### Collision of a Chunk
+
+`sim_set_voxel_collider` in `sim_runtime` turns the solid bits of a chunk into a static triangle mesh, two triangles per exposed face. Rays, characters and debris meet it from the next physics step on. An edit rebuilds the whole chunk, so its cost follows the exposed faces of the chunk and not the size of the edit. Each chunk also closes its own sides, which neighbors then cover. On the `16 x 12 x 16` sample chunks, the slowest of 40 rebuilds measured `1.20 ms` idle (`2.40 ms` under heavy host load; face emission and mesh build, excluding the next-step body swap), so collect all edits of a tick into one call and use smaller chunks (for example `8 x 8 x 8` or `12 x 8 x 12`) if you rebuild them frequently on a 60 Hz budget. See [Colliders and bodies](WORKBENCH.md#colliders-and-bodies).
+
 ### Optional Future Malphas Upgrades
 
 1. **Optional GPU Compute 6-Neighbor Surface Culler & Chunk Pre-Cull:** Only needed if a future game streams `>500,000` raw voxel edits per second or exceeds `1,048,576` active surface voxels simultaneously.
