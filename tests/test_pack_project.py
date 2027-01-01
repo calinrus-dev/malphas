@@ -524,6 +524,55 @@ define i32 @malphas_system_tick(i64 %world, i64 %keys, i32 %dt, i64 %layout) {
         pack(bundle)
         self.assertTrue((bundle / "manifest.json").is_file())
 
+    def _pack_to(self, name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return self._run_cli(str(self.project_dir), "--profile", "release", "--build-dir", str(self.build_dir),
+                             "--skip-systems-build", "-o", str(self.tmp / "out" / name), *args)
+
+    def test_archives_hold_one_verified_bundle(self) -> None:
+        for name in ("verify/pal_win32.exe", "win64-player/malphas_core.dll"):
+            (self.build_dir / name).parent.mkdir(exist_ok=True)
+            (self.build_dir / name).write_bytes(b"MZ-stub")
+        for name, args, host in (("game.tar.gz", (), "malphas_pal"), ("game.zip", ("--target", "win64"), "pal_win32.exe")):
+            with self.subTest(name=name):
+                archive = self.tmp / "out" / name
+                written = []
+                for _ in range(2):  # The second run replaces the file.
+                    job = self._pack_to(name, *args)
+                    self.assertEqual(job.returncode, 0, job.stderr)
+                    written.append(archive.read_bytes())
+                self.assertEqual(written[0], written[1])
+                unpacked = self.tmp / f"unpacked {name}"
+                shutil.unpack_archive(archive, unpacked, **({} if name.endswith(".zip") else {"filter": "data"}))
+                self.assertEqual([path.name for path in unpacked.iterdir()], ["game"])
+                pack_project.verify_packed_bundle(unpacked / "game")
+                self.assertTrue((unpacked / "game" / "libexec" / host).is_file())
+        self.assertTrue(os.access(self.tmp / "unpacked game.tar.gz" / "game" / "bin" / "malphas-project-player", os.X_OK))
+        self.assertEqual({path.name for path in (self.tmp / "out").iterdir()}, {"game.tar.gz", "game.zip"})
+
+        (self.project_dir / "main.mscene").unlink()
+        self.assertEqual(self._pack_to("game.tar.gz").returncode, 1)
+        self.assertTrue((self.tmp / "out" / "game.tar.gz").is_file())  # A failed pack keeps the earlier archive.
+        self.assertEqual({path.name for path in (self.tmp / "out").iterdir()}, {"game.tar.gz", "game.zip"})
+
+    def test_other_archive_names_are_usage_errors(self) -> None:
+        for name in ("game.tgz", "game.tar", "game.tar.bz2", "game.tar.xz", "game.tzst", "game.tbz", "game.lz4", "game.lzma", "game.7z", "game.rar", ".tar.gz", "..tar.gz", "...tar.gz"):
+            with self.subTest(name=name):
+                job = self._pack_to(name)
+                self.assertEqual(job.returncode, 2)
+                self.assertIn("<name>.tar.gz, or <name>.zip with --target win64", job.stderr)
+        job = self._pack_to("game.zip", "--target", "host")
+        self.assertEqual(job.returncode, 2)
+        self.assertIn("needs --target win64", job.stderr)
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_directory_with_the_name_of_an_archive_is_left_alone(self) -> None:
+        earlier = self.tmp / "out" / "game.tar.gz"
+        pack_project.pack_project(self.project_dir, "release", earlier, build_dir=self.build_dir, skip_systems_build=True)
+        job = self._pack_to("game.tar.gz")
+        self.assertEqual(job.returncode, 1)
+        self.assertIn("is a directory", job.stderr)
+        pack_project.verify_packed_bundle(earlier)
+
 
 if __name__ == "__main__":
     unittest.main()

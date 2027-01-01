@@ -116,7 +116,7 @@ def resolve_mojo_executable(root: Path = ROOT) -> list[str]:
                             f"`pixi install --locked` in {root}.")
 
 
-def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
+def run_mojo(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     """Runs the compiler, also from a shell without the pixi environment, and captures what it prints."""
     cmd = resolve_mojo_executable()
     env = dict(os.environ)
@@ -130,7 +130,7 @@ def run_mojo(*args: str) -> subprocess.CompletedProcess[str]:
         driver = str(clang) if clang.is_file() else shutil.which("clang", path=env.get("PATH"))
         if driver:
             env.setdefault("MODULAR_MOJO_MAX_LINKER_DRIVER", driver)
-    return subprocess.run([*cmd, *args], cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+    return subprocess.run([*cmd, *args], cwd=cwd or ROOT, env=env, capture_output=True, text=True, errors="replace")
 
 
 def mojo_version() -> str:

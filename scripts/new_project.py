@@ -14,6 +14,7 @@ TEMPLATE = ROOT / "examples" / "project"
 SANCTUM_TEMPLATE = ROOT / "examples" / "sanctum_demo"
 SYSTEM_FILES = ("systems/__init__.mojo", "systems/gameplay.mojo")
 FILES = ("malphas.project", "main.mscene", *SYSTEM_FILES)
+TEST_FILE = "tests/test_gameplay.mojo"
 BASELINE = ".malphas-template.json"
 TEMPLATES = ("blank", "third-person")
 
@@ -41,11 +42,60 @@ QUICK_COMMANDS = """## Quick Commands
 malphas dev      # open Workbench, which builds the systems again after every save
 malphas play     # build the systems and run the game
 malphas check    # build, load the first scene and run one tick, with --json for tools
-malphas pack . --profile release --out dist/game
+malphas test     # run tests/test_*.mojo
+malphas pack . --profile release --out dist/game.tar.gz
 ```
 
 Run them in this folder. They compile the systems with the Mojo version that built the engine, from PATH or through Pixi. In a source checkout of Malphas, `malphas` is `python3 scripts/malphas_cli.py`.
 """
+
+# Both templates turn the starter cube, which is the object at index 2. Updates of a project leave this file alone.
+TEST_GAMEPLAY = '''"""Runs the systems of the project over a small world, without a host. `malphas test` runs this file."""
+
+from std.ffi import external_call
+from std.testing import TestSuite, assert_equal, assert_true
+from ecs import Entity, LocalRotation, PagePtr, World
+from input import InputActionMap
+from scene.scene_components import ecs_spawn_primitive, rhi_register_scene_components
+from scene.scene_runtime import scene_world_init
+from sim_runtime import PRIM_CUBE, PRIM_SPHERE
+from systems import tick
+
+
+def _alloc(size: UInt64, align: UInt32) abi("C") -> Optional[PagePtr]:
+    var a = max(UInt64(align), 64)
+    var bytes = (size + a - 1) & ~(a - 1)
+    var pages = external_call["aligned_alloc", PagePtr](a, bytes)
+    if Int(pages) == 0:
+        return None
+    _ = external_call["memset", PagePtr](pages, Int32(0), bytes)
+    return pages
+
+
+def _free(pages: PagePtr, size: UInt64) abi("C"):
+    external_call["free", NoneType](pages)
+
+
+def test_starter_cube_turns() raises:
+    var world = World.empty()
+    assert_equal(scene_world_init(world, _alloc, 1, 64, _free), Int32(0))
+    var ids = rhi_register_scene_components(world, _alloc, _free)
+    _ = ecs_spawn_primitive(world, ids, PRIM_CUBE, 0.0, 0.0, 0.0, _alloc, _free)
+    var cube = Entity.from_raw(ecs_spawn_primitive(world, ids, PRIM_CUBE, -1.35, 0.65, 0.0, _alloc, _free))
+    _ = ecs_spawn_primitive(world, ids, PRIM_SPHERE, 1.35, 0.65, 0.0, _alloc, _free)
+    assert_equal(cube.index(), UInt32(2))
+    assert_true(world.insert(cube, LocalRotation(0.0, 0.0, 0.0, 1.0)))
+
+    var keys = InputActionMap.empty()
+    for _ in range(60):
+        tick(world, keys, 1.0 / 60.0)
+    assert_true(world.get[LocalRotation](cube).value().y > 0.3)
+    world^.destroy()
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
+'''
 
 BLANK_README = f"""# Malphas Project
 
@@ -57,6 +107,7 @@ An orange cube turns, and WASD, the left stick or the D-pad moves a green sphere
 - `malphas.project`: project manifest (`schema=1`).
 - `main.mscene`: starter scene. Edit it in Workbench.
 - `systems/gameplay.mojo`: `tick`, which the host calls after the physics step of each frame.
+- `tests/test_gameplay.mojo`: runs `tick` over a small world for `malphas test`.
 - `assets/`: project meshes, textures and audio.
 """
 
@@ -172,6 +223,7 @@ The avatar slides an object that it walks into, and kicks it away at a sprint. O
 - `malphas.project`: project manifest (`schema=1`).
 - `main.mscene`: starter scene. Its sphere is the avatar and its cube the relic until you bind the `move` and `spin` roles to other entities.
 - `systems/gameplay.mojo`: `ThirdPersonController` and `SpringArmCamera`, stepped against the host physics world.
+- `tests/test_gameplay.mojo`: runs `tick` over a small world for `malphas test`.
 - `assets/`: project meshes, textures and audio.
 """
 
@@ -205,7 +257,7 @@ def template_contents(template: str) -> dict[str, bytes]:
     blank_dir = _resolve_blank_template_dir()
     if template == "blank":
         contents = {name: (blank_dir / name).read_bytes() for name in FILES}
-        contents |= {"README.md": BLANK_README.encode("utf-8"), ".gitignore": GITIGNORE}
+        contents |= {"README.md": BLANK_README.encode("utf-8"), ".gitignore": GITIGNORE, TEST_FILE: TEST_GAMEPLAY.encode()}
         contents[BASELINE] = template_baseline(system_hashes(contents))
         return contents
 
@@ -216,6 +268,7 @@ def template_contents(template: str) -> dict[str, bytes]:
         "systems/gameplay.mojo": THIRD_PERSON_GAMEPLAY.encode("utf-8"),
         "README.md": THIRD_PERSON_README.encode("utf-8"),
         ".gitignore": GITIGNORE,
+        TEST_FILE: TEST_GAMEPLAY.encode(),
     }
     contents[BASELINE] = template_baseline(system_hashes(contents), template)
     return contents
@@ -226,7 +279,7 @@ def create_project(path: Path, template: str = "blank") -> None:
     with ExitStack() as cleanup:
         path.mkdir(parents=True)
         cleanup.callback(path.rmdir)
-        for folder in ("assets", "systems"):
+        for folder in ("assets", "systems", "tests"):
             (path / folder).mkdir()
             cleanup.callback((path / folder).rmdir)
         for name, data in contents.items():

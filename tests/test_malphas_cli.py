@@ -344,6 +344,68 @@ class TestMalphasCLI(unittest.TestCase):
         self.assertEqual((check["ok"], check["generation"]), (False, 1))
         self.assertEqual([found["text"] for found in check["diagnostics"]], ["Incompatible project module"])
 
+    @unittest.skipIf(os.name == "nt", "shell stubs need a POSIX host")
+    def test_test_runs_the_tests_of_a_project_in_order(self) -> None:
+        """The stub compiler logs its folder and arguments, and fails as the text of each test file says."""
+        proj, log = self.tmp / "my game", self.tmp / "mojo.log"
+        repo, env = self._stub_checkout("exit 9", (
+            '[ "$1" = --version ] && echo Mojo stub && exit\n'
+            'echo "$PWD" >> "$MOJO_LOG"; printf "%s\\n" "$@" >> "$MOJO_LOG"; ls "$4" >> "$MOJO_LOG"\n'
+            'for file; do :; done\n'
+            'if grep -q broken "$file"; then echo "$4/systems/gameplay.mojo:3:5: error: broken" >&2; exit 1; fi\n'
+            'if grep -q wrong "$file"; then\n'
+            '  echo "  At $file:7:9: AssertionError: wrong"; echo "error: execution exited with 1" >&2; exit 1\n'
+            'fi\n'
+            'if grep -q silent "$file"; then exit 3; fi\n'
+            'echo "error: only text"'))
+        env["MOJO_LOG"] = str(log)
+        self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
+        (proj / "audio").mkdir()  # On the include path it would hide the engine module.
+
+        def run(*args: str, code: int) -> subprocess.CompletedProcess[str]:
+            log.unlink(missing_ok=True)
+            job = self._run_cli("--engine-root", str(repo), "test", str(proj), *args, env=env)
+            self.assertEqual(job.returncode, code, job.stderr)
+            return job
+
+        job = run(code=0)
+        self.assertRegex(job.stdout, r"\APASS tests/test_gameplay\.mojo \(\d+\.\d s\)\n1 passed, 0 failed\n\Z")
+        cwd, command, opt, *rest = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual((cwd, command, opt), (str(proj.resolve()), "run", "-O3"))
+        includes = [value for option, value in zip(rest, rest[1:]) if option == "-I"]
+        engine = [str(repo.resolve() / name) for name in ("packages", "modules", "runtime", "deps/stolas/src", "deps/phoenix/src")]
+        self.assertEqual(includes[1:], engine)
+        self.assertEqual(rest[-2:], [str(proj.resolve() / "tests" / "test_gameplay.mojo"), "systems"])
+        self.assertFalse(Path(includes[0]).exists())
+
+        for name in ("broken", "silent", "wrong"):
+            (proj / "tests" / f"test_{name}.mojo").write_text(f"# {name}\n", encoding="utf-8")
+        result = json.loads(run("--json", code=1).stdout)
+        self.assertEqual({key: result[key] for key in ("schema", "ok", "passed", "failed")},
+                         {"schema": 1, "ok": False, "passed": 1, "failed": 3})
+        self.assertEqual([(test["file"], test["ok"]) for test in result["tests"]], [
+            ("tests/test_broken.mojo", False), ("tests/test_gameplay.mojo", True), ("tests/test_silent.mojo", False),
+            ("tests/test_wrong.mojo", False)])
+        self.assertEqual([test["diagnostics"] for test in result["tests"]], [
+            [{"file": "systems/gameplay.mojo", "line": 3, "col": 5, "level": "error", "text": "broken"}],
+            [],
+            [{"file": "", "line": 0, "col": 0, "level": "error", "text": "mojo exited with code 3"}],
+            [{"file": "tests/test_wrong.mojo", "line": 7, "col": 9, "level": "error", "text": "AssertionError: wrong"}]])
+
+        for only in ("gameplay", "test_gameplay", "test_gameplay.mojo"):
+            one = json.loads(run("--only", only, "--profile", "debug", "--json", code=0).stdout)
+            self.assertEqual([test["file"] for test in one["tests"]], ["tests/test_gameplay.mojo"])
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines()[2], "-O1")
+        self.assertIn("No tests/test_lost.mojo", run("--only", "lost", code=1).stderr)
+        run("--profile", "fast", code=2)
+
+        env |= {"PATH": str(self.tmp), "HOME": str(self.tmp)}
+        job = run("--json", code=1)
+        self.assertIn("neither mojo nor pixi", job.stderr)
+        self.assertEqual(json.loads(job.stdout), {"schema": 1, "ok": False, "passed": 0, "failed": 0, "tests": []})
+        shutil.rmtree(proj / "tests")
+        self.assertIn("No tests/test_*.mojo", run(code=1).stderr)
+
     def test_launch_follows_the_project_manifest(self) -> None:
         proj = self.tmp / "my game"
         self.assertEqual(self._run_cli("new", str(proj)).returncode, 0)
@@ -434,7 +496,7 @@ class TestMalphasCLI(unittest.TestCase):
         home.mkdir()
         _build_stub_shared_lib(tools / "systems", "malphas_systems_stub")
         mojo = tools / "mojo"
-        mojo.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Mojo stub" && exit\nfor out; do :; done\n'
+        mojo.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Mojo stub" && exit\n[ "$1" = run ] && exit\nfor out; do :; done\n'
                         f'cp "{tools / "systems"}" "$out"\n', encoding="utf-8")
         mojo.chmod(0o755)
         nm = Path(shutil.which("llvm-nm") or shutil.which("nm"))
@@ -446,10 +508,17 @@ class TestMalphasCLI(unittest.TestCase):
                                   capture_output=True, text=True, check=False)
 
         game = self.tmp / "my game"
-        for cwd, *args in ((self.tmp, "new", "my game"), (game, "check"), (game, "build"), (game, "pack"),
-                           (game, "pack", "--profile", "debug"), (game, "pack", "--profile", "release", ".")):
+        for cwd, *args in ((self.tmp, "new", "my game"), (game, "check"), (game, "build"), (game, "test"), (game, "pack"),
+                           (game, "pack", "--profile", "debug"), (game, "pack", "--profile", "release", "."),
+                           (game, "pack", "-o", "../game.tar.gz")):
             job = malphas(cwd, *args)
             self.assertEqual(job.returncode, 0, f"{args}\n{job.stdout}{job.stderr}")
+        self.assertTrue((self.tmp / "game.tar.gz").is_file())
+        self.assertEqual(malphas(game, "pack", "-o", "game.tgz").returncode, 2)
+        mojo.write_text("#!/bin/sh\necho Mojo other\n", encoding="utf-8")
+        other = malphas(game, "test")
+        self.assertEqual((other.returncode, other.stdout), (1, ""))
+        self.assertIn("Mojo stub, but found Mojo other", other.stderr)
         win64 = malphas(game, "pack", "--target", "win64")
         self.assertEqual(win64.returncode, 1)
         self.assertIn(str(share / "cross" / "pal_win32.exe"), win64.stderr)  # It read the project in the current folder.

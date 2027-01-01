@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,6 +79,15 @@ def _write_tar_gz(tar_path: Path, entries: list[tuple[Path, str]]) -> None:
             tarfile.open(fileobj=packed, mode="w") as tf:
         for path, name in entries:
             tf.add(path, arcname=name, filter=_anonymous)
+
+
+def _write_zip(zip_path: Path, folder: Path) -> None:
+    """Archives a folder under its own name. Like `_write_tar_gz`, identical content gives identical bytes."""
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            entry = zipfile.ZipInfo(path.relative_to(folder.parent).as_posix(), (1980, 1, 1, 0, 0, 0))
+            entry.external_attr = 0o644 << 16
+            zf.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
 def _declared_spv_files(shaders_dir: Path) -> list[Path]:

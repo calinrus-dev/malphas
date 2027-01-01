@@ -1,9 +1,13 @@
-"""Build the systems of a project for `malphas play`, `build` and `check`. The libraries stay in `<project>/.malphas/systems`."""
+"""Build the systems of a project for `malphas play`, `build` and `check`, and run its tests for `malphas test`.
+
+The libraries stay in `<project>/.malphas/systems`.
+"""
 
 from collections.abc import Callable
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,12 +17,13 @@ from typing import NamedTuple
 
 from build_core import (
     ROOT, build_project_systems, fingerprint, host_core_ext, host_cpu_flags, mojo_include_flags, mojo_version,
-    parse_diagnostics, project_paths,
+    parse_diagnostics, project_paths, run_mojo,
 )
 from project_update import read_manifest, validate_project
 
 KEPT_LIBRARIES = 4
 REFUSED = "Incompatible project module"  # Logged by a Player from other engine sources, which goes on without the systems.
+RAISED = re.compile(r"\bAt ([^:\n]+):(\d+):(\d+): (.*)")  # How std.testing reports a failed assertion.
 
 
 class Build(NamedTuple):
@@ -116,4 +121,58 @@ def report(project: Path, as_json: bool, launch: Callable[[], tuple[list[str], d
                           "diagnostics": build.diagnostics}))
     elif ok:
         print(f"{'Built' if build.compile_s else 'Up to date:'} {build.library}")
+    return int(not ok)
+
+
+def _run_test(file: Path, project: Path, stage: Path, opt: str) -> dict:
+    """Compiles and runs one test from the project folder and prints its output to stderr."""
+    start = time.monotonic()
+    job = run_mojo("run", opt, "-I", str(stage), *mojo_include_flags(), str(file), cwd=project)
+    seconds = round(time.monotonic() - start, 3)
+    output = job.stderr + job.stdout
+    for folder in (stage, project, ROOT):
+        output = output.replace(f"{folder}/", "")
+    print(output, end="", file=sys.stderr, flush=True)
+
+    ok = job.returncode == 0
+    found = parse_diagnostics(output, stage)
+    raised = [] if ok else [
+        {"file": path, "line": int(line), "col": int(col), "level": "error", "text": text}
+        for path, line, col, text in dict.fromkeys(RAISED.findall(output))
+    ]
+    if ok or raised:  # An `error:` without a place is then text of the test, or only says that the program failed.
+        found = [problem for problem in found if problem["file"]] + raised
+    elif not any(problem["level"] == "error" for problem in found):
+        found.append({"file": "", "line": 0, "col": 0, "level": "error", "text": f"mojo exited with code {job.returncode}"})
+    return {"file": file.relative_to(project).as_posix(), "ok": ok, "seconds": seconds, "diagnostics": found}
+
+
+def run_tests(project: Path, only: str | None, profile: str, as_json: bool) -> int:
+    """Runs `tests/test_*.mojo` of a project one at a time. Returns 0 if there are tests and all of them pass."""
+    files: list[Path] = []
+    results: list[dict] = []
+    try:
+        systems = read_manifest(project / "malphas.project")["systems"]
+        files = [file for file in sorted((project / "tests").glob("test_*.mojo"))
+                 if only in (None, file.name, file.stem, file.stem.removeprefix("test_"))]
+        if not files:
+            raise FileNotFoundError(f"No tests/test_{'*' if only is None else only}.mojo in {project}")
+        mojo_version()
+        with tempfile.TemporaryDirectory(prefix="malphas-") as directory:
+            stage = Path(directory).resolve()
+            # Not the project folder: a folder named `audio` there would hide the engine module.
+            (stage / systems).symlink_to(project / systems, target_is_directory=True)
+            for file in files:
+                result = _run_test(file, project, stage, "-O1" if profile == "debug" else "-O3")
+                results.append(result)
+                if not as_json:
+                    print(f"{'PASS' if result['ok'] else 'FAIL'} {result['file']} ({result['seconds']:.1f} s)", flush=True)
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+    passed = sum(result["ok"] for result in results)
+    ok = bool(files) and passed == len(files)
+    if as_json:
+        print(json.dumps({"schema": 1, "ok": ok, "passed": passed, "failed": len(results) - passed, "tests": results}))
+    elif results:
+        print(f"{passed} passed, {len(results) - passed} failed")
     return int(not ok)

@@ -43,6 +43,8 @@ from package_common import (  # noqa: E402
     _make_executable,
     _sha256_file,
     _stage_engine_assets,
+    _write_tar_gz,
+    _write_zip,
 )
 from build_core import build_project_systems, release_manifest, release_root  # noqa: E402
 from project_update import _scene_pack, validate_project  # noqa: E402
@@ -52,6 +54,9 @@ TARGETS = ("host", "win64")
 FORBIDDEN_PATH_TOKENS = ("editor", "workbench")
 # The Player opens packs, sounds and imported models by path, and nothing unpacks project.mpak.zst for it.
 LOOSE_SUFFIXES = (".glb", ".mpak", ".wav")
+# `--out` with one of these names an archive, not a directory. `pack` writes the first two.
+ARCHIVE_SUFFIXES = (".tar.gz", ".zip")
+OTHER_ARCHIVE_SUFFIXES = (".tar", ".tgz", ".gz", ".tbz2", ".tbz", ".bz2", ".txz", ".xz", ".tzst", ".zst", ".lz4", ".lzma", ".7z", ".rar")
 
 
 def _mpak_kind_for_path(rel_posix: str) -> int:
@@ -552,6 +557,23 @@ def pack_project(
     return verify_packed_bundle(out_dir)
 
 
+def pack_archive(project_dir: Path, profile: str, archive: Path, suffix: str, **options) -> dict[str, object]:
+    """Packs and verifies a bundle beside `archive`, then replaces that file with the bundle under one top folder."""
+    if archive.is_dir():  # v0.6.0 and earlier wrote a bundle directory with this name.
+        raise ValueError(f"{archive} is a directory. Move it away or choose another name for the archive.")
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".malphas-pack-", dir=archive.parent) as td:
+        bundle = Path(td) / archive.name[: -len(suffix)]
+        manifest = pack_project(project_dir, profile, bundle, **options)
+        staged = Path(td) / archive.name
+        if suffix == ".zip":
+            _write_zip(staged, bundle)
+        else:
+            _write_tar_gz(staged, [(bundle, bundle.name)])
+        os.replace(staged, archive)
+    return manifest
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project_dir", type=Path, help="Project directory containing malphas.project")
@@ -561,7 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Build profile: 'debug' (loose assets, fast O1) or 'release' (packed .mpak, O3, zero-editor)",
     )
-    parser.add_argument("-o", "--out", type=Path, required=True, help="Output bundle directory")
+    parser.add_argument("-o", "--out", type=Path, required=True,
+                        help="Output bundle directory, or an archive: .tar.gz, or .zip with --target win64")
     parser.add_argument(
         "--build-dir",
         type=Path,
@@ -580,16 +603,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip compiling project Mojo systems (useful when testing packaging layout offline)",
     )
     args = parser.parse_args(argv)
+    name = args.out.name.lower()
+    suffix = next((end for end in ARCHIVE_SUFFIXES if name.endswith(end)), None)
+    stem = name[: -len(suffix)] if suffix else ""
+    if (suffix and stem in ("", ".", "..")) or (suffix is None and name.endswith(OTHER_ARCHIVE_SUFFIXES)):
+        parser.error(f"cannot write {args.out.name}: name the archive <name>.tar.gz, or <name>.zip with --target win64")
+    if suffix == ".zip" and args.target != "win64":
+        parser.error("a .zip archive needs --target win64. Use .tar.gz for this platform")
 
+    options = {"build_dir": args.build_dir, "skip_systems_build": args.skip_systems_build, "target": args.target}
     try:
-        manifest = pack_project(
-            args.project_dir,
-            args.profile,
-            args.out,
-            build_dir=args.build_dir,
-            skip_systems_build=args.skip_systems_build,
-            target=args.target,
-        )
+        if suffix:
+            manifest = pack_archive(args.project_dir, args.profile, args.out, suffix, **options)
+        else:
+            manifest = pack_project(args.project_dir, args.profile, args.out, **options)
     except Exception as exc:
         print(f"FAIL PACK PROJECT | {exc}", file=sys.stderr)
         return 1

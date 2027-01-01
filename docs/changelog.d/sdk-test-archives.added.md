@@ -1,0 +1,2 @@
+- CLI: `malphas test` runs the `tests/test_*.mojo` files of a project without a host, also from an extracted release, and new projects start with one. `--only`, `--profile` and `--json` choose the test, the optimization and the output.
+- CLI: `malphas pack -o game.tar.gz` writes an archive with one top folder, and `-o game.zip` does with `--target win64`. Both names gave a directory before. Move such a directory away first, because `pack` does not delete it.

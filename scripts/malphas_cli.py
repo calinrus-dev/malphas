@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, build, check, playtest, pack."""
+"""Unified pure-stdlib CLI for Malphas: doctor, new, dev, play, build, check, test, playtest, pack."""
 
 from __future__ import annotations
 
@@ -783,6 +783,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     return _engine_script(args, "project_build").report(project, args.json, launch if args.command == "check" else None)
 
 
+def cmd_test(args: argparse.Namespace) -> int:
+    project = args.project_dir.expanduser().resolve()
+    return _engine_script(args, "project_build").run_tests(project, args.only, args.profile, args.json)
+
+
 def cmd_playtest(args: argparse.Namespace) -> int:
     launch = partial(build_launch_command, "dev", engine_root=args.engine_root)
     project = args.project_dir.expanduser().resolve()
@@ -815,7 +820,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="malphas",
-        description="Unified CLI for Malphas (doctor, new, dev, play, build, check, playtest, pack).",
+        description="Unified CLI for Malphas (doctor, new, dev, play, build, check, test, playtest, pack).",
     )
     parser.add_argument("--version", action="version", version=f"malphas {ENGINE_VERSION}")
     parser.add_argument(
@@ -858,10 +863,16 @@ def build_parser() -> argparse.ArgumentParser:
         p_build.add_argument("project_dir", **here)
         p_build.add_argument("--json", action="store_true", help="Print the result and the compiler diagnostics as JSON")
 
-    p_test = sub.add_parser("playtest", help="Build a project and run a scripted playtest in a headless Workbench")
-    p_test.add_argument("script", type=Path, help="JSON script with the steps to run")
+    p_test = sub.add_parser("test", help="Run tests/test_*.mojo of a project, one at a time and without a host")
     p_test.add_argument("project_dir", **here)
-    p_test.add_argument("--json", action="store_true", help="Print the result as JSON")
+    p_test.add_argument("--only", metavar="NAME", help="Run one test, such as `gameplay` for tests/test_gameplay.mojo")
+    p_test.add_argument("--profile", choices=PROFILES, default="release", help="Optimization: debug (O1) or release (O3, default)")
+    p_test.add_argument("--json", action="store_true", help="Print the results and the diagnostics as JSON")
+
+    p_playtest = sub.add_parser("playtest", help="Build a project and run a scripted playtest in a headless Workbench")
+    p_playtest.add_argument("script", type=Path, help="JSON script with the steps to run")
+    p_playtest.add_argument("project_dir", **here)
+    p_playtest.add_argument("--json", action="store_true", help="Print the result as JSON")
 
     p_pack = sub.add_parser("pack", help="Package a project into a zero-editor debug or release Player bundle")
     p_pack.add_argument("project_dir", **here)
@@ -872,7 +883,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Build profile: debug (loose assets, O1) or release (compressed .mpak, O3)",
     )
     p_pack.add_argument("-o", "--out", type=Path, default=None,
-                        help="Output bundle directory (default: dist/<project>-<profile> in the project)")
+                        help="Output directory, .tar.gz or, for win64, .zip (default: dist/<project>-<profile> in the project)")
     p_pack.add_argument("--build-dir", type=Path, default=None, help="Override engine build directory")
     p_pack.add_argument("--target", choices=("host", "win64"), default=None, help="Platform of the bundle (default: this one)")
     p_pack.add_argument(
@@ -927,6 +938,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_new(args)
     if args.command in ("build", "check"):
         return cmd_build(args)
+    if args.command == "test":
+        return cmd_test(args)
     if args.command == "playtest":
         return cmd_playtest(args)
     if args.command == "pack":
