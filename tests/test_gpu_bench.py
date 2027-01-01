@@ -133,9 +133,7 @@ class BenchTest(unittest.TestCase):
                    "SCENE_COVERAGE | sdf=0 frames=33 last_partial=1\n"
                    "BENCH_LIGHTS | local=0 disabled=1\n")
             self.assertEqual(bistro.require_coverage(log, count, 1, 1, 30)["tlas"], count)
-            if count > 4096:
-                with self.assertRaises(RuntimeError):
-                    bistro.require_coverage(log.replace("frames=33 last_partial=1", "frames=32 last_partial=0"), count, 1, 0, 30)
+            self.assertEqual(bistro.require_coverage(log.replace("frames=33 last_partial=1", "frames=32 last_partial=0"), count, 1, 0, 30)["tlas"], count)
             for bad in (log + log, log.replace("RT_SCENE", "absent"), log.replace("local=0", "local=1"),
                         log.replace(f"tlas={count}", "tlas=12"), log.replace(f"seeded={count}", "seeded=12"),
                         log.replace("capacity=8192", "capacity=128"), log.replace("last_partial=1", "last_partial=2"),

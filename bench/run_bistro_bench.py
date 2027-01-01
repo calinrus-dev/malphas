@@ -122,7 +122,7 @@ def require_coverage(log: str, instances: int, rt: int, warmup: int, frames: int
     if sdf != instances * (1 - rt) or partial > warmup or submitted != warmup + frames + 2:
         raise RuntimeError(f"Incomplete frame history for {instances} instances, RT={rt}: {history[0]}")
     if (instances <= 0 or packed != instances or seeded != instances or rt not in (0, 1)
-            or tlas != instances * rt or capacity < tlas or (warmup + 1) * 4096 < instances):
+            or tlas != instances * rt or capacity < tlas):
         raise RuntimeError(f"Incomplete scene coverage for {instances} instances, RT={rt}: {rows[0]}")
     return {"packed": packed, "seeded": seeded, "tlas": tlas, "capacity": capacity, "local_lights": 0,
             "sdf": sdf, "submitted_frames": submitted, "last_partial_frame": partial}

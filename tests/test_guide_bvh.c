@@ -6,16 +6,18 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { N = 4097, Rays = 256 };
+enum { N = 4097, Rays = 256, ScanSlots = 8192 /* GUIDE_SCAN_SLOTS */, CascadeVoxels = 128*128*128 };
 typedef uint32_t Results[Rays][8];
 typedef struct {
     SiriusGlobalsGPU globals;
     InstanceSurfaces surfaces;
-    GpuInstanceXform xform[N];
-    GpuInstanceMeta meta[N];
+    GpuInstanceXform xform[ScanSlots+1];
+    GpuInstanceMeta meta[ScanSlots+1];
     GpuMeshAsset asset[2];
     GpuMeshBounds32 bounds[2];
-    uint32_t clipmap[16]; /* a header without a field: marches meet nothing */
+    uint32_t clipmap[16]; /* SdfClipmapHeader64. While its flags are zero, marches meet nothing. */
+    int8_t distance[3][CascadeVoxels];
+    uint16_t nearest[3][CascadeVoxels];
     GuideNode32 nodes[2*N-1];
     MinstRecord64 records[N];
     Results results;
@@ -77,6 +79,31 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         if (fabsf(at - boxes[k].at) > 1e-5f || fabsf(normal - boxes[k].normal) > 1e-5f) return 1;
     }
     s->bounds[0] = (GpuMeshBounds32){{-.5f,-.5f,-.5f},0,{.5f,.5f,.5f},0};
+
+    /* Without an index, one slot more than ScanSlots turns the scan into a march. The box at z = 40 is past the clipmap. */
+    static const struct { uint32_t slots; float range; int8_t second; uint32_t shadow, hit; } fields[] = {
+        {ScanSlots, 4.0f, 127, 1, Slot},            /* a scan reaches any distance */
+        {ScanSlots + 1, 4.0f, 127, 0, UINT32_MAX},  /* leaves the clipmap */
+        {ScanSlots + 1, 4.0f, -127, 1, UINT32_MAX}, /* meets the second cascade, solid and without an instance */
+        {ScanSlots + 1, 0.5f, -127, 0, UINT32_MAX}, /* runs out of steps before it */
+    };
+    const float voxel = MALPHAS_SDF_BASE_VOXEL_M;
+    place(s, Slot, 0, 0, 0, 40);
+    memset(s->distance, 127, sizeof(s->distance));
+    memset(s->nearest, 0xff, sizeof(s->nearest));
+    memcpy(&s->clipmap[3], &voxel, sizeof(voxel));
+    s->clipmap[10] = 1; /* flags */
+    push.bda_sdf_clipmap = address + offsetof(Scene, clipmap);
+    for (unsigned k = 0; k < sizeof(fields)/sizeof(fields[0]); ++k) {
+        memcpy(&s->clipmap[6], &fields[k].range, sizeof(float)); /* range_voxels */
+        memset(s->distance[1], fields[k].second, CascadeVoxels);
+        push.pad[0] = fields[k].slots;
+        dispatch(&push, 1, 1, 1);
+        printf("field=%u slots=%u shadow=%u hit=%u\n", k, push.pad[0], s->results[0][0], s->results[0][1]);
+        if (s->results[0][0] != fields[k].shadow || s->results[0][1] != fields[k].hit) return 1;
+    }
+    memset(s->clipmap, 0, sizeof(s->clipmap));
+    push.bda_sdf_clipmap = 0;
 
     s->globals.flags = 0;
     s->globals.active_instance_count = N;

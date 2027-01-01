@@ -1184,7 +1184,7 @@ class ContractTest(unittest.TestCase):
     def test_formats_and_limits_keep_their_evidence(self):
         header = "    uint32_t joint_count;\n    uint32_t vertex_count;\n"
         reordered = (SKIN, header, "    uint32_t vertex_count;\n    uint32_t joint_count;\n")
-        baker = "scripts/baker/constants.py"
+        baker, guide = "scripts/baker/constants.py", "shaders/sirius_guide.slang"
         assets = [("pal/vk_mesh.h", "MALPHAS_ASSET_VERSION_U32 1u", "MALPHAS_ASSET_VERSION_U32 2u"), (VFS, "MPAK_VERSION: UInt32 = 1", "MPAK_VERSION: UInt32 = 2"),
                   (baker, "MPAK_VERSION = 1", "MPAK_VERSION = 2"), (baker, "\nASSET_VERSION = 1", "\nASSET_VERSION = 2")]
         slots, no_slots = (REGISTRY, "comptime MAX_RESOURCES: Int = 64 ", "comptime SLOTS: Int = 64 "), table(LIMITS_JSON, lambda t: t.pop("resources"))
@@ -1205,6 +1205,9 @@ class ContractTest(unittest.TestCase):
             ("C copy of a limit", [("pal/vk_internal.h", "MAX_MESH_ASSETS      2048u", "MAX_MESH_ASSETS      4096u"), FIX], "DATA-001"),
             ("baker copy of a limit", [(baker, "MAX_GPU_MATERIALS = 512", "MAX_GPU_MATERIALS = 1024"), FIX], "DATA-001"),
             ("swarm reserve copy of entity limit", [("pal/vk_swarm.h", "MALPHAS_SWARM_CPU_RESERVE     65536u", "MALPHAS_SWARM_CPU_RESERVE     4096u"), FIX], "DATA-001"),
+            ("C copy of the dirty box limit", [("pal/vk_internal.h", "DIRTY_AABB_CAPACITY  8192u", "DIRTY_AABB_CAPACITY  16384u"), FIX], "DATA-001"),
+            ("shader copy of the dirty box limit", [(guide, "DIRTY_AABB_CAPACITY_GPU = 8192u", "DIRTY_AABB_CAPACITY_GPU = 4096u"), FIX], "DATA-001"),
+            ("dirty box limit as a literal", [(guide, "dirty_count > DIRTY_AABB_CAPACITY_GPU", "dirty_count > 8192u")], "DATA-003"),
             ("fixture dropped", [table(FORMATS_JSON, lambda t: t["mscene"]["fixtures"].pop(fixture))], "DATA-005"),
             ("fixture digest swapped", [table(FORMATS_JSON, lambda t: t["mscene"]["fixtures"].update({fixture: "0" * 64}))], "DATA-002 DATA-005"),
             ("format dropped", [table(FORMATS_JSON, lambda t: t.pop("mbak"))], "DATA-005"),
