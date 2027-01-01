@@ -21,6 +21,7 @@ from .constants import (
     MAX_ANIMATED_MESHES,
     MAX_CLIP_CHANNELS,
     MAX_CLIP_KEYS,
+    MAX_CLIPS,
     MAX_GPU_LIGHTS,
     MAX_MORPH_TARGETS,
     MMORP_MAGIC,
@@ -39,7 +40,7 @@ from .gltf_math import (
     _apply_uv_transform,
     _collect_material_texcoords,
     _decode_accessor,
-    _decode_joint_keys,
+    _decode_clip_keys,
     _gltf_default_material,
     _is_identity_mat4,
     _mat4_cofactor_normals,
@@ -261,7 +262,7 @@ def load_gltf_or_glb_instanced(
         mat_texcoord_reqs.append((set(), False, set()))
         default_mat_idx = 1
 
-    node_instances: list[tuple[int, list[float], str, int, list[float] | None]] = []
+    node_instances: list[tuple[int, list[float], str, int, list[float] | None, int]] = []
     light_nodes: list[tuple[dict, list[float]]] = []
     punctual = gltf.get("extensions", {}).get("KHR_lights_punctual", {})
     light_defs = punctual.get("lights", []) if isinstance(punctual, dict) else None
@@ -293,7 +294,7 @@ def load_gltf_or_glb_instanced(
             if "mesh" in node:
                 s_idx = int(node["skin"]) if "skin" in node else -1
                 node_instances.append((int(node["mesh"]), world_m, str(node.get("name", f"node_{nidx}")),
-                                       s_idx, node.get("weights")))
+                                       s_idx, node.get("weights"), nidx))
             for ch in node.get("children", []):
                 visit(int(ch), world_m)
 
@@ -302,10 +303,15 @@ def load_gltf_or_glb_instanced(
 
     if not node_instances and not gltf_scenes:
         for mi, mdesc in enumerate(gltf.get("meshes", [])):
-            node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}")), -1, None))
+            node_instances.append((mi, _mat4_ident(), str(mdesc.get("name", f"mesh_{mi}")), -1, None, -1))
 
     gltf_skins = gltf.get("skins", [])
-    gltf_anims = gltf.get("animations", [])
+    gltf_anims = gltf.get("animations", [])[:MAX_CLIPS]
+    if len(gltf.get("animations", [])) > MAX_CLIPS:
+        ignored.add(f"only the first {MAX_CLIPS} animations are read")
+    channel_targets = [ch.get("target", {}) for anim in gltf_anims for ch in anim.get("channels", [])]
+    weight_nodes = {int(t["node"]) for t in channel_targets if t.get("path") == "weights" and "node" in t}
+    morph_meshes: dict[int, list[tuple[int, int]]] = {}  # Per node with animated weights, its meshes and their target counts
     primary_skin_joints: list[int] = []
     node_parent = {int(c): i for i, n in enumerate(gltf_nodes) for c in n.get("children", [])}
 
@@ -393,12 +399,12 @@ def load_gltf_or_glb_instanced(
     gltf_meshes = gltf.get("meshes", [])
     meshes: list[BakedMesh] = []
     instances: list[BakedInstance] = []
-    unique_map: dict[tuple[int, int, tuple[float, ...], int], tuple[int, int]] = {}
+    unique_map: dict[tuple[int, int, tuple[float, ...], int, int], tuple[int, int]] = {}
     placements: list[list[float]] = []  # Per flattened mesh
     animated_meshes = 0
     morphs = []
 
-    for mi, world_m, label, s_idx, node_weights in node_instances:
+    for mi, world_m, label, s_idx, node_weights, nidx in node_instances:
         if mi < 0 or mi >= len(gltf_meshes):
             continue
         mdesc = gltf_meshes[mi]
@@ -422,8 +428,8 @@ def load_gltf_or_glb_instanced(
                        + m[8] * (m[1] * m[6] - m[2] * m[5]))
                 if det < 0:
                     det_flip = -1.0
-            # MMORP stores weights per mesh, so only identical defaults can share a vertex buffer.
-            key = (mi, pi, weights, s_idx if rig else -1)
+            # MMORP and MANIM store weights per mesh, so only identical defaults without a channel can share a vertex buffer.
+            key = (mi, pi, weights, s_idx if rig else -1, nidx if targets and nidx in weight_nodes else -1)
             if instanced and key in unique_map:
                 uid, u_mat = unique_map[key]
                 instances.append(BakedInstance(_mat4_to_row3x4(placement), uid, u_mat, 1))
@@ -536,6 +542,8 @@ def load_gltf_or_glb_instanced(
                 if animated_meshes > MAX_ANIMATED_MESHES:
                     raise ValueError(f"Scene exceeds the {MAX_ANIMATED_MESHES} animated mesh limit. Split the scene.")
             if targets:
+                if nidx in weight_nodes:
+                    morph_meshes.setdefault(nidx, []).append((new_id, len(targets)))
                 # The shader adds deltas to an already normalized base normal.
                 lengths = []
                 if any("NORMAL" in tgt for tgt in targets):
@@ -594,11 +602,12 @@ def load_gltf_or_glb_instanced(
         lights_out.extend(_pack_light(light, world, center, extent) for light, world in light_nodes)
 
     anim_blobs: list[bytes] = []
-    if primary_skin_joints and gltf_anims:
+    if gltf_anims:
         node_to_joint = {nid: j for j, nid in enumerate(primary_skin_joints)}
-        path_map = {"translation": 0, "rotation": 1, "scale": 2}
-        for clip_idx, anim_obj in enumerate(gltf_anims[:16]):
+        path_map = {"translation": 0, "rotation": 1, "scale": 2, "weights": 3}
+        for clip_idx, anim_obj in enumerate(gltf_anims):
             samplers = anim_obj.get("samplers", [])
+            dropped: dict[str, list[str]] = {}
             ch_recs: list[tuple[int, int, int, int]] = []
             all_times: list[float] = []
             all_vals: list[float] = []
@@ -606,9 +615,15 @@ def load_gltf_or_glb_instanced(
             for ch_idx, ch in enumerate(anim_obj.get("channels", [])):
                 tgt = ch.get("target", {})
                 if "node" not in tgt or tgt.get("path") not in path_map:
+                    dropped.setdefault("unsupported target", []).append(str(ch_idx))
                     continue
+                morphed = morph_meshes.get(int(tgt["node"]), []) if tgt["path"] == "weights" else []
                 jidx = node_to_joint.get(int(tgt["node"]))
-                if jidx is None:
+                if tgt["path"] == "weights" and not morphed:
+                    dropped.setdefault("weights of a node without morph targets in the scene", []).append(str(ch_idx))
+                    continue
+                if jidx is None and not morphed:
+                    dropped.setdefault("node is not a joint of the first skin", []).append(str(ch_idx))
                     continue
                 label = f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')}), channel {ch_idx} ({tgt['path']})"
                 s_i = ch.get("sampler", -1)
@@ -616,19 +631,28 @@ def load_gltf_or_glb_instanced(
                     raise ValueError(f"{label} has an invalid sampler index")
                 samp = samplers[s_i]
                 rotation = tgt["path"] == "rotation"
-                t_raw, v_raw = _decode_joint_keys(gltf, buffers, samp, rotation, label)
-                ch_recs.append((jidx, path_map[tgt["path"]], len(all_times), len(t_raw)))
+                # The primitives of a glTF mesh have the same number of targets.
+                t_raw, v_raw = _decode_clip_keys(gltf, buffers, samp, tgt["path"], label, morphed[0][1] if morphed else 0)
+                last = -1.0
                 for k, ((tv,), vr) in enumerate(zip(t_raw, v_raw)):
-                    if not math.isfinite(tv) or tv < 0 or (k and tv <= all_times[-1]):
+                    if not math.isfinite(tv) or tv < 0 or tv <= last:
                         raise ValueError(f"{label} has invalid time at key {k}. Expected increasing nonnegative times.")
                     if not all(map(math.isfinite, vr)) or (rotation and not any(vr)):
                         raise ValueError(f"{label} has an invalid value at key {k}")
-                    all_times.append(tv)
-                    all_vals.extend(vr if rotation else (*vr, 0.0))
-                max_t = max(max_t, all_times[-1])
+                    last = tv
+                for first in range(0, len(v_raw[0]), 4):  # Only weights have more than four values.
+                    for index in [mesh_id for mesh_id, _ in morphed] or [jidx]:
+                        ch_recs.append((index, path_map[tgt["path"]] + first // 4, len(all_times), len(t_raw)))
+                    all_times.extend(tv for (tv,) in t_raw)
+                    for vr in v_raw:
+                        all_vals.extend((*vr[first:first + 4], 0.0, 0.0, 0.0)[:4])
+                max_t = max(max_t, last)
+            clip_name = f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')})"
+            for reason, channels in dropped.items():
+                print(f"warning: {path.name}: {clip_name} drops channels {', '.join(channels)}: {reason}", file=sys.stderr)
             if len(ch_recs) > MAX_CLIP_CHANNELS or len(all_times) > MAX_CLIP_KEYS:
                 raise ValueError(
-                    f"animation {clip_idx} ({anim_obj.get('name', 'unnamed')}) has {len(ch_recs)} channels and "
+                    f"{clip_name} has {len(ch_recs)} channels and "
                     f"{len(all_times)} keys. The limits are {MAX_CLIP_CHANNELS} and {MAX_CLIP_KEYS}. Split the clip."
                 )
             if ch_recs and all_times:

@@ -30,6 +30,7 @@ from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_MAX_INSTANCES,
     SkinRuntime,
     _graph_at,
+    skin_runtime_advance,
     skin_runtime_clear_ik,
     skin_runtime_crossfade_clip,
     skin_runtime_enable_fsm,
@@ -60,7 +61,6 @@ comptime OFF_CALLS = 768
 comptime OFF_BONES = 772
 comptime OFF_RELEASED = 776
 comptime OFF_GEN = 784
-comptime OFF_CLIPS = 800
 comptime OFF_CHAN1 = 896
 comptime OFF_VALUES1 = 928
 comptime OFF_MORPH_W = 992
@@ -70,7 +70,16 @@ comptime OFF_TAKES = 1036  # Whether the renderer takes a list of instances. If 
 comptime OFF_LISTS = 1040  # How many lists it got
 comptime OFF_LIST = 1088  # The last one
 comptime OFF_TILT = 1344  # What the last palette of each pose does to joint 1: the sine of its turn
-comptime STATE_BYTES = 1664
+comptime OFF_FIRST_W = 1664  # First weight of the last upload of each pose
+comptime OFF_PACK_W = 1984
+comptime OFF_JOINTS = 2016
+comptime OFF_TARGETS = 2020
+comptime OFF_CLIP_COUNT = 2024
+comptime OFF_MORPH_CHAN = 2048
+comptime OFF_MORPH_TIMES = 2080
+comptime OFF_MORPH_VALUES = 2096
+comptime OFF_CLIPS = 2176  # 16 of them
+comptime STATE_BYTES = 2816
 
 
 def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -122,15 +131,16 @@ def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc
         return -1
     var b = Int(ctx)
     var d = SkinDesc.zero()
-    d.joint_count = 2
+    d.joint_count = _u32p(b, OFF_JOINTS)[]
     d.vertex_count = 4
     d.generation = _u32p(b, OFF_GEN)[]
     d.parents_ptr = UInt64(b + OFF_PARENTS)
     d.bind_trs_ptr = UInt64(b + OFF_TRS)
     d.inv_bind_ptr = UInt64(b + OFF_IBM)
-    d.clip_count = 2
-    d.morph_target_count = 2
+    d.clip_count = _u32p(b, OFF_CLIP_COUNT)[]
+    d.morph_target_count = _u32p(b, OFF_TARGETS)[]
     d.clips_ptr = UInt64(b + OFF_CLIPS)
+    d.morph_weights_ptr = UInt64(b + OFF_PACK_W)
     Pointer[SkinDesc, MutUntrackedOrigin](unsafe_from_address=Int(out_desc))[] = d
     return 0
 
@@ -138,11 +148,11 @@ def mock_describe(ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, out_desc
 def mock_set_morph_weights(
     ctx: OpaquePointer[MutUntrackedOrigin], slot: UInt32, weights: Optional[Pointer[Float32, ImmAnyOrigin]], count: UInt32
 ) abi("C") -> Int32:
-    _ = slot
     var b = Int(ctx)
     if not weights:
         return 0
     var src = weights.value()
+    _f32p(b, OFF_FIRST_W)[unsafe_offset=Int(slot)] = src[]
     var n = min(Int(count), 8)
     for i in range(n):
         _f32p(b, OFF_MORPH_W)[unsafe_offset=i] = src[unsafe_offset=i]
@@ -213,6 +223,8 @@ def _make_mock_state() -> Int:
     clips[unsafe_offset=1] = AnimClipDesc(
         UInt64(b + OFF_CHAN1), UInt64(b + OFF_TIMES), UInt64(b + OFF_VALUES1), 1, 2, 1.0, 1
     )
+    for i in range(2, 16): clips[unsafe_offset=i] = clips[]
+    _u32p(b, OFF_JOINTS)[] = 2; _u32p(b, OFF_TARGETS)[] = 2; _u32p(b, OFF_CLIP_COUNT)[] = 2
     return b
 
 
@@ -1001,12 +1013,14 @@ def test_an_entity_reuses_the_instance_of_one_that_died() raises:
     var weights = MorphWeights(0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     assert_true(c.world.insert(Entity.from_raw(c.ids[1]), weights))
     for _ in range(2): _ = c.tick()
-    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], _f32p(c.state, OFF_MORPH_W)[]), (UInt32(1), Float32(0.75)))
+    # Each new row gets its weights, as the PAL copied those of the slot.
+    var first = _f32p(c.state, OFF_FIRST_W)
+    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], first[unsafe_offset=16], first[unsafe_offset=17]), (UInt32(2), Float32(0.75), Float32(0.0)))
     c.remove(1)
     c.add()
     assert_equal(c.tick(), 3)
     assert_equal((skin_runtime_posed(c.rt)[0], skin_runtime_get_slot(c.rt, 16).time_s), (c.ids[2], Float32(0.125)))
-    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], _f32p(c.state, OFF_MORPH_W)[]), (UInt32(2), Float32(0.0)))
+    assert_equal((_u32p(c.state, OFF_MORPH_CALLS)[], first[unsafe_offset=16]), (UInt32(3), Float32(0.0)))
     assert_equal(c.lists(), 1)
     c^.close()
 
@@ -1196,11 +1210,142 @@ def test_a_crossfade_keeps_the_speed_of_the_blend_on_screen() raises:
     assert_almost_equal(tilts[1], tilts[0], atol=1e-4)
 
 
-def _crossed(animator: SceneAnimator, blend: Optional[AnimBlend] = None, later: Optional[SceneAnimator] = None) raises -> String:
+def _write_morph_clip(b: Int, path: UInt32):
+    """Gives the next reload 8 targets at 0.25. In 1 s clip 0 moves the first weight of `path` from 0 to 1 and holds the
+    next three at 0. Its other channel is for the mesh of another skin."""
+    var channels = Pointer[SkinChannel, MutUntrackedOrigin](unsafe_from_address=b + OFF_MORPH_CHAN)
+    channels[] = SkinChannel(0, path, 0, 2)
+    channels[unsafe_offset=1] = SkinChannel(7, path, 2, 2)
+    for key in range(4):
+        _f32p(b, OFF_MORPH_TIMES)[unsafe_offset=key] = Float32(key % 2)
+        _f32p(b, OFF_MORPH_VALUES)[unsafe_offset=key * 4] = Float32([0, 1, -1, -1][key])
+    for t in range(8): _f32p(b, OFF_PACK_W)[unsafe_offset=t] = 0.25
+    Pointer[AnimClipDesc, MutUntrackedOrigin](unsafe_from_address=b + OFF_CLIPS)[] = AnimClipDesc(
+        UInt64(b + OFF_MORPH_CHAN), UInt64(b + OFF_MORPH_TIMES), UInt64(b + OFF_MORPH_VALUES), 2, 4, 1.0, 1
+    )
+    _u32p(b, OFF_TARGETS)[] = 8
+
+
+def _morph_clip(mut c: Crowd, joints: UInt32, path: UInt32) raises:
+    _write_morph_clip(c.state, path)
+    _u32p(c.state, OFF_JOINTS)[] = joints
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=c.tbl + 32)[] += 1
+    assert_equal(skin_runtime_sync(c.rt, c.frame, _counted_alloc, _counted_free), 1)
+
+
+def _step_morphs(mut c: Crowd, alpha: Float32) -> Int:
+    """One tick of 1/8 s, drawn at `alpha`."""
+    _ = skin_runtime_sync_ecs(c.world, c.rt)
+    skin_runtime_advance(c.rt, 0, 0.125)
+    return skin_runtime_show(c.rt, c.frame, alpha)
+
+
+def test_a_clip_moves_the_morph_weights_over_those_of_the_pack() raises:
+    for joints in [UInt32(2), UInt32(0)]:
+        for path in [UInt32(3), UInt32(4)]:
+            var c = Crowd(1)
+            _morph_clip(c, joints, path)
+            var shown = _f32p(c.state, OFF_MORPH_W)
+            var moving = Int(path - 3) * 4
+            assert_equal(skin_runtime_get_slot(c.rt, 0).morph[moving], Float32(0.25))
+            for tick in range(1, 11):  # Also across the seam of the loop
+                assert_equal(_step_morphs(c, 0.5), 1)
+                var half = (Float32(tick) - 0.5) / 8.0
+                assert_almost_equal(shown[unsafe_offset=moving], half - Float32(Int(half)), atol=1e-6)
+                assert_equal((shown[unsafe_offset=moving + 1], shown[unsafe_offset=4 - moving]), (Float32(0.0), Float32(0.25)))
+                assert_equal(skin_runtime_show(c.rt, c.frame), 1)
+                var end = Float32(tick % 8) / 8.0
+                assert_almost_equal(shown[unsafe_offset=moving], end, atol=1e-6)
+                assert_equal(skin_runtime_show(c.rt, c.frame), 0)
+            assert_equal(_u32p(c.state, OFF_MORPH_COUNT)[], UInt32(8))
+
+            # The component comes before the clip, which goes on with its clock.
+            var object = Entity.from_raw(c.ids[0])
+            assert_true(c.world.insert(object, MorphWeights(0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75)))
+            for alpha in [Float32(0.5), Float32(1.0)]:
+                _ = _step_morphs(c, alpha)
+                assert_equal((shown[unsafe_offset=moving], shown[unsafe_offset=4 - moving]), (Float32(0.75), Float32(0.75)))
+            assert_true(c.world.remove[MorphWeights](object))
+            _ = _step_morphs(c, 1.0)
+            assert_almost_equal(shown[unsafe_offset=moving], Float32(5.0 / 8.0), atol=1e-6)
+            assert_equal(shown[unsafe_offset=4 - moving], Float32(0.25))
+
+            # Clip 1 has no weights, so those of the pack come back at once.
+            var animator = SceneAnimator.default(0)
+            animator.clip_index = 1
+            _animate(c, None, animator)
+            _ = _step_morphs(c, 1.0)
+            assert_equal((shown[unsafe_offset=moving], shown[unsafe_offset=4 - moving]), (Float32(0.25), Float32(0.25)))
+            c^.close()
+
+
+def test_a_blend_space_mixes_the_morph_weights_of_its_clips() raises:
+    var c = Crowd(1)
+    _morph_clip(c, 0, 3)
+    _animate(c, AnimBlend(1.0, 0.0, 2.0, 0.0, 0.0, 0, 1, 0, 0), SceneAnimator.default(0))
+    for _ in range(4): assert_equal(_step_morphs(c, 1.0), 1)
+    # Half of clip 0 at 0.5 s and half of the pack
+    assert_almost_equal(_f32p(c.state, OFF_MORPH_W)[], Float32(0.375), atol=1e-6)
+    c^.close()
+
+
+def test_morph_targets_without_a_clip_let_the_editor_sleep() raises:
+    var c = Crowd(1)
+    _u32p(c.state, OFF_CLIP_COUNT)[] = 0
+    _morph_clip(c, 0, 3)
+    _ = c.tick()
+    assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 1)
+    assert_equal(skin_runtime_tick(c.rt, c.frame, 0.125), 0)
+    assert_equal((skin_runtime_get_slot(c.rt, 0).time_s, _u32p(c.state, OFF_MORPH_CALLS)[]), (Float32(0.0), UInt32(0)))
+    c^.close()
+
+
+def test_a_face_that_no_clip_moves_lets_the_editor_sleep() raises:
+    """Its clock goes on, as the pack has clips."""
+    for held in [False, True]:
+        var c = Crowd(1)
+        _morph_clip(c, 0, 3)
+        var animator = SceneAnimator.default(0)
+        if held: assert_true(c.world.insert(Entity.from_raw(c.ids[0]), MorphWeights(0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+        else: animator.clip_index = 1  # Without weights
+        _animate(c, None, animator)
+        for _ in range(2): _ = c.tick()
+        assert_equal(_step_morphs(c, 1.0), 0)
+        assert_equal(skin_runtime_get_slot(c.rt, 0).time_s, Float32(0.375))
+        c^.close()
+
+
+def test_a_new_owner_starts_from_the_weights_of_its_own_clip() raises:
+    """An edit can read them after the sync, before any show."""
+    var c = Crowd(1)
+    _morph_clip(c, 0, 3)
+    for _ in range(4): _ = c.tick()
+    assert_equal(skin_runtime_get_slot(c.rt, 0).morph[0], Float32(0.5))
+    c.add()
+    assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 2)
+    assert_equal(skin_runtime_get_slot(c.rt, 16).morph[0], Float32(0.0))
+    c.add(clip=1)
+    assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 3)
+    assert_equal(skin_runtime_get_slot(c.rt, 17).morph[0], Float32(0.25))
+    # A row that the renderer still has goes to another entity.
+    for _ in range(2): _ = c.tick()
+    assert_equal(skin_runtime_get_slot(c.rt, 16).morph[0], Float32(0.25))
+    c.remove(1)
+    c.add()
+    assert_equal(skin_runtime_sync_ecs(c.world, c.rt), 3)
+    var s = skin_runtime_get_slot(c.rt, 16)
+    assert_equal((s.owner, s.morph[0], s.morph_dirty), (c.ids[2], Float32(0.0), UInt32(1)))
+    c^.close()
+
+
+def _crossed(
+    animator: SceneAnimator, blend: Optional[AnimBlend] = None, later: Optional[SceneAnimator] = None, bones: Bool = True,
+) raises -> String:
     """What 8 ticks of 1/8 s cross, as `tick:tag`. Cue 1 is for every clip, 2 for clip 0 and 3 for clip 1, all at 0.3 s, and 4 is
     for the end of clip 1. Clip 0 lasts 1 s and clip 1 lasts 0.5 s. `later` is the animator from tick 3 on."""
     var c = Crowd(1)
     _shorten_clip_1(c.state)
+    if not bones: _morph_clip(c, 0, 3)
     var cues = AnimCues()
     cues.count = 4
     for i in range(4):
@@ -1225,6 +1370,7 @@ def test_a_cue_fires_only_in_its_clip() raises:
     var second = first
     second.clip_index = 1
     assert_equal(_crossed(first), "3:1 3:2 ")
+    assert_equal(_crossed(first, bones=False), "3:1 3:2 ")
     assert_equal(_crossed(second), "3:1 3:3 4:4 7:1 7:3 8:4 ")
     # The new clip counts from 0 s in the tick that changes it.
     assert_equal(_crossed(first, later=second), "5:1 5:3 6:4 ")

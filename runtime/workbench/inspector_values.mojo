@@ -75,11 +75,12 @@ def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
 
 
 def attachable(world: World, eid: UInt64, ids: SceneCompIds, cid: Int) -> Bool:
-    """Whether + Components adds a component to this object, so that the Inspector can also remove it."""
+    """Whether + Components adds a component to this object, so that the Inspector can also remove it. Morph weights come
+    with the first edit in the animation card, and without them the clip plays again."""
     for kind in range(1, 11):
         if cid >= 0 and attachment_id(world, eid, ids, UInt32(kind)) == cid:
             return True
-    return project_component(world, ids, cid)
+    return cid == ids.morphs_cid or project_component(world, ids, cid)
 
 
 def attach_scene_component(

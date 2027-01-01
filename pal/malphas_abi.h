@@ -19,7 +19,7 @@ extern "C" {
   #define MALPHAS_EXPORT __attribute__((visibility("default")))
 #endif
 
-#define MALPHAS_ABI_VERSION 6u
+#define MALPHAS_ABI_VERSION 7u
 
 /* Platform IDs */
 #define MALPHAS_PLATFORM_WIN64   1u
@@ -203,7 +203,7 @@ typedef int32_t (*MalphasAiPublishCtxFn)(void* ctx, const char* scene_json_ptr, 
  * without room. After an error the last list stays. Poses below MALPHAS_SKIN_MAX_SLOTS are those of the slots. */
 typedef int32_t  (*MalphasSkinSetInstancesFn)(void* ctx, const uint32_t* slots, uint32_t count, uint32_t* out_first_mesh);
 /* Returns -1 after the last slot, and for every slot without a skinning pipeline. */
-typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc_56b);
+typedef int32_t  (*MalphasSkinDescribeFn)(void* ctx, uint32_t slot, void* out_desc);
 typedef int32_t  (*MalphasSkinSetPaletteFn)(void* ctx, uint32_t pose, const float* rows_3x4, uint32_t bone_count);
 typedef int32_t  (*MalphasSkinSetMorphFn)(void* ctx, uint32_t pose, const float* weights, uint32_t target_count);
 typedef int32_t  (*MalphasSwarmConfigureFn)(void* ctx, uint32_t count, uint32_t mode);
@@ -401,7 +401,7 @@ typedef struct MALPHAS_ALIGN(8) MalphasAnimClipDesc {
 
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc must be 40 bytes");
 
-/* 56-byte read-only description of one GPU-skinned / morph-target mesh slot (filled by skin_describe) */
+/* 64-byte read-only description of one GPU-skinned / morph-target mesh slot (filled by skin_describe) */
 typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint32_t mesh_index;
     uint32_t joint_count;
@@ -413,9 +413,11 @@ typedef struct MALPHAS_ALIGN(8) MalphasSkinDesc {
     uint32_t clip_count;          /* number of valid MalphasAnimClipDesc entries at clips_ptr */
     uint32_t morph_target_count;  /* number of GPU morph targets (0..8) */
     uint64_t clips_ptr;           /* const MalphasAnimClipDesc[clip_count] */
+    uint64_t morph_weights_ptr;   /* const float[morph_target_count], the weights of the pack; 0 without targets */
 } MalphasSkinDesc;
 
-MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 56, "MalphasSkinDesc must be 56 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 64, "MalphasSkinDesc must be 64 bytes");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, morph_weights_ptr) == 56, "MalphasSkinDesc.morph_weights_ptr offset mismatch");
 
 /* 32-byte compact external GPU Swarm voxel instance (MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) */
 typedef struct MalphasVoxelInstance32 {

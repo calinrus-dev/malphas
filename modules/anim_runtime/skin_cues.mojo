@@ -57,7 +57,7 @@ def skin_cues_step[o: MutOrigin, //](
     var scope = graph[].blend.heaviest(clip)
     var layer = graph[].layer
     skin_runtime_advance(skin, pose, dt)
-    if before.playing == 0 or before.skel.bone_count == 0: return 0
+    if before.playing == 0 or not before.has_clock(): return 0
     var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
     var track = skin_cue_track(world, before.owner, Span(places))
     var found = _collect(track, before.desc, clip, scope, True, start, dt * speed, crossed[:SCENE_CUE_CAPACITY])

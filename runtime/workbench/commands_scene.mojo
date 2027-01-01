@@ -44,6 +44,7 @@ from scene.scene_components import (
 from scene.scene_prefabs import scene_spawn_from_prefab
 from scene.scene_refs import ecs_bind_role, ecs_set_authored_mesh, ecs_unbind_role
 from scene.scene_state import scene_root
+from sim_runtime import sim_sync_skins
 from workbench.arrange import arrange_selection
 from workbench.command_types import (
     CMD_ALIGN,
@@ -257,6 +258,12 @@ def _cmd_set_rotation(
     return CommandResult.success(eid, entity_index(eid))
 
 
+def refresh_morphs(mut state: EditorWorldState, cid: Int):
+    """Gives edited morph weights to the skin, as paused Play has no tick to do it."""
+    if cid == rhi_lookup_scene_comp_ids(state.ecs).morphs_cid:
+        sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
+
+
 def _cmd_scene_choice_or_reset(
     mut state: EditorWorldState, eid: UInt64, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn
 ) -> CommandResult:
@@ -297,6 +304,7 @@ def _cmd_scene_choice_or_reset(
             return CommandResult.fail(CMD_ERR_HISTORY)
     if eid == state.inspector_entity and cmd.kind == CMD_RESET_PROPERTIES:
         state.inspector_input.accept_numeric(cid)
+    refresh_morphs(state, cid)
     state.layout_dirty = 1
     return CommandResult.success(eid)
 
@@ -462,6 +470,7 @@ def dispatch_scene_command(
                 state.inspector_input.accept_numeric(channels[0], channels[1], 3)
             else:
                 state.inspector_input.accept_numeric(Int(cmd.arg0), Int(cmd.arg1))
+        if cmd.kind == CMD_SET_FIELD_F32: refresh_morphs(state, Int(cmd.arg0))
         state.layout_dirty = 1
         return CommandResult.success(eid)
     if cmd.kind == CMD_TOGGLE_VELOCITY or cmd.kind == CMD_TOGGLE_DATA:
@@ -569,6 +578,8 @@ def dispatch_scene_command(
         if state.mode == EDITOR_MODE_EDIT:
             guard record_edit(state, eid, alloc_fn, free_fn, 0, cmd.kind) else:
                 return CommandResult.fail(CMD_ERR_HISTORY)
+        var ids = rhi_lookup_scene_comp_ids(state.ecs)
+        refresh_morphs(state, ids.morphs_cid if Int(cmd.arg0) == ids.animator_cid else Int(cmd.arg0))  # It takes them along.
         state.layout_dirty = 1
         editor_set_status(state, "Removed component")
         return CommandResult.success(eid, cmd.arg0)

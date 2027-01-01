@@ -107,7 +107,7 @@ def _song(frames: Int) -> List[UInt8]:
 
 def main() raises:
     verify_abi_sizes()
-    assert_equal(MALPHAS_ABI_VERSION, UInt32(6))
+    assert_equal(MALPHAS_ABI_VERSION, UInt32(7))
     var seconds = Int(getenv("MUSIC_SECONDS", "180"))
     var frames = seconds * RATE
     var path = String("build/test_stream_song.wav")

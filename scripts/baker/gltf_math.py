@@ -207,9 +207,10 @@ def _mat4_to_row3x4(m: list[float]) -> tuple[float, ...]:
     )
 
 
-def _decode_joint_keys(
-    gltf: dict, buffers: list[bytes], samp: dict, rotation: bool, label: str,
+def _decode_clip_keys(
+    gltf: dict, buffers: list[bytes], samp: dict, path: str, label: str, targets: int = 0,
 ) -> tuple[list[tuple[float, ...]], list[tuple[float, ...]]]:
+    """Times and values of a channel. One of `weights` has a value for each of the morph `targets` in every key."""
     mode = samp.get("interpolation", "LINEAR")
     if mode != "LINEAR":
         raise ValueError(f"{label} uses unsupported interpolation {mode!r}. Export LINEAR keys.")
@@ -222,13 +223,17 @@ def _decode_joint_keys(
         raise ValueError(f"{label} uses unsupported sparse animation data")
     if times["type"] != "SCALAR" or times["componentType"] != 5126:
         raise ValueError(f"{label} requires scalar float times")
-    shape = "VEC4" if rotation else "VEC3"
-    packed = rotation and values.get("normalized") and values["componentType"] in (5120, 5121, 5122, 5123)
+    shape = {"rotation": "VEC4", "weights": "SCALAR"}.get(path, "VEC3")
+    packed = shape != "VEC3" and values.get("normalized") and values["componentType"] in (5120, 5121, 5122, 5123)
     if values["type"] != shape or (values["componentType"] != 5126 and not packed):
         raise ValueError(f"{label} requires {shape} values with a valid component type")
-    if times["count"] < 1 or times["count"] != values["count"]:
-        raise ValueError(f"{label} requires one value per key and at least one key")
-    return _decode_accessor(gltf, buffers, src), _decode_accessor(gltf, buffers, dst)
+    if times["count"] < 1 or times["count"] * max(targets, 1) != values["count"]:
+        each = f"{targets} weights" if targets else "one value"
+        raise ValueError(f"{label} requires {each} per key and at least one key")
+    decoded = _decode_accessor(gltf, buffers, dst)
+    if targets:
+        decoded = list(zip(*[iter(w for (w,) in decoded)] * targets))
+    return _decode_accessor(gltf, buffers, src), decoded
 
 
 def _pack_light(light: dict, world: list[float], center: tuple[float, ...], extent: float) -> bytes:

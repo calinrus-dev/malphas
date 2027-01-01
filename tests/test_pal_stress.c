@@ -118,10 +118,11 @@ MALPHAS_STATIC_ASSERT(sizeof(MalphasStreamTable) == 40, "MalphasStreamTable size
 MALPHAS_STATIC_ASSERT(offsetof(MalphasStreamTable, ring_depth) == 32, "StreamTable.ring_depth");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasStreamTable, backend_kind) == 36, "StreamTable.backend_kind");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasAnimClipDesc) == 40, "MalphasAnimClipDesc size");
-MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 56, "MalphasSkinDesc size");
+MALPHAS_STATIC_ASSERT(sizeof(MalphasSkinDesc) == 64, "MalphasSkinDesc size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, parents_ptr) == 16, "SkinDesc.parents_ptr");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clip_count) == 40, "SkinDesc.clip_count");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, clips_ptr) == 48, "SkinDesc.clips_ptr");
+MALPHAS_STATIC_ASSERT(offsetof(MalphasSkinDesc, morph_weights_ptr) == 56, "SkinDesc.morph_weights_ptr");
 MALPHAS_STATIC_ASSERT(sizeof(MalphasHostRenderTable) == 64, "MalphasHostRenderTable size");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_set_palette) == 24, "RenderTable.skin_set_palette");
 MALPHAS_STATIC_ASSERT(offsetof(MalphasHostRenderTable, skin_generation) == 32, "RenderTable.skin_generation");
@@ -975,6 +976,10 @@ static int test_ai_runtime_and_ipc(void) {
     ManimChannel16 good_ch = { 0u, 1u, 10u, 6u };
     CHECK(malphas_manim_channel_valid(&evil_ch, 16u) == 0, "reject off+cnt uint32 wrap");
     CHECK(malphas_manim_channel_valid(&good_ch, 16u) == 1, "accept valid manim channel");
+    good_ch.target_path = 4u;
+    CHECK(malphas_manim_channel_valid(&good_ch, 16u) == 1, "accept a channel of morph weights 4-7");
+    good_ch.target_path = 5u;
+    CHECK(malphas_manim_channel_valid(&good_ch, 16u) == 0, "reject an unknown target path");
     evil_ch.key_offset = 0u; evil_ch.key_count = 17u;
     CHECK(malphas_manim_channel_valid(&evil_ch, 16u) == 0, "reject cnt > keyframe_count");
 

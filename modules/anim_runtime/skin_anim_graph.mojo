@@ -26,13 +26,14 @@ from animation import (
     skeleton_build_branch_mask,
 )
 from animation.skeleton import transpose_lanes
-from scene.scene_animation import AnimBlend
+from scene.scene_animation import AnimBlend, MorphWeights
 
 comptime Float4 = SIMD[DType.float32, 4]
 
 comptime SKIN_PATH_TRANSLATION: UInt32 = 0
 comptime SKIN_PATH_ROTATION: UInt32 = 1
 comptime SKIN_PATH_SCALE: UInt32 = 2
+comptime SKIN_PATH_WEIGHTS: UInt32 = 3  # Morph weights 0-3. The next path has 4-7
 
 comptime SKIN_IK_LOOK_AT: UInt32 = 1
 comptime SKIN_IK_TWO_BONE: UInt32 = 2
@@ -58,7 +59,7 @@ enum SkinIkMode(TrivialRegisterPassable, Equatable):
 @fieldwise_init
 struct SkinChannel(TrivialRegisterPassable):
     """16-byte baked clip channel (mirrors the PAL `ManimChannel16` layout)."""
-    var joint_index: UInt32
+    var joint_index: UInt32  # Of a channel of weights, the mesh index in the pack
     var target_path: UInt32
     var key_offset: UInt32
     var key_count: UInt32
@@ -232,7 +233,7 @@ def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32,
     var prev_k0 = 0
     for ch in skin_desc_span[SkinChannel](c, c.channels_ptr, Int(c.channel_count)):
         var j = Int(ch.joint_index)
-        if j >= pose.bone_count:
+        if j >= pose.bone_count or ch.target_path >= SKIN_PATH_WEIGHTS:
             continue
         var n = Int(ch.key_count)
         var rotation = ch.target_path == SKIN_PATH_ROTATION
@@ -274,6 +275,68 @@ def skin_sample_clip_pose(skel: SkeletonAsset, c: AnimClipDesc, time_s: Float32,
             bones[unsafe_offset=j].rot = Quat(v[0], v[1], v[2], v[3])
         elif ch.target_path == SKIN_PATH_SCALE:
             bones[unsafe_offset=j].scale = Vec3f(v[0], v[1], v[2])
+
+
+def skin_pack_morphs(d: SkinDesc) -> TileF32:
+    """The morph weights of the pack, in the range of the renderer."""
+    var weights = TileF32(0.0)
+    if d.morph_target_count > 0:
+        var baked = skin_desc_span[Float32](d, d.morph_weights_ptr, Int(d.morph_target_count))
+        for t in range(len(baked)):
+            weights[t] = baked[t]
+    return MorphWeights.of(weights).lanes()
+
+
+def _sample_clip_morphs(d: SkinDesc, c: AnimClipDesc, time_s: Float32, pack: TileF32) -> TileF32:
+    """The morph weights of the mesh of `d` in a clip. Those without a channel are of the pack."""
+    var weights = pack
+    if c.channel_count == 0:
+        return weights
+    var all_times = skin_desc_span[Float32](c, c.times_ptr, Int(c.keyframe_count)).unsafe_ptr()
+    var vals = skin_desc_span[Float32](c, c.values_ptr, Int(c.keyframe_count) * 4).unsafe_ptr()
+    for ch in skin_desc_span[SkinChannel](c, c.channels_ptr, Int(c.channel_count)):
+        if ch.target_path < SKIN_PATH_WEIGHTS or ch.joint_index != d.mesh_index:
+            continue
+        var n = Int(ch.key_count)
+        var times = all_times.unsafe_offset(Int(ch.key_offset))
+        var t = min(max(time_s, times[]), times[unsafe_offset=n - 1])
+        var k0 = _key_before(times, n, t)
+        var k1 = min(k0 + 1, n - 1)
+        var dt = times[unsafe_offset=k1] - times[unsafe_offset=k0]
+        var alpha = (t - times[unsafe_offset=k0]) / dt if dt > Float32(1e-6) else Float32(0.0)
+        var keys = vals.unsafe_offset(Int(ch.key_offset) * 4)
+        var v = keys.unsafe_load[width=4](k1 * 4) * alpha + keys.unsafe_load[width=4](k0 * 4) * (Float32(1.0) - alpha)
+        var first = Int(ch.target_path - SKIN_PATH_WEIGHTS) * 4
+        for lane in range(4):
+            weights[first + lane] = v[lane]
+    return weights
+
+
+def skin_graph_sample_morphs(d: SkinDesc, blend: SkinBlend, clip: UInt32, time_s: Float32, alpha: Float32 = 1.0) -> TileF32:
+    """The morph weights of `clip`, or of the blend space that plays in its place, over those of the pack."""
+    var pack = skin_pack_morphs(d)
+    var c = skin_get_clip_desc(d, clip)
+    if not blend.replaces(clip):
+        return MorphWeights.of(_sample_clip_morphs(d, c, time_s, pack)).lanes()
+    var bw = blend.space.evaluate(blend.param_before + (blend.param - blend.param_before) * alpha)
+    var mixed = TileF32(0.0)
+    for i in range(bw.count):
+        var part = skin_get_clip_desc(d, blend.clips[Int(bw.indices[i])])
+        mixed += _sample_clip_morphs(d, part, time_s / c.duration * part.duration, pack) * bw.weights[i]
+    return MorphWeights.of(mixed).lanes()
+
+
+def skin_graph_moves_morphs(d: SkinDesc, blend: SkinBlend, clip: UInt32) -> Bool:
+    """Whether `clip`, or a clip of the blend space that plays in its place, has morph weights for the mesh of `d`."""
+    var blended = blend.replaces(clip)
+    for i in range(blend.space.count if blended else 1):
+        var c = skin_get_clip_desc(d, blend.clips[i] if blended else clip)
+        if c.channel_count == 0:
+            continue
+        for ch in skin_desc_span[SkinChannel](c, c.channels_ptr, Int(c.channel_count)):
+            if ch.target_path >= SKIN_PATH_WEIGHTS and ch.joint_index == d.mesh_index:
+                return True
+    return False
 
 
 def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):

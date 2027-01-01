@@ -21,7 +21,7 @@ from ecs import Entity
 from ecs.archetype import INVALID_ENTITY
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from ecs.world import ecs_get_planar_leaf_ptr, ecs_get_telemetry
-from math.vec import TileF32, Vec3f
+from math.vec import Vec3f
 from scene.scene_animation import SCENE_CUE_CAPACITY, AnimCues, MorphWeights
 from scene.scene_components import ANIM_COMP_FLAG_FSM, ANIM_COMP_FLAG_LAYER_ADDITIVE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
@@ -199,14 +199,14 @@ def _refuse_undriven(mut state: EditorWorldState) -> CommandResult:
 def _cmd_set_morph(
     mut state: EditorWorldState, slot: Int, cmd: EditorCommand, alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
 ) -> CommandResult:
-    var targets = min(Int(skin_runtime_get_slot(state.skin, slot).desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
+    var shown = skin_runtime_get_slot(state.skin, slot)
+    var targets = min(Int(shown.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
     guard cmd.f0 >= Float32(0.0) and cmd.f0 < Float32(targets) else:
         return _refuse(state, "Animation: Unknown morph target")
     var owner = _edited_object(state, cmd)
     guard owner != INVALID_ENTITY else:
         return _refuse_undriven(state)
-    var held = state.ecs.get[MorphWeights](Entity.from_raw(owner))
-    var weights = held.value().lanes() if held else TileF32(0.0)
+    var weights = shown.morph  # Without the component, those of the clip and the pack
     weights[Int(cmd.f0)] = min(max(cmd.f1, Float32(-2.0)), Float32(2.0))
     guard state.ecs.insert(Entity.from_raw(owner), MorphWeights.of(weights)) else:
         return CommandResult.fail(CMD_ERR_FAILED)

@@ -106,7 +106,7 @@ def skin_state_load(mut world: World, mut rt: SkinRuntime, mut data: StateReader
     for i in range(count):
         var p = poses[i]
         ref s = _slots(rt)[Int(p.pose)]
-        s.active_clip = p.active_clip; s.time_s = p.time_s
+        s.active_clip = p.active_clip; s.time_s = p.time_s; s.morph_stale = True
         ref graph = _graph_at(rt, Int(p.pose))[]
         graph.fsm_enabled = UInt32(Int(p.flags & _FSM_ENABLED != 0))
         graph.layer.clip_idx = p.layer_clip; graph.layer.time_s = p.layer_time_s

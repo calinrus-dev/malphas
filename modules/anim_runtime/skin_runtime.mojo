@@ -39,9 +39,12 @@ from anim_runtime.skin_anim_graph import (
     skin_graph_inertialize,
     skin_graph_init_default_fsm,
     skin_graph_measure_pending,
+    skin_graph_moves_morphs,
     skin_graph_rate,
     skin_graph_sample_base,
+    skin_graph_sample_morphs,
     skin_graph_step,
+    skin_pack_morphs,
     verify_skin_graph_layouts,
 )
 
@@ -67,8 +70,9 @@ struct SkinSlot(TrivialRegisterPassable):
     var pose_dirty: UInt32  # The clocks moved since the last upload of the end of a tick
     var moved_s: Float32  # Clip time that the last tick added, before any wrap. 0 after a change of clip or state
     var tick_s: Float32  # Length of the last tick, or 0 if the slot did not play in it
-    var morph: TileF32
-    var morph_held: Bool  # The owner has `MorphWeights`. Without them the pack decides
+    var morph: TileF32  # What the PAL shows, or gets in the next show if `morph_dirty`
+    var morph_held: Bool  # The owner has `MorphWeights`. Without them the clip decides, and then the pack
+    var morph_stale: Bool  # `morph` is of the last owner or of another clip. The next sync of an owner samples it again
     var owner: UInt64  # The entity with this pose. An instance without one is free
     var slot: UInt32  # Whose mesh it poses
     var shown_slot: UInt32  # What the PAL has in this row, or SKIN_NO_SLOT. It outlives the owner
@@ -79,8 +83,12 @@ struct SkinSlot(TrivialRegisterPassable):
             SkeletonAsset.empty(), SkinDesc.zero(),
             0.0, 1.0, 1, 0, 0,
             0, 0, 0, 0.0, 0.0,
-            TileF32(0.0), False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
+            TileF32(0.0), False, False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
         )
+
+    def has_clock(self) -> Bool:
+        """Whether a clip can move it: its bones, or without bones its morph targets."""
+        return self.skel.bone_count > 0 or (self.desc.morph_target_count > 0 and self.desc.clip_count > 0)
 
 
 @fieldwise_init
@@ -196,7 +204,7 @@ def _build_slot(alloc_fn: AllocPagesFn, d: SkinDesc, mut out: SkinSlot) -> Bool:
     out = SkinSlot(
         skel, d, 0.0, 1.0, 1, 0, UInt32(1) if ok else UInt32(0),
         0, 0, 0, 0.0, 0.0,
-        TileF32(0.0), False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
+        TileF32(0.0), False, False, INVALID_ENTITY, SKIN_NO_SLOT, SKIN_NO_SLOT,
     )
     return ok
 
@@ -241,13 +249,33 @@ def skin_runtime_sync(
         var d = desc[]
         var slot = SkinSlot.empty()
         _ = _build_slot(alloc_fn, d, slot)
-        slot.slot = UInt32(i); slot.shown_slot = UInt32(i)
+        slot.slot = UInt32(i); slot.shown_slot = UInt32(i); slot.morph = skin_pack_morphs(d)
         slots[i] = slot
         skin_graph_init_default_fsm(_graph_at(rt, i)[], d.clip_count)
     rt.slot_count = UInt32(n)
     rt.generation = tbl.skin_generation
     rt.attached = 1
     return n
+
+
+def _base_clock(rt: SkinRuntime, slot: Int, alpha: Float32) -> Tuple[UInt32, Float32]:
+    """The clip under the layer and the time in it at `alpha` of the last tick."""
+    var s = _slots(rt)[slot]
+    var gp = _graph_at(rt, slot)
+    var clip = s.active_clip
+    var time_s = s.time_s
+    if gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0:
+        var pending = gp[].fsm.inertia_pending
+        var idx = gp[].fsm.prev_state if pending else gp[].fsm.current_state
+        clip = UInt32(max(Int(gp[].fsm.states.unsafe_ptr()[unsafe_offset=idx].clip_idx), 0))
+        time_s = gp[].fsm.prev_time_s if pending else gp[].fsm.current_time_s
+    return (clip, skin_clock_before(time_s, s.moved_s * (Float32(1.0) - alpha), skin_get_clip_desc(s.desc, clip)))
+
+
+def _clip_morphs(rt: SkinRuntime, slot: Int, alpha: Float32 = 1.0) -> TileF32:
+    """The morph weights without the component of the owner. They step at a change of clip."""
+    var clock = _base_clock(rt, slot, alpha)
+    return skin_graph_sample_morphs(_slots(rt)[slot].desc, _graph_at(rt, slot)[].blend, clock[0], clock[1], alpha)
 
 
 def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, alpha: Float32 = 1.0) -> Bool:
@@ -260,16 +288,9 @@ def skin_runtime_sample_pose(rt: SkinRuntime, slot: Int, mut pose: PoseBuffer, a
     if s.valid == 0 or s.skel.bone_count == 0:
         return False
     var gp = _graph_at(rt, slot)
-    var clip = s.active_clip
-    var time_s = s.time_s
-    if gp[].fsm_enabled != 0 and gp[].fsm.state_count > 0:
-        var pending = gp[].fsm.inertia_pending
-        var idx = gp[].fsm.prev_state if pending else gp[].fsm.current_state
-        clip = UInt32(max(Int(gp[].fsm.states.unsafe_ptr()[unsafe_offset=idx].clip_idx), 0))
-        time_s = gp[].fsm.prev_time_s if pending else gp[].fsm.current_time_s
+    var clock = _base_clock(rt, slot, alpha)
     var lag = Float32(1.0) - alpha
-    var desc = skin_get_clip_desc(s.desc, clip)
-    skin_graph_sample_base(s.skel, s.desc, gp[].blend, clip, skin_clock_before(time_s, s.moved_s * lag, desc), pose, alpha)
+    skin_graph_sample_base(s.skel, s.desc, gp[].blend, clock[0], clock[1], pose, alpha)
     # An offset that began inside the tick is younger than the tick.
     gp[].fsm.inertia.apply(pose, min(s.tick_s, gp[].fsm.inertia.elapsed_s) * lag)
 
@@ -469,6 +490,7 @@ def _reset_pose(mut rt: SkinRuntime, pose: Int):
     """Puts the clocks, the layer and the state machine as after loading."""
     ref s = _slots(rt)[pose]
     s.time_s = 0.0; s.speed = 1.0; s.playing = 1; s.active_clip = 0; s.pose_dirty = 1; s.moved_s = 0.0
+    s.morph_stale = True
     _graph_at(rt, pose)[] = SkinGraphSlot.empty()
     skin_graph_init_default_fsm(_graph_at(rt, pose)[], s.desc.clip_count)
 
@@ -488,7 +510,7 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
     var s = slots[slot]
     var gp = _graph_at(rt, slot)
     s.moved_s = 0.0; s.tick_s = 0.0; gp[].layer.moved_s = 0.0
-    if s.valid == 0 or s.playing == 0 or s.skel.bone_count == 0:
+    if s.valid == 0 or s.playing == 0 or not s.has_clock():
         gp[].blend_before = gp[].blend.copy()
         slots[slot] = s
         return
@@ -519,8 +541,9 @@ def skin_runtime_advance(mut rt: SkinRuntime, slot: Int, dt: Float32):
 
 
 def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1.0) -> Int:
-    """Uploads the palettes at `alpha` of the last tick and the morph weights, if they changed since the last call.
-    Returns how many poses did. A pose stays marked until its palette is that of the end of the tick."""
+    """Uploads the palettes and the morph weights at `alpha` of the last tick, if they changed since the last call.
+    Returns how many poses did, with those whose playing clip holds its weights. A pose stays marked until it is that of
+    the end of the tick."""
     var host = _render_table(frame)
     if rt.attached == 0 or rt.block_ptr == 0 or not host:
         return 0
@@ -535,14 +558,19 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
         if not _has_pose(rt, i) or s.valid == 0 or s.shown_slot != s.slot:
             continue
         var updated = False
-        if s.morph_dirty != 0 and s.desc.morph_target_count > 0:
-            var mc = min(Int(s.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
-            for t in range(mc):
-                morph_buf[t] = s.morph[t]
-            _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
-            s.morph_dirty = 0
-            updated = True
         var moved = s.pose_dirty != 0
+        if (moved or s.morph_dirty != 0) and s.desc.morph_target_count > 0:
+            var weights = s.morph if s.morph_held else _clip_morphs(rt, i, alpha)
+            if s.morph_dirty != 0 or weights.ne(s.morph).reduce_or():
+                var mc = min(Int(s.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS)
+                for t in range(mc):
+                    morph_buf[t] = weights[t]
+                _ = tbl.skin_set_morph_weights(tbl.ctx, UInt32(i), morph_buf.as_imm().unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt32(mc))
+                updated = True
+            elif not s.morph_held:
+                updated = skin_graph_moves_morphs(s.desc, _graph_at(rt, i)[].blend, _base_clock(rt, i, alpha)[0])
+            s.morph = weights
+            s.morph_dirty = 0
         if alpha >= 1.0: s.pose_dirty = 0
         slots[i] = s
         if moved and skin_runtime_sample_pose(rt, i, pose, alpha) and skin_runtime_submit_pose(rt, frame, i, pose):

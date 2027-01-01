@@ -1,7 +1,7 @@
 {
-  "version": 6,
+  "version": 7,
   "released": 6,
-  "hash": "0x82329188B2F6F29B",
+  "hash": "0x967C5C3BD62EDC13",
   "submodules": {"deps/stolas": "f238c7d55a5cee7e02c5dff131dca96cc4fdc17d"},
   "structs": {
     "MalphasAiStatus": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:AiStatus"], "size": 64, "fields": "state:u4@0 queued_count:u4@4 response_seq:u4@8 text_len:u4@12 prompt_tokens:u4@16 completion_tokens:u4@20 total_tokens:u4@24 est_cost_microusd:u4@28 provider_id:u4@32 ipc_clients:u4@36 active_tool_count:u4@40 error_code:u4@44 reserved0:u8@48 reserved1:u8@56"},
@@ -13,7 +13,7 @@
     "MalphasStreamTable": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:StreamTable"], "size": 40, "fields": "ctx:u8@0 submit:u8@8 poll:u8@16 wait:u8@24 ring_depth:u4@32 backend_kind:u4@36"},
     "MalphasHostIoTable": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:HostIoTable"], "size": 48, "fields": "read_file:u8@0 write_file:u8@8 audio_table_ptr:u8@16 render_table_ptr:u8@24 stream_table_ptr:u8@32 file_table_ptr:u8@40"},
     "MalphasAnimClipDesc": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:AnimClipDesc"], "size": 40, "fields": "channels_ptr:u8@0 times_ptr:u8@8 values_ptr:u8@16 channel_count:u4@24 keyframe_count:u4@28 duration:f4@32 looping:u4@36"},
-    "MalphasSkinDesc": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:SkinDesc"], "size": 56, "fields": "mesh_index:u4@0 joint_count:u4@4 vertex_count:u4@8 generation:u4@12 parents_ptr:u8@16 inv_bind_ptr:u8@24 bind_trs_ptr:u8@32 clip_count:u4@40 morph_target_count:u4@44 clips_ptr:u8@48"},
+    "MalphasSkinDesc": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:SkinDesc"], "size": 64, "fields": "mesh_index:u4@0 joint_count:u4@4 vertex_count:u4@8 generation:u4@12 parents_ptr:u8@16 inv_bind_ptr:u8@24 bind_trs_ptr:u8@32 clip_count:u4@40 morph_target_count:u4@44 clips_ptr:u8@48 morph_weights_ptr:u8@56"},
     "MalphasVoxelInstance32": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:VoxelInstance32"], "size": 32, "fields": "pos:f4[3]@0 scale:f4@12 color_argb:u4@16 damage_u8_packed:u4@20 mesh_id:u4@24 flags:u4@28"},
     "MalphasSwarmTable": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:SwarmTable"], "size": 32, "fields": "ctx:u8@0 configure:u8@8 write_voxels:u8@16 max_entities:u4@24 particle_table_offset:u4@28"},
     "MalphasParticleEmitter": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/host.mojo:ParticleEmitter"], "size": 80, "fields": "pos:f4[3]@0 radius:f4@12 dir:f4[3]@16 speed:f4@28 color:f4[3]@32 size:f4@44 spread:f4@48 lifetime:f4@52 gravity:f4@56 drag:f4@60 restitution:f4@64 floor_y:f4@68 stretch:f4@72 count:u4@76"},
@@ -86,7 +86,7 @@
     "MalphasListFilesFn": {"c": "pal/malphas_abi.h", "type": "i4(u8,u8,u8,u4)", "mojo": ["runtime/abi/host.mojo:ListFilesFn"], "thread": "tick", "memory": "call"}
   },
   "constants": {
-    "MALPHAS_ABI_VERSION": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:MALPHAS_ABI_VERSION"], "value": 6},
+    "MALPHAS_ABI_VERSION": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:MALPHAS_ABI_VERSION"], "value": 7},
     "MALPHAS_PLATFORM_WIN64": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_WIN64"], "value": 1},
     "MALPHAS_PLATFORM_LINUX": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_LINUX"], "value": 2},
     "MALPHAS_PLATFORM_MACOS": {"c": "pal/malphas_abi.h", "mojo": ["runtime/abi/constants.mojo:PLATFORM_MACOS"], "value": 3},

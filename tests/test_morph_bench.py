@@ -1,4 +1,6 @@
 """Compare flattened morphs with the same glTF nodes baked as instances."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -78,6 +80,65 @@ class MorphTest(unittest.TestCase):
             self.assertEqual([min(xs), max(xs)], bounds)
             if normalize:
                 self.assertEqual(xs, [p[0] for p in flat[0].positions])
+
+    def add_keys(self, doc, end):
+        """Accessors 3 and 4: the times 0 and 1, and weights that go from 0 to `end`."""
+        keys = struct.pack(f"<{2 + 2 * len(end)}f", 0, 1, *[0] * len(end), *end)
+        buffer = self.path.with_suffix(".bin")
+        buffer.write_bytes(buffer.read_bytes()[:108] + keys)
+        doc["buffers"][0]["byteLength"] = 108 + len(keys)
+        for offset, size, count in ((108, 8, 2), (116, 8 * len(end), 2 * len(end))):
+            doc["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": size})
+            doc["accessors"].append({"bufferView": len(doc["bufferViews"]) - 1, "componentType": 5126, "count": count, "type": "SCALAR"})
+
+    def test_weight_clip(self):
+        """A node with a `weights` channel gets its own mesh, without a skin. Five weights take two channels."""
+        doc = json.loads(self.path.read_text())
+        doc["nodes"] = [{"mesh": 0}, {"mesh": 0}, {"mesh": 0}]
+        doc["meshes"][0] = {"primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 0}] * 5}]}
+        end = [i / 8 for i in range(1, 6)]
+        self.add_keys(doc, end)
+        doc["animations"] = [{
+            "name": "smile", "samplers": [{"input": 3, "output": 4}],
+            "channels": [{"sampler": 0, "target": {"node": 1, "path": path}} for path in ("translation", "weights")],
+        }]
+        self.path.write_text(json.dumps(doc))
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            _, _, instances, clips = baker.load_gltf_or_glb_instanced(self.path, instanced=True)
+        self.assertEqual([i.mesh_id for i in instances], [0, 1, 0])
+        self.assertIn("animation 0 (smile) drops channels 0: node is not a joint", errors.getvalue())
+        self.assertEqual(struct.unpack_from("<8I", clips[0], 32), (1, 3, 0, 2, 1, 4, 2, 2))
+        self.assertEqual(struct.unpack_from("<20f", clips[0], 64), (0, 1, 0, 1, *[0] * 4, *end[:4], *[0] * 4, end[4], 0, 0, 0))
+
+        doc["accessors"][4]["count"] = 9
+        self.path.write_text(json.dumps(doc))
+        with contextlib.redirect_stderr(errors), self.assertRaisesRegex(ValueError, "smile.*requires 5 weights per key"):
+            baker.load_gltf_or_glb_instanced(self.path, instanced=True)
+        doc["accessors"][4]["count"] = 10
+        for mode in ("STEP", "CUBICSPLINE"):
+            doc["animations"][0]["samplers"][0]["interpolation"] = mode
+            self.path.write_text(json.dumps(doc))
+            with contextlib.redirect_stderr(errors), self.assertRaisesRegex(ValueError, f"smile.*\\(weights\\).*'{mode}'"):
+                baker.load_gltf_or_glb_instanced(self.path, instanced=True)
+
+    def test_capacity_of_animated_nodes(self):
+        """Nodes with equal weights share a mesh, but not if each has its own `weights` channel."""
+        source = self.path.read_text()
+        for count in (16, 17):
+            doc = json.loads(source)
+            doc["nodes"] = [{"mesh": 0}] * count
+            doc["scenes"][0]["nodes"] = list(range(count))
+            self.add_keys(doc, [1])
+            channels = [{"sampler": 0, "target": {"node": i, "path": "weights"}} for i in range(count)]
+            doc["animations"] = [{"samplers": [{"input": 3, "output": 4}], "channels": channels}]
+            self.path.write_text(json.dumps(doc))
+            if count == 16:
+                _, _, instances, _ = baker.load_gltf_or_glb_instanced(self.path, instanced=True)
+                self.assertEqual([i.mesh_id for i in instances], list(range(16)))
+            else:
+                with self.assertRaisesRegex(ValueError, "16 animated"):
+                    baker.load_gltf_or_glb_instanced(self.path, instanced=True)
 
     def test_capacity(self):
         pak = self.path.with_suffix(".mpak")
