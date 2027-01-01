@@ -35,11 +35,8 @@ ROOM = (
     ((0, 1.5, 10), (20, 3, 0.4), SLATE),
 )
 START = (0, 0.915, 8)  # Where the capsule of CharacterConfig.humanoid() rests
-# tests/test_fps_integration.py turns 0 or 45 degrees to each foe, as seen from START.
-SCENES = {
-    "yard": {"cover": (3, 1, 1), "exit": (0, 0.03, 0), "foes": ((0, 0.9, 2.5), (-6.72, 0.9, 1.28))},
-    "vault": {"cover": (3, 1, -3), "foes": ((0, 0.9, 1), (-6.36, 0.9, 1.64), (7.07, 0.9, 0.93))},
-}
+TEMPLATE = (8, 0.9, 8)  # Of the foe, which is hidden. The systems say where its copies stand.
+SCENES = {"yard": {"cover": (3, 1, 1), "exit": (0, 0.03, 0)}, "vault": {"cover": (3, 1, -3)}}
 FOE_SIZE = (0.8, 1.8, 0.8)
 # Seconds and radians of the upper half of a foe: it sways about Z while it walks, and leans back and then hits about X.
 CLIPS = (
@@ -135,15 +132,15 @@ def author(ask, name: str) -> None:
         spawn(*part)
     spawn(scene["cover"], (1.5, 2, 1.5), CLAY)
     spawn(START, (0.01, 0.01, 0.01), STONE, role="player", solid=False)  # A role needs an object that is drawn.
-    for i, at in enumerate(scene["foes"]):
-        foe = spawn(at, (1, 1, 1), RED, 0.6, f"foe_{i}", mesh="second")
-        send("add_collider", entity_id=foe)
-        send("set_scene_choice", entity_id=foe, field="shape", value=COLLIDER_BOX)
-        for axis, size in zip("xyz", FOE_SIZE):  # The mesh has its size, so the scale is 1.
-            send("set_field", entity_id=foe, component="Collider", field=f"size_{axis}", value=size)
-        send("add_animation", entity_id=foe)
-        for cue in CUES:
-            send("add_cue", entity_id=foe, **cue)
+    foe = spawn(TEMPLATE, (1, 1, 1), RED, 0.6, "foe", mesh="second")
+    send("add_collider", entity_id=foe)
+    send("set_scene_choice", entity_id=foe, field="shape", value=COLLIDER_BOX)
+    for axis, size in zip("xyz", FOE_SIZE):  # The mesh has its size, so the scale is 1.
+        send("set_field", entity_id=foe, component="Collider", field=f"size_{axis}", value=size)
+    send("add_animation", entity_id=foe)
+    for cue in CUES:
+        send("add_cue", entity_id=foe, **cue)
+    send("set_visibility", entity_id=foe, visible=0)
     if "exit" in scene:
         spawn(scene["exit"], (1.6, 0.06, 1.6), GREEN, 0.5, "exit", solid=False)
     send("set_camera", yaw=0, pitch=0, dist=0.2, target_x=0, target_y=START[1] + 0.65, target_z=START[2] - 0.2)

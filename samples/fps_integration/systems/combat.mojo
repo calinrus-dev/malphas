@@ -1,8 +1,11 @@
-"""First-person game: the player walks, turns and shoots, and the foes close in on a player that they see."""
+"""First-person game: the player walks, turns and shoots, and waves of foes close in on a player that they see."""
 
 from std.math import atan2, cos, sin, sqrt
-from ecs import Entity, World
-from hud import HudAnchor, HudBarStyle, HudCanvas, HudDrawList, HudText, draw_bar, draw_text_ascii, rgba8
+from ecs import Entity, EventReader, Mut, World
+from hud import (
+    HudAnchor, HudBarStyle, HudBlip, HudCanvas, HudDrawList, HudMinimap, HudRect, HudText, draw_bar, draw_minimap,
+    draw_text_ascii, draw_world_marker, ease_bar_fill, project_world_marker, rgba8,
+)
 from input import INPUT_KEY_LEFT, INPUT_KEY_RIGHT, InputActionMap
 from math.vec import Vec3f
 from physics import physics_raycast
@@ -10,11 +13,11 @@ from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
     HUD_ACTION_PRESS, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_change_scene,
-    sim_crossed_cues, sim_hud, sim_physics, third_person_input_from_map,
+    sim_crossed_cues, sim_hud, sim_physics, sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
 from .menu import end_run
-from .run import FOE_HEALTH, FOES, FULL_HEALTH, Run, VAULT, YARD
+from .run import FOE_HEALTH, FULL_HEALTH, MAX_FOES, Foe, Run, Squad, VAULT, WAVES, YARD
 
 comptime EYE_HEIGHT: Float32 = 0.65  # Over the center of the capsule
 comptime EYE_ARM: Float32 = 0.2  # The shortest orbit that `scene_set_camera` draws
@@ -22,11 +25,21 @@ comptime TURN_SPEED: Float32 = 1.5  # Of the arrow keys, in rad/s
 comptime MAX_PITCH: Float32 = 1.4
 comptime RANGE: Float32 = 40.0
 comptime FOE_SPEED: Float32 = 0.8
+comptime FOE_CENTER: Float32 = 0.9  # Half its height
 comptime REACH: Float32 = 1.6
 comptime WALK: UInt32 = 0  # Clips of a foe
 comptime STRIKE: UInt32 = 1
 comptime BLOW: UInt64 = cue_tag("blow")  # The cue of the strike that hits. Its value is the damage
 comptime EXIT_RADIUS: Float32 = 1.0
+comptime BAR_RATE: Float32 = 8.0  # A bar covers most of the way in 1/8 s
+
+
+@fieldwise_init
+struct Hit(TrivialRegisterPassable):
+    """The event of a shot that hits a foe."""
+
+    var foe: Entity
+    var damage: UInt32
 
 
 @fieldwise_init
@@ -35,26 +48,20 @@ struct Hero(Movable):
 
     var controller: ThirdPersonController
     var trigger_held: Bool
-
-
-def _foe_role(i: Int) -> StaticString:
-    if i == 0: return "foe_0"
-    return StaticString("foe_1") if i == 1 else StaticString("foe_2")
+    var hits: EventReader[Hit]
+    var shown_health: Float32
 
 
 def _flat_distance(a: Vec3f, b: Vec3f) -> Float32:
     return sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z))
 
 
-def _blows(world: World) -> Array[UInt32, FOES]:
-    """The damage of the strikes that landed in the last tick, for each foe."""
-    var blows = Array[UInt32, FOES](fill=0)
+def _blows(world: World, foe: Entity) -> UInt32:
+    """The damage of the strikes of a foe that landed in the last tick."""
+    var damage = UInt32(0)
     for crossed in sim_crossed_cues(world):
-        if crossed.cue.tag_hash != BLOW: continue
-        for i in range(FOES):
-            var foe = find_role(world, _foe_role(i))
-            if foe and foe.value() == crossed.entity: blows[i] += crossed.cue.payload_u32
-    return blows^
+        if crossed.cue.tag_hash == BLOW and crossed.entity == foe: damage += crossed.cue.payload_u32
+    return damage
 
 
 def _play_clip(mut world: World, foe: Entity, clip: UInt32):
@@ -67,13 +74,49 @@ def _play_clip(mut world: World, foe: Entity, clip: UInt32):
 
 def stand_foes(mut world: World):
     """While a menu is open the foes hold still, and their clips cross no cue."""
-    for i in range(FOES):
-        var foe = find_role(world, _foe_role(i))
-        if not foe: continue
-        var animator = world.get[SceneAnimator](foe.value()).value()
+    var squad = Squad(world)
+    for i in range(squad.count):
+        var animator = world.get[SceneAnimator](squad.foes[i]).value()
         if animator.playing == 0: continue
         animator.playing = 0
-        _ = world.insert(foe.value(), animator)
+        _ = world.insert(squad.foes[i], animator)
+
+
+def _place(level: UInt32, i: Int) -> Vec3f:
+    """Where foe `i` of a wave comes in."""
+    if level == YARD: return Vec3f(0.0, FOE_CENTER, 2.5) if i == 0 else Vec3f(-6.72, FOE_CENTER, 1.28)
+    if i == 0: return Vec3f(0.0, FOE_CENTER, 1.0)
+    return Vec3f(-6.36, FOE_CENTER, 1.64) if i == 1 else Vec3f(7.07, FOE_CENTER, 0.93)
+
+
+def _next_wave(mut world: World, mut run: Run, at: Vec3f):
+    """Brings in the next wave of the scene once the last one is gone. The second has one foe less, and the vault one more."""
+    if run.wave == WAVES or Squad(world).count != 0: return
+    run.wave += 1
+    var size = Int(run.level) + 2 - Int(run.wave)
+    print("WAVE", run.wave, size, at.x, at.z, run.yaw, flush=True)
+    for i in range(size):
+        var place = _place(run.level, i)
+        var foe = sim_spawn(world, "foe", place, atan2(at.x - place.x, at.z - place.z))
+        if foe: _ = world.insert(foe.value(), Foe(FOE_HEALTH, 1.0))
+        print("FOE", place.x, place.z, flush=True)
+
+
+def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run):
+    """Applies the hits sent since the last call. The world changes at the flush, as the loop still reads it."""
+    var left = Squad(world).count
+    var commands = world.commands()
+    for hit in hits.read(world):
+        var foe = world.get[Foe](hit.foe).value()
+        foe.health -= min(foe.health, hit.damage)
+        if foe.health == 0:
+            run.kills += 1
+            left -= 1
+            _ = commands.despawn_recursive(hit.foe)
+        else:
+            _ = commands.insert(hit.foe, foe)
+        print("SHOT", foe.health, left, run.kills, flush=True)
+    _ = world.flush_commands()
 
 
 def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
@@ -81,21 +124,24 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     var player = find_role(world, "player")
     guard physics and player else:
         return
-    var blows = _blows(world)
     ref bodies = physics.value()[]
     var going = world.take_resource[Run]()
     var run = going.take()
     var exit = find_role(world, "exit")
     var kept = world.take_resource[Hero]()
     if not kept:
-        kept = Hero(ThirdPersonController.spawn(get_position(world, player.value()).value()), False)
+        var start = get_position(world, player.value()).value()
+        kept = Hero(
+            ThirdPersonController.spawn(start), False, world.event_reader[Hit](), Float32(run.health) / Float32(FULL_HEALTH),
+        )
         var level = YARD if exit else VAULT
         if run.level != level:
             run.level = level
             run.yaw = 0.0
             run.pitch = 0.0
-            for i in range(FOES): run.foes[i] = FOE_HEALTH if find_role(world, _foe_role(i)) else 0
-        run.report(kept.value().controller.body.position)
+            run.wave = 0
+            _next_wave(world, run, start)
+        run.report(start, Squad(world).count)
     var hero = kept.take()
 
     var inp = third_person_input_from_map(keys)
@@ -115,57 +161,92 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     var trigger = keys.is_key_down(UInt32(ord("F")))
     if keys.action_just_pressed(HUD_ACTION_PRESS) or (trigger and not hero.trigger_held):
         var hit = physics_raycast(bodies, eye, aim, RANGE)
-        var struck = StaticString("none")
-        for i in range(FOES):
-            var foe = find_role(world, _foe_role(i))
-            if hit.hit != 0 and foe and Entity.from_raw(hit.user_entity_id) == foe.value():
-                struck = _foe_role(i)
-                run.foes[i] -= 1
-                if run.foes[i] == 0:
-                    run.kills += 1
-                    _ = world.despawn(foe.value())
-        print("SHOT", struck, run.foes[0], run.foes[1], run.foes[2], run.kills, flush=True)
+        var struck = Entity.from_raw(hit.user_entity_id)
+        if hit.hit != 0 and world.has[Foe](struck):
+            _ = world.event_writer[Hit]().send(Hit(struck, 1))
+        else:
+            print("SHOT none", Squad(world).count, run.kills, flush=True)
     hero.trigger_held = trigger
+    _take_hits(world, hero.hits, run)
+    _next_wave(world, run, at)
 
-    for i in range(FOES):
-        var foe = find_role(world, _foe_role(i))
-        if not foe: continue
-        var stands = get_position(world, foe.value()).value()
+    var squad = Squad(world)
+    for i in range(squad.count):
+        var foe = squad.foes[i]
+        var stands = get_position(world, foe).value()
         var gap = _flat_distance(at, stands)
         if gap < REACH:
-            run.health -= min(run.health, blows[i])
-            _play_clip(world, foe.value(), STRIKE)
+            run.health -= min(run.health, _blows(world, foe))
+            _play_clip(world, foe, STRIKE)
         else:
-            _play_clip(world, foe.value(), WALK)
+            _play_clip(world, foe, WALK)
             var seen = physics_raycast(bodies, eye, stands - eye, RANGE)
-            if seen.hit == 0 or Entity.from_raw(seen.user_entity_id) != foe.value(): continue
+            if seen.hit == 0 or Entity.from_raw(seen.user_entity_id) != foe: continue
             var step = FOE_SPEED * dt / gap
-            set_position(world, foe.value(), stands + Vec3f((at.x - stands.x) * step, 0.0, (at.z - stands.z) * step))
-        set_yaw(world, foe.value(), atan2(at.x - stands.x, at.z - stands.z))
+            set_position(world, foe, stands + Vec3f((at.x - stands.x) * step, 0.0, (at.z - stands.z) * step))
+        set_yaw(world, foe, atan2(at.x - stands.x, at.z - stands.z))
 
-    _draw(world, run)
-    if run.health != 0 and run.cleared() and exit:
+    var cleared = squad.count == 0 and run.wave == WAVES
+    _ease_bars(world, hero, run, dt)
+    _draw(world, run, hero.shown_health, at, aim, cleared)
+    if run.health != 0 and cleared and exit:
         if _flat_distance(at, get_position(world, exit.value()).value()) < EXIT_RADIUS:
             _ = sim_change_scene(world, "vault")
-    var over = run.health == 0 or (run.cleared() and not exit)
+    var over = run.health == 0 or (cleared and not exit)
     var ending = StaticString("DEAD") if run.health == 0 else StaticString("WIN")
-    if over: run.report(at)
+    if over: run.report(at, squad.count)
     _ = world.insert_resource(hero^)
     _ = world.insert_resource(run^)
     if over: end_run(world, ending)
 
 
-def _draw(mut world: World, run: Run):
+def _ease_bars(mut world: World, mut hero: Hero, run: Run, dt: Float32):
+    """Moves the health bars toward the health that they show."""
+    hero.shown_health = ease_bar_fill(hero.shown_health, Float32(run.health) / Float32(FULL_HEALTH), BAR_RATE, dt)
+    var foes = world.query[Mut[Foe]]()
+    for row in foes.iter(world):
+        var foe = row.get[Foe]()
+        foe.shown = ease_bar_fill(foe.shown, Float32(foe.health) / Float32(FOE_HEALTH), BAR_RATE, dt)
+        row.set(foe)
+
+
+def _draw(mut world: World, run: Run, shown_health: Float32, at: Vec3f, aim: Vec3f, cleared: Bool):
+    var squad = Squad(world)
     ref overlay = sim_hud(world).value()[]
     var canvas = HudCanvas.fit(overlay.width, overlay.height)
     var list = HudDrawList(overlay.storage(), canvas.area)
     var white = rgba8(230, 236, 255)
+    var amber = rgba8(255, 200, 100)
+    var green = rgba8(120, 220, 110)
+    var view = sim_view_projection(world, overlay.width, overlay.height)
+    var blips = Array[HudBlip, MAX_FOES + 1](fill=HudBlip(Vec3f(0.0, 0.0, 0.0), green))
+    for i in range(squad.count):
+        var stands = get_position(world, squad.foes[i]).value()
+        blips[i] = HudBlip(stands, amber)
+        var marker = project_world_marker(view, stands + Vec3f(0.0, FOE_CENTER + 0.4, 0.0), canvas.area, canvas.px(40.0))
+        draw_world_marker(list, marker, canvas.px(18.0), amber)
+        if marker.on_screen:
+            var fill = world.get[Foe](squad.foes[i]).value().shown
+            var w = canvas.px(90.0)
+            var over = HudRect(marker.position.x - w * 0.5, marker.position.y - canvas.px(30.0), w, canvas.px(12.0))
+            draw_bar(list, over, fill, HudBarStyle(amber, canvas.px(2.0)))
+    var shown = squad.count
+    var exit = find_role(world, "exit")
+    if cleared and exit:
+        blips[shown] = HudBlip(get_position(world, exit.value()).value(), green)
+        shown += 1
+    draw_minimap(
+        list, canvas.place(HudAnchor.TOP_RIGHT, 220.0, 220.0, 36.0, 36.0), HudMinimap(at, aim, 12.0, heading_up=True),
+        Span(blips)[:shown],
+    )
     list.push(canvas.place(HudAnchor.CENTER, 36.0, 6.0), white)
     list.push(canvas.place(HudAnchor.CENTER, 6.0, 36.0), white)
     var bar = canvas.place(HudAnchor.BOTTOM_LEFT, 420.0, 36.0, 36.0, 36.0)
-    draw_bar(list, bar, Float32(run.health) / Float32(FULL_HEALTH), HudBarStyle(rgba8(120, 220, 110), canvas.px(4.0)))
+    draw_bar(list, bar, shown_health, HudBarStyle(green, canvas.px(4.0)))
     var text = HudText("KILLS ")
     text.append_int(Int(run.kills))
-    if run.level == YARD and run.cleared(): text.append("  EXIT OPEN")
+    text.append("  WAVE ")
+    text.append_int(Int(run.wave))
+    if cleared and exit: text.append("  EXIT OPEN")
     draw_text_ascii(list, text.view(), canvas.px(36.0), canvas.px(36.0), canvas.px(6.0), white)
     overlay.count = list.count

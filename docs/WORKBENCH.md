@@ -117,6 +117,23 @@ draw_button(list, buttons[0], "RESUME", focus, canvas.px(6.0))
 
 [`menu.mojo`](../samples/playable_slice/systems/menu.mojo) of the playable slice is a pause menu with four buttons.
 
+### Create objects while the game runs
+
+A system copies an object that the scene binds to a role, with everything below it:
+
+```mojo
+var foe = sim_spawn(world, "foe", Vec3f(0.0, 0.9, 2.5), yaw)
+if foe:
+    _ = world.insert(foe.value(), Foe(3))
+```
+
+- Give the template the role in the Inspector and hide it, so that it neither draws nor collides. Hiding an object leaves its children visible, so hide each of them too. Every part of the copy is visible.
+- The position is relative to the parent of the template. The copy has no role and takes every component except an Environment. Its bodies exist from the next physics step, so a ray of the same tick misses them.
+- The result is `None`, and nothing of the copy stays, if no object has the role, the scene or the memory is full, or the call is inside a loop over a query. Collect the entities first, and then copy.
+- A scene pack poses 64 animated objects by themselves. Later copies show the pose of another one.
+
+`sim_view_projection(world, overlay.width, overlay.height)` gives `project_world_marker` of `hud` the matrix of the game view, after the system has placed the camera. Markers move once per tick and the view is drawn between two ticks, so a marker can trail its object by up to a tick while the camera moves. The [first-person sample](../samples/fps_integration/README.md) uses both calls.
+
 ### Change the scene
 
 A system asks for another scene with its name in `scenes=`:
@@ -243,7 +260,7 @@ Finish text entry with Enter or cancel with Escape before using shortcuts. F1 op
 | Frame a selection | F centers the orbit target. **Fit** estimates framing for the selection and its children. |
 | Change view | 2 selects orthographic view and 3 returns to perspective. F11 or Shift+Space toggles the enlarged viewport, and Ctrl+F11 the fullscreen of the window. |
 | Transform in Edit | W selects Move, E rotates and R scales. Release the camera drag first. V toggles the selected entity's Velocity component. |
-| Duplicate or delete in Edit | Ctrl+D duplicates every selected entity, without its children. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
+| Duplicate or delete in Edit | Ctrl+D duplicates every selected entity with its children, except the scene root. Delete or Backspace removes every selected subtree. Each is one Undo step. Inspect children before deleting. |
 | Inspect rendering | G toggles Sirius GI guiding. L toggles the guide lobes. Both affect the scene's saved settings. |
 | Add an object in Edit | N spawns the next prefab. |
 | Play | F5 starts and stops Play, and Escape stops it. If the game holds the pointer, the first Escape releases it. Space starts and resumes. It also pauses when no project systems run. |

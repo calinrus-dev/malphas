@@ -22,14 +22,15 @@ from test_workbench_glb_import import Host, host_import, object_of
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_IMPORT_GLB, CMD_NEW_SCENE, CMD_REDO, CMD_REPLACE_MESH, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE, CMD_UNDO,
-    EditorCommand, editor_dispatch_command,
+    CMD_DUPLICATE, CMD_IMPORT_GLB, CMD_NEW_SCENE, CMD_REDO, CMD_REPLACE_MESH, CMD_SET_SCENE_CHOICE, CMD_SPAWN_PRIMITIVE,
+    CMD_SRC_HUMAN, CMD_UNDO, EditorCommand, editor_dispatch_command,
 )
 from workbench.scene_icons import TREE_AREA, TREE_MESH, TREE_ROOT, scene_symbol
 from workbench.hierarchy import editor_entity_icon_and_name, ensure_tree_rows
 from workbench.hierarchy_move import can_reparent, scene_reparent, tree_parent
 from workbench.scene_tree import TreeRow, build_scene_tree_dfs
 from workbench.state import EditorWorldState, editor_is_expanded, editor_set_expanded
+from workbench.undo import undo_capture_baseline
 
 
 def _check_symbols() raises:
@@ -125,8 +126,67 @@ def _check_symbols() raises:
     _trk_end(track)
 
 
+def _check_duplicate() raises:
+    """A copy has the children of its source, in their order, and a child selected along with its parent is not copied twice."""
+    var track = _trk_begin()
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+    var frame = _make_empty_frame()
+    var root = scene_root(state.ecs)
+    var parent = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, root, 0, 0, 0)
+    var first = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_EMERALD, parent, 1, 0, 0)
+    _ = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, parent, 2, 0, 0)
+    _ = scene_spawn_from_prefab(state.ecs, _test_alloc_pages, _test_free_pages, PREFAB_AMBER, first, 3, 0, 0)
+    assert_true(undo_capture_baseline(state.undo, state.ecs, parent, _test_alloc_pages, _test_free_pages))
+    var before = state.ecs.entity_count()
+    var command =EditorCommand.make(CMD_DUPLICATE, CMD_SRC_HUMAN)
+    for both in [False, True]:
+        state.selected_entity_id = parent
+        if both:
+            assert_true(state.tree_selection.reserve(2, _test_alloc_pages, _test_free_pages))
+            state.tree_selection.ids()[] = first
+            state.tree_selection.ids()[unsafe_offset=1] = parent
+            state.tree_selection.count = 2
+            state.tree_selection.primary = parent
+            state.tree_selection.primary_slot = 1
+        assert_true(editor_dispatch_command(state, frame, command, _test_alloc_pages, _test_free_pages).ok)
+        var copy = state.selected_entity_id
+        assert_true(copy != parent and tree_parent(state.ecs, copy) == root)
+        assert_equal(state.ecs.entity_count(), before + 4)
+        assert_almost_equal(ecs_get_telemetry(state.ecs.raw(), copy).local_x, Float32(0.65), atol=1e-5)
+        if not both:  # After the Undo, reused entity slots can list siblings in another order.
+            var rows = Array[TreeRow, 32](fill=TreeRow.empty())
+            var ptr = Pointer[TreeRow, MutUntrackedOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
+            var no_text = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(rows.unsafe_ptr()))
+            var n = build_scene_tree_dfs(state.ecs, state.collapsed_bits, no_text, 0, ptr, 32)
+            assert_equal(rows[n - 4].entity_id, copy)  # The newest branch is the last one.
+            var expected: List[Float32] = [1, 3, 2]  # Each child with what lies below it
+            for i in range(3):
+                assert_equal(ecs_get_telemetry(state.ecs.raw(), rows[n - 3 + i].entity_id).local_x, expected[i])
+        assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_UNDO), _test_alloc_pages, _test_free_pages).ok)
+        assert_equal(state.ecs.entity_count(), before)
+    # A refused copy leaves no row twice in the selection.
+    state.selected_entity_id = parent
+    state.tree_selection.ids()[] = first
+    state.tree_selection.ids()[unsafe_offset=1] = parent
+    state.tree_selection.count = 2
+    state.tree_selection.primary = parent
+    state.tree_selection.primary_slot = 1
+    state.ecs.raw_mut().readers = 1  # As inside a query loop, where nothing can be copied
+    assert_true(not editor_dispatch_command(state, frame, command, _test_alloc_pages, _test_free_pages).ok)
+    state.ecs.raw_mut().readers = 0
+    assert_equal(state.tree_selection.count, 0)
+    state.selected_entity_id = root
+    assert_true(not editor_dispatch_command(state, frame, command, _test_alloc_pages, _test_free_pages).ok)
+    assert_equal(state.ecs.entity_count(), before)
+    editor_world_destroy(state, _test_free_pages)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
+
+
 def main() raises:
     _check_symbols()
+    _check_duplicate()
     var track = _trk_begin()
     var state = EditorWorldState()
     assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))

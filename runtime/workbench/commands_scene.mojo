@@ -103,7 +103,7 @@ from workbench.inspector_values import (
     write_light_flag,
     field_value,
 )
-from workbench.mesh_edits import _cmd_duplicate_entity, replace_mesh
+from workbench.mesh_edits import _cmd_duplicate_entity, keep_topmost, replace_mesh
 from workbench.mesh_sources import change_mesh
 from workbench.rotation import turn_object, write_angle
 from workbench.scene_color import _rgb_location, write_scene_color
@@ -383,9 +383,9 @@ def dispatch_scene_command(
     if cmd.kind == CMD_DUPLICATE:
         var clone = INVALID_ENTITY
         var made = 0
-        for i in range(picked):
+        for i in range(keep_topmost(state) if picked > 1 else 1):
             var src = eid if picked == 1 else state.tree_selection.ids()[unsafe_offset=i]
-            var copy = _cmd_duplicate_entity(state, src, alloc_fn, free_fn)
+            var copy = _cmd_duplicate_entity(state, src) if src != scene_root(state.ecs) else INVALID_ENTITY
             if copy == INVALID_ENTITY:
                 continue
             if picked > 1:
@@ -394,6 +394,8 @@ def dispatch_scene_command(
             if clone == INVALID_ENTITY or src == eid:
                 clone = copy
         guard clone != INVALID_ENTITY else:
+            if picked > 1:
+                state.tree_selection.clear()  # keep_topmost moved its rows.
             return CommandResult.fail(CMD_ERR_INVALID_ENTITY)
         state.selected_entity_id = clone
         if picked > 1:
