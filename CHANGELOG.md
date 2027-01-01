@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+### Fixed
+- Assets: a `.glb` whose nodes change their order reloads in time proportional to its objects, instead of their square.
+- Workbench: after a shared `.glb` changes size, Undo and Redo into another saved scene with its objects show that scene as unsaved.
+- Audio: music that was missing when a system asked for it no longer loads whole into the clip memory once its file appears. The next request streams it.
+- Audio: the log names a music track that failed even if another track takes its place before the next tick.
+
 ## [0.5.0] - 2027-01-01
 
 The migration guide lists what a project, a tool or a C client has to change [from v0.4](docs/MIGRATION.md#v04-to-v05).

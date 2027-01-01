@@ -208,11 +208,18 @@ def sim_drain_clips(
             case ClipOp.play:
                 _fade_out(audio, queue, request.ended, request.fade_ms)
                 var key = vfs_fnv1a_64_span(request.path.as_bytes())
-                var streamed = _stream_music(audio, io, root, request, key, alloc_fn)
+                var streams = _streams(io, request)
+                var streamed = _stream_music(audio, io, root, request, key, alloc_fn) if streams else None
                 if not streamed:
                     var clip = audio_find_clip(audio, key)
+                    if streams and (not clip or not clip.value().is_ok()):
+                        # The refusal has its own key and no path. Under those of the file, a reload would load the whole
+                        # song once it appears.
+                        key = ~key
+                        clip = audio_find_clip(audio, key)
                     if not clip:
-                        clip = _load_clip(audio, io, root, request.path, key, alloc_fn, free_fn)
+                        if streams: clip = audio_load_wav_clip(audio, key, request.path.as_bytes()[:0], alloc_fn)
+                        else: clip = _load_clip(audio, io, root, request.path, key, alloc_fn, free_fn)
                         if not clip.value().is_ok():
                             queue.requests[refused] = request
                             refused += 1
@@ -239,22 +246,24 @@ def sim_drain_clips(
     return refused
 
 
+def _streams(io: HostIoTable, request: ClipRequest) -> Bool:
+    """Whether music comes from disk: a loose file, and not an entry of a pack, on a host with a stream table."""
+    var name = request.path.as_bytes()
+    return request.bus == AudioBus.music and Bool(io.stream_table()) and _file_length(name) == len(name)
+
+
 def _stream_music(
     mut audio: MalphasAudioWorld, io: HostIoTable, root: Pointer[UInt8, ImmAnyOrigin], request: ClipRequest, key: UInt64,
     alloc_fn: AllocPagesFn,
 ) -> Optional[VoiceHandle]:
-    """Plays a loose file of the music bus from disk. None for an entry of a pack, on a host without a stream table, and for
-    a file that is missing or gets no memory. Those go on as a clip, which reports what it cannot load."""
-    var name = request.path.as_bytes()
-    var table = io.stream_table()
-    if request.bus != AudioBus.music or not table or _file_length(name) < len(name): return None
-    var file = project_file_path(root, name)
+    """Plays what `_streams` accepts. None for a file that is missing or gets no memory."""
+    var file = project_file_path(root, request.path.as_bytes())
     var size = io.file_size(file.unsafe_ptr().as_imm())
     if size == 0: return None
     var folder = 0
     while folder < 240 and root[unsafe_offset=folder] != 0: folder += 1  # Matches project_file_path and avoids LLVM lowering to strlen.
     var voice = audio_play_music(
-        audio, table.value(), Span(file), folder + 1, key, Int(size), request.gain, request.fade_ms, alloc_fn
+        audio, io.stream_table().value(), Span(file), folder + 1, key, Int(size), request.gain, request.fade_ms, alloc_fn
     )
     if voice.is_ok() or voice.slot == AUDIO_ERR_FULL: return voice
     return None
@@ -298,13 +307,14 @@ def sim_reload_clips(
     free_fn: FreePagesFn, streamed: Bool,
 ) -> Bool:
     """Reads the clips of a changed file again, whose path has the hash `file`. False if one keeps its last version. When a
-    deck plays the file (`streamed`), a clip that was refused while it was missing stays without samples."""
+    deck plays the file (`streamed`), a clip that is refused again, such as a whole song, is no failure."""
     var ok = True
     for i in range(audio.clips.value()[].count):
-        if streamed and not audio.clips.value()[].loaded[i].is_ok(): continue
         var clip = MeshAssetRef(audio.clips.value()[].paths[i], 0, 0, 0)  # For its `file`
         if vfs_fnv1a_64_span(clip.file()[: _file_length(clip.file())]) == file:
-            ok = _load_clip(audio, io, root, StringSpan(unsafe_from_utf8=clip.file()), audio.clips.value()[].keys[i], alloc_fn, free_fn, True).is_ok() and ok
+            var optional = streamed and not audio.clips.value()[].loaded[i].is_ok()
+            var fresh = _load_clip(audio, io, root, StringSpan(unsafe_from_utf8=clip.file()), audio.clips.value()[].keys[i], alloc_fn, free_fn, True)
+            ok = ok and (optional or fresh.is_ok())
     return ok
 
 

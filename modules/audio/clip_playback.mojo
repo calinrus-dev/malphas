@@ -135,13 +135,13 @@ def audio_reload_music(mut world: MalphasAudioWorld, key: UInt64, file_bytes: In
 
 
 def audio_take_failed_music(mut world: MalphasAudioWorld) -> Optional[StaticString]:
-    """The path of a track that could not be read, once per failure. The text lasts until another track takes its deck."""
+    """The path of a track that could not be read, once per failure. The text lasts until its deck fails again."""
     if world.clips:
         for i in range(MUSIC_DECKS):
             ref deck = world.clips.value()[].decks[i]
             if deck.unreported:
                 deck.unreported = False
-                var name = deck.name()
+                var name = deck.failed_name()
                 var text = Span(unsafe_ptr=name.unsafe_ptr().as_imm().unsafe_origin_cast[ImmStaticOrigin](), length=len(name))
                 return StaticString(unsafe_from_utf8=text)
     return None

@@ -19,6 +19,13 @@ comptime MUSIC_DECK_BYTES: Int = MUSIC_READ_BYTES + MUSIC_RING_BYTES + Polyphase
 comptime _STREAM_FULL: Int32 = -2  # What `submit` returns when every slot of the queue is taken
 
 
+def _path_end(path: Span[UInt8, _], start: Int) -> Int:
+    var end = start
+    while end < len(path) - 1 and path[end] != 0:
+        end += 1
+    return end
+
+
 struct MusicDeck(Copyable, Movable):
     """One track. The tick thread owns it, except for the read buffer, which belongs to the stream queue while `reading`."""
 
@@ -43,6 +50,8 @@ struct MusicDeck(Copyable, Movable):
     var reloaded: Bool
     var failed: Bool  # Reads no more. The voice stays for a stop, the next track or a reload
     var unreported: Bool
+    var failed_path: StaticTuple[UInt8, MUSIC_PATH_BYTES]  # Of the last failure. Another track can have the deck by now
+    var failed_name_at: Int
 
     def __init__(out self):
         self.path = StaticTuple[UInt8, MUSIC_PATH_BYTES](fill=0)
@@ -53,14 +62,17 @@ struct MusicDeck(Copyable, Movable):
         self.next = 0; self.write = 0; self.held = 0; self.wanted = 0
         self.open = False; self.reading = False; self.stale = False
         self.reloaded = False; self.failed = False; self.unreported = False
+        self.failed_path = self.path; self.failed_name_at = 0
 
     def name(ref self) -> Span[UInt8, origin_of(self)]:
         """The path from the project folder."""
         var bytes = Span(unsafe_ptr=Pointer(to=self.path).unsafe_bitcast[UInt8](), length=MUSIC_PATH_BYTES)
-        var end = self.name_at
-        while end < MUSIC_PATH_BYTES - 1 and bytes[end] != 0:
-            end += 1
-        return bytes[self.name_at : end]
+        return bytes[self.name_at : _path_end(bytes, self.name_at)]
+
+    def failed_name(ref self) -> Span[UInt8, origin_of(self)]:
+        """As `name`, for the track that failed last."""
+        var bytes = Span(unsafe_ptr=Pointer(to=self.failed_path).unsafe_bitcast[UInt8](), length=MUSIC_PATH_BYTES)
+        return bytes[self.failed_name_at : _path_end(bytes, self.failed_name_at)]
 
     def start(mut self, mixer: ClipMixer, slot: Int, path: Span[UInt8, _], name_at: Int, key: UInt64, file_bytes: Int):
         """Puts a new file on the deck and a silent voice in the free `slot`."""
@@ -86,13 +98,14 @@ struct MusicDeck(Copyable, Movable):
         ref voice = mixer._voice_ptr(Int(self.voice.slot))[]
         voice.frame = 0; voice.phase = 0
         self.reloaded = True
+        if self.failed: self.unreported = False  # The version that goes failed. Otherwise it was the track before.
         self._begin(file_bytes)
 
     def _begin(mut self, file_bytes: Int):
         self.file_bytes = file_bytes
         self.frames = 0; self.write = 0; self.held = 0
         self.open = True; self.stale = self.reading
-        self.failed = False; self.unreported = False
+        self.failed = False  # After `start`, `unreported` can still be for the track before.
 
     def close(mut self):
         self.open = False
@@ -136,6 +149,7 @@ struct MusicDeck(Copyable, Movable):
     def _fail(mut self):
         self.failed = True
         self.unreported = True
+        self.failed_path = self.path; self.failed_name_at = self.name_at
 
     def _frame_bytes(self) -> Int:
         return self.channels * (4 if self.is_float else 2)

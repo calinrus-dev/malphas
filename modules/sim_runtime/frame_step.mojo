@@ -6,7 +6,7 @@ from anim_runtime.skin_instances import skin_runtime_posed, skin_runtime_sync_ec
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_POSES, SkinRuntime, skin_runtime_fsm_trigger, skin_runtime_get_slot, skin_runtime_rewind,
 )
-from audio import MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
+from audio import MUSIC_PATH_BYTES, MalphasAudioWorld, audio_play_foley, foley_kind_from_u32
 from ecs import Entity, World
 from ecs.types import DispatchJobsFn
 from ecs.world import ecs_get_telemetry
@@ -35,6 +35,25 @@ comptime DISPLAY_SLACK: Float32 = 0.002  # The frame times of a display vary by 
 comptime DISPLAY_PULL: Float64 = 0.0001  # Per frame, 0.6 % of a tick
 
 
+struct ClipPath(Copyable, Movable):
+    """A copy of the UTF-8 path of a sound. A path longer than any that a host opens is cut between two characters."""
+
+    var _bytes: Array[UInt8, MUSIC_PATH_BYTES]
+    var _count: Int
+
+    def __init__(out self, path: StringSpan = ""):
+        var source = path.as_bytes()
+        self._bytes = Array[UInt8, MUSIC_PATH_BYTES](fill=0)
+        self._count = min(len(source), MUSIC_PATH_BYTES)
+        while self._count < len(source) and source[self._count] & 0xC0 == 0x80:
+            self._count -= 1
+        for i in range(self._count):
+            self._bytes[i] = source[i]
+
+    def view(ref self) -> StringSpan[origin_of(self._bytes)]:
+        return StringSpan(unsafe_from_utf8=Span(self._bytes)[0:self._count])
+
+
 struct SimClock(Movable):
     """The ticks of a game, the poses of the last two, and what they leave for the input map and the log of the host."""
 
@@ -48,7 +67,7 @@ struct SimClock(Movable):
     var keys_held: UInt32  # `action_down_mask` that the last tick saw
     var refused: Bool  # The project library was built with other shared types. The host logs it once
     var told_full: Bool  # `sim_world_full` has told the host in this scene
-    var failed_clips: Array[StaticString, CLIP_CAPACITY]  # Text of the project library, to log in the same frame
+    var failed_clips: Array[ClipPath, CLIP_CAPACITY]  # Copies, because a later tick of the frame can reuse the text
     var failed_clip_count: Int
 
     def __init__(out self):
@@ -62,7 +81,7 @@ struct SimClock(Movable):
         self.keys_held = 0
         self.refused = False
         self.told_full = False
-        self.failed_clips = Array[StaticString, CLIP_CAPACITY](fill="")
+        self.failed_clips = Array[ClipPath, CLIP_CAPACITY](fill=ClipPath())
         self.failed_clip_count = 0
 
     def alpha(self) -> Float32:
@@ -189,7 +208,7 @@ def sim_tick(
         clock.refused = sim_tick_project_systems(world, audio, keys, FIXED_DT, service.tick, host.dispatch_jobs) != 0
         for i in range(sim_drain_clips(world, audio, service.base, host.root.value())):
             if clock.failed_clip_count < CLIP_CAPACITY:
-                clock.failed_clips[clock.failed_clip_count] = sim_clips(world).value()[].requests[i].path
+                clock.failed_clips[clock.failed_clip_count] = ClipPath(sim_clips(world).value()[].requests[i].path)
                 clock.failed_clip_count += 1
     sim_mark_synced_positions(world, physics)
     # Only frame 0 of a host marks the whole world as changed, for its renderer.

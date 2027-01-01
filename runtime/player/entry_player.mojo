@@ -63,7 +63,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x47CC39D14F3841AC
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xB263544133CB6C47
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -226,7 +226,7 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
         _log_error(h, problem)
     for i in range(wp.clock.failed_clip_count):
         _log_error(h, "Cannot load a sound clip. It is missing, too large or not a PCM16 or Float32 WAV:")
-        _log_error(h, wp.clock.failed_clips[i])
+        _log_error(h, wp.clock.failed_clips[i].view())
     wp.clock.failed_clip_count = 0
     if sim_clips_overflowed(wp.ecs):
         _log_error(h, "Too many sound clips. The limits are 32 requests per tick, 32 voices and 64 files")
