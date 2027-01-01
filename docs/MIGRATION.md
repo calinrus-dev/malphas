@@ -2,6 +2,96 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.8 to v0.9
+
+Rebuild every project library together with the host. The host ABI stays on 7. Code from `v0.7` also needs the edits of the [next section](#v07-to-v08).
+
+### `ecs` and `math`: `App`, `State`, `Schedule` and eight matrix methods are gone
+
+A program that builds its `World` in an `App` or runs systems from a `Schedule` now calls its systems itself, in order. No project template or sample with a `malphas.project` used them.
+
+Before:
+
+```mojo
+var app = App(world^)
+app.add_system[integrate, Mut[Pos], Read[Vel]](Stage.update)
+app.update(dt)
+```
+
+After:
+
+```mojo
+def integrate(mut world: World, dt: Float32):
+    var moving = world.query[Mut[Pos], Read[Vel]]()
+    for slab in moving.slabs(world): slab.fma_all[Pos, Vel](dt)
+
+integrate(world, dt)
+```
+
+- Keep the state of a game in a resource, and compare it in the tick in place of `State`, `NextState`, `on_enter`, `on_exit` and `run_if_state`. Count fixed steps in the caller in place of `FixedTime` and `FrameTime`. A project gets one tick of 1/60 s from its host.
+- `Query.par_each_slab` still splits a system over the threads of the host. Call `world.flush_commands()` where the schedule had a barrier.
+- Also gone from `ecs`: `Plugin`, `AppError`, `Stage`, `StageSlot`, `ScheduleSet`, `RunCondition`, `in_state`, `SystemCtx`, `ReadRes`, `MutRes`, `ACCESS_READ_RES`, `ACCESS_MUT_RES`, `World.schedule`, `ecs_schedule_add_typed`, `ecs_make_schedule`, `ecs_schedule_run`, `schedule_add_system_256`, `schedule_build`, `systems_conflict`, `EcsSchedule`, `SystemNode`, `ScheduleWaveDispatchCtx` and `SystemRunFn`. `access_is_disjoint` and `assert_disjoint_access` stay.
+
+| Gone from `math` | Use |
+| --- | --- |
+| `Mat4f.from_trs(pos, rot, scale)` | `rot.to_mat3x4(pos, scale)` |
+| `Mat4f.inverse_affine`, `Mat4f.from_mat3x4` | `Mat3x4.inverse_affine`, and keep the `Mat3x4` |
+| `Mat4f.transform_dir`, `Mat3x4.transform_dir` | `Quat.rotate_vec3`, or the difference of two `transform_point` |
+| `Mat4f.orthographic_vk` | The eight values of its `Mat4f` |
+| `Quat.from_euler_xyz(x, y, z)` | `Quat.from_angles(x, y, z)`, which applies the roll, then the pitch and then the yaw |
+| `Vec4f.xyz()` | `Vec3f(v.x, v.y, v.z)` |
+
+`hud_resource` also changes what a host shares with the systems of a project, so build the project library together with the host.
+
+### `behavior`: `Blackboard.scalar` is removed
+
+A key keeps the type of its first write, so read it with the getter of that type. `get_f32` does not convert: for a key that `set_i32` or `set_bool` wrote, it returns its default.
+
+Before:
+
+```mojo
+_ = board.set_f32(SPEED, 2.5)
+var speed = board.scalar(SPEED).or_else(0.0)
+var ammo = board.scalar(AMMO).or_else(0.0)  # Written with set_i32
+```
+
+After:
+
+```mojo
+_ = board.set_f32(SPEED, 2.5)
+var speed = board.get_f32(SPEED, 0.0)
+var ammo = Float32(board.get_i32(AMMO, 0))
+```
+
+### `sim_runtime.replay` and `input`: one replay codec with raw input events
+
+`replay_encode` and `replay_decode` take `RecordedInput` from `input` in place of `ReplayTickEvent`, which is gone. A project that wrote one action mask per tick now writes the events of the tick, and replays them through its `InputActionMap`.
+
+Before:
+
+```mojo
+from sim_runtime.replay import ReplayTickEvent, replay_encode
+
+events.append(ReplayTickEvent(tick, action_mask, axis_x, axis_y, pointer_x, pointer_y, buttons, 0))
+```
+
+After:
+
+```mojo
+from input import INPUT_EVENT_POINTER_MOV, RawInputEvent, RecordedInput
+from sim_runtime.replay import replay_encode
+
+events.append(RecordedInput(tick, modifiers, RawInputEvent(INPUT_EVENT_POINTER_MOV, 0, pointer_x, pointer_y)))
+```
+
+`replay_decode` now also fills its header when it returns `err_overflow`, so a caller can pass empty spans first and allocate room for the counts of a sound file. To record a running game, use `SessionTape` from `sim_runtime`.
+
+A host that calls `sim_step_frame` passes a `SessionTape` after the clock. `SessionTape()` records nothing.
+
+These symbols of `input` are gone: `ReplayStream`, `ReplayMode`, `ReplayRecord`, `ReplayStatus`, `ReplayHeader`, `ReplayCheckpoint`, `REPLAY_MAGIC`, `REPLAY_VERSION`, `REPLAY_MAX_EVENTS`, `REPLAY_MAX_CHECKPOINTS`, `verify_replay_layouts`, `RecordedInput.empty`, `fnv1a_64_init`, `fnv1a_64_bytes` and `fnv1a_64_mix_f32`. Use the types of `sim_runtime.replay`, `FNV64_OFFSET_BASIS` for `fnv1a_64_init()`, a loop over `fnv1a_64_mix_u8` for `fnv1a_64_bytes`, and `replay_fnv64_mix_f32` of `sim_runtime.replay` for `fnv1a_64_mix_f32`.
+
+The `.mlrp` format goes to version 2, and version 1 files are refused with `err_version`. Record them again.
+
 ## v0.7 to v0.8
 
 Rebuild every project library together with the host. The host ABI stays on 7. Code from `v0.6` also needs the edits of the [next section](#v06-to-v07).

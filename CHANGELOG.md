@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+### Added
+- Physics: `sim_set_voxel_collider` gives a chunk of voxels a collider for bodies, characters and rays. Call it again after an edit or a load. `CueQueue.strike` takes a pitch, and `sim_set_velocity` an `Entity`. In `procgen_nav_terrain`, Space blasts a crater whose fragments come to rest in it.
+- Workbench: record a Play session with mouse, keys and gamepads to a `.mlrp` file in the project folder and replay it tick by tick, with the agent tools `play_record` and `play_replay` or a `replay` step of `malphas playtest`. A replay that differs pauses and names the tick.
+- Gameplay: `NavAgents` walks characters around physics bodies and each other, and they can join and leave at any time. `nav_block_bodies` fills a `NavGrid` from the physics world. In the first-person sample, a foe that loses the player goes to where it last saw them, searches and returns to its post. `Blackboard.scalar` is gone: read the key with `get_f32`, `get_i32` or `get_bool`.
+
+### Changed
+- HUD: `HudOverlay.anchor` keeps up to 64 markers on their points of the world while the camera moves between two ticks. Rebuild project systems.
+- Input: a held key no longer arrives as new presses on X11. The first-person sample rebinds gamepad buttons, and its v0.8.0 settings still load.
+- Projects: a joint of a copied object holds on to what the template held when its parent is hidden or stands elsewhere. The log says when `settings.mset` cannot be read.
+- glTF: the bounds of a mesh under several animated joints match their reach instead of growing by the root of 3 per joint. A skin that lists an animated joint above those of the first skin keeps the rest pose, with a warning. Bake the packs again.
+- Renderer: the staging buffer of the font atlas is freed once the GPU has copied it.
+- ECS and math: `App`, `Plugin`, `State`, `Schedule` and eight matrix and rotation methods are gone. The migration guide lists what to use instead.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added

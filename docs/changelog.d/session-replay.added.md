@@ -1,1 +1,0 @@
-- Workbench: record a Play session with mouse, keys and gamepads to a `.mlrp` file in the project folder and replay it tick by tick, with the agent tools `play_record` and `play_replay` or a `replay` step of `malphas playtest`. A replay that differs pauses and names the tick.
