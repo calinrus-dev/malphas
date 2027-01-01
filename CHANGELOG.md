@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- Animation: glTF `weights` animations play in Workbench and the Player, also on meshes without a skin. The Inspector shows all eight morph weights and every clip, the first edit keeps the other weights as they are on screen, and paused Play shows each edit at once. Bake the pack again to get them. The baker warns about the animation channels that it leaves out, and refuses `weights` channels whose keys are not `LINEAR`, which it ignored before. Host ABI 7: rebuild the host, the core and every project library together.
+- CLI: `malphas test` runs the `tests/test_*.mojo` files of a project without a host, also from an extracted release, and new projects start with one. `--only`, `--profile` and `--json` choose the test, the optimization and the output.
+- CLI: `malphas pack -o game.tar.gz` writes an archive with one top folder, and `-o game.zip` does with `--target win64`. Both names gave a directory before. Move such a directory away first, because `pack` does not delete it.
+- Projects: `sim_emit_particles`, `sim_configure_voxels` and `sim_write_voxels` from `sim_runtime` reach the GPU particles and voxels without raw addresses. The voxels of a world now go away on a scene change, on a restart and when Play stops. Code that reads the swarm table address from its resource still works, but voxels that it configures itself stay until the host exits. Rebuild the project library together with the host.
+- Procgen: `layer_seed(seed, layer)` gives each layer of a world its own 32-bit seed from one 64-bit seed.
+- Samples: `procgen_nav_terrain` is now a project, with a voxel landscape and walkers that cross it.
+
+### Changed
+- Physics: a step asks the host for one share per job instead of 16, so the updated Stolas job pool wakes only the threads that have work (an older pool gives the same bits with fewer helpers). Results keep their bits.
+- Packages: `sirius`, `physics`, `vfs` and `tween` drop 32 functions, types and methods that no product called. The migration note lists them with their replacements.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

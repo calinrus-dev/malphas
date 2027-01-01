@@ -2,6 +2,73 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.6 to v0.7
+
+Rebuild the host, the core and every project library together (`v0.6.0` stayed on ABI 6 and only needed a rebuild for changed shared project types). Code from `v0.5` also needs the edits of the [next section](#v04-to-v05).
+
+### malphas_abi.h: MalphasSkinDesc has the morph weights of the pack, host ABI 7
+
+`MalphasSkinDesc` grows from 56 to 64 bytes and `MALPHAS_ABI_VERSION` is 7. Hosts and cores that implement or call `skin_describe` have to rebuild together, and so does every project library. Offsets 0 to 55 do not move.
+
+Before:
+
+```c
+unsigned char desc[56];
+table->skin_describe(table->ctx, slot, desc);
+```
+
+After:
+
+```c
+MalphasSkinDesc desc;
+table->skin_describe(table->ctx, slot, &desc);
+const float* weights = (const float*)(uintptr_t)desc.morph_weights_ptr; /* morph_target_count values, or NULL without targets */
+```
+
+The pointer is valid until `skin_generation` changes. Scenes, saved games and packs still load. To play the `weights` animations of a glTF file, bake its pack again. A host with ABI 6 skips the clips of such a pack that have them.
+
+### sirius, physics, vfs, tween: exports without a product caller are gone
+
+No engine module, tool or sample called these. Only code that imports the packages on its own has to change.
+
+| Removed | Use instead |
+| --- | --- |
+| `vfs_fnv1a_64(path)` | `vfs_fnv1a_64_span(path.as_bytes())` |
+| `mpak_find`, `MpakReader.slice_span` | `mpak_find_hash`, `MpakReader.slice_span_hash`, with that hash |
+| `AssetKind`, `ASSET_KIND_*` | Your own constants. An archive stores the kind of an entry and does not interpret it |
+| `MsceneView.payload_span` | `payload_ptr` and `payload_size` of the view |
+| `MsceneSchemaEntry.from_name`, `name_equals` | The constructor with the name in four little-endian words, and `name_byte` |
+| `MscenePrefabOverride.from_paths` | The constructor, with the `vfs_fnv1a_64_span` of both paths |
+| `BodyDesc.from_shape`, `collider_shape_to_raw`, `body_kind_to_u32` | The constructors of `BodyDesc`, such as `BodyDesc.dynamic_sphere` |
+| `PhysicsWorld.contacts_span` | `contacts_ptr()` and `stats.contact_count` |
+| `PhysicsWorld.pos_x_span`, `pos_y_span`, `pos_z_span`, `i32_col` | `physics_get_position`, or `f32_col` with `off_px`, `off_py` and `off_pz` |
+| `PhysicsWorld.body_shape` | `collider()` of the `BodyDesc` that spawned the body |
+| `CharacterState.can_stand_up` | A `physics_sweep_capsule`, as below |
+| `TweenDesc.total_s` | `delay_s + max(duration_s, 1e-4) * plays()` |
+| `LightGuideCell` sampling, EMA and bin methods, `sirius_ema_alpha`, `unpack_rgb9e5`, `SiriusGlobalsLayout.default_config`, `MIN_GUIDE_SAMPLES`, `INVALIDATION_SAMPLE_CAP`, `DEFENSIVE_BSDF_PROB`, `DEFAULT_BASE_CELL_SIZE`, `DEFAULT_CASCADE_COUNT`, `DEFAULT_LRU_EVICT_AGE` | `shaders/sirius_guide.slang` (updates), `shaders/sirius_restir.slang` (sampling), or the standalone CPU model in `tests/test_sirius_standalone.mojo` |
+
+Before:
+
+```mojo
+var fits = state.can_stand_up(world, crouched, standing_half_height)
+```
+
+After:
+
+```mojo
+var start = state.position + Vec3f(0.0, crouched.skin_width, 0.0)
+var rise = Vec3f(0.0, 2.0 * (standing_half_height - crouched.half_height), 0.0)
+var fits = physics_sweep_capsule(world, start, start + rise, crouched.radius, crouched.half_height, ignore_body, mask).hit == 0
+```
+
+This replacement requires finite inputs and `standing_half_height > crouched.half_height` (the removed method returned `False` for non-finite inputs and `True` when the standing height did not exceed the crouched one).
+
+### physics: `dispatch_jobs` asks for one share per job
+
+`physics_step` now passes `crew[].jobs` items at grain 0 instead of 16. Custom hosts implementing `dispatch_jobs` must launch `min(threads, items)` shares with worker IDs `0..N-1` (item 0 on the caller). An older pool that wakes more workers produces the same bits with fewer helpers.
+
+Saved scenes and packs do not change.
+
 ## v0.4 to v0.5
 
 Rebuild the host, the core and every project library together. Code from `v0.3` also needs the edits of the [next section](#v03-to-v04).
