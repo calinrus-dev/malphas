@@ -216,19 +216,6 @@
       "packages/physics/types.mojo:BodyDesc.dynamic_sphere"
     ]
   },
-  "methods:behavior": {
-    "until": "0.9.0",
-    "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/behavior/blackboard.mojo:Blackboard.get_f32",
-      "packages/behavior/blackboard.mojo:Blackboard.get_i32",
-      "packages/behavior/blackboard.mojo:Blackboard.get_vec3",
-      "packages/behavior/blackboard.mojo:Blackboard.scalar",
-      "packages/behavior/blackboard.mojo:Blackboard.set_f32",
-      "packages/behavior/blackboard.mojo:Blackboard.set_i32",
-      "packages/behavior/blackboard.mojo:Blackboard.set_vec3"
-    ]
-  },
   "methods:ecs": {
     "until": "0.9.0",
     "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",

@@ -1,18 +1,23 @@
-"""First-person game: the player walks, turns and shoots, and waves of foes close in on a player that they see."""
+"""First-person game: the player walks, turns and shoots, and waves of foes hunt a player that they see."""
 
 from std.math import atan2, cos, sin, sqrt
+from behavior import (
+    BehaviorError, BehaviorTree, BehaviorTreeBuilder, Blackboard, BtHooks, BtNodeKind, BtRuntime, BtStatus,
+)
 from ecs import Entity, EventReader, Mut, World
+from gameplay import NavAgents, nav_block_bodies, nav_reachable
 from hud import (
     HudAnchor, HudBarStyle, HudBlip, HudCanvas, HudDrawList, HudMinimap, HudRect, HudText, draw_bar, draw_minimap,
     draw_text_ascii, draw_world_marker, ease_bar_fill, project_world_marker, rgba8,
 )
 from input import INPUT_KEY_LEFT, INPUT_KEY_RIGHT, InputActionMap
 from math.vec import Vec3f
-from physics import physics_raycast
+from nav import NavAgentShape, NavError, NavGrid, NavNode, NavScratch
+from physics import PhysicsWorld, physics_raycast
 from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_change_scene,
+    ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw, sim_body_of, sim_change_scene,
     sim_crossed_cues, sim_hud, sim_physics, sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
@@ -33,6 +38,30 @@ comptime STRIKE: UInt32 = 1
 comptime BLOW: UInt64 = cue_tag("blow")  # The cue of the strike that hits. Its value is the damage
 comptime EXIT_RADIUS: Float32 = 1.0
 comptime BAR_RATE: Float32 = 8.0  # A bar covers most of the way in 1/8 s
+
+comptime FOE_SHAPE = NavAgentShape(radius=0.5, height=1.8, step_height=0.3)
+comptime SIDE: Int = 40  # Cells of 0.5 m that cover the room
+comptime CELL: Float32 = 0.5
+comptime CORNER = Vec3f(-10.0, 0.0, -10.0)
+comptime SEARCH_TIME: Float32 = 5.0
+comptime SEARCH_TURN: Float32 = 2.0  # In rad/s
+comptime CLOSE: Float32 = 2.0  # To where it lost the player, from where its search time runs
+comptime ARRIVED: Float32 = 0.1
+comptime POST_ROOM: Float32 = 1.2  # Two foes with one post stand side by side.
+# Keys of the blackboard of a foe. The first two are also conditions of its tree, and so is time left to search.
+comptime NEAR: Int = 0
+comptime SEEN: Int = 1
+comptime LAST: Int = 2  # Where it can stand closest to the place of the player that it knows
+comptime LEFT: Int = 3
+comptime POST: Int = 4
+comptime SENSES: UInt64 = 0b11  # Their dirty bits
+# Actions of the tree
+comptime ATTACK: UInt32 = 0
+comptime CHASE: UInt32 = 1
+comptime FOLLOW: UInt32 = 2
+comptime SEARCH: UInt32 = 3
+comptime RETURN: UInt32 = 4
+comptime NODES: Int = 12
 
 
 @fieldwise_init
@@ -87,6 +116,189 @@ def _place(level: UInt32, i: Int) -> Vec3f:
     if level == YARD: return Vec3f(0.0, FOE_CENTER, 2.5) if i == 0 else Vec3f(-6.72, FOE_CENTER, 1.28)
     if i == 0: return Vec3f(0.0, FOE_CENTER, 1.0)
     return Vec3f(-6.36, FOE_CENTER, 1.64) if i == 1 else Vec3f(7.07, FOE_CENTER, 0.93)
+
+
+struct Mind(BtHooks, Copyable, Movable):
+    """What one foe knows and wants. The leaves of the tree call it."""
+
+    var foe: Entity
+    var level: UInt32
+    var board: Blackboard[5]
+    var at: Vec3f
+    var goal: Vec3f
+    var yaw: Optional[Float32]  # None until it first turns
+    var clip: UInt32
+    var dt: Float32
+
+    def __init__(out self, foe: Entity, level: UInt32, at: Vec3f):
+        """Its post is the closest place where a foe comes in, which for a new foe is where it stands."""
+        self.foe = foe
+        self.level = level
+        self.board = Blackboard[5]()
+        self.at = at
+        self.goal = at
+        self.yaw = None
+        self.clip = WALK
+        self.dt = 0.0
+        var post = 0
+        for i in range(1, Int(level) + 1):
+            if _flat_distance(at, _place(level, i)) < _flat_distance(at, _place(level, post)): post = i
+        _ = self.board.set_i32(POST, Int32(post))
+
+    def condition(mut self, agent: Int, hook: UInt32) -> Bool:
+        return self.board.get_f32(LEFT) > 0.0 if hook == UInt32(LEFT) else self.board.get_bool(Int(hook))
+
+    def action(mut self, agent: Int, hook: UInt32) -> BtStatus:
+        if hook == ATTACK:
+            self.clip = STRIKE
+        elif hook == CHASE:
+            self.goal = self.board.get_vec3(LAST)
+        elif hook == FOLLOW:
+            self.goal = self.board.get_vec3(LAST)
+            var gap = _flat_distance(self.at, self.goal)
+            # Another foe can stand on that place, so half of the search time is enough to get there.
+            if gap < ARRIVED or (gap < CLOSE and self._wait() < 0.5 * SEARCH_TIME):
+                self.goal = self.at
+                return BtStatus.success
+        elif hook == SEARCH:
+            self.yaw = self.yaw.or_else(Float32(0.0)) + SEARCH_TURN * self.dt
+            if self._wait() == 0.0: return BtStatus.success
+        else:
+            var post = _place(self.level, Int(self.board.get_i32(POST)))
+            if _flat_distance(self.at, post) > POST_ROOM: self.goal = post
+        return BtStatus.running
+
+    def halted(mut self, agent: Int, hook: UInt32):
+        pass  # Each tick gives the foe a new goal and clip.
+
+    def _wait(mut self) -> Float32:
+        """Spends one tick of the search time and returns what is left."""
+        var left = max(self.board.get_f32(LEFT) - self.dt, Float32(0.0))
+        _ = self.board.set_f32(LEFT, left)
+        return left
+
+
+struct Hunt(Movable):
+    """The minds of the foes and the crowd that they walk in. Like `Hero`, a saved game does not have it."""
+
+    var tree: BehaviorTree[NODES]
+    var runtimes: Array[BtRuntime[NODES], MAX_FOES]
+    var minds: Array[Mind, MAX_FOES]  # Free without a foe
+    var agents: NavAgents[MAX_FOES]
+
+    def __init__(out self) raises BehaviorError:
+        var builder = BehaviorTreeBuilder[NODES]()
+        builder.add(BtNodeKind.selector)
+        builder.add(BtNodeKind.sequence)
+        builder.add(BtNodeKind.condition, UInt32(NEAR))
+        builder.add(BtNodeKind.action, ATTACK)
+        builder.end()
+        builder.add(BtNodeKind.sequence)
+        builder.add(BtNodeKind.condition, UInt32(SEEN))
+        builder.add(BtNodeKind.action, CHASE)
+        builder.end()
+        builder.add(BtNodeKind.sequence)
+        builder.add(BtNodeKind.condition, UInt32(LEFT))
+        builder.add(BtNodeKind.action, FOLLOW)
+        builder.add(BtNodeKind.action, SEARCH)
+        builder.end()
+        builder.add(BtNodeKind.action, RETURN)
+        builder.end()
+        self.tree = builder.finish()
+        self.runtimes = Array[BtRuntime[NODES], MAX_FOES](fill=BtRuntime[NODES]())
+        self.minds = Array[Mind, MAX_FOES](fill=Mind(Entity.INVALID, YARD, Vec3f(0.0, 0.0, 0.0)))
+        self.agents = NavAgents[MAX_FOES](neighbor_range=2.0)
+
+    def muster(mut self, world: World, squad: Squad, level: UInt32) raises NavError:
+        """Lets the dead go, and gives a mind to each foe without one."""
+        for m in range(MAX_FOES):
+            var foe = self.minds[m].foe
+            if foe.is_valid() and not world.has[Foe](foe):
+                self.agents.remove(UInt64(m + 1))
+                self.minds[m].foe = Entity.INVALID
+        for i in range(squad.count):
+            var foe = squad.foes[i]
+            var known = False
+            for m in range(MAX_FOES):
+                known |= self.minds[m].foe == foe
+            if known: continue
+            var at = get_position(world, foe).value()
+            var m = 0
+            while self.minds[m].foe.is_valid(): m += 1
+            self.agents.add(UInt64(m + 1), at, FOE_SHAPE.radius, FOE_SPEED)
+            self.minds[m] = Mind(foe, level, at)
+            self.runtimes[m] = BtRuntime[NODES]()
+
+
+def _move_foes(
+    mut world: World, bodies: PhysicsWorld, mut hunt: Hunt, mut run: Run, squad: Squad, player: Entity, at: Vec3f,
+    eye: Vec3f, dt: Float32,
+) raises NavError:
+    """Lets each foe choose what it does, and then moves all of them at once."""
+    hunt.muster(world, squad, run.level)
+    var skip = Array[UInt64, MAX_FOES + 1](fill=sim_body_of(bodies, player))
+    for i in range(squad.count):
+        skip[i] = sim_body_of(bodies, squad.foes[i])
+    var cells = Array[UInt32, SIDE * SIDE](fill=0)
+    var nodes = Array[NavNode, SIDE * SIDE](fill=NavNode.empty())
+    var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
+    nav_block_bodies(grid, bodies, FOE_SHAPE, Span(skip))
+    grid.build()
+    var scratch = NavScratch(Span(nodes))
+
+    for m in range(MAX_FOES):
+        ref mind = hunt.minds[m]
+        if not mind.foe.is_valid(): continue
+        mind.at = get_position(world, mind.foe).value()
+        mind.goal = mind.at
+        mind.clip = WALK
+        mind.dt = dt
+        var near = _flat_distance(at, mind.at) < REACH
+        var ray = physics_raycast(bodies, eye, mind.at - eye, RANGE)
+        var seen = ray.hit != 0 and Entity.from_raw(ray.user_entity_id) == mind.foe
+        _ = mind.board.set_bool(NEAR, near)
+        _ = mind.board.set_bool(SEEN, seen)
+        if near or seen:
+            _ = mind.board.set_vec3(LAST, nav_reachable(grid, mind.at, at))
+            _ = mind.board.set_f32(LEFT, SEARCH_TIME)
+        # The tree goes on with a running action. A change in what the foe senses makes it choose again.
+        if mind.board.take_dirty() & SENSES != 0: hunt.tree.halt(hunt.runtimes[m], mind, m)
+        _ = hunt.tree.tick(hunt.runtimes[m], mind, m, 0)
+        if mind.clip == STRIKE: run.health -= min(run.health, _blows(world, mind.foe))
+        _play_clip(world, mind.foe, mind.clip)
+        hunt.agents.send(UInt64(m + 1), mind.goal, grid, scratch)
+    hunt.agents.step(grid, dt)
+
+    for m in range(MAX_FOES):
+        ref mind = hunt.minds[m]
+        if not mind.foe.is_valid(): continue
+        var to = hunt.agents.position(UInt64(m + 1)).value()
+        to.y = mind.at.y
+        var moved = _flat_distance(to, mind.at)
+        if moved > 0.0: set_position(world, mind.foe, to)
+        if mind.board.get_bool(NEAR) or mind.board.get_bool(SEEN):
+            mind.yaw = atan2(at.x - mind.at.x, at.z - mind.at.z)
+        elif moved > 0.5 * FOE_SPEED * dt:
+            mind.yaw = atan2(to.x - mind.at.x, to.z - mind.at.z)
+        if mind.yaw: set_yaw(world, mind.foe, mind.yaw.value())
+
+
+def _tick_foes(
+    mut world: World, bodies: PhysicsWorld, mut run: Run, squad: Squad, player: Entity, at: Vec3f, eye: Vec3f, dt: Float32
+):
+    if not world.resource[Hunt]():
+        try:
+            if not world.insert_resource(Hunt()): return
+        except:
+            print("FOES error: malformed tree")
+            return
+    var kept = world.take_resource[Hunt]()
+    var hunt = kept.take()
+    try:
+        _move_foes(world, bodies, hunt, run, squad, player, at, eye, dt)
+    except error:
+        print("FOES error", error)
+    _ = world.insert_resource(hunt^)
 
 
 def _next_wave(mut world: World, mut run: Run, at: Vec3f):
@@ -169,21 +381,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     _next_wave(world, run, at)
 
     var squad = Squad(world)
-    for i in range(squad.count):
-        var foe = squad.foes[i]
-        var stands = get_position(world, foe).value()
-        var gap = _flat_distance(at, stands)
-        if gap < REACH:
-            run.health -= min(run.health, _blows(world, foe))
-            _play_clip(world, foe, STRIKE)
-        else:
-            _play_clip(world, foe, WALK)
-            var seen = physics_raycast(bodies, eye, stands - eye, RANGE)
-            if seen.hit == 0 or Entity.from_raw(seen.user_entity_id) != foe: continue
-            var step = FOE_SPEED * dt / gap
-            set_position(world, foe, stands + Vec3f((at.x - stands.x) * step, 0.0, (at.z - stands.z) * step))
-        set_yaw(world, foe, atan2(at.x - stands.x, at.z - stands.z))
-
+    _tick_foes(world, bodies, run, squad, player.value(), at, eye, dt)
     var cleared = squad.count == 0 and run.wave == WAVES
     _ease_bars(world, hero, run, dt)
     _draw(world, run, hero.shown_health, at, aim, cleared)

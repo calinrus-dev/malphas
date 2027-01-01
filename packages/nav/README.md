@@ -72,4 +72,4 @@ pixi run test-sdk
 - `NavGrid` has a single layer: a bridge and the ground under it cannot both be walkable, and a ledge needs three cells of width.
 - Paths, line tests and crowds treat dynamic obstacles like walls. A search for a goal that they cut off visits every cell it can reach, because regions come from the static grid.
 - The C11 SDK exports neither `bake_heights` nor `NavObstacles`.
-- In `NavCrowd`, an agent touching `NAV_MAX_NEIGHBORS` stands still until neighbors separate, and `NavCrowd` is currently verified standalone and via C SDK rather than inside the playable slice (`NavGrid` + `nav_find_path` are wired into `samples/playable_slice/`).
+- In `NavCrowd`, an agent touching `NAV_MAX_NEIGHBORS` stands still until neighbors separate. `modules/gameplay/nav_agents.mojo` wraps `NavCrowd` for `samples/fps_integration/` (`NavGrid` + `nav_find_path` are wired into `samples/playable_slice/`).

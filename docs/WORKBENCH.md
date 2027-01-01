@@ -155,6 +155,27 @@ if foe:
 
 `sim_view_projection(world, overlay.width, overlay.height)` gives `project_world_marker` of `hud` the matrix of the game view, after the system has placed the camera. Markers move once per tick and the view is drawn between two ticks, so a marker can trail its object by up to a tick while the camera moves. The [first-person sample](../samples/fps_integration/README.md) uses both calls.
 
+### Move characters around obstacles
+
+`NavAgents` of `gameplay` walks characters around the physics bodies and each other. Keep it in a resource, and name each agent by a slot key of your own:
+
+```mojo
+var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
+nav_block_bodies(grid, sim_physics(world).value()[], SHAPE, Span(skip))
+grid.build()
+var scratch = NavScratch(Span(nodes))
+agents.send(slot_key, goal, grid, scratch)
+agents.step(grid, dt)
+var at = agents.position(slot_key)
+```
+
+- Call `add` once per character and `remove` when it goes. `add` raises `NavError.storage_too_small` when the agents are as many as `NavAgents[capacity]` holds.
+- Put the body handles of the characters in `skip` with `sim_body_of`, or each one starts inside a blocked cell. A triangle mesh blocks its whole box, so skip the terrain too and add it with `NavGrid.bake_heights`.
+- An agent sent to a place that it cannot reach on the built grid stops at the closest one that it can. Send it again after the grid changes, if a path needs more than `turns` waypoints, or when others have pushed it off its path.
+- The agents have x and z only. Write the position to the entity yourself. A saved game does not have them, so add them again after a load.
+
+[`combat.mojo`](../samples/fps_integration/systems/combat.mojo) of the first-person sample moves its foes this way.
+
 ### Change the scene
 
 A system asks for another scene with its name in `scenes=`:

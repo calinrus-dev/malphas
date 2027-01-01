@@ -65,15 +65,6 @@ struct Blackboard[capacity: Int = 16](Copyable, Movable):
         var v = bitcast[DType.float32, 4](slot)
         return Vec3f(v[0], v[1], v[2]) if slot[3] == _VEC3 else default
 
-    def scalar(self, key: Int) -> Optional[Float32]:
-        """Any scalar type as Float32, with booleans as 0 or 1. None for a vector or an absent key."""
-        var slot = self._read(key)
-        if slot[3] == _FLOAT:
-            return bitcast[DType.float32, 1](slot[0])
-        if slot[3] == _INT:
-            return Float32(bitcast[DType.int32, 1](slot[0]))
-        return Optional(Float32(slot[0])) if slot[3] == _BOOL else None
-
     def changed_since(self, key: Int, generation: UInt32) -> Bool:
         """Whether `key` changed after `generation` was read. Unlike `take_dirty`, it serves many observers."""
         return self._in_range(key) and self.stamps[key] > generation

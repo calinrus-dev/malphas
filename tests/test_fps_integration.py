@@ -319,6 +319,45 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertEqual(log[dead - 1].split()[7:9], ["0", "0"])
         self.assertIn("MENU title", log[dead:])
 
+    def test_a_foe_that_loses_the_player_walks_around_the_cover(self) -> None:
+        """The player hides behind the cover of the yard, whose center is (3, 1) and whose sides are 1.5 m long."""
+        def script(ask, step) -> None:
+            def places() -> tuple[list[float], list[float]]:
+                x, _, z = ask({"tool": "play_state", "role": "player"})["roles"][0]["position"]
+                foes = [item["pos"] for item in ask({"tool": "inspect_scene"})["entities"]
+                        if not item["hidden"] and item["pos"][1] == 0.9]
+                self.assertEqual(len(foes), 1)
+                return [x, z], [foes[0][0], foes[0][2]]
+
+            def in_cover(x: float, z: float) -> bool:
+                return abs(x - 3) < 0.75 and abs(z - 1) < 0.75
+
+            def hidden(player: list[float], foe: list[float]) -> bool:
+                return any(in_cover(*(a + (b - a) * i / 200 for a, b in zip(player, foe))) for i in range(201))
+
+            for _ in range(3):  # At the first foe, straight ahead
+                step(2, "F")
+                step(2)
+            for key, there in (("D", lambda player, foe: player[0] > 5.2), ("W", hidden)):
+                for _ in range(200):
+                    if there(*places()):
+                        break
+                    step(2, key)
+                self.assertTrue(there(*places()), key)
+            step(20)
+            player, foe = places()
+            self.assertTrue(hidden(player, foe))
+            self.assertGreater(math.dist(player, foe), 5)
+            for _ in range(120):
+                if math.dist(player, foe) < 1.6:
+                    break
+                step(10)
+                player, foe = places()
+                self.assertFalse(in_cover(*foe), foe)
+            self.assertLess(math.dist(player, foe), 1.6)
+
+        self.play("cover", script)
+
     def test_a_blow_lands_on_the_cue_of_its_strike(self) -> None:
         """The nearest foe comes within reach and strikes. The blow lands 0.42 s later, on a player who is still there."""
         def script(ask, step, keys) -> None:
