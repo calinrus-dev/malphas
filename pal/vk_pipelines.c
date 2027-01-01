@@ -257,15 +257,21 @@ void malphas_vk_destroy_ui_atlas(MalphasVkRenderer* r) {
     r->ui_atlas_upload_pending = 0u;
 }
 
+/* Replaces the atlas, which the GPU must not be reading. After a failure the last one stays bound. */
 int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h) {
     if (!r || w == 0u || h == 0u || w > 4096u || h > 4096u) return -1;
-    malphas_vk_destroy_ui_atlas(r);
-
+    VkImage          image   = 0;
+    VkImageView      view    = 0;
+    VkSampler        sampler = 0;
+    MalphasVramAlloc alloc;
+    BdaBuffer        staging;
+    memset(&alloc, 0, sizeof(alloc));
+    memset(&staging, 0, sizeof(staging));
     if (malphas_vk_create_image_2d(
             r, w, h, VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT,
-            &r->ui_atlas_image, &r->ui_atlas_alloc, &r->ui_atlas_view) != 0) {
+            &image, &alloc, &view) != 0) {
         return -1;
     }
 
@@ -280,18 +286,30 @@ int32_t malphas_vk_create_ui_atlas(MalphasVkRenderer* r, uint32_t w, uint32_t h)
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.maxLod       = 1.0f;
     sci.borderColor  = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    if (r->create_sampler(r->device, &sci, NULL, &r->ui_atlas_sampler) != VK_SUCCESS) {
-        malphas_vk_destroy_ui_atlas(r);
-        return -2;
-    }
 
     const VkDeviceSize byte_sz = (VkDeviceSize)w * (VkDeviceSize)h * 4ULL;
     const VkFlags host_vis = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (malphas_vk_create_bda_buffer_ex(
-            r, byte_sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_vis, host_vis, 1u, &r->buf_ui_atlas_staging) != 0) {
-        malphas_vk_destroy_ui_atlas(r);
-        return -3;
+    int32_t rc = 0;
+    if (r->create_sampler(r->device, &sci, NULL, &sampler) != VK_SUCCESS) {
+        rc = -2;
+    } else if (malphas_vk_create_bda_buffer_ex(
+            r, byte_sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_vis, host_vis, 1u, &staging) != 0) {
+        r->destroy_sampler(r->device, sampler, NULL);
+        rc = -3;
     }
+    if (rc != 0) {
+        r->destroy_image_view(r->device, view, NULL);
+        r->destroy_image(r->device, image, NULL);
+        malphas_vram_free(&r->vram, &alloc);
+        return rc;
+    }
+
+    malphas_vk_destroy_ui_atlas(r);
+    r->ui_atlas_image       = image;
+    r->ui_atlas_alloc       = alloc;
+    r->ui_atlas_view        = view;
+    r->ui_atlas_sampler     = sampler;
+    r->buf_ui_atlas_staging = staging;
 
     VkDescriptorImageInfo dii;
     memset(&dii, 0, sizeof(dii));

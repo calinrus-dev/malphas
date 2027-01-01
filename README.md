@@ -281,7 +281,7 @@ Drop a `.glb` directly onto the Workbench window to use it without baking. A pro
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [open issues](https://github.com/calinrus-dev/malphas/issues); [the first checks](CONTRIBUTING.md#choose-a-check) run with Python alone. AI agents should read [AGENTS.md](AGENTS.md) before editing.
 
-Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
+Dual-licensed under either **MIT** ([`LICENSE-MIT`](LICENSE-MIT)) or **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. The font atlas holds glyphs of Fira Sans under the SIL Open Font License 1.1, whose text is in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 <p align="center">
   <picture>

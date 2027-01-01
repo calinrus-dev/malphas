@@ -466,6 +466,25 @@ def test_scene_editing_keys_act_only_in_edit(mut state: EditorWorldState, mut fr
     assert_equal(state.ecs.entity_count(), entities - 1)
 
 
+def test_a_reload_without_the_atlas_file_keeps_its_size(mut state: EditorWorldState, mut frame: FrameState) raises:
+    var file = List[UInt8](length=416 + 256 * 320, fill=0)
+    var magic = StaticString("MUIA0001").as_bytes()
+    for i in range(8):
+        file[i] = magic[i]
+    var head = file.unsafe_ptr().unsafe_bitcast[UInt32]()
+    head[unsafe_offset=2] = 1  # Format
+    head[unsafe_offset=3] = 256
+    head[unsafe_offset=4] = 320
+    head[unsafe_offset=6] = 1  # A byte per texel
+    for size in [len(file), 0]:
+        assert_equal(frame.io_table().value().write_file(StaticString("atlas\0").unsafe_ptr(), Span(file)[:size]), Int32(0))
+        state.atlas_uploaded = 0  # As `malphas_reload` leaves it
+        frame.ui_atlas_dirty = 0
+        _ = _send(state, frame, EVENT_KEY, 0)
+        assert_equal(frame.ui_atlas_dirty, UInt32(320 << 16 | 256))
+        assert_equal(frame.ui_atlas_rgba_ptr, state.ui_atlas_ptr)
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -486,6 +505,7 @@ def main() raises:
     test_status_bar_shows_a_long_message_whole(state, frame)
     test_idle_frames_alternate_equal_ui_slices(state, frame)
     test_scene_editing_keys_act_only_in_edit(state, frame)
+    test_a_reload_without_the_atlas_file_keeps_its_size(state, frame)
 
     _ = io.audio_table_ptr
     editor_world_destroy(state, _test_free_pages)

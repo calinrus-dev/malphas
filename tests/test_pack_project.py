@@ -286,6 +286,11 @@ class TestPackProject(unittest.TestCase):
             self.assertEqual(sums.get(f"share/malphas/assets/{name}"), digest, name)
         atlas = hashlib.sha256((ROOT / "deps" / "stolas" / "assets" / "ui_atlas.mui").read_bytes()).hexdigest()
         self.assertEqual(sums.get("share/malphas/assets/ui_atlas.mui"), atlas)
+        self.assertIn("share/malphas/THIRD_PARTY_NOTICES.md", sums)
+        notices = (bundle / "share" / "malphas" / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for text in ("Fira Sans Medium", "The Mozilla Foundation and Telefonica S.A.", "SIL OPEN FONT LICENSE Version 1.1",
+                     "PERMISSION & CONDITIONS", "DISCLAIMER"):
+            self.assertIn(text, notices)
 
     def test_packers_ship_engine_assets_and_the_named_scene_pack(self) -> None:
         manifest = self.project_dir / "malphas.project"

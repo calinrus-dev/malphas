@@ -49,50 +49,6 @@ comptime JOINT_REST_SPEED: Float32 = 1e-2   # m/s, rad/s
 
 
 @always_inline
-def _sym_inverse(m: SymMat3f) -> SymMat3f:
-    """Inverse of a positive semidefinite 3x3 matrix. Rows of locked axes, if any, give zero."""
-    var cxx = m.yy * m.zz - m.yz * m.yz
-    var cxy = m.xz * m.yz - m.xy * m.zz
-    var cxz = m.xy * m.yz - m.xz * m.yy
-    var det = m.xx * cxx + m.xy * cxy + m.xz * cxz
-    var scale = m.xx + m.yy + m.zz
-    if det > scale * scale * scale * Float32(1e-12):
-        var d = Float32(1.0) / det
-        return SymMat3f(
-            cxx * d, (m.xx * m.zz - m.xz * m.xz) * d, (m.xx * m.yy - m.xy * m.xy) * d,
-            cxy * d, cxz * d, (m.xy * m.xz - m.xx * m.yz) * d,
-        )
-    var ix = Float32(1.0) / m.xx if m.xx > scale * Float32(1e-6) else Float32(0.0)
-    var iy = Float32(1.0) / m.yy if m.yy > scale * Float32(1e-6) else Float32(0.0)
-    var iz = Float32(1.0) / m.zz if m.zz > scale * Float32(1e-6) else Float32(0.0)
-    return SymMat3f(ix, iy, iz, 0.0, 0.0, 0.0)
-
-
-@always_inline
-def _across(axis: Vec3f, m: SymMat3f) -> SymMat3f:
-    """Inverse of `m` on the plane perpendicular to a unit `axis`, zero along it."""
-    var e = Vec3f(0.0, -axis.z, axis.y) if abs(axis.x) < Float32(0.6) else Vec3f(-axis.y, axis.x, 0.0)
-    var t = e.normalized()
-    var u = axis.cross(t)
-    var mt = m.mul(t)
-    var mu = m.mul(u)
-    var tt = t.dot(mt)
-    var uu = u.dot(mu)
-    var tu = t.dot(mu)
-    var det = tt * uu - tu * tu
-    if det <= Float32(0.0):
-        return SymMat3f(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    var d = Float32(1.0) / det
-    # P = U (U^T m U)^-1 U^T with U = [t u]
-    var p = t * (uu * d) - u * (tu * d)
-    var q = u * (tt * d) - t * (tu * d)
-    return SymMat3f(
-        t.x * p.x + u.x * q.x, t.y * p.y + u.y * q.y, t.z * p.z + u.z * q.z,
-        t.x * p.y + u.x * q.y, t.x * p.z + u.x * q.z, t.y * p.z + u.y * q.z,
-    )
-
-
-@always_inline
 def _apply(
     mut ma: Motion, mut mb: Motion, ia: SymMat3f, ib: SymMat3f, arm_a: Vec3f, arm_b: Vec3f, f: Vec3f, t: Vec3f
 ):

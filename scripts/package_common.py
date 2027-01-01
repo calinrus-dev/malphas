@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 ENGINE_VERSION = "0.4.0"
+NOTICES = "THIRD_PARTY_NOTICES.md"  # In the root of a checkout, and in share/malphas of a release
 
 # Start of every POSIX launcher. `$0` may be a link, like the ones install.sh creates. A relative link can sit in a
 # directory that is a link too, so `cd` needs -P to resolve its `..`.
@@ -97,7 +98,8 @@ def _ui_atlas() -> Path | None:
 
 
 def _stage_engine_assets(share_dir: Path) -> None:
-    """Copies the acoustic banks, sampling tables and font atlas that the engine reads from `assets/`."""
+    """Copies the acoustic banks, sampling tables and font atlas that the engine reads from `assets/`, and the license
+    that has to go with every copy of the font."""
     dst = share_dir / "assets" / "acoustics"
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("phoenix_fem_modal_72.bin", "phoenix_early_reflections.bin"):
@@ -108,6 +110,7 @@ def _stage_engine_assets(share_dir: Path) -> None:
         shutil.copy2(table, luts / table.name)
     if atlas := _ui_atlas():
         shutil.copy2(atlas, share_dir / "assets" / atlas.name)
+        shutil.copy2(ROOT / NOTICES, share_dir / NOTICES)
 
 
 def _make_executable(path: Path) -> None:

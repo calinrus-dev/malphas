@@ -1,0 +1,3 @@
+- Packaging: every bundle with `ui_atlas.mui` also ships `THIRD_PARTY_NOTICES.md`, with the SIL Open Font License of the Fira Sans glyphs in it. Keep that file when you redistribute a packed game.
+- Workbench: a library reload keeps the size of the font atlas when its file is gone, and the renderer keeps the last atlas when it has no memory for a new one.
+- Assets: a changed `.glb` that reloads without enough memory is logged and keeps its last version. Its objects no longer turn into cubes.

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -176,6 +177,8 @@ SCALARS = {
     "uint64_t": "u8", "uint32_t": "u4", "uint16_t": "u2", "uint8_t": "u1", "int32_t": "i4", "float": "f4", "char": "u1",
     "UInt64": "u8", "UInt32": "u4", "UInt16": "u2", "UInt8": "u1", "Int64": "i8", "Int32": "i4", "Float32": "f4",
 }
+# A layout has a byte for each byte of its type: the index here of the scalar that starts there, or 0.
+SCALAR_KINDS = ("", *dict.fromkeys(SCALARS.values()))
 # DTYPE_* of packages/ecs/registry.mojo, with DTYPE_BYTES for an array.
 FIELD_CODES = {"f4": 1, "i4": 3, "u4": 4, "i8": 5, "u8": 6, "u2": 8, "u1": 10, "[]": 11}
 POINTER_RE = re.compile(r".*\*.*|(?:Optional \[ )?(?:Opaque)?Pointer\b.*")
@@ -417,40 +420,43 @@ class Sources(dict[str, Source]):
         text = self[path].constants.get(name)
         return None if text is None else self.number(text, path)
 
-    def scalars(self, text: str, path: str) -> tuple[int, int, list[tuple[int, str]]]:
-        """Size and alignment of a C or Mojo type, and the offset and kind of each scalar in it."""
+    def scalars(self, text: str, path: str) -> tuple[int, bytes]:
+        """Alignment and layout of a C or Mojo type, as SCALAR_KINDS describes it. Bytes stay fast for an array of 65,536
+        structs, which has over a million scalars."""
         text = text.replace("const ", "")
-        if text in SCALARS:
-            return int(SCALARS[text][1]), int(SCALARS[text][1]), [(0, SCALARS[text])]
-        if POINTER_RE.fullmatch(text) or self.find("callbacks", text, path):
-            return 8, 8, [(0, "u8")]
+        kind = SCALARS.get(text)
+        if not kind and (POINTER_RE.fullmatch(text) or self.find("callbacks", text, path)):
+            kind = "u8"
+        if kind:
+            return int(kind[1]), bytes([SCALAR_KINDS.index(kind)]).ljust(int(kind[1]), b"\0")
         if array := ARRAY_RE.fullmatch(text):
-            size, align, inner = self.scalars(array[1] or array[3] + array[5], path)
-            count = self.number(array[2] or array[4], path)
-            return size * count, align, [(i * size + at, kind) for i in range(count) for at, kind in inner]
-        size, align, found = 0, self.find("aligned", text, path) or 1, []
-        for _, _, at, width, own, inner in self.members(text, path):
-            found += [(at + offset, kind) for offset, kind in inner]
-            size, align = at + width, max(align, own)
-        return size + -size % align, align, found
+            align, inner = self.scalars(array[1] or array[3] + array[5], path)
+            return align, inner * self.number(array[2] or array[4], path)
+        align, layout = self.find("aligned", text, path) or 1, bytearray()
+        for _, _, at, own, inner in self.members(text, path):
+            layout += bytes(at - len(layout)) + inner
+            align = max(align, own)
+        return align, bytes(layout) + bytes(-len(layout) % align)
 
-    def members(self, name: str, path: str) -> Iterator[tuple[str, str, int, int, int, list[tuple[int, str]]]]:
-        """Yields the name, type, offset, size, alignment and scalars of each field of a struct."""
+    def members(self, name: str, path: str) -> Iterator[tuple[str, str, int, int, bytes]]:
+        """Yields the name, type, offset, alignment and layout of each field of a struct."""
         fields, size = self.find("structs", name, path), 0
         if fields is None:
             raise ValueError(f"{path}: unknown type {name}")
         for field, text in fields:
-            width, align, inner = self.scalars(text, path)
+            align, inner = self.scalars(text, path)
             size += -size % align
-            yield field, text, size, width, align, inner
-            size += width
+            yield field, text, size, align, inner
+            size += len(inner)
 
     def fields(self, name: str, path: str) -> dict[str, tuple[int, str]]:
         """Offset and kind of each field of a struct. An array or a nested struct has its scalar count in brackets."""
         out = {}
-        for field, text, at, _, _, inner in self.members(name, path):
-            kind = inner[0][1] if len({kind for _, kind in inner}) == 1 else text.split(" [")[0]
-            out[field] = at, kind if len(inner) == 1 else f"{kind}[{len(inner)}]"
+        for field, text, at, _, inner in self.members(name, path):
+            kinds = [kind for i, kind in enumerate(SCALAR_KINDS) if i and i in inner]
+            kind = kinds[0] if len(kinds) == 1 else text.split(" [")[0]
+            count = len(inner) - inner.count(0)
+            out[field] = at, kind if count == 1 else f"{kind}[{count}]"
         return out
 
     def layout(self, site: str) -> str:
@@ -468,8 +474,8 @@ class Sources(dict[str, Source]):
         if name not in self[path].callbacks:
             return "missing"
         params, result = self[path].callbacks[name]
-        kinds = [self.scalars(text, path)[2][0][1] for text in params]
-        returned = "none" if result in ("void", "None") else self.scalars(result, path)[2][0][1]
+        kinds = [SCALAR_KINDS[self.scalars(text, path)[1][0]] for text in params]
+        returned = "none" if result in ("void", "None") else SCALAR_KINDS[self.scalars(result, path)[1][0]]
         return f"{returned}({','.join(kinds)})"
 
 
@@ -541,7 +547,7 @@ def derive_contracts(src: Sources, tables: dict[str, dict]) -> dict[str, dict]:
             if name not in getattr(src[path], table):
                 del abi[table][name]
             elif table == "structs":
-                row["size"], row["fields"] = src.scalars(name, path)[0], src.layout(site)
+                row["size"], row["fields"] = len(src.scalars(name, path)[1]), src.layout(site)
             elif table == "callbacks":
                 row["type"] = src.signature(site)
             else:
@@ -559,6 +565,13 @@ def derive_contracts(src: Sources, tables: dict[str, dict]) -> dict[str, dict]:
     return out
 
 
+def layout_differences(a: bytes, b: bytes) -> Iterator[str]:
+    """The offset and kind of each scalar that only one of two layouts has."""
+    for at, pair in enumerate(itertools.zip_longest(a, b, fillvalue=0) if a != b else ()):
+        if pair[0] != pair[1]:
+            yield from (f"{at}: {kind}" for kind in sorted(SCALAR_KINDS[i] for i in pair if i))
+
+
 def mirror_errors(src: Sources, table: str, name: str, row: dict, site: str) -> str:
     """How the Mojo declaration at `site` differs from the C one, or an empty string."""
     path, mirror = site.split(":")
@@ -567,14 +580,14 @@ def mirror_errors(src: Sources, table: str, name: str, row: dict, site: str) -> 
         return "" if have == want else f"{have} where {name} is {want}"
     if mirror not in src[path].structs:
         return f"missing, and {name} has {row['size']} bytes"
-    size, _, kinds = src.scalars(name, row["c"])
-    have, _, found = src.scalars(mirror, path)
+    want, have = src.scalars(name, row["c"])[1], src.scalars(mirror, path)[1]
     named = {at: field for field, (at, kind) in src.fields(name, row["c"]).items() if "[" not in kind}
-    wrong = [f"{at}: {kind}" for at, kind in sorted(set(kinds) ^ set(found))]
+    wrong = list(itertools.islice(layout_differences(want, have), 4))
     for field, (at, _) in src.fields(mirror, path).items():
         if named.get(at, field).removesuffix("_ptr") != re.sub(r"_(?:ptr|fn)$", "", field):
             wrong.append(f"{at}: {named[at]} is {field}")
-    return f"{have} bytes for {size} of {name}; {', '.join(wrong[:4])}" if wrong or have != size else ""
+    sizes = f"{len(have)} bytes for {len(want)} of {name}"
+    return f"{sizes}; {', '.join(wrong[:4])}" if wrong or len(have) != len(want) else ""
 
 
 def check_mirrors(src: Sources, abi: dict) -> list[str]:

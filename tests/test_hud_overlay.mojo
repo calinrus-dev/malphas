@@ -2,7 +2,7 @@
 
 from std.benchmark import keep
 from std.ffi import external_call
-from std.math import nan, sqrt
+from std.math import inf, nan, sqrt
 from std.memory import OpaquePointer
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 from abi.host import FrameState, HostIoTable
@@ -156,6 +156,7 @@ comptime FOLDER = 2  # First letter of the only path that exists
 comptime READS = 3
 comptime ALLOCATED = 4
 comptime FREED = 5
+comptime BREAKS = 6  # 1 for a disk that gives the size of a file and then fails to read it
 
 
 def shelf() -> Pointer[UInt64, MutUntrackedOrigin]:
@@ -187,7 +188,7 @@ def read_shelf(
     if size > cap:
         return -2
     _ = external_call["memcpy", Int](out_buf, Int(slots[unsafe_offset=FILE_AT]), size)
-    return 0
+    return -Int32(slots[unsafe_offset=BREAKS])
 
 
 def write_nothing(
@@ -207,7 +208,8 @@ def free_counted(pages: OpaquePointer[MutUntrackedOrigin], bytes: UInt64) abi("C
 
 
 def atlas_file(width: Int, height: Int, r8: Bool = True, version: UInt32 = 1) -> List[UInt8]:
-    """A `.mui` whose texel `i` is `i * 7`, in every channel but red, which is `i`. All advances are 0.5 and the one of A is NaN."""
+    """A `.mui` whose texel `i` is `i * 7`, in every channel but red, which is `i`. All advances are 0.5,
+    but the one of A is NaN and those of C and D are infinite."""
     var texels = width * height
     var file = List[UInt8](length=416 + texels * (1 if r8 else 4), fill=0)
     var magic = StaticString("MUIA0001").as_bytes()
@@ -221,7 +223,10 @@ def atlas_file(width: Int, height: Int, r8: Bool = True, version: UInt32 = 1) ->
     words[unsafe_offset=6] = UInt32(r8)
     var advances = file.unsafe_ptr().unsafe_offset(32).unsafe_bitcast[Float32]()
     for i in range(96):
-        advances[unsafe_offset=i] = nan[DType.float32]() if i == 33 else Float32(0.5)
+        advances[unsafe_offset=i] = 0.5
+    advances[unsafe_offset=33] = nan[DType.float32]()
+    advances[unsafe_offset=35] = inf[DType.float32]()
+    advances[unsafe_offset=36] = -inf[DType.float32]()
     for i in range(texels):
         if r8:
             file[416 + i] = UInt8(i * 7 & 255)
@@ -237,7 +242,7 @@ def put(mut slots: List[UInt64], file: List[UInt8]):
 
 
 def test_the_loader_takes_whole_files_of_the_known_format() raises:
-    var slots: List[UInt64] = [0, 0, UInt64(ord("a")), 0, 0, 0]
+    var slots: List[UInt64] = [0, 0, UInt64(ord("a")), 0, 0, 0, 0]
     open_shelf(slots)
     var io = HostIoTable(read_shelf, write_nothing, 0, 0, 0)
     for r8 in [True, False]:
@@ -255,7 +260,9 @@ def test_the_loader_takes_whole_files_of_the_known_format() raises:
                 var gray = UInt32(i * 7 & 255)
                 assert_equal(texels[unsafe_offset=i], gray * 0x01010100 | (gray if r8 else UInt32(i & 255)))
             assert_true(metrics.centered)
-            assert_equal((metrics.advance_norm(66), metrics.advance_norm(65)), (Float32(0.5), Float32(0.54)))
+            assert_equal(metrics.advance_norm(66), Float32(0.5))
+            for code in [65, 67, 68]:
+                assert_equal(metrics.advance_norm(code), Float32(0.54))
             free_counted(atlas.pages, atlas.bytes)
             keep(file)
 
@@ -270,9 +277,11 @@ def test_the_loader_takes_whole_files_of_the_known_format() raises:
     var refused = [
         damaged^, short^, short_rgba^, header^, atlas_file(256, 256, version=2), atlas_file(0, 256), atlas_file(256, 0),
         atlas_file(255, 256), atlas_file(256, 255), atlas_file(2049, 256), atlas_file(256, 2049), List[UInt8](),
+        atlas_file(256, 256),
     ]
     slots[FOLDER] = UInt64(ord("a"))
     for i in range(len(refused)):
+        slots[BREAKS] = UInt64(i == len(refused) - 1)  # Only the read of the last file fails.
         put(slots, refused[i])
         var metrics = UiFontMetrics()
         assert_true(not load_font_atlas(io, metrics, alloc_counted, free_counted), String("file ", i))
@@ -283,7 +292,7 @@ def test_the_loader_takes_whole_files_of_the_known_format() raises:
 
 
 def test_the_player_font_waits_for_the_host() raises:
-    var slots: List[UInt64] = [0, 0, UInt64(ord("a")), 0, 0, 0]
+    var slots: List[UInt64] = [0, 0, UInt64(ord("a")), 0, 0, 0, 0]
     open_shelf(slots)
     var file = atlas_file(256, 256)
     put(slots, file)
