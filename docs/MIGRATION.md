@@ -2,6 +2,56 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.4 to v0.5
+
+Rebuild the host, the core and every project library together. Code from `v0.3` also needs the edits of the [next section](#v03-to-v04).
+
+### packages/ecs and malphas_abi.h: worlds of 65,536 slots and host ABI 6
+
+`DEFAULT_MAX_ENTITIES` is 65,536, up from 4,096. `World.create` without `max_entities` now reserves 2.3 MiB instead of 0.9 MiB, and a world with a hierarchy 7.5 MiB more for its relations. Code that creates many small worlds has to pass their size.
+
+Before:
+
+```mojo
+var world = World.create(alloc_fn, free_fn)
+```
+
+After:
+
+```mojo
+var world = World.create(alloc_fn, free_fn, 4096)
+```
+
+The surface buffer of a frame grows from 295,424 to 4,726,784 bytes, so `MALPHAS_ABI_VERSION` is 6. Rebuild the host, the core and every project library together. A swarm now starts at GPU slot 65,536 instead of 4,096.
+
+A host has to answer `read_file` with -2 and the length of the file in `out_size` when the buffer is too small, as the hosts of Malphas do. The scene loader asks for the length first.
+
+Scenes and saved games of earlier releases load as before. An earlier release does not open a scene that uses the new room. It says `is too large` for one above 4 MiB, and `is damaged` for a smaller one with an entity slot from 4,096 on. The file is intact.
+
+### packages/hud: proportional text and glyph quads that span an atlas cell
+
+The signatures of `draw_text_ascii`, `measure_text_ascii` and `draw_button` stay, but three results change. Projects that size a panel by the number of letters have to measure the text. Renderers that read `HUD_SHAPE_GLYPH` quads have to follow the new rect.
+
+- Width: each letter has its own advance instead of 6 font pixels. W takes 8.6 and I takes 3.1.
+- Line pitch: 12 font pixels instead of 9. One line is still 7 high.
+- Rect of a `HUD_SHAPE_GLYPH` quad: the cell of the letter in the font atlas, a square of `HUD_GLYPH_CELL` (14) font pixels centered on the advance and on the capitals, instead of the 5 by 7 box of its ink. `HudQuad.covers` takes UVs of that cell.
+
+Before:
+
+```mojo
+var width = 13.0 * 6.0 * pixel + 2.0 * pad  # RESPAWN START has 13 letters
+```
+
+After:
+
+```mojo
+var width = measure_text_ascii("RESPAWN START", pixel).x + 2.0 * pad
+```
+
+`hud_draw_frame` of `modules/hud_overlay` takes a third argument, the answer of `HudFont.prepare`: whether the frame can sample the font atlas.
+
+Rebuild the host cores and every project library together. A library from before this change is refused with `Incompatible project module`.
+
 ## v0.3 to v0.4
 
 Rebuild the host, the core and every project library together. Code from `v0.2` also needs the edits of the [next section](#v02-to-v03).
