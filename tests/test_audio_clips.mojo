@@ -709,6 +709,31 @@ def test_a_slow_read_delays_music_without_loss() raises:
     remove("build/clip_slow.wav")
 
 
+def test_a_new_version_of_a_clip_leaves_the_music_alone() raises:
+    var song = _song(4 * 48000)
+    _write_wav("clip_song.wav", Span(song))
+    var whole = _whole_clip(song, 35000)
+    var versions = [_wave(64, 4800), _wave(48, 9600)]
+    for waits in [False, True]:  # Until the header is read, the voice of a track has no samples.
+        var world = _project(); var audio = _dry_world(); var host = FakeHost()
+        assert_true(audio_load_wav_clip(audio, 1, Span(versions[0]), _alloc).is_ok())
+        host.delay = NEVER if waits else 0
+        _ = sim_play_music(world, "clip_song.wav", fade_ms=0.0)
+        for tick in range(65):
+            if tick == 20:
+                assert_equal(len(_heard(host.pcm)) == 0, waits)
+                host.delay = 0
+            _ = _tick(world, audio, host)
+            if tick < 20:
+                assert_equal(audio_replace_wav_clip(audio, 1, Span(versions[(tick + 1) % 2])), 0)
+                assert_equal(_voices(audio), 1)
+        _assert_same(host.pcm, whole, 0, 35000)
+        audio_world_destroy(audio, _free)
+        assert_equal(len(host.reads), 0)
+        sim_world_destroy(world, _free)
+    remove("build/clip_song.wav")
+
+
 def test_music_stops_restarts_and_closes_with_reads_in_flight() raises:
     var pages = external_call["calloc", Pointer[Int64, MutUntrackedOrigin]](UInt64(1), UInt64(8))
     var address = String(Int(pages), "\0")

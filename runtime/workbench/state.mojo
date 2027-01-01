@@ -88,7 +88,7 @@ from workbench.state_fmt import (
 )
 
 # Strictly isolated Editor state module: NEVER imported by runtime or entry_player.mojo.
-comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x10C3008FEF271680
+comptime WORKBENCH_SCHEMA_HASH: UInt64 = 0x04B5E916F5C6C748
 
 comptime IMPORT_PATH_BYTES: Int = 512  # PAL_IMPORT_PATH_CAP in pal/pal_import.h
 
@@ -232,6 +232,8 @@ struct EditorWorldState(Movable):
     var atlas_uploaded: UInt32
     var ui_atlas_ptr: UInt64
     var ui_atlas_bytes: UInt64
+    var ui_atlas_w: UInt32  # Of the pages, which a reload offers again when the file is gone
+    var ui_atlas_h: UInt32
 
     var left_w: Float32
     var right_w: Float32
@@ -413,6 +415,8 @@ struct EditorWorldState(Movable):
         self.atlas_uploaded = 0
         self.ui_atlas_ptr = 0
         self.ui_atlas_bytes = 0
+        self.ui_atlas_w = 0
+        self.ui_atlas_h = 0
         self.left_w = 248.0
         self.right_w = 308.0
         self.bottom_h = 28.0

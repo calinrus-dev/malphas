@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -959,6 +960,37 @@ def table(path: str, change) -> tuple:
         change(rows := json.loads(text))
         return json.dumps(rows)
     return path, edit
+
+
+class LayoutTest(unittest.TestCase):
+    def sources(self, cells: int) -> gate.Sources:
+        """A C struct and a Mojo copy of it, where the second field of each cell has another kind."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write(directory, {
+            "grid.h": "typedef struct { uint32_t flags; float x; uint8_t tag; } Cell;\n"
+                      f"typedef struct {{ uint16_t mask[2]; Cell cells[{cells}]; uint64_t end; }} Grid;\n",
+            "grid.mojo": "struct Cell:\n    var flags: UInt32\n    var x: Int32\n    var tag: UInt8\n\n\n"
+                         f"struct Grid:\n    var mask: Array[UInt16, 2]\n    var cells: Array[Cell, {cells}]\n    var end: UInt64\n",
+        })
+        return gate.Sources(directory)
+
+    def test_padding_and_kinds_of_an_array_of_structs(self):
+        src = self.sources(2)
+        align, layout = src.scalars("Grid", "grid.h")
+        self.assertEqual((align, len(layout)), (8, 40))
+        self.assertEqual([(at, gate.SCALAR_KINDS[kind]) for at, kind in enumerate(layout) if kind], [
+            (0, "u2"), (2, "u2"), (4, "u4"), (8, "f4"), (12, "u1"), (16, "u4"), (20, "f4"), (24, "u1"), (32, "u8")])
+        self.assertEqual(src.layout("grid.h:Grid"), "mask:u2[2]@0 cells:Cell[6]@4 end:u8@32")
+        self.assertEqual(gate.mirror_errors(src, "structs", "Grid", {"c": "grid.h"}, "grid.mojo:Grid"),
+                         "40 bytes for 40 of Grid; 8: f4, 8: i4, 20: f4, 20: i4")
+        self.assertEqual(list(gate.layout_differences(layout, layout[:32])), ["32: u8"])
+
+    def test_millions_of_scalars_take_no_time(self):
+        src = self.sources(2_000_000)
+        start = time.process_time()
+        self.assertEqual(src.layout("grid.h:Grid"), "mask:u2[2]@0 cells:Cell[6000000]@4 end:u8@24000008")
+        self.assertEqual(len(src.scalars("Grid", "grid.h")[1]), 24_000_016)
+        self.assertLess(time.process_time() - start, 2.0)  # Too little for a Python object per scalar
 
 
 class ContractTest(unittest.TestCase):

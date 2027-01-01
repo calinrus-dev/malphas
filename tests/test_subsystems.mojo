@@ -2704,15 +2704,16 @@ def test_a_new_version_of_a_mesh_file_keeps_what_the_user_did() raises:
     var snap = UInt64(Int(_tracked_alloc(cap, 64).value()))
     var size = ecs_world_snapshot_save(w.raw(), snap, cap, True)
 
-    # The same bytes, a damaged file and a rebuild that fails leave every slot as it was.
-    var reasons: List[StaticString] = ["", "N", "The mesh pool could not be rebuilt"]
-    for step in range(3):
+    # The same bytes, a damaged file, a rebuild that fails and a lack of memory leave every slot as it was.
+    var reasons: List[StaticString] = ["", "N", "The mesh pool could not be rebuilt", "Out of memory"]
+    for step in range(4):
         host.next = host.live[0]
         if step == 1: host.next = GlbImport.empty()
-        if step == 2: host.next = _swap_file(v2, cubes, names)
+        if step >= 2: host.next = _swap_file(v2, cubes, names)
         host.fails = step == 2
+        track[unsafe_offset=5] = UInt64(step != 3)
         var problem = LogText()
-        assert_true(not sim_load_mesh_swap(w, none, table, path, asset, _tracked_alloc, _tracked_free, problem))
+        assert_true(not sim_load_mesh_swap(w, none, table, path, asset, _alloc_only_the_file, _tracked_free, problem))
         assert_equal(problem.view(), reasons[step])
         _settle(w, physics, 1)
         for i in range(3):
@@ -2726,8 +2727,10 @@ def test_a_new_version_of_a_mesh_file_keeps_what_the_user_did() raises:
         var grown = version % 2 == 0
         host.next = _swap_file(v2, cubes, names) if grown else _swap_file(v3, slabs, names)
         var problem = LogText()
-        var found = sim_load_mesh_swap(w, none, table, path, asset, _tracked_alloc, _tracked_free, problem)
+        track[unsafe_offset=5] = 1  # Once the pool has changed, no allocation can fail.
+        var found = sim_load_mesh_swap(w, none, table, path, asset, _alloc_only_the_file, _tracked_free, problem)
         assert_true(Bool(found))
+        assert_equal(len(found.value().keys), 3 if grown else 1)
         var swap = found.value().copy()
         swap.apply(w, _tracked_alloc, _tracked_free)
         assert_true(sim_swap_snapshot(swap, w, snap, cap, size, _tracked_alloc, _tracked_free))

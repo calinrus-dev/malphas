@@ -60,6 +60,7 @@ class Win64ZipPackagingTest(unittest.TestCase):
                     self.assertIn(f"{table['sha256']}  assets/luts/{name}", sums)
                 if ATLAS.is_file():
                     self.assertIn(f"{hashlib.sha256(ATLAS.read_bytes()).hexdigest()}  assets/ui_atlas.mui", sums)
+                    self.assertIn(f"{prefix}/THIRD_PARTY_NOTICES.md", names)
                 self.assertIn(f"{prefix}/shaders/visibility_resolve.frag.spv", names)
                 self.assertIn(f"{prefix}/SHA256SUMS", names)
 
@@ -199,7 +200,8 @@ class Win64ProjectBundleTest(unittest.TestCase):
                     "share/malphas/project/assets/level.mpak", "share/malphas/shaders/visibility_resolve.frag.spv",
                     "share/malphas/assets/acoustics/phoenix_fem_modal_72.bin",
                 }, files)
-                self.assertEqual("share/malphas/assets/ui_atlas.mui" in files, ATLAS.is_file())
+                for name in ("assets/ui_atlas.mui", "THIRD_PARTY_NOTICES.md"):
+                    self.assertEqual(f"share/malphas/{name}" in files, ATLAS.is_file())
                 self.assertFalse([name for name in files if name.endswith((".so", ".dylib", "/malphas_pal"))])
 
                 raw = (self.out / "bin" / "malphas-project-player.bat").read_bytes()

@@ -1,15 +1,15 @@
 """Loads the .glb files whose objects a scene shows."""
 
+from std.memory import OpaquePointer
 from std.sys import size_of
 from abi.host import GlbImport, GlbInstance, HostRenderTable
 from ecs import Entity, World
-from ecs.archetype import make_entity_id
+from ecs.archetype import DEFAULT_MAX_ENTITIES, make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.slab import COL_PACKED_META, pack_render_meta, slab_col_u32, slab_has_col, slab_header, unpack_material_id
 from ecs.slab import COL_SCALE_X, unpack_mesh_asset_id
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.world import ecs_get_typed, ecs_propagate_waves, ecs_set_typed
-from ecs.world_memory import free_pages
 from ecs.world_rotation import _own_turn, _vec3_at
 from ecs.world_storage import ecs_find_component_by_hash
 from input import fnv1a_64_mix_u32
@@ -111,20 +111,35 @@ def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn, free_fn: FreePagesF
     It is the FNV-1a 64 of the node name and of how many objects before it have that name, as a little-endian `uint32`.
     An object without a name gets 0. None if there are no objects or no memory.
     """
-    var objects = file.instances()
-    var pages = alloc_fn(UInt64(len(objects) * 8), 64) if len(objects) != 0 else None
+    var count = len(file.instances())
+    var pages = alloc_fn(UInt64(count * 8), 64) if count != 0 else None
     if not pages:
         return None
-    # The hash of each name and how many objects have had it, by open addressing. No name hashes to 0.
-    var slots = 2
-    while slots < 2 * len(objects): slots *= 2
-    var table = alloc_fn(UInt64(slots * 16), 64)
+    var table_bytes = UInt64(_key_slots(count) * 16)
+    var table = alloc_fn(table_bytes, 64)
     if not table:
-        free_fn(pages.value(), UInt64(len(objects) * 8))
+        free_fn(pages.value(), UInt64(count * 8))
         return None
-    var seen = Span(unsafe_ptr=table.value().unsafe_bitcast[UInt64](), length=2 * slots)
+    var keys = Span(unsafe_ptr=pages.value().unsafe_bitcast[UInt64](), length=count)
+    _fill_object_keys(file, keys, table.value().unsafe_bitcast[UInt64]())
+    free_fn(table.value(), table_bytes)
+    return keys
+
+
+def _key_slots(objects: Int) -> Int:
+    """Slots of 16 bytes in the table of `_fill_object_keys`, a power of two."""
+    var slots = 2
+    while slots < 2 * objects: slots *= 2
+    return slots
+
+
+def _fill_object_keys(file: GlbImport, keys: Span[UInt64, MutUntrackedOrigin], table: Pointer[UInt64, MutUntrackedOrigin]):
+    """Writes what `glb_object_keys` returns. `table` has room for the `_key_slots` of the objects."""
+    var objects = file.instances()
+    # The hash of each name and how many objects have had it, by open addressing. No name hashes to 0.
+    var slots = _key_slots(len(objects))
+    var seen = Span(unsafe_ptr=table, length=2 * slots)
     seen.fill(0)
-    var keys = Span(unsafe_ptr=pages.value().unsafe_bitcast[UInt64](), length=len(objects))
     for i in range(len(objects)):
         var name = file.name_of(objects[i])
         keys[i] = vfs_fnv1a_64_span(name) if len(name) != 0 else 0
@@ -136,8 +151,6 @@ def glb_object_keys(file: GlbImport, alloc_fn: AllocPagesFn, free_fn: FreePagesF
         seen[2 * at] = keys[i]
         keys[i] = max(fnv1a_64_mix_u32(keys[i], UInt32(seen[2 * at + 1])), 1)
         seen[2 * at + 1] += 1
-    free_fn(table.value(), UInt64(slots * 16))
-    return keys
 
 
 def _object_place(asset: MeshAssetRef, keys: Span[UInt64, _]) -> Int:
@@ -328,10 +341,15 @@ def sim_load_mesh_swap(
     for _ in range(2):  # What comes before the first object of the file can share it as well.
         _find_version(world, host, asset, old, shared); _find_version(authored, host, asset, old, shared)
     var replaces = old.mesh_count != 0 and not shared
-    var bytes = UInt64(Int(old.instance_count + 1) * size_of[GlbInstance]())
+    # A staged file cannot be taken back, and only then is its number of objects known. So this reserves the keys of the
+    # largest file that the host takes, which has an object for each entity.
+    comptime TABLE_WORDS = 2 * _key_slots(DEFAULT_MAX_ENTITIES)
+    comptime KEY_BYTES = (TABLE_WORDS + DEFAULT_MAX_ENTITIES) * 8
+    var bytes = UInt64(KEY_BYTES + Int(old.instance_count) * size_of[GlbInstance]())
     var pages = alloc_fn(bytes, 64)
     if not pages: problem = LogText("Out of memory"); return None
-    var copy = pages.value().unsafe_bitcast[GlbInstance]()
+    var table = pages.value().unsafe_bitcast[UInt64]()
+    var copy = table.unsafe_offset(KEY_BYTES // 8).unsafe_bitcast[GlbInstance]()
     for i in range(Int(old.instance_count)): copy[unsafe_offset=i] = old.instances()[i]
 
     var staged = host.replace_glb(path, old.first_mesh_id if replaces else 1)
@@ -342,8 +360,9 @@ def sim_load_mesh_swap(
             # A file with the bytes of another import takes that one, and an older host adds the new version at the end.
             replaces = replaces and found.value().first_mesh_id == old.first_mesh_id
             old.instances_ptr = UInt64(Int(copy))
-            var keys = glb_object_keys(found.value(), alloc_fn, free_fn).or_else(Span[UInt64, MutUntrackedOrigin]())
-            return MeshSwap(asset, old, found.value(), keys, bytes, replaces, False, False)
+            var keys = Span(unsafe_ptr=table.unsafe_offset(TABLE_WORDS), length=len(found.value().instances()))
+            _fill_object_keys(found.value(), keys, table)
+            return MeshSwap(asset, old, found.value(), keys, pages.value(), bytes, replaces, False, False)
         problem = LogText("The mesh pool could not be rebuilt")
     elif staged[0] != 0:
         var length = 0
@@ -361,7 +380,8 @@ struct MeshSwap(Copyable, Movable):
     var old: GlbImport  # The host may have freed it, so its objects are a copy
     var file: GlbImport
     var keys: Span[UInt64, MutUntrackedOrigin]  # Of the objects of `file`
-    var copy_bytes: UInt64
+    var pages: OpaquePointer[MutUntrackedOrigin]  # Of `keys` and the objects of `old`
+    var page_bytes: UInt64
     var replaced: Bool  # The new version has the slots of the last one, and later files moved
     var lost: Bool  # The node of an object is missing, so that it shows a cube
     var changed: Bool  # So did the size or the place of an object
@@ -409,5 +429,4 @@ struct MeshSwap(Copyable, Movable):
         _ = ecs_propagate_waves(world.raw_mut(), True)
 
     def release(self, free_fn: FreePagesFn):
-        free_pages(free_fn, self.old.instances_ptr, self.copy_bytes)
-        if len(self.keys) != 0: free_fn(self.keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(self.keys) * 8))
+        free_fn(self.pages, self.page_bytes)

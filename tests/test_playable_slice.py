@@ -398,10 +398,12 @@ class PlayableSliceTest(unittest.TestCase):
         self.assertEqual((player.bursts.count("pickup"), player.bursts.count("checkpoint")), (1, 1))
         self.assertLessEqual({"footstep", "jump", "land", "wall_thud", "pickup_chime", "pad"}, set(player.cues))
 
-        # The letters of the font atlas have soft edges. The 5x7 cells lie on whole pixels: 214 or the panel, below 74.
+        # Between the letters, at 214, and the panel, below 74. The distance field of the font atlas has soft edges all
+        # around a letter: 329 pixels. The 5x7 fallback has a few as well, because fractional advances put the sides of its
+        # cells inside of a pixel.
         soft = len(pixels(crop(idle, SCORE_TEXT), lambda r, g, b: 110 < min(r, g, b) < 190))
         print(f"HUD soft edge pixels {soft}")
-        self.assertGreater(soft, 100)
+        self.assertGreater(soft, 250)
 
         # The HUD counts the beacon and names the pad once each of them is reached.
         pips = [amber(crop(image, SCORE)) for image in (idle, after, wall)]

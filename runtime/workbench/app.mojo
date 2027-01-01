@@ -194,6 +194,8 @@ def editor_world_init(
     _ = ui_build_embedded_sdf_atlas(atlas_mem.value().unsafe_bitcast[UInt8](), UI_ATLAS_W, UI_ATLAS_H)
     state.ui_atlas_ptr = UInt64(Int(atlas_mem.value()))
     state.ui_atlas_bytes = atlas_bytes
+    state.ui_atlas_w = UInt32(UI_ATLAS_W)
+    state.ui_atlas_h = UInt32(UI_ATLAS_H)
     state.atlas_uploaded = 0
 
     if not state.editor_ids.init(alloc_fn) or not state.clock.blend.reserve(alloc_fn):
@@ -461,10 +463,8 @@ def step_workbench_world(
     - pick_drain_frames=2 race-free GPU pick readback + 0.0% idle poll() gate
     """
     drop_closed_systems(state, frame)
-    # Upload baked 1024x1024 FiraSans+Icons SDF atlas if present, else embedded 512x512 fallback
+    # Upload the atlas file if it can be read, else the pages in use: the embedded atlas, or the file of before a reload
     if state.atlas_uploaded == 0 and state.ui_atlas_ptr != 0:
-        var aw: UInt32 = UInt32(UI_ATLAS_W)
-        var ah: UInt32 = UInt32(UI_ATLAS_H)
         var io = frame.io_table()
         if io:
             var baked = load_font_atlas(io.value(), state.ui_ctx.font_metrics, alloc_fn, free_fn)
@@ -472,10 +472,10 @@ def step_workbench_world(
                 free_pages(free_fn, state.ui_atlas_ptr, state.ui_atlas_bytes)
                 state.ui_atlas_ptr = UInt64(Int(baked.value().pages))
                 state.ui_atlas_bytes = baked.value().bytes
-                aw = baked.value().width
-                ah = baked.value().height
+                state.ui_atlas_w = baked.value().width
+                state.ui_atlas_h = baked.value().height
         frame.ui_atlas_rgba_ptr = state.ui_atlas_ptr
-        frame.ui_atlas_dirty = (ah << 16) | aw
+        frame.ui_atlas_dirty = (state.ui_atlas_h << 16) | state.ui_atlas_w
         state.atlas_uploaded = 1
 
     var fb_w = Float32(max(frame.fb_width, UInt32(640)))
