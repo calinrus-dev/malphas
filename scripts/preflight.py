@@ -53,7 +53,7 @@ PYTHON_ONLY_TESTS = tuple(f"tests/test_{name}.py" for name in (
 # Tests that open the host, both cores, the shaders and the showcase from build/ without building them.
 LIVE_TESTS = tuple(f"tests/test_{name}.py" for name in (
     "visual_regression", "particles", "user_journey", "playable_slice", "viewport_capture", "text_latin1", "glb_textures",
-    "glb_persist", "native_core_launch", "editor_recovery", "skin_instances", "fps_integration",
+    "glb_persist", "native_core_launch", "editor_recovery", "skin_instances", "fps_integration", "voxel_lighting",
 ))
 # Test drivers that Pixi tasks run. An oracle lays them over the base like tests/.
 TEST_DRIVER_GLOB = "scripts/test_*.py"

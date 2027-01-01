@@ -408,6 +408,7 @@ typedef struct MalphasVkRenderer {
     VkPipeline        cull_hiz_p2_pipe;
     VkPipeline        swarm_init_pipe;
     VkPipeline        swarm_step_pipe;
+    VkPipeline        voxel_grid_pipe;
 
     BdaBuffer         buf_verts;
     BdaBuffer         buf_attrs;
@@ -652,6 +653,7 @@ typedef struct MalphasVkFramePasses {
     uint32_t taa_ready;
     uint32_t p_scatter;
     uint32_t p_swarm;
+    uint32_t p_voxel_grid;
     uint32_t p_tlas;
     uint32_t p_cull1;
     uint32_t p_vis1;

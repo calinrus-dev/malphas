@@ -18,7 +18,7 @@ struct LutBankHeaderGPU {
     uint64_t bda_kulla_conty;
     uint     flags;
     uint     reserved0;
-    uint64_t reserved1;
+    uint64_t bda_voxel_grid; // voxel_grid.slang, 0 without external voxels
 };
 
 uint lut_read_u8(uint64_t bda, uint byte_idx) {

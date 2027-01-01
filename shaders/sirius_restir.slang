@@ -18,6 +18,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "emission.slang"
 #include "sirius_common.slang"
 #include "sdf_surface.slang"
+#include "voxel_grid.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -197,6 +198,7 @@ bool gi_trace(
 #endif
 
 bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
+    if (voxels_occlude(rpc.bda_sirius_globals, ro, rd, t_max_ray)) return false;
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
@@ -222,6 +224,7 @@ bool trace_visibility_ray(float3 ro, float3 rd, float t_max_ray) {
 
 bool trace_visibility_ray_opaque(float3 ro, float3 rd, float t_max_ray) {
 #ifdef USE_HW_RAY_QUERY
+    if (voxels_occlude(rpc.bda_sirius_globals, ro, rd, t_max_ray)) return false;
     RayDesc ray;
     ray.Origin    = ro;
     ray.Direction = rd;
@@ -319,6 +322,25 @@ float3 eval_light_tile_emissive_di(
     return min(win_rad * W, float3(48.0f, 48.0f, 48.0f));
 }
 
+// Light that leaves a voxel toward a bounce ray. No light tile samples the voxels, so their emission needs no MIS weight.
+// A surface without a cell in the World Cache yet gives its emission and the sun only.
+float3 voxel_bounce_radiance(uint voxel, float3 p, float3 n, float3 rd, float3 sun, float sun_scale) {
+    if (dot(n, rd) > 0.0f) return float3(0.0f); // the back of a cube that holds the origin
+    GpuMaterial32 mat = voxel_instance_material(rpc.bda_inst_meta[voxel]);
+    float3 lit = float3(0.0f);
+    if (rpc.bda_light_guides != 0ULL) {
+        float cell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
+        uint cas = select_sirius_cascade_vis(p, rpc.bda_sirius_globals[0].origin, cell, max(rpc.bda_sirius_globals[0].cascade_count, 1u));
+        uint64_t key = make_spatial_guide_key_vis(p, n, cell * float(1u << cas), cas);
+        sirius_cell_radiance((LightGuideBucketVis*)rpc.bda_light_guides, rpc.bucket_mask, key, lit);
+    }
+    float nds = dot(n, sun);
+    if (sun_scale > 0.0f && nds > 0.02f && trace_visibility_ray(p + n * 0.02f, sun, 96.0f)) {
+        lit += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+    }
+    return mat.emissive + mat.albedo * lit;
+}
+
 bool trace_secondary_bounce(
     float3 ro, float3 rd, float3 primary_N, float3 sun, float sun_scale, bool outdoor, uint sky_mode,
     float inv_em_total_power, uint64_t tiles_bda, uint tile_count, uint wg_tile_seed, inout uint rng,
@@ -327,12 +349,16 @@ bool trace_secondary_bounce(
     out_rad = float3(0.0f, 0.0f, 0.0f);
     out_dist = 1e4f;
     out_hit_n = -rd;
+    // The ray through the meshes ends at the closest voxel.
+    float far_t = 64.0f;
+    float3 voxel_n;
+    uint voxel = voxel_grid_trace(voxel_grid_address(rpc.bda_sirius_globals), ro, rd, false, far_t, voxel_n);
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
     ray.Direction = rd;
     ray.TMin      = 0.015f;
-    ray.TMax      = 64.0f;
+    ray.TMax      = max(far_t, 0.016f);
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
     commit_masked_hits(q, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals);
@@ -425,7 +451,7 @@ bool trace_secondary_bounce(
         float3 raw_n;
         bool hit_sdf = false;
         if (hdr[0].flags != 0u) {
-            hit_sdf = gi_trace(scene, ro, rd, 64.0f, 64.0f, false, t, slot, raw_n);
+            hit_sdf = gi_trace(scene, ro, rd, far_t, far_t, false, t, slot, raw_n);
         }
         if (hit_sdf) {
             float3 p, hn;
@@ -462,6 +488,12 @@ bool trace_secondary_bounce(
         }
     }
 #endif
+    if (voxel != VOXEL_NONE) {
+        out_dist = far_t;
+        out_hit_n = voxel_n;
+        out_rad = voxel_bounce_radiance(voxel, ro + rd * far_t, voxel_n, rd, sun, sun_scale);
+        return true;
+    }
     out_rad = sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, rpc.bda_sirius_globals, false);
     return false;
 }
@@ -556,7 +588,10 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
 #ifdef USE_HW_RAY_QUERY
     float3 ro = P + N * 0.03f;
 #else
-    float3 ro = gi_origin(sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals), P, N);
+    float3 ro = P + N * 0.02f; // the distance field holds no voxels, and an offset of its size could cross one
+    if ((prim_meta.flags & INSTANCE_VOXEL_ARGB) == 0u) {
+        ro = gi_origin(sdf_scene(rpc.bda_sdf_clipmap, rpc.bda_instances, rpc.bda_inst_meta, rpc.bda_mesh_assets, rpc.bda_sirius_globals), P, N);
+    }
 #endif
 
     uint64_t ext_bda = has_g ? rpc.bda_sirius_globals[0].bda_radiance_staging : 0ULL;

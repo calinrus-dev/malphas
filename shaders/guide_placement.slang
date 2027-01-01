@@ -82,10 +82,9 @@ bool screen_probe(
                    int(vp_y) + clamp(int(uv_tile.y * float(vp_h)), 0, int(vp_h) - 1));
     uint2 vis = g_vis_buffer.Load(int3(px, 0));
     entity_id = vis.x;
-    if (entity_id == 0u || (entity_id & (VIS_ENTITY_EDITOR_GIZMO_BIT | VIS_ENTITY_GPU_SWARM_BIT)) != 0u ||
-        !visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, entity_id, inst_idx) || inst_idx >= inst_cap) {
-        return false;
-    }
+    if (!visibility_slot(spc.bda_sirius_globals, spc.bda_inst_meta, entity_id, inst_idx)) return false;
+    // Of the slots past the scene, only the external voxels take part in the light.
+    if (inst_idx >= inst_cap && (spc.bda_inst_meta[inst_idx].flags & INSTANCE_VOXEL_ARGB) == 0u) return false;
     float2 ndc_p = ((float2(px) + 0.5f - float2(float(vp_x), float(vp_y))) / float2(float(vp_w), float(vp_h))) * 2.0f - 1.0f;
     return reconstruct_vis_probe(inst_idx, vis.y & 0x003FFFFFu, ndc_p, p, n);
 }
@@ -116,9 +115,7 @@ void bounce_probe(uint inst_cap, inout uint inst_idx, inout float3 p, inout floa
     uint hit_inst, hit_mat;
     float3 hit_p, hit_n, uv_lod;
     if (!trace_scene_ray(p + n * 0.032f, rd, inst_idx, inst_cap, hit_inst, hit_p, hit_n, hit_mat, uv_lod)) return;
-    SiriusSurfaceHit hit = sirius_load_secondary_surface(
-        spc.bda_sirius_globals, spc.bda_inst_meta[hit_inst].entity_id, hit_mat, uv_lod.xy, max(uv_lod.z, 2.0f), uv_lod.z
-    );
+    SiriusSurfaceHit hit = guide_surface(hit_inst, hit_mat, uv_lod);
     float3 front_n;
     if (!sirius_resolve_hit_normal(hit_n, rd, hit.mat_flags, front_n)) return;
     inst_idx = hit_inst;

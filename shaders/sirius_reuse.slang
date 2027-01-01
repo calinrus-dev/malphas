@@ -6,6 +6,7 @@
 #include "alpha_mask.slang"
 #include "emission.slang"
 #include "sirius_common.slang"
+#include "voxel_grid.slang"
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -95,7 +96,8 @@ bool sirius_spatial_vis_unoccluded(float3 x, float3 n, float3 dir, float dist) {
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
-    return (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return false;
+    return !voxels_occlude(rpc.bda_sirius_globals, ray.Origin, ray.Direction, ray.TMax);
 }
 #endif
 

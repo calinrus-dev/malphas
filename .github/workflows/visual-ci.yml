@@ -46,6 +46,8 @@ on:
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_text_latin1.py"
+      - "tests/*voxel_grid*"
+      - "tests/test_voxel_lighting.py"
       - "tests/test_viewport_capture.py"
       - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
@@ -93,6 +95,8 @@ on:
       - "tests/test_visual_regression.py"
       - "tests/test_particles.py"
       - "tests/test_text_latin1.py"
+      - "tests/*voxel_grid*"
+      - "tests/test_voxel_lighting.py"
       - "tests/test_viewport_capture.py"
       - "tests/test_user_journey.py"
       - ".github/workflows/visual-ci.yml"
@@ -154,7 +158,7 @@ jobs:
           pixi run --frozen build-editor
           pixi run --frozen bake-showcase
 
-      - name: Run the guide BVH and SDF clipmap probes
+      - name: Run the guide BVH, voxel grid and SDF clipmap probes
         run: |
           pixi run --frozen tests/check_guide.sh
           PATH=/usr/bin:/bin cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal -Ideps/phoenix/pal \
@@ -163,6 +167,9 @@ jobs:
 
       - name: Run visual regression unit and live Lavapipe tests
         run: python3 -m unittest -v tests/test_visual_regression.py tests/test_particles.py
+
+      - name: Shade the voxels of a project, also with ray query
+        run: python3 -m unittest -v tests/test_voxel_lighting.py
 
       - name: Test the golden master gate against recorded RTX 3070 Ti metrics
         run: python3 -m unittest -v tests/test_golden_gate.py

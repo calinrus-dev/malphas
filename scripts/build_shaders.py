@@ -71,6 +71,7 @@ TARGETS = (
     ("shaders/forward_alpha.slang", "fs_forward_alpha", "fragment", "forward_alpha.frag.spv", (), False),
     ("shaders/gpu_swarm.slang", "cs_swarm_init", "compute", "gpu_swarm_init.comp.spv", (), False),
     ("shaders/gpu_swarm.slang", "cs_swarm_step", "compute", "gpu_swarm_step.comp.spv", (), False),
+    ("shaders/voxel_grid.slang", "cs_voxel_grid", "compute", "voxel_grid.comp.spv", ("-DVOXEL_GRID_BUILD=1",), False),
     ("shaders/particles_vfx.slang", "cs_particles_emit", "compute", "particles_emit.comp.spv", (), False),
     ("shaders/particles_vfx.slang", "cs_particles_step", "compute", "particles_step.comp.spv", (), False),
     ("shaders/particles_vfx.slang", "vs_particles", "vertex", "particles.vert.spv", (), False),

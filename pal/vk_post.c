@@ -398,7 +398,9 @@ uint64_t malphas_vk_post_update_frame_ext(
     ext->pad[0]             = malphas_vk_ibl_tex_slot(r);
     ext->pad[1]             = malphas_vk_ibl_mip_count(r);
     ext->flags              = (p->lut_bank.hdr.flags != 0u) ? 1u : 0u;
-    memcpy((uint8_t*)ext + sizeof(FrameExt320GPU), &p->lut_bank.hdr, sizeof(LutBankHeaderGPU));
+    LutBankHeaderGPU bank = p->lut_bank.hdr;
+    bank.bda_voxel_grid = malphas_vk_swarm_follow_grid(r, cam->cam_local_m);
+    memcpy((uint8_t*)ext + sizeof(FrameExt320GPU), &bank, sizeof(bank));
     return p->buf_frame_ext[fi].bda;
 }
 
