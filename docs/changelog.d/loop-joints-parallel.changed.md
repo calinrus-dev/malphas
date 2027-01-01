@@ -1,1 +1,0 @@
-- Physics: threads share the ball joints of large nets and cloth-like grids, from 512 joints in loops on. The result still has the same bits with any number of threads, but such a net no longer moves bit for bit as in the last release. Rebuild project systems, because the layout of `PhysicsJointBank` changed.

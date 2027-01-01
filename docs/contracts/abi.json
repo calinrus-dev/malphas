@@ -1,6 +1,6 @@
 {
   "version": 6,
-  "released": 5,
+  "released": 6,
   "hash": "0x82329188B2F6F29B",
   "submodules": {"deps/stolas": "bdcae602e7a6485823cf808509457cf44b492da7"},
   "structs": {

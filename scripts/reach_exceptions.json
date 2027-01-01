@@ -168,7 +168,7 @@
     ]
   },
   "demo:minimal-3d": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Only examples/minimal_3d and examples/sim_batch use App, State, Plugin, and typed World methods.",
     "symbols": [
       "packages/ecs/access.mojo:CoreData",
@@ -247,7 +247,7 @@
     ]
   },
   "demo:procgen-nav": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Only samples/procgen_nav_terrain uses procedural noise, terrain, and spline builders.",
     "symbols": [
       "packages/nav/grid.mojo:NavGrid.bake_heights",
@@ -277,7 +277,7 @@
     ]
   },
   "demo:sim-batch": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Only examples/sim_batch uses vectorized batch physics and sphere helpers.",
     "symbols": [
       "packages/physics/batch.mojo:ActionKind",
@@ -290,7 +290,7 @@
     ]
   },
   "methods:behavior": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under behavior on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/behavior/blackboard.mojo:Blackboard.get_f32",
@@ -419,7 +419,7 @@
     ]
   },
   "methods:input": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/input/input.mojo:InputActionMap.action_buffered",
@@ -431,7 +431,7 @@
     ]
   },
   "methods:math": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under math on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/math/mat4.mojo:Mat4f.from_mat3x4",
@@ -456,7 +456,7 @@
     ]
   },
   "methods:nav": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under nav on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/nav/crowd.mojo:NavCrowd.needs_path",
@@ -464,7 +464,7 @@
     ]
   },
   "methods:physics": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under physics on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/physics/character.mojo:CharacterState.can_stand_up",
@@ -485,7 +485,7 @@
     ]
   },
   "methods:sirius": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under sirius on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/sirius/light_guide.mojo:LightGuideCell.accumulate_ema",
@@ -504,14 +504,14 @@
     ]
   },
   "methods:tween": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under tween on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/tween/pool.mojo:TweenDesc.total_s"
     ]
   },
   "methods:vfs": {
-    "until": "0.5.0",
+    "until": "0.7.0",
     "reason": "Public methods and helpers under vfs on product-live structs that no product calls yet. Wire to a product or retire.",
     "symbols": [
       "packages/vfs/archive.mojo:MpakReader.slice_span",

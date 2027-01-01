@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+The migration guide lists what a project, a tool or a C client has to change [from v0.4](docs/MIGRATION.md#v04-to-v05).
+
+### Added
+- Assets: reload changed `.glb` and `.wav` files in the open scene in Workbench and Player without reopening the scene.
+- Audio: `sim_play_music` plays loose `.wav` files of any length from disk. A song no longer has to fit in the 32 MiB of the clips, and its first play no longer reads the whole file in one frame. Music inside an `.mpak` still loads whole.
+
+### Changed
+- Physics: threads share the ball joints of large nets and cloth-like grids, from 512 joints in loops on. The result still has the same bits with any number of threads, but such a net no longer moves bit for bit as in the last release. Rebuild project systems, because the layout of `PhysicsJointBank` changed.
+- HUD: the Player and Workbench Play draw HUD text from the font atlas with proportional letters, and packed games ship `assets/ui_atlas.mui`. Text widths and the line pitch change, so size panels with `measure_text_ascii` and rebuild project systems with the engine.
+- Projects: `malphas pack` without a folder packs the project in the current one. If `pal_win32.exe`, another input of the bundle, or both `mojo` and Pixi are missing, the error says where to get them.
+- Packaging: every bundle with `ui_atlas.mui` also ships `THIRD_PARTY_NOTICES.md`, with the SIL Open Font License of the Fira Sans glyphs in it. Keep that file when you redistribute a packed game.
+- Workbench: a library reload keeps the size of the font atlas when its file is gone, and the renderer keeps the last atlas when it has no memory for a new one.
+- Assets: a changed `.glb` that reloads without enough memory is logged and keeps its last version. Its objects no longer turn into cubes.
+- Scenes: a scene holds 65,535 entities instead of 4,095, and its snapshot 64 MiB instead of 4 MiB. A `.glb` file can have 65,535 objects. The Player and Workbench log when a running scene is full. History keeps up to 32 steps within 512 MiB. Rebuild hosts, cores and project systems together, because the host ABI is now version 6.
+
 ## [0.4.0] - 2026-12-31
 
 `v0.3.0` shipped without a section of its own, so this one has the changes since `v0.2.1`. The migration guide lists what a project, a tool or a C client has to change [from v0.3](docs/MIGRATION.md#v03-to-v04) and [from v0.2](docs/MIGRATION.md#v02-to-v03).
@@ -178,7 +195,7 @@ The [migration guide](docs/MIGRATION.md#v01-to-v02) lists what a project, a tool
 - **Windows installer:** `install.ps1` leaves a `runtime` folder that is not its own alone, and keeps variables in the user PATH.
 - **C SDK:** wrong error values, a plane that launched bodies and a growing world that lost capacity.
 
-## [0.1.0] — 2026-12-21
+## [0.1.0] - 2026-12-21
 
 Initial public preview release of Malphas: a freestanding Mojo 1.3.0 simulation core paired with a C11 Vulkan 1.3 platform layer, 10 standalone libraries, Malphas Workbench, zero-editor Malphas Player, and cross-platform packaging.
 
