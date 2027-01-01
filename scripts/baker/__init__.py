@@ -5,7 +5,7 @@ from .gltf_loader import load_gltf_or_glb, load_gltf_or_glb_instanced
 from .gltf_math import (
     _collect_material_texcoords,
     _decode_accessor,
-    _decode_joint_keys,
+    _decode_clip_keys,
     _gltf_default_material,
     _is_identity_mat4,
     _mat4_cofactor_normals,

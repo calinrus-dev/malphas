@@ -23,6 +23,7 @@ static size_t         g_wav_size;
 #define fprintf(...) ((void)0) /* one line for each accepted skin */
 #include "../pal/vk_skin.c"
 #undef fprintf
+#include "../pal/vk_skin_instances.c"
 #include "vk_tex.h"
 #include "mutation.h"
 
@@ -55,6 +56,12 @@ VkShaderModule malphas_vk_load_spv_module(MalphasVkRenderer* r, const char* dir,
 void malphas_vk_rt_refit_blases(MalphasVkRenderer* r, VkCommandBuffer cb, const uint32_t* meshes, uint32_t count) {
     (void)r; (void)cb; (void)meshes; (void)count;
 }
+int32_t malphas_vk_rt_build_posed(MalphasVkRenderer* r, VkCommandBuffer cb, PosedBlas* blas, uint32_t count, BdaBuffer* scratch) {
+    (void)r; (void)cb; (void)blas; (void)count; (void)scratch;
+    return 0;
+}
+void malphas_vk_rt_swap_posed(MalphasVkRenderer* r, uint32_t mesh, PosedBlas* blas) { (void)r; (void)mesh; (void)blas; }
+void malphas_vk_rt_destroy_posed(MalphasVkRenderer* r, PosedBlas* blas) { (void)r; (void)blas; }
 
 uint32_t phx_audio_spsc_push(PhxAudioSpscView* ring, const void* items, uint32_t count) { (void)ring; (void)items; return count; }
 
@@ -180,13 +187,27 @@ static int load_pack(const char* path, const uint8_t* skin, size_t skin_size, co
         }
         for (uint32_t c = 0u; clip && c < clip->channel_count; ++c) {
             const ManimChannel16* ch = &clip->channels[c];
-            CHECK(ch->target_path <= 2u && ch->key_count - 1u < clip->keyframe_count
+            CHECK(ch->target_path <= 4u && ch->key_count - 1u < clip->keyframe_count
                 && ch->key_offset <= clip->keyframe_count - ch->key_count, "channel out of range");
         }
         CHECK(m->morph_target_count <= MALPHAS_SKIN_MAX_MORPHS, "too many morph targets");
+        for (uint32_t t = 0u; t < m->morph_target_count; ++t) {
+            const float shown = m->morph_weights[t], baked = m->baked_weights[t];
+            CHECK(shown >= -2.0f && shown <= 2.0f, "a weight of the pack is out of range");
+            CHECK(shown == baked || !(baked >= -2.0f && baked <= 2.0f), "a valid weight of the pack changed");
+        }
+        r.skin->pipe = 1u; /* no slot is described without a pipeline */
+        MalphasSkinDesc desc;
+        CHECK(render_skin_describe(&r, 0u, &desc) == 0 && desc.morph_target_count == m->morph_target_count, "the slot is not described");
+        CHECK((desc.morph_weights_ptr != 0u) == (m->morph_target_count > 0u), "only morph targets have weights");
         if (m->morph_target_count) {
             read_all(m->buf_morph_pos.mapped, (size_t)m->morph_target_count * VERTICES * 12u);
             read_all(m->buf_morph_nrm.mapped, (size_t)m->morph_target_count * VERTICES * 12u);
+            const float upload[MALPHAS_SKIN_MAX_MORPHS] = {1.25f, 1.25f, 1.25f, 1.25f, 1.25f, 1.25f, 1.25f, 1.25f};
+            CHECK(malphas_vk_skin_set_morph_weights(&r, 0u, upload, m->morph_target_count) == 0
+                && memcmp(m->morph_weights, upload, m->morph_target_count * sizeof(float)) == 0, "the weights are not uploaded");
+            CHECK(memcmp((const void*)(uintptr_t)desc.morph_weights_ptr, skin + sizeof(MmorphHeader32),
+                m->morph_target_count * sizeof(float)) == 0, "the described weights are not those of the pack");
         }
         for (uint32_t step = 0u; m->joint_count && step < 4u; ++step) {
             skin_eval_palette(m, clip, 0.4f * (float)step, (float*)m->buf_palette[0].mapped);
@@ -199,6 +220,24 @@ static int load_pack(const char* path, const uint8_t* skin, size_t skin_size, co
 static int load_mskin(const uint8_t* data, size_t size) { return load_pack("skin/0.mskin", data, size, NULL, 0u); }
 static int load_mmorph(const uint8_t* data, size_t size) { return load_pack("morph/0.mmorph", data, size, NULL, 0u); }
 static int load_manim(const uint8_t* data, size_t size) { return load_pack("skin/0.mskin", g_skin, sizeof(g_skin), data, size); }
+
+static int check_morph_limit(void) {
+    const float weights[4] = {3.0f, -3.0f, NAN, 0.5f};
+    for (uint32_t targets = MALPHAS_SKIN_MAX_MORPHS; targets <= MALPHAS_SKIN_MAX_MORPHS + 1u; ++targets) {
+        const MmorphHeader32 header = {
+            .magic = MALPHAS_MMORP_MAGIC_U64, .version = MALPHAS_ASSET_VERSION_U32, .target_count = targets, .vertex_count = VERTICES
+        };
+        const size_t size = sizeof(header) + (size_t)targets * (4u + 2u * VERTICES * 12u);
+        uint8_t* file = (uint8_t*)calloc(1u, size);
+        CHECK(file != NULL, "out of memory");
+        memcpy(file, &header, sizeof(header));
+        memcpy(file + sizeof(header), weights, sizeof(weights));
+        const int loaded = load_mmorph(file, size);
+        free(file);
+        CHECK(loaded == (targets == MALPHAS_SKIN_MAX_MORPHS), "the limit of morph targets moved");
+    }
+    return 0;
+}
 
 static int load_wav(const uint8_t* data, size_t size) {
     PhxAudioSpscView ring = {.slot_bytes = 2u * sizeof(float)};
@@ -336,7 +375,7 @@ int main(void) {
 
     struct { ManimHeader32 header; ManimChannel16 channels[2]; float times[KEYS]; float values[KEYS][4]; } manim = {
         {MALPHAS_MANIM_MAGIC_U64, MALPHAS_ASSET_VERSION_U32, 2u, KEYS, 1.0f, 1u, 0u},
-        {{0u, 1u, 0u, 2u}, {1u, 0u, 2u, 2u}},
+        {{0u, 1u, 0u, 2u}, {1u, 4u, 2u, 2u}},
         {0.0f, 1.0f, 0.0f, 1.0f},
         {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f}, {1.0f, 2.0f, 3.0f, 0.0f}}
     };
@@ -363,6 +402,7 @@ int main(void) {
         || mutate("mskin", load_mskin, g_skin, sizeof(g_skin), sizeof(MskinHeader32) + 4u * JOINTS, rounds)
         || mutate("manim", load_manim, (const uint8_t*)&manim, sizeof(manim), sizeof(manim.header) + sizeof(manim.channels), rounds)
         || mutate("WAV", load_wav, wav, sizeof(wav), 44u, rounds)) return 1;
+    if (check_morph_limit() != 0) return 1;
     if (reject_newer("mpak", load_mpak, (const uint8_t*)&mpak, sizeof(mpak))
         || reject_newer("mmesh", load_mmesh, (const uint8_t*)&mmesh, sizeof(mmesh))
         || reject_newer("mmat", load_mmat, (const uint8_t*)&mmat, sizeof(mmat))

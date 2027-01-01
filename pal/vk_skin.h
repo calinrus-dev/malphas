@@ -59,15 +59,15 @@ typedef struct ManimHeader32 {
 MALPHAS_STATIC_ASSERT(sizeof(ManimHeader32) == 32, "ManimHeader32 must be 32 bytes");
 
 typedef struct ManimChannel16 {
-    uint32_t joint_index;
-    uint32_t target_path;  /* 0 = translation, 1 = rotation, 2 = scale */
+    uint32_t joint_index;  /* of paths 3 and 4, the mesh index in the pack */
+    uint32_t target_path;  /* 0 = translation, 1 = rotation, 2 = scale, 3 = morph weights 0-3, 4 = morph weights 4-7 */
     uint32_t key_offset;
     uint32_t key_count;
 } ManimChannel16;
 MALPHAS_STATIC_ASSERT(sizeof(ManimChannel16) == 16, "ManimChannel16 must be 16 bytes");
 
 static inline int32_t malphas_manim_channel_valid(const ManimChannel16* ch, uint32_t keyframe_count) {
-    if (!ch || ch->target_path > 2u || ch->key_count == 0u) return 0;
+    if (!ch || ch->target_path > 4u || ch->key_count == 0u) return 0;
     if (ch->key_count > keyframe_count || ch->key_offset > keyframe_count - ch->key_count) return 0;
     return 1;
 }

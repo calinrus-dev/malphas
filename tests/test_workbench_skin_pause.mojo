@@ -16,13 +16,14 @@ from test_core import (
     _make_empty_frame, _mock_read_file, _mock_write_file, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end,
 )
 from test_skin_runtime import (
-    OFF_CALLS, OFF_MORPH_CALLS, OFF_MORPH_W, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
+    OFF_CALLS, OFF_MORPH_CALLS, OFF_MORPH_W, OFF_PACK_W, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
 )
 from test_workbench_documents import agent_command, command
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
 from workbench.commands import (
-    CMD_ANIM_CUE, CMD_ERR_INVALID_ENTITY, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_SET_TRANSFORM, EditorCommand, editor_dispatch_command,
+    CMD_ANIM_CUE, CMD_ERR_INVALID_ENTITY, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REMOVE_COMPONENT, CMD_RESET_PROPERTIES,
+    CMD_SET_FIELD_F32, CMD_SET_TRANSFORM, EditorCommand, editor_dispatch_command,
 )
 from workbench.state import EDITOR_MODE_PAUSED, EditorWorldState
 
@@ -112,11 +113,45 @@ def check_cues(mut s: EditorWorldState, mut f: FrameState, place: Vec3f) raises:
     keep(tables)
 
 
+def check_paused_weights(mut s: EditorWorldState, mut f: FrameState, mock: Int) raises:
+    """A field, Reset and Remove show without a tick, and then the weights are those of the pack again."""
+    var shown = _f32p(mock, OFF_MORPH_W)
+    var ticks = s.clock.ticks
+    var wanted: List[Tuple[Float32, Float32]] = [(Float32(-0.5), Float32(0.5)), (Float32(0.0), Float32(0.0)), (Float32(0.25), Float32(0.0))]
+    for step in range(3):
+        var uploads = _u32p(mock, OFF_MORPH_CALLS)[]
+        var cmd = EditorCommand.make([CMD_SET_FIELD_F32, CMD_RESET_PROPERTIES, CMD_REMOVE_COMPONENT][step])
+        cmd.entity_id = s.selected_entity_id
+        cmd.arg0 = UInt32(rhi_lookup_scene_comp_ids(s.ecs).morphs_cid)
+        cmd.f0 = -0.5
+        assert_true(editor_dispatch_command(s, f, cmd, _test_alloc_pages, _test_free_pages).ok)
+        _ = draw(s, f)
+        assert_equal((shown[], shown[unsafe_offset=1]), wanted[step])
+        assert_equal((s.clock.ticks, _u32p(mock, OFF_MORPH_CALLS)[]), (ticks, uploads + 1))
+
+
+def check_paused_removal(mut s: EditorWorldState, mut f: FrameState, mock: Int) raises:
+    """Without Animation, the weights that went with it leave the screen without a tick."""
+    var shown = _f32p(mock, OFF_MORPH_W)
+    assert_true(command(s, f, CMD_PLAY_TOGGLE))
+    assert_true(agent_command(s, f, '{"tool":"set_animation","slot":0,"action":3,"value":1,"weight":0.5}'))
+    _ = draw(s, f)
+    assert_equal((shown[], shown[unsafe_offset=1]), (Float32(0.25), Float32(0.5)))
+    var ticks = s.clock.ticks
+    var cmd = EditorCommand.make(CMD_REMOVE_COMPONENT)
+    cmd.entity_id = s.selected_entity_id
+    cmd.arg0 = UInt32(rhi_lookup_scene_comp_ids(s.ecs).animator_cid)
+    assert_true(editor_dispatch_command(s, f, cmd, _test_alloc_pages, _test_free_pages).ok)
+    _ = draw(s, f)
+    assert_equal((shown[], shown[unsafe_offset=1], s.clock.ticks), (Float32(0.25), Float32(0.0), ticks))
+
+
 def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
     assert_equal(editor_world_init(s, _test_alloc_pages, _test_free_pages), Int32(0))
     var mock = _make_mock_state()
+    _f32p(mock, OFF_PACK_W)[] = 0.25
     var tbl = 0
     var addr = 0
     _ = _make_frame(mock, tbl, addr)
@@ -149,7 +184,9 @@ def main() raises:
     assert_true(agent_command(s, f, '{"tool":"set_animation","slot":0,"action":3,"value":1,"weight":0.5}'))
     assert_equal(draw(s, f), time)
     assert_equal((s.clock.ticks, _u32p(mock, OFF_MORPH_CALLS)[]), (ticks, uploads + 1))
-    assert_equal(_f32p(mock, OFF_MORPH_W)[unsafe_offset=1], Float32(0.5))
+    # The first edit keeps the other weight of the pack.
+    assert_equal((_f32p(mock, OFF_MORPH_W)[], _f32p(mock, OFF_MORPH_W)[unsafe_offset=1]), (Float32(0.25), Float32(0.5)))
+    check_paused_weights(s, f, mock)
     assert_equal(_u32p(mock, OFF_CALLS)[], calls)
     s.ai.writes_locked = 1
     assert_true(not agent_command(s, f, '{"tool":"play_step"}'))
@@ -161,6 +198,7 @@ def main() raises:
     assert_equal(draw(s, f), next_time)
     assert_true(command(s, f, CMD_PLAY_TOGGLE))
     assert_true(draw(s, f) > next_time)
+    check_paused_removal(s, f, mock)
     assert_true(command(s, f, CMD_PLAY_STOP))
 
     var animator = SceneAnimator.default(0)

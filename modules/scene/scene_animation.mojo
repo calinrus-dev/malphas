@@ -58,7 +58,8 @@ struct AnimBlend(Copyable, Movable, TrivialRegisterPassable, PersistedComponent)
 
 @fieldwise_init
 struct MorphWeights(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
-    """How far each blend shape of the skin goes. Without it the weights of the asset pack stay."""
+    """How far each blend shape of the skin goes, in place of the clip. Without it the clip that plays sets the weights, and
+    those without a channel stay as in the asset pack."""
     comptime COMPONENT_NAME: StaticString = "malphas.MorphWeights"
     var w0: Float32
     var w1: Float32

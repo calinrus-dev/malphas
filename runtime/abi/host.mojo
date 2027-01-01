@@ -1,5 +1,6 @@
 from std.benchmark import keep
 from std.memory import OpaquePointer
+from std.reflection import reflect
 from std.sys import size_of
 from std.utils import StaticTuple
 
@@ -370,8 +371,7 @@ struct AnimClipDesc(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct SkinDesc(TrivialRegisterPassable):
-    """56-byte read-only description of one GPU-skinned / morph-target mesh slot (mirrors MalphasSkinDesc)."""
+struct SkinDesc(TrivialRegisterPassable):  # 64 bytes, read-only: one skinned or morphed mesh slot (mirrors MalphasSkinDesc)
     var mesh_index: UInt32
     var joint_count: UInt32
     var vertex_count: UInt32
@@ -382,10 +382,10 @@ struct SkinDesc(TrivialRegisterPassable):
     var clip_count: UInt32
     var morph_target_count: UInt32
     var clips_ptr: UInt64
+    var morph_weights_ptr: UInt64  # Valid until `skin_generation` changes, like the other pointers
 
     @staticmethod
-    def zero() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    def zero() -> Self: return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
 @fieldwise_init
@@ -830,7 +830,7 @@ def verify_abi_sizes():
     comptime assert size_of[FileEntry]() == 80, "FileEntry must be 80 bytes"
     comptime assert size_of[FileTable]() == 32, "FileTable must be 32 bytes"
     comptime assert size_of[AnimClipDesc]() == 40, "AnimClipDesc must be 40 bytes"
-    comptime assert size_of[SkinDesc]() == 56, "SkinDesc must be 56 bytes"
+    comptime assert size_of[SkinDesc]() == 64 and reflect[SkinDesc].field_offset[name="morph_weights_ptr"]() == 56, "SkinDesc must be 64B with morph_weights_ptr at 56"
     comptime assert size_of[VoxelInstance32]() == 32, "VoxelInstance32 must be 32 bytes"
     comptime assert size_of[SwarmTable]() == 32, "SwarmTable must be 32 bytes"
     comptime assert size_of[ParticleEmitter]() == 80, "ParticleEmitter must be 80 bytes"

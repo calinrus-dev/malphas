@@ -5,7 +5,10 @@ from std.benchmark import keep
 from std.memory import OpaquePointer
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
-from abi.host import EVENT_KEY, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE, FRAME_FLAG_PROJECT, FrameState, GpuTelemetry, MESH_POOL_BUILTIN
+from abi.host import (
+    EVENT_KEY, EVENT_POINTER_BTN, EVENT_POINTER_MOV, EVENT_TEXT_CHAR, KEY_BACKSPACE, FRAME_FLAG_PROJECT, FrameState,
+    GpuTelemetry, MESH_POOL_BUILTIN, MOUSE_LEFT, MOUSE_RELEASE_BIT,
+)
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose, skin_runtime_posed
 from anim_runtime.skin_runtime import (
     SKIN_RUNTIME_MAX_INSTANCES, _graph_at, skin_runtime_fsm_trigger, skin_runtime_get_slot, skin_runtime_release,
@@ -17,17 +20,21 @@ from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_typed import ecs_get_typed, ecs_set_typed
 from renderer.planner import DirtyXformPacket
-from scene.scene_animation import AnimCues, cue_tag
+from scene.scene_animation import AnimCues, MorphWeights, cue_tag
 from scene.scene_components import ANIM_COMP_FLAG_FSM, ANIM_COMP_TRIGGER_NONE, SceneAnimator, rhi_lookup_scene_comp_ids
 from scene_fixtures import disk_io, disk_remove_dir, disk_temp_dir, disk_write, run
 from sim_runtime import ProjectIo, sim_change_scene
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
-from test_skin_runtime import OFF_TAKES, STATE_BYTES, _make_frame, _make_mock_state, _test_free, _u32p
+from test_skin_runtime import (
+    OFF_CLIP_COUNT, OFF_PACK_W, OFF_TAKES, OFF_TARGETS, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_free, _u32p,
+    _write_morph_clip,
+)
 from test_workbench_inspector import _click, _label_at, _send, _tool
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.ai_bridge import ai_execute_tool_json
 from workbench.commands import (
-    CMD_ANIM_CUE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_SAVE_SCENE, CMD_UNDO, EditorCommand, editor_dispatch_command,
+    CMD_ANIM_CUE, CMD_LOAD_SCENE, CMD_PLAY_STOP, CMD_PLAY_TOGGLE, CMD_REDO, CMD_REMOVE_COMPONENT, CMD_SAVE_SCENE, CMD_UNDO,
+    EditorCommand, editor_dispatch_command,
 )
 from workbench.state_fmt import text_span
 from workbench.state import EditorWorldState
@@ -420,6 +427,84 @@ def check_first_frames(mut s: EditorWorldState, mut f: FrameState, instance: UIn
     assert_true(run(s, f, CMD_PLAY_STOP))
 
 
+def check_live_weights(mut s: EditorWorldState, mut f: FrameState, driver: UInt64, mock: Int, tbl: Int) raises:
+    """The first edit of a face that a clip moves keeps the weights on screen. Without the component the clip moves it again,
+    also after Undo and Redo, and in the saved scene."""
+    _write_morph_clip(mock, 3)
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tbl + 32)[] += 1
+    for _ in range(6): draw(s, f)
+    var pose = skin_runtime_pose(s.skin, driver)
+    var live = skin_runtime_get_slot(s.skin, pose).morph
+    assert_true(live[0] > 0.0 and live[0] < 0.25)
+    assert_equal(live[4], Float32(0.25))
+    assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(driver) + ',"action":3,"value":7,"weight":-1}'))
+    draw(s, f)
+    var edited = skin_runtime_get_slot(s.skin, pose).morph
+    for t in range(8): assert_equal(edited[t], live[t] if t < 7 else Float32(-1.0))
+
+    var object = Entity.from_raw(driver)
+    var remove = EditorCommand.make(CMD_REMOVE_COMPONENT)
+    remove.entity_id = driver
+    remove.arg0 = UInt32(rhi_lookup_scene_comp_ids(s.ecs).morphs_cid)
+    assert_true(editor_dispatch_command(s, f, remove, _test_alloc_pages, _test_free_pages).ok)
+    for step in range(4):
+        if step == 1: assert_true(run(s, f, CMD_UNDO))
+        if step == 2: assert_true(run(s, f, CMD_REDO))
+        if step == 3:
+            assert_true(run(s, f, CMD_SAVE_SCENE))
+            assert_true(run(s, f, CMD_LOAD_SCENE))
+        draw(s, f)
+        assert_equal(s.ecs.has[MorphWeights](object), step == 1, String("step ", step))
+        assert_true(s.ecs.has[SceneAnimator](object))
+        var last = skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, driver)).morph[7]
+        assert_equal(last, Float32(-1.0) if step == 1 else Float32(0.25), String("step ", step))
+
+
+def check_paused_drag(mut s: EditorWorldState, mut f: FrameState, driver: UInt64) raises:
+    """A weight that is dragged in the Inspector shows before the button is up, also in paused Play."""
+    assert_true(_tool(s, f, String('{"tool":"set_selection",') + object_arg(driver) + "}"))
+    for _ in range(2): assert_true(run(s, f, CMD_PLAY_TOGGLE))
+    assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(driver) + ',"action":3,"value":0,"weight":0.5}'))
+    draw(s, f)
+    draw(s, f)
+    var left = Float32(f.fb_width) - s.right_w
+    var title = _label_at(s, f, "Morph weights", left)
+    assert_true(title)
+    var label = _label_at(s, f, "W0", left, title.value()[1])
+    assert_true(label)
+    var x = left + s.right_w * 0.6
+    var y = label.value()[1]
+    _send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT, x, y)
+    _send(s, f, EVENT_POINTER_MOV, 0, x + 20, y)
+    var dragged = s.ecs.get[MorphWeights](Entity.from_raw(driver)).value().w0
+    assert_true(dragged > 0.5)
+    assert_equal(skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, driver)).morph[0], dragged)
+    _send(s, f, EVENT_POINTER_BTN, MOUSE_LEFT | MOUSE_RELEASE_BIT, x + 20, y)
+    assert_equal(s.clock.ticks, UInt64(0))
+    assert_true(run(s, f, CMD_PLAY_STOP))
+    draw(s, f)
+
+
+def check_card_limits(mut s: EditorWorldState, mut f: FrameState, driver: UInt64, mock: Int, tbl: Int) raises:
+    """The card shows all 8 weights and all 16 clips of a skin. The first edit of a weight keeps the others of the pack."""
+    _u32p(mock, OFF_TARGETS)[] = 8; _u32p(mock, OFF_CLIP_COUNT)[] = 16
+    for t in range(8): _f32p(mock, OFF_PACK_W)[unsafe_offset=t] = Float32(t) / 8.0
+    Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=tbl + 32)[] += 1
+    assert_true(_tool(s, f, String('{"tool":"set_selection",') + object_arg(driver) + "}"))
+    draw(s, f)
+    draw(s, f)
+    var left = Float32(f.fb_width) - s.right_w
+    for label in ["C15", "M0", "M7"]: assert_true(_label_at(s, f, label, left), String(label))
+    var button = _label_at(s, f, "C6", left).value()
+    _click(s, f, button[0], button[1])
+    assert_equal(animator(s, driver).clip_index, UInt32(6))
+    draw(s, f)
+    assert_true(_tool(s, f, String('{"tool":"set_animation",') + object_arg(driver) + ',"action":3,"value":7,"weight":-1}'))
+    draw(s, f)
+    var weights = skin_runtime_get_slot(s.skin, skin_runtime_pose(s.skin, driver)).morph
+    for t in range(8): assert_equal(weights[t], Float32(t) / 8.0 if t < 7 else Float32(-1.0))
+
+
 def main() raises:
     var track = _trk_begin()
     var dir = disk_temp_dir(); var other = disk_temp_dir(); var root = dir + "\0"
@@ -477,7 +562,10 @@ def main() raises:
     assert_true(run(s, f, CMD_SAVE_SCENE))
     check_first_frames(s, f, ids[0])
     check_paused_trigger(s, f, ids[0], ids[1])
+    check_live_weights(s, f, ids[1], mock, tbl)
+    check_paused_drag(s, f, ids[1])
     check_full_pool(s, f, ids[0], ids[1])
+    check_card_limits(s, f, ids[1], mock, tbl)
 
     skin_runtime_release(s.skin, f, _test_free_pages)
     editor_world_destroy(s, _test_free_pages)

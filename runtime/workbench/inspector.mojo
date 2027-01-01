@@ -27,7 +27,7 @@ from scene.scene_components import SceneCompIds, rhi_lookup_scene_comp_ids
 from scene.scene_refs import MeshAssetRef, ecs_get_mesh_asset
 from anim_runtime.skin_cues import skin_cue_clock, skin_cue_track
 from anim_runtime.skin_instances import skin_runtime_owner, skin_runtime_pose
-from anim_runtime.skin_runtime import skin_runtime_get_slot
+from anim_runtime.skin_runtime import SKIN_RUNTIME_MAX_MORPHS, skin_runtime_get_slot
 from animation.cues import AnimCue
 from workbench.anim_cues import anim_cues_card_extra_h, anim_cues_draw_section
 from scene.scene_state import scene_root
@@ -77,7 +77,8 @@ from workbench.commands import (
     EditorCommand,
     editor_dispatch_command,
 )
-from workbench.state import EditorWorldState
+from workbench.commands_scene import refresh_morphs
+from workbench.state import EDITOR_MODE_PAUSED, EditorWorldState
 from workbench.mesh_sources import object_mesh
 from workbench.inspector_sections import (
     draw_joint_status, draw_roles, parent_link, property_group, section_bar, section_id, shows_roles,
@@ -365,6 +366,8 @@ def draw_inspector_panel(
                     var asset = ecs_get_mesh_asset(state.ecs, eid).value()
                     ui_label_span(state.ui_ctx, ui_next_rect(state.ui_ctx, 0, th.scaled(22)), asset.file(), th.text_primary, th.font_sm)
                 draw_component_fields(state, traversal, match_title, frame, eid, cid, cids, alloc_fn, free_fn)
+                if state.mode == EDITOR_MODE_PAUSED:
+                    refresh_morphs(state, cid)  # A drag writes its preview without a command.
         if section < 0 and not state.inspector_input.filtering and not mask256.has(3) and eid != scene_root(state.ecs):
             # Groups and lights have no scale section. They turn what they hold, or aim.
             property_group(state, String("Rotation"), ICON_GIZMO_ROTATE)
@@ -472,17 +475,22 @@ def draw_inspector_panel(
     if state.skin.slot_count > 0 and pose < 0 and mask256.has(cids.animator_cid):
         ui_label(state.ui_ctx, ui_next_rect(state.ui_ctx, 0.0, th.scaled(24.0)), String("This object has no pose of its own"), th.text_muted)
     elif state.skin.slot_count > 0:
+        var clip_names: Array[StaticString, 16] = [
+            "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15",
+        ]
+        var morph_names: Array[StaticString, SKIN_RUNTIME_MAX_MORPHS] = ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7"]
         # The selected object if it has a pose, or else the driver of slot 0.
         var object = eid if pose >= 0 else INVALID_ENTITY
         var sl = skin_runtime_get_slot(state.skin, max(pose, 0))
-        var n_clips = min(Int(sl.desc.clip_count) if sl.desc.clip_count > 0 else 1, 4)
+        var n_clips = min(Int(sl.desc.clip_count), len(clip_names))
+        var clip_rows = (n_clips + 3) // 4 if n_clips > 1 else 0
         var owner = eid if pose >= 0 else skin_runtime_owner(state.ecs, state.skin, 0)  # Without one, no object can hold weights or cues.
         var driven = owner != INVALID_ENTITY
-        var n_morphs = min(Int(sl.desc.morph_target_count), 4) if driven else 0
+        var n_morphs = min(Int(sl.desc.morph_target_count), SKIN_RUNTIME_MAX_MORPHS) if driven else 0
         var places = Array[AnimCue, SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
         var track = skin_cue_track(state.ecs, owner, Span(places))
         var row_h = state.ui_ctx.theme.scaled(22.0)
-        var card_h = state.ui_ctx.theme.scaled(56.0) + (row_h + gap if n_clips > 1 else Float32(0.0)) + Float32(n_morphs) * (row_h + gap) + (anim_cues_card_extra_h(track.count, row_h, gap) if driven else Float32(0.0))
+        var card_h = state.ui_ctx.theme.scaled(56.0) + Float32(clip_rows + n_morphs) * (row_h + gap) + (anim_cues_card_extra_h(track.count, row_h, gap) if driven else Float32(0.0))
         var ar = ui_next_rect(state.ui_ctx, 0.0, card_h)
         ui_panel(state.ui_ctx, ar, state.ui_ctx.theme.bg_card, state.ui_ctx.theme.border_subtle, state.ui_ctx.theme.radius_md, 1)
         var ay = ar.y + state.ui_ctx.theme.scaled(5.0)
@@ -501,19 +509,20 @@ def draw_inspector_panel(
             sc.entity_id = object; sc.arg1 = 2; sc.f0 = sp_v; sc.merge_key = ui_id_u64(ui_id("anim_spd"), object)
             _ = editor_dispatch_command(state, frame, sc, alloc_fn, free_fn)
         ay += row_h + gap
-        if n_clips > 1:
-            var cw = (aw - gap * Float32(n_clips - 1)) / Float32(n_clips)
+        if clip_rows > 0:
+            var columns = min(n_clips, 4)
+            var cw = (aw - gap * Float32(columns - 1)) / Float32(columns)
             for ci in range(n_clips):
-                var lbl = String("C0") if ci == 0 else (String("C1") if ci == 1 else (String("C2") if ci == 2 else String("C3")))
-                if ui_button(state.ui_ctx, ui_id_u64(ui_id("anim_c"), UInt64(ci)), UiRect(ar.x + pad + Float32(ci) * (cw + gap), ay, cw, row_h), lbl, sl.active_clip == UInt32(ci)):
+                if ci > 0 and ci % 4 == 0: ay += row_h + gap
+                var cr = UiRect(ar.x + pad + Float32(ci % 4) * (cw + gap), ay, cw, row_h)
+                if ui_button(state.ui_ctx, ui_id_u64(ui_id("anim_c"), UInt64(ci)), cr, String(clip_names[ci]), sl.active_clip == UInt32(ci)):
                     var cc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
                     cc.entity_id = object; cc.arg1 = 1; cc.f0 = Float32(ci); cc.f1 = Float32(0.25)
                     _ = editor_dispatch_command(state, frame, cc, alloc_fn, free_fn)
             ay += row_h + gap
         for mi in range(n_morphs):
             var mw = sl.morph[mi]
-            var ml = String("M0") if mi == 0 else (String("M1") if mi == 1 else (String("M2") if mi == 2 else String("M3")))
-            if _anim_scrubber(state, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), ml, mw, -2.0, 2.0):
+            if _anim_scrubber(state, ui_id_u64(ui_id("anim_m"), UInt64(mi)), UiRect(ar.x + pad, ay, aw, row_h), String(morph_names[mi]), mw, -2.0, 2.0):
                 var mc = EditorCommand.make(CMD_SET_ANIM, CMD_SRC_HUMAN)
                 mc.entity_id = object; mc.arg1 = 3; mc.f0 = Float32(mi); mc.f1 = mw
                 mc.merge_key = ui_id_u64(ui_id_u64(ui_id("anim_m"), UInt64(mi)), object)

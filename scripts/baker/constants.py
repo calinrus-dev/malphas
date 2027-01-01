@@ -58,6 +58,7 @@ MAX_MESH_VERTICES = 1 << 20  # malphas_mmesh_parse in pal/vk_mesh.c
 MAX_MESH_INDICES = 1 << 22
 MAX_MESHLETS = 1 << 17
 MAX_INSTANCES = 1 << 16
+MAX_CLIPS = 16  # MALPHAS_SKIN_MAX_CLIPS in pal/vk_skin.h
 MAX_CLIP_CHANNELS = 2048  # Clip loader in pal/vk_skin.c
 MAX_CLIP_KEYS = 1 << 18
 MAX_ANIMATED_MESHES = 16  # MALPHAS_SKIN_MAX_SLOTS in pal/malphas_abi.h

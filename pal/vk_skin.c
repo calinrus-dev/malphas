@@ -351,7 +351,11 @@ int32_t malphas_vk_skin_load_from_mpak(MalphasVkRenderer* r, const MalphasMpakVi
                         return -3;
                     }
                     const uint8_t* mp = msl.data + sizeof(MmorphHeader32);
-                    memcpy(slot->morph_weights, mp, sz_w); mp += sz_w;
+                    memcpy(slot->baked_weights, mp, sz_w); mp += sz_w;
+                    for (uint32_t t = 0u; t < mh.target_count; ++t) { /* the range of an upload, and 0 for a NaN */
+                        const float w = slot->baked_weights[t];
+                        slot->morph_weights[t] = isnan(w) ? 0.0f : fminf(fmaxf(w, -2.0f), 2.0f);
+                    }
                     memcpy(slot->buf_morph_pos.mapped, mp, sz_d); mp += sz_d;
                     memcpy(slot->buf_morph_nrm.mapped, mp, sz_d);
                     slot->morph_target_count = mh.target_count;

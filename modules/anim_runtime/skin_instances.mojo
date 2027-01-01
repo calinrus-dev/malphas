@@ -3,7 +3,7 @@ from abi.host import HostRenderTable
 from anim_runtime.skin_anim_graph import SKIN_BONE_AUTO, SkinIkMode, skin_graph_set_blend
 from anim_runtime.skin_runtime import (
     SKIN_NO_SLOT, SKIN_RUNTIME_MAX_INSTANCES, SKIN_RUNTIME_MAX_SLOTS, SKIN_RUNTIME_POSES, SkinRuntime, _OFF_ROWS,
-    _block_span, _graph_at, _has_pose, _reset_pose, _set_instances, _slots, skin_runtime_clear_ik,
+    _block_span, _clip_morphs, _graph_at, _has_pose, _reset_pose, _set_instances, _slots, skin_runtime_clear_ik,
     skin_runtime_crossfade_clip, skin_runtime_enable_fsm, skin_runtime_fsm_trigger, skin_runtime_set_layer,
     skin_runtime_set_look_at_ik, skin_runtime_set_playback, skin_runtime_set_two_bone_ik,
 )
@@ -13,7 +13,7 @@ from ecs.planar_typed import ecs_get_typed
 from ecs.slab import COL_PACKED_META, COMP_DISABLED, COMP_PREFAB, COMP_RENDER, slab_col_u32, unpack_mesh_asset_id
 from ecs.world import ecs_get_planar_leaf_ptr
 from ecs.world_core import ecs_is_alive
-from math import TileF32, Vec3f
+from math import Vec3f
 from scene.scene_animation import AnimBlend, MorphWeights
 from scene.scene_components import (
     ANIM_COMP_FLAG_FSM, ANIM_COMP_FLAG_LAYER_ADDITIVE, ANIM_COMP_TRIGGER_NONE, SceneAnimator, rhi_lookup_scene_comp_ids,
@@ -67,7 +67,7 @@ def _inherit(mut rt: SkinRuntime, slot: Int, heir: Int):
     var old = slots[slot]
     var s = slots[heir]
     s.shown_slot = old.shown_slot; s.driven = old.driven; s.pose_dirty = 1
-    s.morph = old.morph; s.morph_held = old.morph_held; s.morph_dirty = old.morph_dirty
+    s.morph = old.morph; s.morph_held = old.morph_held; s.morph_dirty = old.morph_dirty; s.morph_stale = True
     slots[slot] = s
     slots[heir].owner = INVALID_ENTITY
     _graph_at(rt, slot)[] = _graph_at(rt, heir)[].copy()
@@ -141,8 +141,7 @@ def _send_instances(mut rt: SkinRuntime):
     for i in range(SKIN_RUNTIME_MAX_INSTANCES):
         ref s = slots[SKIN_RUNTIME_MAX_SLOTS + i]
         # The PAL gave a new row the weights that its slot has now, which can be later than those of the copy.
-        if s.shown_slot != list[i] and list[i] != SKIN_NO_SLOT and (s.morph_held or slots[Int(list[i])].morph_held):
-            s.morph_dirty = 1
+        if s.shown_slot != list[i]: s.morph_dirty = 1
         s.shown_slot = list[i]
 
 
@@ -196,9 +195,10 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: 
         ref s = _slots(rt)[slot]
         var eid = s.owner
         var held = world.get[MorphWeights](Entity.from_raw(eid))
-        var weights = held.value().lanes() if held else TileF32(0.0)
-        if weights.ne(s.morph).reduce_or() or (Bool(held) and not s.morph_held): s.morph_dirty = 1
-        s.morph = weights; s.morph_held = Bool(held)
+        if Bool(held) or s.morph_held:
+            var weights = held.value().lanes() if held else _clip_morphs(rt, slot)
+            if weights.ne(s.morph).reduce_or() or Bool(held) != s.morph_held: s.morph_dirty = 1
+            s.morph = weights; s.morph_held = Bool(held)
         if not ecs_get_typed[SceneAnimator](world.raw(), eid, cids.animator_cid, a):
             continue
 
@@ -214,6 +214,12 @@ def skin_runtime_sync_ecs(mut world: World, mut rt: SkinRuntime, take_triggers: 
         else:
             skin_runtime_enable_fsm(rt, slot, False)
             _ = skin_runtime_crossfade_clip(rt, slot, a.clip_index, a.blend_duration)
+        # After the change to the clip of a new owner, as an edit before the next show starts from these weights.
+        if s.morph_stale and not s.morph_held:
+            var weights = _clip_morphs(rt, slot)
+            if weights.ne(s.morph).reduce_or(): s.morph_dirty = 1
+            s.morph = weights
+        s.morph_stale = False
 
         var additive = (a.flags & ANIM_COMP_FLAG_LAYER_ADDITIVE) != 0
         skin_runtime_set_layer(rt, slot, a.layer_clip, a.layer_root_bone, a.layer_weight, additive)

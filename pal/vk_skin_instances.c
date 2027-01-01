@@ -122,9 +122,9 @@ static int32_t skin_set_instances(MalphasVkRenderer* r, const uint32_t* slots, u
 
 /* ---- MalphasHostRenderTable services (core-driven skeletal animation) ---- */
 
-static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_56b) {
+static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc) {
     const MalphasVkRenderer* r = (const MalphasVkRenderer*)ctx;
-    if (!out_desc_56b || slot >= malphas_vk_skin_active_count(r)) return -1;
+    if (!out_desc || slot >= malphas_vk_skin_active_count(r)) return -1;
     const SkinnedMeshSlot* m = &r->skin->meshes[slot];
     MalphasSkinDesc d;
     memset(&d, 0, sizeof(d));
@@ -138,7 +138,8 @@ static int32_t render_skin_describe(void* ctx, uint32_t slot, void* out_desc_56b
     d.clip_count         = r->skin->clip_count;
     d.morph_target_count = m->morph_target_count;
     d.clips_ptr          = r->skin->clip_count > 0u ? (uint64_t)(uintptr_t)r->skin->clip_descs : 0ULL;
-    memcpy(out_desc_56b, &d, sizeof(d));
+    d.morph_weights_ptr  = m->morph_target_count > 0u ? (uint64_t)(uintptr_t)m->baked_weights : 0ULL;
+    memcpy(out_desc, &d, sizeof(d));
     return 0;
 }
 

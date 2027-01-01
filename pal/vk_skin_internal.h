@@ -19,6 +19,7 @@ typedef struct SkinnedMeshSlot {
     BdaBuffer buf_morph_pos;
     BdaBuffer buf_morph_nrm;
     float     morph_weights[MALPHAS_SKIN_MAX_MORPHS];
+    float     baked_weights[MALPHAS_SKIN_MAX_MORPHS]; /* those of the pack, which no upload changes */
     float*    ext_palette;      /* optional Mojo malphas_animation Mat3x4[joint_count] override */
     uint32_t  ext_palette_bones;
     uint64_t  dst_pos_bda;
