@@ -7,7 +7,7 @@ from ecs.registry import CompMask256
 from ecs.world import ecs_get_telemetry, ecs_has_component
 from scene.scene_components import JOINT_COMP_HINGE, SceneCompIds
 from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_role_bindings
-from sim_runtime import sim_has_body, sim_joint_travel
+from sim_runtime import joint_holder, sim_has_body, sim_joint_travel
 from ui.ui import (
     ICON_CAMERA, ICON_CHILD, ICON_LIGHT, ICON_MATERIAL, ICON_GRID, ICON_COLOR_PICK, ICON_SPHERE,
     ICON_KEYS, ICON_RENDER, ICON_TRANSFORM, ICON_VELOCITY, UiRect, ui_button, ui_emit_icon_ctx, ui_id, ui_id_u64,
@@ -19,7 +19,7 @@ from workbench.commands import (
 )
 from workbench.hierarchy import editor_entity_icon_and_name
 from workbench.hierarchy_move import tree_parent
-from workbench.joints import JOINT_TARGET, joint_holder, joint_of
+from workbench.joints import JOINT_TARGET, joint_of
 from workbench.role_names import ROLE_NAME_SLOTS
 from workbench.state import EDITOR_MODE_EDIT, EditorWorldState
 from workbench.state_fmt import LabelText, text_span, ui_label_span, ui_text_field

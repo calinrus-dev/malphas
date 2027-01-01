@@ -275,14 +275,20 @@ def ecs_has_role_binding(world: World, role: UInt64) -> Bool:
     return ecs_role_bindings(world).find_slot(role) >= 0
 
 
-def ecs_resolve_role(world: World, role: UInt64) -> UInt64:
-    """Resolves a scene role to its live generation-exact entity, or INVALID_ENTITY if absent/stale."""
+def ecs_role_target(world: World, role: UInt64) -> UInt64:
+    """The live entity that the scene binds to `role`, also a hidden one, or INVALID_ENTITY."""
     var tbl = ecs_role_bindings(world)
     var slot = tbl.find_slot(role)
     guard slot >= 0 else:
         return INVALID_ENTITY
     var target = tbl.get_target(slot)
-    guard ecs_is_alive(world.raw(), target) else:
+    return target if ecs_is_alive(world.raw(), target) else INVALID_ENTITY
+
+
+def ecs_resolve_role(world: World, role: UInt64) -> UInt64:
+    """Resolves a scene role to its live generation-exact entity, or INVALID_ENTITY if absent/stale/not drawn."""
+    var target = ecs_role_target(world, role)
+    guard target != INVALID_ENTITY else:
         return INVALID_ENTITY
     var rec = world.raw().entities()[unsafe_offset=Int(entity_index(target))]
     guard rec.slab_ptr != 0 else:

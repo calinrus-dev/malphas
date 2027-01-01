@@ -8,12 +8,12 @@ Every x86-64 build of the engine cores, prebuilt or from source, targets `x86-64
 
 ### Linux x86-64
 
-Download `malphas-0.6.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
+Download `malphas-0.7.0-linux-x86_64.tar.gz` from the [releases](https://github.com/calinrus-dev/malphas/releases), extract it into a new directory and run the POSIX installer. There is no prebuilt macOS archive.
 
 ```bash
-mkdir malphas-0.6.0
-tar -xzf malphas-0.6.0-linux-x86_64.tar.gz -C malphas-0.6.0 --strip-components=1
-cd malphas-0.6.0
+mkdir malphas-0.7.0
+tar -xzf malphas-0.7.0-linux-x86_64.tar.gz -C malphas-0.7.0 --strip-components=1
+cd malphas-0.7.0
 ./install.sh
 ```
 
@@ -141,6 +141,7 @@ See the [Workbench guide](WORKBENCH.md) for scene authoring, live Play/Stop iter
 | `get_position(world, entity)`, `set_position(world, entity, at)`, `translate(world, entity, delta)` | Read, set or shift the position. |
 | `rotate_y(world, entity, radians)`, `set_yaw(world, entity, radians)` | Turn about Y, and stand upright at an angle. |
 | `set_scale(world, entity, scale)` | Set the size along each axis. |
+| `sim_spawn(world, "foe", at, yaw)` | [Copy the object](WORKBENCH.md#create-objects-while-the-game-runs) bound to a role, or return `None`. |
 
 `World` keeps the rest: `world.insert(entity, component)`, `world.despawn(entity)`, and state between ticks with `world.insert_resource(state)` and `world.resource[State]()`. The state can own memory, such as a `List`. A system that changes it and the world takes it out with `world.take_resource[State]()` and puts it back with `world.insert_resource(state^)`, which returns `False` without memory or with 64 other types in the world. A restart clears that state. A [change of scene](WORKBENCH.md#change-the-scene) also does, unless `State` has the `SessionState` trait. So does a live reload that changes the fields of `State`, and every live reload if `State` owns memory.
 
@@ -158,7 +159,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
 
 ### Test systems
 
-`malphas test` compiles and runs each `tests/test_*.mojo` in name order, from the project folder. New projects start with `test_gameplay.mojo` there, which runs `tick` over a small world. A test imports the systems folder by its name, as in `from systems import tick`, and any engine module, but no other folder of the project. `v0.6.0` does not have this command.
+`malphas test` compiles and runs each `tests/test_*.mojo` in name order, from the project folder. New projects start with `test_gameplay.mojo` there, which runs `tick` over a small world. A test imports the systems folder by its name, as in `from systems import tick`, and any engine module, but no other folder of the project.
 
 ```bash
 malphas test                      # every test at -O3 for the host CPU

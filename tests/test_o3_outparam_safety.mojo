@@ -53,9 +53,9 @@ def test_relations(mut state: EditorWorldState) raises:
     assert_equal(parent_of(state.ecs.raw(), root), 0, "parent_of a root")
     assert_true(has_children(state.ecs.raw(), root) and not has_children(state.ecs.raw(), child), "has_children")
     assert_true(turns_alone(state.ecs, child) and not turns_alone(state.ecs, root), "turns_alone")
-    var copy = _cmd_duplicate_entity(state, child, _alloc, _free)
+    var copy = _cmd_duplicate_entity(state, child)
     assert_equal(_stored_parent(state.ecs.raw(), copy), root, "parent of a duplicated child")
-    copy = _cmd_duplicate_entity(state, root, _alloc, _free)
+    copy = _cmd_duplicate_entity(state, root)
     assert_equal(_stored_parent(state.ecs.raw(), copy), INVALID_ENTITY, "parent of a duplicated root")
 
 

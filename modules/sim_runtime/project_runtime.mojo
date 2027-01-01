@@ -140,8 +140,9 @@ def _sim_shape(shape: UInt32, half: Vec3f, mesh: UInt32) -> Tuple[UInt32, Vec3f]
     return (SHAPE_BOX, half)
 
 
-def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
-    """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none."""
+def _sim_body_desc(world: World, idx: Int, ids: _BodyIds, hidden: Bool = False) -> Optional[BodyDesc]:
+    """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none.
+    With `hidden`, a disabled entity gives the body that it has once it is shown."""
     ref raw = world.raw()
     var rec = raw.entities()[unsafe_offset=idx]
     if not rec.is_alive() or rec.slab_ptr == 0:
@@ -149,7 +150,8 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
     var s = rec.slab_ptr
     var r = Int(rec.row_in_slab)
     var hdr = slab_header(s)[]
-    if (hdr.comp_mask & (COMP_DISABLED | COMP_PREFAB)) != 0 or not slab_has_col(hdr, COL_LOCAL_X):
+    var without = COMP_PREFAB if hidden else COMP_DISABLED | COMP_PREFAB
+    if (hdr.comp_mask & without) != 0 or not slab_has_col(hdr, COL_LOCAL_X):
         return None
     var eid = make_entity_id(UInt32(idx), raw.generation_of(idx))
     var own = ecs_get_planar_fast[Collider](raw, eid, ids.collider)
@@ -204,9 +206,10 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds) -> Optional[BodyDesc]:
     return d
 
 
-def sim_has_body(world: World, entity: UInt64) -> Bool:
-    """Whether an entity has a body in Play. A `Joint` without a target holds on to its parent only if that has one."""
-    return Bool(_sim_body_desc(world, Int(entity_index(entity)), _BodyIds.of(world)))
+def sim_has_body(world: World, entity: UInt64, hidden: Bool = False) -> Bool:
+    """Whether an entity has a body in Play. A `Joint` without a target holds on to its parent only if that has one.
+    With `hidden`, a disabled entity counts as if it was shown."""
+    return Bool(_sim_body_desc(world, Int(entity_index(entity)), _BodyIds.of(world), hidden))
 
 
 @always_inline

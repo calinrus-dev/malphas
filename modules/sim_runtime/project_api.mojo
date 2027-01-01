@@ -1,6 +1,7 @@
 """Roles and transforms for the systems of a project.
 
 Components and state between ticks go through `World`: `insert`, `insert_resource`, `resource` and `resource_mut`.
+`sim_spawn` in `spawn.mojo` creates objects.
 """
 
 from std.math import floor, tau

@@ -1,0 +1,3 @@
+- Projects: `sim_spawn(world, "foe", at, yaw)` from `sim_runtime` copies the object with that role, hidden or not, and everything below it while the game runs. `sim_view_projection` gives `project_world_marker` the matrix of the game view. Rebuild the project library together with the host.
+- Workbench: Duplicate copies the children of an object too, with tags and with joints between its parts, and refuses the scene root. Delete the children that you do not want from the copy.
+- Samples: `fps_integration` plays waves of foes copied from one hidden template, with markers, health bars and a minimap. Its older saved games no longer load: the title shows, and the log says why.

@@ -99,9 +99,22 @@ class Game:
             time.sleep(0.2)
 
     def turn(self, eighths: float) -> None:
-        for _ in range(28):
-            self.x11.push_mouse(-round(eighths * EIGHTH / 28), 0)
+        pixels = -round(eighths * EIGHTH)
+        for i in range(28):
+            self.x11.push_mouse(pixels * (i + 1) // 28 - pixels * i // 28, 0)
         time.sleep(0.4)
+
+    def face(self, stand: list[float], at: list[float]) -> None:
+        """Turns to a place from `stand`, which is x, z and yaw, and keeps its yaw up to date."""
+        angle = math.remainder(math.atan2(stand[0] - at[0], stand[1] - at[1]) - stand[2], math.tau)
+        self.turn(angle / (EIGHTH * 0.004))
+        stand[2] += angle
+
+    def next_wave(self) -> tuple[list[float], list[list[float]]]:
+        """Where the player stands, as `face` takes it, and where each foe of the wave comes in."""
+        count, *stand = self.until("WAVE").split()[2:]
+        return [float(value) for value in stand], [
+            [float(value) for value in self.until("FOE").split()[1:]] for _ in range(int(count))]
 
     def capture(self, name: str):
         time.sleep(0.5)  # Let the temporal filters settle.
@@ -137,44 +150,53 @@ class FpsIntegrationTest(unittest.TestCase):
         game.tap(KEY_ENTER, "MENU LOAD FAILED")  # CONTINUE without a file
         game.tap(KEY_DOWN, "MENU focus 2")
         start = game.tap(KEY_ENTER, "STATE").split()
-        self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 3 3 0".split())
+        self.assertEqual(start[1:], "1 0.0 0.915 8.0 0.0 0.0 100 0 1 2".split())
         before = red(game.capture("foes"))
-        self.assertEqual([game.shoot() for _ in range(3)], ["foe_0 2 3 0 0", "foe_0 1 3 0 0", "foe_0 0 3 0 1"])
+        # Health of the foe after the shot, foes left and kills
+        self.assertEqual([game.shoot() for _ in range(3)], ["2 2 0", "1 2 0", "0 1 1"])
         after = red(game.capture("one_down"))
         print(f"red pixels {before} -> {after}")
         self.assertGreater(before, 1000)
         self.assertLess(after, before / 2)
-        self.assertEqual(game.shoot(), "none 0 3 0 1")
+        self.assertEqual(game.shoot(), "none 1 1")
         game.turn(1)
-        self.assertEqual(game.shoot(), "foe_1 0 2 0 1")
+        self.assertEqual(game.shoot(), "2 1 1")
 
-        game.tap(KEY_W)  # Toward foe_1, which stays in the crosshair.
+        game.tap(KEY_W)  # Toward the second foe, which stays in the crosshair.
         game.tap(KEY_P, "MENU pause")
         game.tap(KEY_DOWN, "MENU focus 2")
         saved = game.tap(KEY_ENTER, "STATE")
         game.until("MENU SAVED")
         self.assertEqual([file.name for file in saves.iterdir()], ["slot1.msave"])
-        self.assertEqual(saved.split()[7:], "100 1 0 2 0".split())
+        self.assertEqual(saved.split()[7:], "100 1 1 1".split())
         self.assertNotEqual(saved.split()[2:5], start[2:5])
         game.tap(KEY_P, "MENU play")
-        self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
+        self.assertEqual([game.shoot() for _ in range(2)], ["1 1 1", "0 0 2"])
         game.tap(KEY_R, "MENU title")
         self.assertEqual(game.tap(KEY_ENTER, "STATE"), saved)
         self.assertIn("Cannot read slot1.msave", self.finish(game, close=True))
 
         game = self.game()
         self.assertEqual(game.tap(KEY_ENTER, "STATE"), saved)
-        self.assertEqual([game.shoot() for _ in range(2)], ["foe_1 0 1 0 1", "foe_1 0 0 0 2"])
-        x, _, z, yaw = map(float, saved.split()[2:6])
-        game.turn((math.atan2(x, z) - yaw) / (EIGHTH * 0.004))  # Face the exit, at the origin.
+        self.assertEqual([game.shoot() for _ in range(2)], ["1 1 1", "0 0 2"])
+        stand, foes = game.next_wave()
+        self.assertEqual(len(foes), 1)
+        game.face(stand, foes[0])
+        self.assertEqual([game.shoot() for _ in range(3)], ["2 1 2", "1 1 2", "0 0 3"])
+        game.face(stand, [0.0, 0.0])  # The exit
         vault = game.tap(KEY_W, "STATE").split()
-        self.assertEqual((vault[1:7], vault[8:]), ("2 0.0 0.915 8.0 0.0 0.0".split(), "2 3 3 3".split()))
+        self.assertEqual((vault[1:7], vault[8:]), ("2 0.0 0.915 8.0 0.0 0.0".split(), "3 1 3".split()))
         time.sleep(3.0)  # The foes come closer, so a late release of W no longer spoils the shots at 45 degrees.
-        for turn, foe in ((0, 0), (1, 1), (-2, 2)):
+        for left, turn in ((2, 0), (1, 1), (0, -2)):
             game.turn(turn)
-            for _ in range(3):
-                self.assertEqual(game.shoot().split()[0], f"foe_{foe}")
-        self.assertEqual(game.until("STATE").split()[8:], "5 0 0 0".split())
+            shots = [game.shoot().rpartition(" ")[0] for _ in range(3)]
+            self.assertEqual(shots, [f"2 {left + 1}", f"1 {left + 1}", f"0 {left}"])
+        stand, foes = game.next_wave()
+        self.assertEqual(len(foes), 2)
+        for foe in foes:
+            game.face(stand, foe)
+            self.assertEqual([game.shoot().split()[0] for _ in range(3)], ["2", "1", "0"])
+        self.assertEqual(game.until("STATE").split()[8:], "8 2 0".split())
         game.until("WIN")
         game.until("MENU title")
         game.capture("win")
@@ -195,7 +217,7 @@ class FpsIntegrationTest(unittest.TestCase):
 
     def play_ticks(self, name: str, turn: int, idle: int = 0, shots: int = 0) -> tuple[list[str], str]:
         def script(ask, step) -> None:
-            for _ in range(shots):  # At foe_0, straight ahead
+            for _ in range(shots):  # At the first foe, straight ahead
                 step(2, "F")
                 step(2)
             step(60, "W")
@@ -243,7 +265,7 @@ class FpsIntegrationTest(unittest.TestCase):
 
     def test_same_ticks_give_the_same_game(self) -> None:
         first, log = self.play_ticks("first", 31, shots=3)
-        self.assertIn("SHOT foe_0 0 3 0 1", log)  # A death, which despawns the foe
+        self.assertIn("SHOT 0 1 1", log)  # A death, which despawns the foe
         self.assertEqual(self.play_ticks("second", 31, shots=3)[0], first)
         other = self.play_ticks("other", 30, shots=3)[0]
         self.assertEqual(other[:7], first[:7])  # Three shots of two steps each and the walk, up to the turn
@@ -267,12 +289,12 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertIn("MENU title", log[dead:])
 
     def test_a_blow_lands_on_the_cue_of_its_strike(self) -> None:
-        """foe_0 comes within reach and strikes. The blow lands 0.42 s later, on a player who is still there."""
+        """The nearest foe comes within reach and strikes. The blow lands 0.42 s later, on a player who is still there."""
         def script(ask, step, keys) -> None:
             def gap() -> float:
-                (x, _, z), (u, _, w) = (
-                    ask({"tool": "play_state", "role": role})["roles"][0]["position"] for role in ("player", "foe_0"))
-                return math.hypot(x - u, z - w)
+                x, _, z = ask({"tool": "play_state", "role": "player"})["roles"][0]["position"]
+                places = [item["pos"] for item in ask({"tool": "inspect_scene"})["entities"] if not item["hidden"]]
+                return min(math.hypot(x - u, z - w) for u, height, w in places if height == 0.9)  # That of a foe
 
             for _ in range(600):
                 if gap() < 1.6:

@@ -9,7 +9,7 @@ from sim_runtime import (
     sim_save_result,
 )
 
-from .run import Run
+from .run import Run, Squad
 
 comptime BOOT: Int = 0  # Before the first tick of a world
 comptime TITLE: Int = 1
@@ -66,7 +66,9 @@ def tick_menu(mut world: World, keys: InputActionMap) -> Bool:
                 if not menu.saving:
                     menu.heading = "SAVE FAILED"
                     print("MENU", menu.heading, flush=True)
-                world.resource[Run]().value().get().report(get_position(world, find_role(world, "player").value()).value())
+                var left = Squad(world).count
+                var at = get_position(world, find_role(world, "player").value()).value()
+                world.resource[Run]().value().get().report(at, left)
         elif chosen == CONTINUE:
             _ = sim_load_game(world, "slot1")  # Also False for a slot that has already failed.
             menu.loading = True
