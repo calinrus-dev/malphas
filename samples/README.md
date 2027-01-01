@@ -8,7 +8,7 @@ The drone flies between three posts and plans its way around the obstacles on a 
 
 The HUD shows the beacons collected, the stamina and whether the next respawn is at the start or on the pad. The Player and Workbench draw it. P opens a menu that pauses the player and the drone, with buttons to resume, to return to the respawn point and to start a new game.
 
-The slice runs in the same Player and Workbench as any other project.
+The slice runs in the same Player and Workbench as any other project. For generated terrain, GPU voxels and a crowd, see [`procgen_nav_terrain/`](procgen_nav_terrain/README.md).
 
 ## Play it
 

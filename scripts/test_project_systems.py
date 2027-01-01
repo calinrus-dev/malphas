@@ -1,4 +1,4 @@
-"""Compile every project template, play the blank and the third-person one, and reload systems over a running world."""
+"""Compile and play every project template and the terrain sample, and reload systems over a running world."""
 
 from pathlib import Path
 import shutil
@@ -33,6 +33,7 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/level_colliders.mojo", "var point_count: UInt32", "var triangle_count: UInt32"),
     ("modules/sim_runtime/motion_resource.mojo", "var count: Int", "var dropped: Int"),
     ("modules/sim_runtime/motion_resource.mojo", "var x: Float32", "var y: Float32"),
+    ("modules/sim_runtime/swarm_resource.mojo", "var voxel_slots: UInt32", "var pad: UInt32"),
     ("modules/scene/scene_state.mojo", "var cam_yaw: Float32", "var cam_pitch: Float32"),
 )
 # A field that compiles with another type of the same size.
@@ -99,6 +100,15 @@ def play_world(stage: Path) -> None:
                     str(staged_library(stage, 2))], cwd=ROOT, check=True)
 
 
+def play_terrain(stage: Path) -> None:
+    """Builds the systems of the terrain sample as a project, and plays them over a fake swarm table."""
+    sample = ROOT / "samples" / "procgen_nav_terrain"
+    (stage / "game_systems").symlink_to(sample / "systems", target_is_directory=True)
+    compile_systems(stage, 1, "terrain sample")
+    subprocess.run(["mojo", "run", "-O3", "--Werror", "-I", "packages", "-I", "modules", "-I", "runtime", "-I", "deps/phoenix/src",
+                    "-I", str(sample), "tests/test_procgen_nav_terrain.mojo"], cwd=ROOT, check=True)
+
+
 def check_layout_hash(stage: Path) -> None:
     """Prints the hash from engine sources in which a shared type has other fields or cases. It has to change."""
     for folder in ("packages", "modules"):
@@ -132,7 +142,7 @@ def main() -> None:
             project = scaffold(stage, template)
             if template in play:
                 play[template](stage, project)
-    for check in (play_world, check_layout_hash):
+    for check in (play_world, play_terrain, check_layout_hash):
         with tempfile.TemporaryDirectory() as directory:
             check(Path(directory))
 

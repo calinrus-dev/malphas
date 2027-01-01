@@ -40,3 +40,9 @@ def hash_mix[W: SIMDLength, //](key: U32Lanes[W]) -> U32Lanes[W]:
     var h = (key ^ (key >> 16)) * 0x7FEB352D
     h = (h ^ (h >> 15)) * 0x846CA68B
     return h ^ (h >> 16)
+
+
+def layer_seed(seed: UInt64, layer: UInt32) -> UInt32:
+    """Seed for one layer of a world, such as its terrain or its ores. Two layers of one world never share a seed."""
+    var world = hash_mix(hash_mix(UInt32(seed & 0xFFFFFFFF)) ^ UInt32(seed >> 32))
+    return hash_mix(world + layer * PRIME_X)

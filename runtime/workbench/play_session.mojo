@@ -28,7 +28,7 @@ from physics import (
 from renderer.planner import project_world_to_screen
 from sim_runtime import (
     LogText, component_note, make_third_person_input_map, scene_name, scene_note, sim_build_physics, sim_enter_scene, sim_load_mesh_assets,
-    sim_unbind_project_components, sim_world_destroy,
+    sim_release_voxels, sim_unbind_project_components, sim_world_destroy,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY, MeshAssetLoad
 from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES
@@ -294,6 +294,7 @@ def pie_stop(
     physics_world_destroy(state.physics, free_fn)
     audio_reset_playback(state.audio)
     _keep_registrations(state, alloc_fn, free_fn)
+    sim_release_voxels(state.ecs)
     sim_world_destroy(state.ecs, free_fn)
     frame.sirius_guiding_enabled = state.document.guiding
     state.ecs = state.pie_authored^

@@ -1,7 +1,7 @@
 """Shared freestanding simulation & project lifecycle for Workbench Play and standalone Player."""
 
-from std.benchmark import keep
 from std.math import atan2, isfinite
+from std.sys import size_of
 from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, HostRenderTable, RESOURCE_HOST_SWARM_HASH
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
@@ -21,11 +21,11 @@ from ecs.world_memory import free_pages
 from ecs.world_migrate import ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
-from ecs.world_storage import ecs_find_component_by_hash, ecs_find_resource_by_hash, ecs_restore_resources
+from ecs.world_storage import ecs_find_component_by_hash, ecs_restore_resources
 from ecs.world import (
     LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
-    ecs_register_resource, ecs_set_local_pos, ecs_set_resource, ecs_set_rotation, ecs_turn_children, ecs_world_snapshot_load,
+    ecs_register_resource, ecs_set_local_pos, ecs_set_rotation, ecs_turn_children, ecs_world_snapshot_load,
     ecs_world_snapshot_save,
 )
 from input import InputActionMap
@@ -62,6 +62,7 @@ from sim_runtime.motion_resource import sim_bind_motion_resource, sim_drain_moti
 from sim_runtime.project_layout import project_layout_hash
 from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.scene_ids import LogText, match_scene_components, migrate_scene, scene_note, sim_unbind_project_components
+from sim_runtime.swarm_resource import SwarmLink, _swarm_link, sim_release_voxels
 from vfs.vfs import (
     MSCENE_MAX_SCHEMAS, MSCENE_MAX_TABLE_BYTES, MSCENE_STATE_HEADER_BYTES, MsceneCamera, MsceneView, VFS_ERR_ALLOC, VFS_ERR_CORRUPT,
     VFS_ERR_MAGIC, VFS_ERR_NULL, VFS_ERR_OVERFLOW, VFS_OK, mscene_load_io, mscene_required_size,
@@ -575,16 +576,14 @@ def sim_mark_synced_positions(mut ecs: World, physics: PhysicsWorld):
 
 
 def sim_bind_host_swarm_resource(mut ecs: World, gpu_telemetry_ptr: UInt64):
-    """Publishes the host MalphasSwarmTable address as a generic ECS resource for project systems."""
+    """Publishes the host MalphasSwarmTable address as a `SwarmLink`. Another table has none of the voxels of this world."""
     var telemetry = GpuTelemetry.at(gpu_telemetry_ptr)
     var swarm_addr = telemetry.value().swarm_table_ptr if telemetry else UInt64(0)
-    ref raw = ecs.raw_mut()
-    var rid = ecs_find_resource_by_hash(raw, RESOURCE_HOST_SWARM_HASH)
-    if rid < 0:
-        rid = ecs_register_resource(raw, RESOURCE_HOST_SWARM_HASH, 8, 8)
-    var val = swarm_addr
-    _ = ecs_set_resource(raw, rid, UInt64(Int(Pointer(to=val))), 8)  # A slot below 0 takes nothing
-    keep(val)
+    if not _swarm_link(ecs):
+        if ecs_register_resource(ecs.raw_mut(), RESOURCE_HOST_SWARM_HASH, size_of[SwarmLink](), 8) < 0: return  # No memory
+    ref link = _swarm_link(ecs).value()[]
+    if link.table != swarm_addr:
+        link = SwarmLink(swarm_addr, 0, 0)
 
 
 def _play_cues(ecs: World, mut audio: MalphasAudioWorld):
@@ -817,6 +816,7 @@ def sim_restart_authored(
 
     physics_world_destroy(physics, free_fn)
     audio_reset_playback(audio)
+    sim_release_voxels(ecs)
     sim_world_destroy(ecs, free_fn)
     ecs = fresh^
     physics = bodies^

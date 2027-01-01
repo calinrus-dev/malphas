@@ -20,6 +20,7 @@ from sim_runtime.project_runtime import sim_build_physics, sim_load_mscene, sim_
 from sim_runtime.savegame import name_text, sim_save_root
 from sim_runtime.scene_ids import LogText
 from sim_runtime.scene_request import sim_take_scene_request
+from sim_runtime.swarm_resource import sim_release_voxels
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, MsceneView, VFS_OK
 
 
@@ -108,6 +109,7 @@ def sim_enter_scene(
     physics_world_destroy(physics, free_fn)
     audio_reset_playback(audio)
     _ = audio_tick_host(audio, frame, Vec3f(0.0, 0.0, 0.0), 0.0, 0.0, paused=True)  # Drops what the stream still has
+    sim_release_voxels(world)
     sim_world_destroy(world, free_fn)
     world = next^
     physics = bodies^
