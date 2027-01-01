@@ -75,6 +75,10 @@ def sim_apply_impulse(mut world: World, entity: UInt64, impulse: Vec3f) -> Bool:
     return _queue_motion(world, entity, impulse, MotionKind.impulse)
 
 
+def sim_apply_impulse(mut world: World, entity: Entity, impulse: Vec3f) -> Bool:
+    return sim_apply_impulse(world, entity.raw(), impulse)
+
+
 def sim_set_velocity(mut world: World, entity: UInt64, velocity: Vec3f) -> Bool:
     """Replaces the linear velocity of an object with Velocity, in m/s. Otherwise as `sim_apply_impulse`.
 

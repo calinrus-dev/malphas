@@ -38,8 +38,21 @@ STARTUP = 60.0  # For its first frame, which waits for the pipelines
 
 
 def red(image) -> int:
-    """Pixels of the foes. Nothing else in the yard is red."""
+    """Pixels of the foes. Nothing else in the yard is as red, and a corpse is dark."""
     return len(pixels(image, lambda r, g, b: r > 150 and r > 1.8 * max(g, b)))
+
+
+def standing(ask) -> tuple[list[list[float]], list[list[float]]]:
+    """Places of the foes and of the corpses. Both start at the same height, but only a corpse has parts."""
+    found, after = [], 0
+    while after is not None:
+        page = ask({"tool": "inspect_scene", "after": after})
+        found += page["entities"]
+        after = page["next_after"]
+    shown = [item for item in found if not item["hidden"] and item["parent_id"]]  # All but the root of the scene
+    wholes = {item["parent_id"] for item in shown}
+    return ([item["pos"] for item in shown if item["pos"][1] == 0.9 and item["id"] not in wholes],
+            [item["pos"] for item in shown if item["id"] in wholes and item["parent_id"] not in {i["id"] for i in shown}])
 
 
 class Game:
@@ -192,7 +205,10 @@ class FpsIntegrationTest(unittest.TestCase):
         game.turn(1)
         self.assertEqual(game.shoot(), "2 1 1")
 
-        game.tap(KEY_W)  # Toward the second foe, which stays in the crosshair.
+        # Toward the second foe, which stays in the crosshair, and so far that no corpse lies between there and the exit.
+        game.x11.key(KEY_PRESS, KEY_W)
+        time.sleep(0.9)
+        game.tap(KEY_W)
         game.tap(KEY_P, "MENU pause")
         game.tap(KEY_DOWN, "MENU focus 2")
         saved = game.tap(KEY_ENTER, "STATE")
@@ -303,6 +319,25 @@ class FpsIntegrationTest(unittest.TestCase):
         self.assertNotEqual(other[-1], first[-1])  # The same number of ticks, one of them without the turn
         self.assertNotIn("DEAD", log)
 
+    def test_a_dead_foe_falls_and_stays(self) -> None:
+        def script(ask, step) -> None:
+            def pelvis() -> list[float]:
+                corpses = standing(ask)[1]
+                self.assertEqual(len(corpses), 1)
+                return corpses[0]
+
+            for _ in range(3):  # At the first foe, straight ahead
+                step(2, "F")
+                step(2)
+            self.assertGreater(pelvis()[1], 0.7)
+            step(240)
+            fallen = pelvis()
+            self.assertLess(fallen[1], 0.45)
+            step(60)
+            self.assertLess(math.dist(pelvis(), fallen), 0.05)
+
+        self.assertIn("SHOT 0 1 1", self.play("corpse", script)[1])
+
     def test_scenes_match_their_script(self) -> None:
         with subprocess.Popen([sys.executable, SAMPLE / "build_scenes.py", "--check"], stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, start_new_session=True) as run:
@@ -324,8 +359,7 @@ class FpsIntegrationTest(unittest.TestCase):
         def script(ask, step) -> None:
             def places() -> tuple[list[float], list[float]]:
                 x, _, z = ask({"tool": "play_state", "role": "player"})["roles"][0]["position"]
-                foes = [item["pos"] for item in ask({"tool": "inspect_scene"})["entities"]
-                        if not item["hidden"] and item["pos"][1] == 0.9]
+                foes = standing(ask)[0]
                 self.assertEqual(len(foes), 1)
                 return [x, z], [foes[0][0], foes[0][2]]
 
@@ -364,8 +398,7 @@ class FpsIntegrationTest(unittest.TestCase):
         def script(ask, step, keys) -> None:
             def gap() -> float:
                 x, _, z = ask({"tool": "play_state", "role": "player"})["roles"][0]["position"]
-                places = [item["pos"] for item in ask({"tool": "inspect_scene"})["entities"] if not item["hidden"]]
-                return min(math.hypot(x - u, z - w) for u, height, w in places if height == 0.9)  # That of a foe
+                return min(math.hypot(x - u, z - w) for u, _, w in standing(ask)[0])
 
             for _ in range(600):
                 if gap() < 1.6:

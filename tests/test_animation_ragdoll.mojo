@@ -98,8 +98,9 @@ struct Bodies(Movable):
             var body = BONES - 1 - b
             self.rot[body] = world[b].rot.mul(turn)
             self.pos[body] = world[b].pos + world[b].rot.rotate_vec3(Vec3f(0.0, 0.25, 0.1))
+            var inv = self.rot[body].conjugate()
             assert_true(
-                self.bones.bind_at_rest(b, body, world[b].pos, world[b].rot, self.pos[body], self.rot[body])
+                self.bones.bind(b, body, inv.rotate_vec3(world[b].pos - self.pos[body]), inv.mul(world[b].rot))
             )
 
 
@@ -122,7 +123,7 @@ def test_ragdoll_mask_drives_part_of_the_body() raises:
     var animated = _pose(0.0)
     var target = rig.world(_pose(2.0), root)
     var bodies = Bodies(target)
-    bodies.bones.unbind(2)
+    assert_true(bodies.bones.bind(2, BONES))  # There is no such body.
     var mask = BoneMask(BONES)
     skeleton_build_branch_mask(rig.skel, 1, mask)
     var out = PoseBuffer()

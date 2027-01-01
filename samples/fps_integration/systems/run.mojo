@@ -8,6 +8,7 @@ comptime YARD: UInt32 = 1
 comptime VAULT: UInt32 = 2
 comptime WAVES: UInt32 = 2  # In each scene
 comptime MAX_FOES: Int = 4  # At once. Beyond 64 animated objects of a pack, the others would share a pose
+comptime MAX_CORPSES: Int = 4  # At once. The engine poses 16 ragdolls, and the bodies of a corpse stop shots and the player
 comptime FOE_HEALTH: UInt32 = 3
 comptime FULL_HEALTH: UInt32 = 100
 
@@ -19,6 +20,14 @@ struct Foe(Copyable, Movable, PersistedComponent, TrivialRegisterPassable):
     comptime COMPONENT_NAME: StaticString = "fps.Foe"
     var health: UInt32
     var shown: Float32  # What its bar shows, from 0 to 1
+
+
+@fieldwise_init
+struct Corpse(Copyable, Movable, PersistedComponent, TrivialRegisterPassable):
+    """A copy of the template `fallen`, in place of a dead foe."""
+
+    comptime COMPONENT_NAME: StaticString = "fps.Corpse"
+    var kill: UInt32  # `Run.kills` at its death, which tells the oldest
 
 
 struct Squad(Movable):

@@ -1,4 +1,4 @@
-"""Blend tree nodes: 1D and 2D blendspaces with a shared phase clock, weighted multi-pose blending, masked additive
+"""Blend tree nodes: 1D and 2D blendspaces, weighted multi-pose blending, masked additive
 layers, and root motion taken out of the pose. Nothing here allocates."""
 
 from std.math import floor, isfinite, log, sqrt
@@ -53,18 +53,6 @@ struct BlendWeights(Copyable, Movable, TrivialRegisterPassable):
         out.count = 1
         out.duration_s = duration_s
         return out
-
-    def sync_phase(self, phase: Float32, dt_s: Float32) -> Float32:
-        """Advance the normalized phase shared by all samples, in [0, 1).
-
-        One cycle lasts `duration_s`. Sampling every clip at `phase * clip.duration` warps them to a common
-        length, so clips authored with the same foot down at the same phase stay in step at any weight.
-        """
-        if self.count == 0:
-            return phase
-        var next = phase + dt_s / self.duration_s
-        next -= floor(next)
-        return next if next < 1.0 else Float32(0.0)  # A tiny negative phase rounds up to 1.
 
 
 struct BlendSpace1D(Copyable, Movable):

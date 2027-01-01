@@ -23,7 +23,7 @@ from ecs.world import (
 )
 from scene.acoustic_material import AcousticMaterial
 from scene.gpu_slots import scene_gpu_slot_count
-from scene.scene_animation import AnimBlend, AnimCues, MorphWeights
+from scene.scene_animation import AnimBlend, AnimCues, MorphWeights, RagdollBone
 from scene.scene_refs import ecs_ensure_authored_mesh_cid, ecs_ensure_mesh_asset_cid, ecs_ensure_role_bindings_cid
 from scene.scene_state import scene_root
 
@@ -453,6 +453,7 @@ struct SceneCompIds(TrivialRegisterPassable):
     var cues_cid: Int
     var morphs_cid: Int
     var blend_cid: Int
+    var ragdoll_cid: Int
 
 
 def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
@@ -471,6 +472,7 @@ def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
         ecs_find_component_by_hash(raw, PlanarSchema[AnimCues].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[MorphWeights].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[AnimBlend].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[RagdollBone].SCHEMA_HASH),
     )
 
 
@@ -495,9 +497,10 @@ def rhi_register_scene_components(
     var cues = ecs_register_typed[AnimCues](world.raw_mut(), alloc_fn, free_fn)
     var morphs = ecs_register_typed[MorphWeights](world.raw_mut(), alloc_fn, free_fn)
     var blend = ecs_register_typed[AnimBlend](world.raw_mut(), alloc_fn, free_fn)
+    var ragdoll = ecs_register_typed[RagdollBone](world.raw_mut(), alloc_fn, free_fn)
     var acoustic = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
     _ = world.register[LocalRotation](); _ = world.register[WorldBasis](); _ = world.register[KeepScale]()
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic, cues, morphs, blend)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic, cues, morphs, blend, ragdoll)
 
 
 def rhi_seed_sanctum_lighting(

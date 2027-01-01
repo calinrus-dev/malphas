@@ -5,7 +5,7 @@ shows the mesh of a slot for one more entity. The functions that take a `slot` t
 
 Supports multi-clip playback with inertialized transitions, an `AnimBlend` space in place of a clip, per-slot `AnimStateMachine`,
 partial-body `BoneMask` / additive layers, analytic Two-Bone & LookAt IK, live pose overrides
-(`skin_runtime_sample_pose` / `skin_runtime_submit_pose`), and up to 8 GPU morph targets per slot.
+(`skin_runtime_sample_pose` / `skin_runtime_submit_pose`), ragdolls, and up to 8 GPU morph targets per slot.
 `skin_instances.mojo` gives the poses to entities.
 """
 from std.memory import OpaquePointer
@@ -48,6 +48,7 @@ from anim_runtime.skin_anim_graph import (
     skin_pack_morphs,
     verify_skin_graph_layouts,
 )
+from anim_runtime.skin_ragdoll import SKIN_RAGDOLL_CAPACITY, SkinRagdoll, skin_ragdolls_blend
 from scene.scene_animation import MorphWeights
 
 comptime SKIN_RUNTIME_MAX_SLOTS: Int = 16
@@ -121,7 +122,8 @@ comptime _OFF_DESC: Int = _OFF_ROWS + _MATS_BYTES
 comptime _OFF_MORPH: Int = _OFF_DESC + 128
 comptime _OFF_GRAPH: Int = ((_OFF_MORPH + 64) + 63) & ~63
 comptime _GRAPH_BYTES: Int = ((SKIN_RUNTIME_POSES * size_of[SkinGraphSlot]()) + 63) & ~63
-comptime _BLOCK_BYTES: Int = ((_OFF_GRAPH + _GRAPH_BYTES) + 4095) & ~4095
+comptime _OFF_RAGDOLL: Int = _OFF_GRAPH + _GRAPH_BYTES
+comptime _BLOCK_BYTES: Int = ((_OFF_RAGDOLL + SKIN_RAGDOLL_CAPACITY * size_of[SkinRagdoll]()) + 4095) & ~4095
 
 
 @always_inline
@@ -138,6 +140,15 @@ def _slots(ref rt: SkinRuntime) -> Span[SkinSlot, origin_of(rt)]:
 @always_inline
 def _graph_at(ref rt: SkinRuntime, slot: Int) -> Pointer[SkinGraphSlot, origin_of(rt)]:
     return Pointer(to=_block_span[SkinGraphSlot](rt, _OFF_GRAPH, SKIN_RUNTIME_POSES)[slot])
+
+
+def skin_runtime_ragdolls(ref rt: SkinRuntime) -> Span[SkinRagdoll, origin_of(rt)]:
+    """The ragdolls of an allocated block."""
+    return _block_span[SkinRagdoll](rt, _OFF_RAGDOLL, SKIN_RAGDOLL_CAPACITY)
+
+
+def _drop_ragdolls(mut rt: SkinRuntime):
+    for i in range(SKIN_RAGDOLL_CAPACITY): skin_runtime_ragdolls(rt)[i].owner = INVALID_ENTITY
 
 
 def _has_pose(rt: SkinRuntime, pose: Int) -> Bool:
@@ -175,6 +186,7 @@ def _free_slots(mut rt: SkinRuntime, free_fn: FreePagesFn):
             skeleton_destroy(s.skel, free_fn)
         slots[i] = SkinSlot.empty()
         _graph_at(rt, i)[] = SkinGraphSlot.empty()
+    _drop_ragdolls(rt)
     rt.slot_count = 0
 
 
@@ -239,6 +251,7 @@ def skin_runtime_sync(
         for i in range(SKIN_RUNTIME_POSES):
             slots0[i] = SkinSlot.empty()
             _graph_at(rt, i)[] = SkinGraphSlot.empty()
+        for i in range(SKIN_RAGDOLL_CAPACITY): skin_runtime_ragdolls(rt)[i] = SkinRagdoll()
 
     _free_slots(rt, free_fn)
     var n = 0
@@ -581,8 +594,9 @@ def skin_runtime_show(mut rt: SkinRuntime, frame: FrameState, alpha: Float32 = 1
             s.morph_dirty = 0; s.morph_stale = False
         if alpha >= 1.0: s.pose_dirty = 0
         slots[i] = s
-        if moved and skin_runtime_sample_pose(rt, i, pose, alpha) and skin_runtime_submit_pose(rt, frame, i, pose):
-            updated = True
+        if moved and skin_runtime_sample_pose(rt, i, pose, alpha):
+            skin_ragdolls_blend(skin_runtime_ragdolls(rt), s.owner, s.skel, alpha, pose)
+            if skin_runtime_submit_pose(rt, frame, i, pose): updated = True
         if updated:
             animated += 1
     return animated
@@ -598,6 +612,7 @@ def skin_runtime_tick(mut rt: SkinRuntime, frame: FrameState, dt: Float32) -> In
 def skin_runtime_rewind(mut rt: SkinRuntime, driven_only: Bool = False):
     """Puts every slot as after loading and takes the poses from their entities. The next sync copies the morph weights.
     With `driven_only`, a slot without an entity keeps its state, which no component could give back."""
+    if rt.block_ptr != 0: _drop_ragdolls(rt)
     for pose in range(SKIN_RUNTIME_POSES if rt.block_ptr != 0 else 0):
         if driven_only and _slots(rt)[pose].owner == INVALID_ENTITY: continue
         _slots(rt)[pose].owner = INVALID_ENTITY

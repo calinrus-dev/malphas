@@ -9,7 +9,6 @@ from animation import (
     AnimClipAsset,
     BlendSpace1D,
     BlendSpace2D,
-    BlendWeights,
     BoneMask,
     BoneTransform,
     PoseBuffer,
@@ -83,30 +82,9 @@ def test_blendspace_1d_weights() raises:
     assert_equal(Int(mid.indices[0]), 1)
     assert_equal(Int(mid.indices[1]), 2)
     assert_almost_equal(mid.weights[1], Float32(0.25), atol=1e-6)
+    assert_almost_equal(space.evaluate(2.75).duration_s, Float32(1.0), atol=1e-6)  # Halfway from 1.2 s to 0.8 s
     for i in range(701):
         assert_equal(space.evaluate(Float32(i) * 0.01).weights.reduce_add(), Float32(1.0))
-
-
-def test_phase_sync() raises:
-    var space = _locomotion_1d()
-    var w = space.evaluate(2.75)  # Halfway from walk (1.2 s) to run (0.8 s).
-    assert_almost_equal(w.duration_s, Float32(1.0), atol=1e-6)
-    assert_almost_equal(w.sync_phase(0.5, 0.25), Float32(0.75), atol=1e-6)
-    assert_almost_equal(w.sync_phase(0.9, 0.2), Float32(0.1), atol=1e-6)
-    assert_almost_equal(w.sync_phase(0.1, -0.2), Float32(0.9), atol=1e-6)
-    assert_equal(w.sync_phase(0.0, -1e-12), Float32(0.0))
-    assert_equal(BlendWeights.empty().sync_phase(0.3, 0.1), Float32(0.3))
-
-    # The phase stays continuous while the speed, and with it the cycle length, sweeps from idle to sprint.
-    var phase: Float32 = 0.0
-    var dt: Float32 = 1.0 / 60.0
-    for i in range(600):
-        var step = space.evaluate(Float32(i) * (7.0 / 600.0)).sync_phase(phase, dt) - phase
-        phase += step
-        assert_true(phase >= 0.0 and phase < 1.0)
-        if step < 0.0:
-            step += 1.0
-        assert_true(step >= dt / 2.0 - 1e-5 and step <= dt / 0.6 + 1e-5)
 
 
 def _strafe_points() -> List[Tuple[Float32, Float32]]:

@@ -1,4 +1,4 @@
-"""Timeline cues, blend space and morph weights of the object whose `SceneAnimator` drives a skin."""
+"""Timeline cues, blend space, ragdoll bones and morph weights of the object whose `SceneAnimator` drives a skin."""
 
 from std.utils import StaticTuple
 from ecs.planar_meta import PersistedComponent, UiReadOnlyTag
@@ -54,6 +54,21 @@ struct AnimBlend(Copyable, Movable, TrivialRegisterPassable, PersistedComponent)
     var clip1: UInt32
     var clip2: UInt32
     var clip3: UInt32
+
+
+@fieldwise_init
+struct RagdollBone(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
+    """Lets the body of this object drive a bone of the nearest object with a `SceneAnimator`, from itself up."""
+    comptime COMPONENT_NAME: StaticString = "malphas.RagdollBone"
+    var bone: UInt32
+    var x: Float32  # Place of the bone in the body, in meters
+    var y: Float32
+    var z: Float32
+    var turn_x: Float32  # Rotation of the bone in the body. All zeros is none
+    var turn_y: Float32
+    var turn_z: Float32
+    var turn_w: Float32
+    var weight: Float32  # From 0, the clip, to 1, the body
 
 
 @fieldwise_init

@@ -28,6 +28,7 @@ from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
+from sim_runtime.ragdoll import sim_sync_ragdolls
 from sim_runtime.scene_request import sim_quit_requested, sim_save_requested, sim_scene_requested
 from sim_runtime.session_tape import TAPE_DROP, TAPE_VIEW, SessionTape, TapeMode
 from sim_runtime.settings import sim_bind_settings
@@ -192,6 +193,14 @@ def sim_sync_skins(mut world: World, mut skin: SkinRuntime, mut blend: PoseBlend
     blend.posed_first = skin.first_mesh
 
 
+def sim_sync_skins(
+    mut world: World, mut skin: SkinRuntime, mut blend: PoseBlend, physics: PhysicsWorld, take_triggers: Bool = True
+):
+    """As above, and gives the bones of ragdolls to their bodies. Once per tick, as it keeps the bodies of the last one."""
+    sim_sync_skins(world, skin, blend, take_triggers=take_triggers)
+    sim_sync_ragdolls(world, physics, skin)
+
+
 @no_inline
 def sim_tick(
     mut world: World, mut physics: PhysicsWorld, mut audio: MalphasAudioWorld, mut skin: SkinRuntime,
@@ -223,7 +232,7 @@ def sim_tick(
 
     if clock.rewind_poses: skin_runtime_rewind(skin, driven_only=True)
     clock.rewind_poses = False
-    sim_sync_skins(world, skin, clock.blend)
+    sim_sync_skins(world, skin, clock.blend, physics)
     sim_clear_crossed_cues(world)
     var crossed = Array[AnimCue, 2 * SCENE_CUE_CAPACITY](fill=AnimCue(0, 0.0, 0, 0, 0.0))
     for pose in range(SKIN_RUNTIME_POSES):

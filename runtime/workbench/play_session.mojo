@@ -353,6 +353,7 @@ def pie_stop(
     frame.sirius_guiding_enabled = state.document.guiding
     state.ecs = state.pie_authored^
     state.pie_authored = World.empty()
+    skin_runtime_rewind(state.skin)
     state.pie_steps = 0
     state.clock.restart()
     state.mode = EDITOR_MODE_EDIT
