@@ -11,15 +11,18 @@ pixi run play-fps
 | W A S D, Shift, Space | Walk, run and jump |
 | Mouse, or Left and Right | Turn. The first click captures the pointer and also shoots |
 | Click or F | Shoot, once per press |
-| P | Open or close the pause menu, with **RESUME**, **SAVE** and **QUIT** |
-| R | Leave the game for the title |
+| P | Open or close the pause menu, with **RESUME**, **SAVE**, **CONTROLS** and **QUIT** |
+| R | Leave the game for the title, except from a menu |
+
+**CONTROLS** gives F, Space and R another key, or the middle or right mouse button. Escape keeps the old one. W, A, S, D, Q and P are taken. The sample remembers the keys in `settings.mset`, beside its saved game.
 
 A foe walks straight to a player it sees, takes three shots and strikes within 1.6 m. A strike lands 0.42 s after it starts and takes 10 health, unless the player has stepped back by then. Foes come in two waves per scene, of 2 and 1 in the yard and of 3 and 2 in the vault. A marker and a health bar follow each one, and the minimap shows them all. Clear the yard, step on the green pad and clear the vault. A win or a death returns to the title, where **CONTINUE** loads the saved game.
 
 ## Where things are
 
 - [`run.mojo`](systems/run.mojo) holds the progress as one resource with `SavedState` and `SessionState`, so it goes into the saved game and into the next scene. `Foe` is a component with the health of a foe. The ECS snapshot keeps it, and the positions of the player and the foes. A save from before the waves does not fit `Run`, so the engine drops that state, logs it and the title shows.
-- [`menu.mojo`](systems/menu.mojo) draws the title and the pause menu, and asks the host to save, load, change scene and quit.
+- [`menu.mojo`](systems/menu.mojo) draws the title, the pause menu and the controls, and asks the host to save, load, change scene and quit.
+- [`controls.mojo`](systems/controls.mojo) builds the input map for `sim_bind_input` and keeps the keys with `sim_store_settings`. While a row waits for a key, it binds a map whose context is off, so that Enter and R can be chosen too.
 - [`combat.mojo`](systems/combat.mojo) moves the player and the foes, and shoots with `physics_raycast`. `sim_spawn` copies each foe from the hidden object with the role `foe`. A hit is a typed event, and its damage or the death of the foe a deferred command. A foe plays clip 0 to walk and clip 1 to strike. The strike has the custom cue `blow` with the damage as its value, which `sim_crossed_cues(world)` delivers.
 - [`build_scenes.py`](build_scenes.py) bakes `assets/foe.mpak`, and writes `yard.mscene` and `vault.mscene` with the cues through a headless Workbench. With `--check` it compares them with the committed files.
 
@@ -36,4 +39,4 @@ LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json /etc/vulkan/icd.d/lvp_icd*.j
 VK_ICD_FILENAMES="$LVP_ICD" MALPHAS_DISABLE_RT=1 pixi run test-fps
 ```
 
-[`test_fps_integration.py`](../../tests/test_fps_integration.py) plays the packaged Player with X11 input until the win, with a save that a second process loads. It also repeats a script of ticks with a kill in Workbench and compares the state hashes, checks the scenes and the pack against their script, lets the foes kill an idle player, and steps back from a strike before it lands.
+[`test_fps_integration.py`](../../tests/test_fps_integration.py) plays the packaged Player with X11 input until the win, with a save that a second process loads. It rebinds two keys and finds them in a second process. It also repeats a script of ticks with a kill in Workbench and compares the state hashes, checks the scenes and the pack against their script, lets the foes kill an idle player, and steps back from a strike before it lands.

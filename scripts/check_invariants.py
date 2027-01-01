@@ -59,7 +59,7 @@ BLOCK_LAYOUTS = {
     # A reload keeps the ECS resources that a world has. Each one is bytes behind a type hash.
     "World": (
         "SceneState", "GpuSlotTable", "MotionQueue", "CueQueue", "ClipQueue", "SceneRequest", "JointBankHandle",
-        "LevelColliderBank", "CrossedCues",
+        "LevelColliderBank", "CrossedCues", "InputRequest", "SettingsLink",
     ),
     "JointBankHandle": ("SceneJoints",),
     "PhysicsJointBank": (

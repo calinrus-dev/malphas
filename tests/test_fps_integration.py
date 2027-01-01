@@ -31,7 +31,7 @@ from test_playable_slice import (  # noqa: E402
 from visual_diff import write_png  # noqa: E402
 
 SAMPLE = ROOT / "samples" / "fps_integration"
-KEY_R = 27
+KEY_R, KEY_F, KEY_K, KEY_M = 27, 41, 45, 58
 EIGHTH = 196  # Pixels of mouse motion that turn 45 degrees, at 0.004 rad each
 TIMEOUT = 15.0  # For one answer of the Player
 STARTUP = 60.0  # For its first frame, which waits for the pipelines
@@ -132,7 +132,7 @@ class FpsIntegrationTest(unittest.TestCase):
         cls.folder = Path(directory.name)
         cls.bundle = build_project_player_bundle(SAMPLE, cls.folder / "bundle")
 
-    def game(self) -> Game:
+    def game(self, saves: str = "saves") -> Game:
         ready, server_end = os.pipe()
         server = subprocess.Popen(
             ["Xvfb", "-displayfd", str(server_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
@@ -141,7 +141,37 @@ class FpsIntegrationTest(unittest.TestCase):
         self.addCleanup(server.terminate)
         os.close(server_end)
         with os.fdopen(ready) as pipe:
-            return Game(self, self.bundle, self.folder / "saves", int(pipe.readline()))
+            return Game(self, self.bundle, self.folder / saves, int(pipe.readline()))
+
+    def test_rebound_keys_survive_a_restart(self) -> None:
+        saves = self.folder / "controls"
+        saves.mkdir()
+        game = self.game("controls")
+        game.tap(KEY_DOWN, "MENU focus 2")
+        game.tap(KEY_DOWN, "MENU focus 3")
+        game.tap(KEY_ENTER, "MENU controls")
+        game.tap(KEY_ENTER, "BIND 0")
+        self.assertEqual(game.tap(KEY_K, "BOUND"), "BOUND 0 75 stored")
+        game.tap(KEY_DOWN, "MENU focus 6")
+        game.tap(KEY_DOWN, "MENU focus 7")
+        game.tap(KEY_ENTER, "BIND 2")
+        self.assertEqual(game.tap(KEY_M, "BOUND"), "BOUND 2 77 stored")
+        game.capture("controls")
+        game.tap(KEY_DOWN, "MENU focus 8")
+        game.tap(KEY_ENTER, "MENU title")
+        self.finish(game, close=True)
+        self.assertEqual([file.name for file in saves.iterdir()], ["settings.mset"])
+
+        game = self.game("controls")
+        game.tap(KEY_DOWN, "MENU focus 2")
+        game.tap(KEY_ENTER, "STATE")
+        game.tap(KEY_F)  # Neither the old key nor the restart of the host acts.
+        game.tap(KEY_R)
+        self.assertEqual(game.tap(KEY_K, "SHOT"), "SHOT 2 2 0")
+        game.tap(KEY_M, "MENU title")
+        log = self.finish(game, close=True)
+        self.assertEqual([line for line in log if line.startswith("SHOT")], ["SHOT 2 2 0"])
+        self.assertEqual(log.count("MENU title"), 2)  # At the start and after M
 
     def test_player_finishes_the_game(self) -> None:
         saves = self.folder / "saves"
@@ -202,6 +232,7 @@ class FpsIntegrationTest(unittest.TestCase):
         game.capture("win")
         game.tap(KEY_DOWN, "MENU focus 2")
         game.tap(KEY_DOWN, "MENU focus 3")
+        game.tap(KEY_DOWN, "MENU focus 4")
         game.tap(KEY_ENTER)
         self.finish(game)
 

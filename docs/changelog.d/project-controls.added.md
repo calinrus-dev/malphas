@@ -1,0 +1,3 @@
+- Projects: `sim_bind_input(world, map)` gives a project its own input map from the next tick on, also in the next scene and in a loaded game. From then on R belongs to the project, and the Player no longer restarts the scene with it. Rebuild the project library together with the host.
+- Projects: `sim_store_settings` and `sim_load_settings` keep one `SavedState` value of up to 64 KiB between sessions, in `settings.mset` beside the saved games. Android has no folder for it.
+- Samples: `fps_integration` has a CONTROLS screen that rebinds fire, jump and the return to the title, and remembers the keys.

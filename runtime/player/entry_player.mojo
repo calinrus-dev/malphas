@@ -55,7 +55,7 @@ from sim_runtime import (
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
     WORLD_FULL, sim_crossed_cues_overflowed, sim_state_refused, sim_step_frame, sim_swap_snapshot, sim_world_destroy,
-    sim_world_full,
+    sim_settings_note, sim_world_full,
 )
 from sim_runtime.mesh_assets import MESHES_OUT_OF_MEMORY
 from sim_runtime.replay import verify_replay_layouts
@@ -63,7 +63,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0xD3A42C4DBA1B54B0
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0xE3C9E011DE942F7B
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -115,7 +115,8 @@ struct PlayerWorldState(Movable):
 
 
 def _make_player_input_map() -> InputActionMap:
-    """Controls of the built-in scene. With a project loaded, only `ACT_RESTART_PROJECT` and `ACT_TOGGLE_FULLSCREEN` act."""
+    """Controls of the built-in scene. With a project loaded, only `ACT_TOGGLE_FULLSCREEN` acts, and `ACT_RESTART_PROJECT`
+    until the project binds a map of its own."""
     var m = InputActionMap.empty()
     _ = m.bind_key_action(ACT_TOGGLE_SIM, INPUT_KEY_SPACE)
     _ = m.bind_key_action(ACT_TOGGLE_SIRIUS, UInt32(ord("G")))
@@ -241,6 +242,9 @@ def _log_tick(mut wp: PlayerWorldState, h: Pointer[HostTable, MutUntrackedOrigin
     var misread = sim_misread_note(wp.ecs)
     if misread:
         _log_error(h, misread, LOG_LEVEL_WARN)
+    var settings_note = sim_settings_note(wp.ecs)
+    if settings_note:
+        _log_error(h, settings_note, LOG_LEVEL_WARN)
     if sim_joints_refused(wp.ecs):
         _log_error(h, "A Joint was not applied: a value is out of range or memory ran out")
 
@@ -413,7 +417,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     var moving = False
     var restarted = False
     if wp[].project_mode != 0:
-        if wp[].input_map.action_just_pressed(ACT_RESTART_PROJECT):
+        if wp[].input_map.action_just_pressed(ACT_RESTART_PROJECT) and not wp[].clock.keys_bound:
             restarted = sim_restart_authored(
                 wp[].ecs, wp[].physics, wp[].audio,
                 wp[].authored_snap_ptr, wp[].authored_snap_len, wp[].authored_cam,
@@ -501,7 +505,7 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
                 wp[].ecs, wp[].physics, wp[].audio, wp[].skin, wp[].play_keys, wp[].clock, fp[],
                 _project_root(game.service.value()), h[].alloc_pages_fn, h[].free_pages_fn, note, save_note,
             )
-            if entered:  # R starts this scene from now on.
+            if entered:  # R starts this scene from now on, unless the project has its own map.
                 free_pages(h[].free_pages_fn, wp[].authored_snap_ptr, wp[].authored_snap_cap)
                 wp[].authored_snap_ptr = entered.value().ptr
                 wp[].authored_snap_cap = entered.value().cap

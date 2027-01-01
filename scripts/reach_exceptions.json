@@ -135,7 +135,6 @@
       "packages/vfs/archive.mojo:vfs_rd_u16_span",
       "packages/vfs/archive.mojo:vfs_wr_u16_span",
       "packages/vfs/archive.mojo:vfs_wr_u32_span",
-      "packages/vfs/archive.mojo:vfs_wr_u64_span",
       "packages/vfs/archive.mojo:vfs_zero_bytes",
       "packages/vfs/scene_fmt.mojo:mscene_encode_overrides_span",
       "packages/vfs/scene_fmt.mojo:mscene_load_span",
@@ -352,18 +351,6 @@
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_1",
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_2",
       "packages/ecs/world_spawn_simd.mojo:ecs_spawn_batch_planar_3"
-    ]
-  },
-  "methods:input": {
-    "until": "0.9.0",
-    "reason": "Public methods and helpers under input on product-live structs that no product calls yet. Wire to a product or retire.",
-    "symbols": [
-      "packages/input/input.mojo:InputActionMap.action_buffered",
-      "packages/input/input.mojo:InputActionMap.clear_action_bindings",
-      "packages/input/input.mojo:InputActionMap.consume_buffered",
-      "packages/input/input.mojo:InputActionMap.is_mouse_down",
-      "packages/input/input.mojo:InputActionMap.rebind_key_action",
-      "packages/input/input.mojo:InputActionMap.set_context_enabled"
     ]
   },
   "methods:math": {

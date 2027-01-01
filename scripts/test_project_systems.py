@@ -18,6 +18,8 @@ SHARED_FIELDS = (
     ("packages/ecs/saved_state.mojo", "var capacity: Int", "var size: Int"),
     ("packages/foley/foley.mojo", "case footstep\n", "case jump\n"),
     ("packages/hud/button.mojo", "var focused: UInt32", "var hovered: UInt32"),
+    ("packages/input/input.mojo", "var req_mods: UInt8", "var forbid_mods: UInt8"),
+    ("packages/input/input.mojo", "var pos_code: UInt32", "var neg_code: UInt32"),
     ("packages/physics/hull.mojo", "var nx: Array", "var ny: Array"),
     ("packages/physics/mesh.mojo", "var triangle_count: Int", "var node_count: Int"),
     ("packages/physics/joint_bank.mojo", "var stiffness: Float32", "var damping: Float32"),
@@ -34,6 +36,8 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/motion_resource.mojo", "var count: Int", "var dropped: Int"),
     ("modules/sim_runtime/motion_resource.mojo", "var x: Float32", "var y: Float32"),
     ("modules/sim_runtime/swarm_resource.mojo", "var voxel_slots: UInt32", "var pad: UInt32"),
+    ("modules/sim_runtime/input_resource.mojo", "var map: InputActionMap", "var waiting: Bool"),
+    ("modules/sim_runtime/settings.mojo", "var io: HostIoTable", "var fault: SettingsFault"),
     ("modules/scene/scene_state.mojo", "var cam_yaw: Float32", "var cam_pitch: Float32"),
 )
 # A field that compiles with another type of the same size.

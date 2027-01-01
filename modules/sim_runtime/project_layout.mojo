@@ -3,6 +3,7 @@
 from std.builtin._enum import EnumLike
 from std.reflection import reflect
 from std.sys import size_of
+from abi.host import FileTable, HostIoTable
 from anim_runtime.skin_cues import AnimCue
 from ecs import World
 from ecs.archetype import HierarchyNode
@@ -12,7 +13,7 @@ from ecs.saved_state import SavedRecord, StateWriter
 from ecs.world import ECS_WORLD_SCHEMA_HASH
 from ecs.world_layout import OFF_FIELD_DEFAULTS
 from hud import HUD_GLYPH_CELL, HudFocus, HudInput, HudQuad
-from input import InputActionMap
+from input import ActionBinding, AxisBinding, InputActionMap
 from physics import PHYSICS_WORLD_SCHEMA_HASH, PhysicsHull, PhysicsJoint, PhysicsJointBank, PhysicsMesh
 from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
@@ -21,10 +22,12 @@ from .clip_resource import ClipQueue, ClipRequest
 from .crossed_cue_resource import CrossedCue, CrossedCues
 from .cue_resource import CueQueue, SoundCue
 from .hud_resource import HudOverlay
+from .input_resource import InputRequest
 from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
 from .motion_resource import BodyMotion, MotionQueue
 from .scene_request import SceneRequest
+from .settings import SettingsLink
 from .swarm_resource import SwarmLink
 
 
@@ -59,6 +62,8 @@ def _shared_types() -> UInt64:
     hash = _fold[SavedRecord](hash)
     hash = _fold[StateWriter](hash)
     hash = _fold[InputActionMap](hash)
+    hash = _fold[ActionBinding](hash)
+    hash = _fold[AxisBinding](hash)
     hash = _fold[SceneState](hash)
     hash = _fold[CueQueue](hash)
     hash = _fold[SoundCue](hash)
@@ -75,6 +80,10 @@ def _shared_types() -> UInt64:
     hash = _fold[MotionQueue](hash)
     hash = _fold[BodyMotion](hash)
     hash = _fold[SceneRequest](hash)
+    hash = _fold[InputRequest](hash)
+    hash = _fold[SettingsLink](hash)
+    hash = _fold[HostIoTable](hash)
+    hash = _fold[FileTable](hash)
     hash = _fold[SwarmLink](hash)
     hash = _fold[JointBankHandle](hash)
     hash = _fold[SceneJoints](hash)
