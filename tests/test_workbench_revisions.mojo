@@ -1,11 +1,19 @@
 """Track the last saved revision independently of Sanctum's authored values."""
 
+from std.benchmark import keep
 from std.pathlib import Path
+from std.sys import size_of
 from std.testing import assert_equal, assert_true
-from abi.host import HostIoTable
+from std.utils import StaticTuple
+from abi.host import GlbImport, GlbInstance, HostIoTable
 from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
+from ecs.slab import pack_render_meta
+from ecs.world import ecs_set_typed
+from sim_runtime import MeshSwap
+from sim_runtime.mesh_assets import _packed_slots
 from sim_runtime.replay import ecs_world_state_hash_fnv64
 from scene.scene_components import rhi_lookup_scene_comp_ids
+from scene.scene_refs import MeshAssetRef, ecs_ensure_mesh_asset_cid
 from scene.scene_runtime import scene_step_simulation
 from test_core import (
     MOCK_FILE_CAP, _make_empty_frame, _mock_read_file, _mock_write_file,
@@ -22,9 +30,10 @@ from workbench.commands import (
 from workbench.documents import document_dirty
 from workbench.editor_ids import EDITOR_ID_INVALID
 from workbench.inspector import inspector_read_field_f32
+from workbench.live_reload import _swap_history
 from workbench.scene_color import COLOR_ALBEDO, scene_color
 from workbench.state import EditorWorldState
-from workbench.undo import current_revision, undo_can_redo, undo_is_top_agent
+from workbench.undo import current_revision, record_edit, undo_can_redo, undo_is_top_agent
 
 
 def test_origin_aware_agent_undo_protects_human_edits() raises:
@@ -142,6 +151,71 @@ def test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash() raise
     _trk_end(track)
 
 
+def test_a_resized_glb_marks_every_scene_that_shares_it_as_unsaved() raises:
+    var track = _trk_begin()
+    var io = HostIoTable(_mock_read_file, _mock_write_file, 0, 0, 0)
+    var asset = MeshAssetRef.empty()
+    var path = StaticString("assets/a.glb").as_bytes()
+    for i in range(len(path)): asset.path[i] = path[i]
+    asset.material = 11
+    var objects = List[GlbInstance]()
+    for size in [Float32(1), Float32(1), Float32(3)]:  # The last version, one of the same size and a larger one
+        objects.append(GlbInstance(
+            StaticTuple[Float32, 3](fill=0), size, StaticTuple[Float32, 4](fill=1), StaticTuple[Float32, 3](fill=0), 1, 1, 0, 0, 0,
+            0, 0, 0, 0,
+        ))
+    var old = GlbImport.empty()
+    old.instances_ptr = UInt64(Int(objects.unsafe_ptr()))
+    old.instance_count = 1; old.mesh_count = 1; old.first_mesh_id = 5; old.first_material_id = 11
+    var keys: List[UInt64] = [7]
+    var key = keys.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    for from_a in [False, True]:  # The file changes with B open and A behind it, or with A open and B on the Redo side.
+        var state = EditorWorldState()
+        assert_equal(editor_world_init(state, _test_alloc_pages, _test_free_pages), Int32(0))
+        var frame = _make_empty_frame()
+        frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+        track[unsafe_offset=4] = 0  # No scene on disk yet
+
+        # Scene C has no object of the file. Scene A adds one that shows its mesh 5, and scene B opens with the same object.
+        assert_true(command(state, frame, CMD_SAVE_SCENE) and command(state, frame, CMD_LOAD_SCENE))
+        var eid = editor_dispatch_command(state, frame, EditorCommand.make(CMD_SPAWN), _test_alloc_pages, _test_free_pages).entity_id
+        var slots = _packed_slots(state.ecs, Int(entity_index(eid)))
+        assert_true(Bool(slots))
+        slots.value()[] = pack_render_meta(11, 5)
+        var cid = ecs_ensure_mesh_asset_cid(state.ecs, _test_alloc_pages, _test_free_pages)
+        assert_true(ecs_set_typed(state.ecs.raw_mut(), _test_alloc_pages, _test_free_pages, eid, cid, asset))
+        assert_true(record_edit(state, eid, _test_alloc_pages, _test_free_pages))
+        assert_true(command(state, frame, CMD_SAVE_SCENE) and command(state, frame, CMD_LOAD_SCENE))
+        if from_a: assert_true(command(state, frame, CMD_UNDO))
+
+        for version in range(1, 3):
+            var resized = version == 2
+            var file = old
+            file.instances_ptr += UInt64(version * size_of[GlbInstance]())
+            var swap = MeshSwap(
+                asset, old, file, Span(unsafe_ptr=key, length=1), Span[UInt64, MutUntrackedOrigin](), key.unsafe_bitcast[NoneType](), 8,
+                True, False, False,
+            )
+            assert_true(_swap_history(
+                state.undo, state.checkpoints, state.document, state.ecs, swap, _test_alloc_pages, _test_free_pages))
+            assert_equal(document_dirty(state), resized)
+            assert_true(command(state, frame, CMD_REDO if from_a else CMD_UNDO))
+            assert_equal(document_dirty(state), resized)
+            assert_true(command(state, frame, CMD_UNDO if from_a else CMD_REDO))
+        if not from_a: assert_true(command(state, frame, CMD_UNDO))
+        for _ in range(3): assert_true(command(state, frame, CMD_UNDO))  # The object, its spawn and Open lead back to C.
+        assert_true(not document_dirty(state))
+        for _ in range(3): assert_true(command(state, frame, CMD_REDO))
+        assert_true(document_dirty(state))
+        assert_true(command(state, frame, CMD_SAVE_SCENE) and not document_dirty(state))
+        assert_true(command(state, frame, CMD_REDO) and document_dirty(state))  # B has not been saved.
+        editor_world_destroy(state, _test_free_pages)
+
+    keep(len(objects) + len(keys)); keep(io)
+    assert_equal(track[], track[unsafe_offset=1])
+    _trk_end(track)
+
+
 def main() raises:
     var track = _trk_begin()
     var state = EditorWorldState()
@@ -219,3 +293,4 @@ def main() raises:
     test_origin_aware_agent_undo_protects_human_edits()
     test_undo_keeps_the_edited_object_selected()
     test_monotonic_editor_id_never_recycled_and_excluded_from_state_hash()
+    test_a_resized_glb_marks_every_scene_that_shares_it_as_unsaved()

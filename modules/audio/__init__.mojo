@@ -33,7 +33,7 @@ from .clip_playback import (
 from .clip_voices import (
     AUDIO_CLIP_BYTES, AUDIO_CLIP_VOICES, AUDIO_ERR_FULL, AUDIO_MAX_CLIPS, AUDIO_MUSIC_BYTES, CLIP_PATH_BYTES, AudioBus,
 )
-from .music_stream import MUSIC_DECKS
+from .music_stream import MUSIC_DECKS, MUSIC_PATH_BYTES
 from .foley_bridge import foley_kind_from_u32
 from .impact_material import AUDIO_MAT_GLASS, AUDIO_MAT_METAL, AUDIO_MAT_STONE, AUDIO_MAT_WOOD
 from .modal_synth import (

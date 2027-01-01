@@ -7,7 +7,7 @@ from std.utils import StaticTuple
 from anim_runtime.skin_cues import AnimCue
 from anim_runtime.skin_runtime import SkinRuntime
 from input import InputActionMap
-from abi.host import FileTable, FrameState, GlbImport, GlbInstance, GlbMesh, HostIoTable, HostRenderTable
+from abi.host import FileTable, FrameState, GlbImport, GlbInstance, GlbMesh, HostIoTable, HostRenderTable, StreamTable
 from math.vec import PI, TILE_WIDTH, TileF32
 from math.xform import (
     AabbTile,
@@ -205,6 +205,7 @@ from sim_runtime import (
     sim_body_of,
     sim_build_physics,
     sim_change_scene,
+    sim_clips,
     sim_cues,
     sim_enter_scene,
     sim_joint_travel,
@@ -216,6 +217,7 @@ from sim_runtime import (
     sim_load_mscene,
     sim_motions,
     sim_motions_overflowed,
+    sim_play_music,
     sim_register_level_hull,
     sim_register_level_mesh,
     sim_restart_authored,
@@ -227,6 +229,7 @@ from sim_runtime import (
     sim_step_physics_with_audio,
     sim_swap_snapshot,
     sim_sync_joints,
+    sim_tick,
     sim_tick_project_systems,
     sim_world_destroy,
     translate,
@@ -238,7 +241,7 @@ from sim_runtime.crossed_cue_resource import (
 from sim_runtime.engine_state import sim_save_engine_state
 from sim_runtime.level_colliders import LEVEL_REF_FROM_MESH, body_level_address, sim_level_shape
 from sim_runtime.mesh_assets import sim_load_mesh_swap
-from sim_runtime.project_manifest import scene_name
+from sim_runtime.project_manifest import ProjectIo, scene_name
 from sim_runtime.project_runtime import sim_load_snapshot
 from sim_runtime.scene_ids import SCENE_SCHEMA_BYTES, scene_schema_table
 from vfs.archive import vfs_fnv1a_64_span
@@ -2775,6 +2778,71 @@ def test_a_new_version_of_a_mesh_file_keeps_what_the_user_did() raises:
     keep(len(v1) + len(v2) + len(v3) + len(alone) + len(slabs) + len(cubes))
 
 
+def test_a_large_mesh_file_in_another_order_keeps_every_object() raises:
+    comptime COUNT = 4096
+    var points = _corners(Vec3f(0.5, 0.5, 0.5), 1.0)
+    var triangles = _box_triangles()
+    var mesh = GlbMesh(
+        points.unsafe_ptr().unsafe_bitcast[Float32]().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        triangles.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), 8, 36,
+    )
+    var meshes = List[GlbMesh](length=16, fill=mesh)
+    var names = List[UInt8]()
+    for i in range(COUNT + 1):  # Four letters each. The last name is of no object in the scene.
+        for digit in range(4): names.append(UInt8(97 + ((i >> (4 * digit)) & 15)))
+    var first = List[GlbInstance]()
+    var turned = List[GlbInstance]()
+    for i in range(COUNT):
+        first.append(_swap_object(UInt32(i % 16), 1, 0, UInt32(4 * i)))
+        turned.append(_swap_object(UInt32(i % 16), 1, 0, UInt32(4 * (COUNT - 1 - i))))
+    var other: List[GlbInstance] = [_swap_object(0, 1, 0, UInt32(4 * COUNT))]
+    var versions: List[GlbImport] = [_swap_file(first, meshes, ""), _swap_file(turned, meshes, ""), _swap_file(other, meshes, "")]
+    for i in range(3):
+        versions[i].names_ptr = UInt64(Int(names.unsafe_ptr()))
+        versions[i].mesh_count = min(versions[i].mesh_count, 16)
+    var host = _SwapHost()
+    host.live.append(versions[0]); host.live.append(GlbImport.empty())
+    host.live[0].first_mesh_id = 5; host.live[0].first_material_id = 11
+    var words = Array[UInt64, 8](fill=UInt64(Int(Pointer(to=host))))
+    var table = Pointer(to=words).unsafe_bitcast[HostRenderTable]()[]
+    table.import_glb = _import_swap
+
+    var w = World.empty(); var none = World.empty()
+    assert_equal(scene_world_init(w, _tracked_alloc, 0, 2 * COUNT, _tracked_free), Int32(0))
+    _ = rhi_register_scene_components(w, _tracked_alloc, _tracked_free)
+    var cid = ecs_ensure_mesh_asset_cid(w, _tracked_alloc, _tracked_free)
+    var keys = glb_object_keys(host.live[0], _tracked_alloc, _tracked_free).value()
+    var ids = List[UInt64]()
+    for i in range(COUNT):
+        var slot = UInt32(i % 16)
+        ids.append(ecs_spawn_archetype(
+            w.raw_mut(), _tracked_alloc, _tracked_free, _FIXED_BOX, 0, INVALID_ENTITY, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 11 + slot, 0, 5 + slot,
+        ))
+        var asset = _asset("assets/a.glb", UInt32(i), 11 + slot, keys[i])
+        assert_true(ecs_set_typed(w.raw_mut(), _tracked_alloc, _tracked_free, ids[i], cid, asset))
+    _tracked_free(keys.unsafe_ptr().unsafe_bitcast[NoneType](), COUNT * 8)
+
+    # The nodes come in reverse, then all of them are gone, and the next version brings them back.
+    for step in range(3):
+        var gone = step == 1
+        host.next = versions[2 if gone else 1]
+        var problem = LogText()
+        var path = StaticString("/game/assets/a.glb\0").unsafe_ptr()
+        var found = sim_load_mesh_swap(w, none, table, path, _asset("assets/a.glb", 0, 0), _tracked_alloc, _tracked_free, problem)
+        assert_true(Bool(found), String(problem.view()))
+        var swap = found.value().copy()
+        swap.apply(w, _tracked_alloc, _tracked_free)
+        assert_equal(swap.lost, gone)
+        swap.release(_tracked_free)
+        for i in range(COUNT):
+            var place = COUNT - 1 - i
+            assert_equal(_shown_mesh(w, ids[i]), 0 if gone else 5 + place % 16)
+            assert_equal(Int(ecs_get_mesh_asset(w, ids[i]).value().object), place)
+    w^.destroy()
+    keep(host.fails); keep(words); keep(len(points) + len(triangles) + len(meshes) + len(names))
+    keep(len(first) + len(turned) + len(other))
+
+
 def _alloc_some_keys(bytes: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
     """Fails for the keys of three objects if word 3 of the tracker, shifted by one at each of them, is odd."""
     var fails = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=_tracker_get_addr() + 24)
@@ -3656,6 +3724,72 @@ def _refuse_memory(mut w: World):
 
 def _idle(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
     return 0
+
+
+comptime LONG_TRACK: StaticString = "assets/music of the first level/the same song as in the main menu/recorded again with a larger group of players/\u4e16\u754c/second version.wav"
+
+
+def _play_next_track(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """A project that asks for another track in each of its first three ticks."""
+    ref w = Pointer[World, MutUntrackedOrigin](unsafe_from_address=Int(world))[]
+    var played = sim_clips(w).value()[].plays
+    if played == 0: _ = sim_play_music(w, "a.wav")
+    elif played == 1: _ = sim_play_music(w, LONG_TRACK)
+    elif played == 2: _ = sim_play_music(w, "c.wav")
+    return 0
+
+
+def _read_size_only(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64, size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    size[] = 100
+    return -2
+
+
+def _write_nothing(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:
+    return -1
+
+
+def _submit_fails(ctx: OpaquePointer[MutUntrackedOrigin], desc: OpaquePointer[ImmAnyOrigin]) abi("C") -> Int32:
+    return -3
+
+
+def _no_reads(ctx: OpaquePointer[MutUntrackedOrigin], into: OpaquePointer[MutUntrackedOrigin], capacity: UInt32) abi("C") -> UInt32:
+    return 0
+
+
+def test_the_log_names_each_failed_track_after_later_ticks() raises:
+    var w = _tracked_world(64)
+    var audio = MalphasAudioWorld.empty()
+    assert_equal(audio_world_init(audio, _tracked_alloc, _tracked_free), Int32(0))
+    var physics = PhysicsWorld.empty()
+    assert_true(sim_build_physics(physics, w, _tracked_alloc, _tracked_free))
+    var skin = SkinRuntime.empty()
+    var clock = SimClock()
+    assert_true(clock.blend.reserve(_tracked_alloc))
+    var scratch = Array[UInt8, 64](fill=255)
+    var folder = StaticString("/game\0").unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+    var stream = StreamTable(
+        Pointer(to=scratch).unsafe_origin_cast[MutUntrackedOrigin]().unsafe_bitcast[NoneType](), _submit_fails, _no_reads, _no_reads, 16, 1,
+    )
+    var systems: SystemsTick = _play_next_track
+    var service = ProjectIo(
+        HostIoTable(_read_size_only, _write_nothing, 0, 0, UInt64(Int(Pointer(to=stream)))), UInt64(Int(folder)),
+        Pointer(to=systems).unsafe_bitcast[UInt64]()[], 1, 0, StaticTuple[UInt8, 80](fill=0),
+    )
+    var host = SimHost(service, folder, UInt64(Int(scratch.unsafe_ptr())), 64, HudBuffer(), 0, 0, 0, 0, True, False, True, False, None)
+    for tick in range(4):  # `c.wav` takes the deck of `a.wav` in the third one, and the host logs after all of them.
+        sim_tick(w, physics, audio, skin, InputActionMap.empty(), clock, 0, host)
+        if tick != 1: audio.clips.value()[].pump_music()
+    assert_equal(clock.failed_clip_count, 3)
+    assert_equal(clock.failed_clips[0].view(), "a.wav")
+    assert_equal(clock.failed_clips[1].view(), "c.wav")
+    assert_equal(clock.failed_clips[2].view(), LONG_TRACK)
+    keep(stream); keep(scratch)
+    clock.blend.release(_tracked_free)
+    physics_world_destroy(physics, _tracked_free)
+    audio_world_destroy(audio, _tracked_free)
+    sim_world_destroy(w, _tracked_free)
 
 
 def test_project_state_has_no_shared_cap() raises:

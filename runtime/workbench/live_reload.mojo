@@ -4,7 +4,7 @@ from abi.host import AllocPagesFn, FrameState, FreePagesFn
 from ecs import World
 from sim_runtime import MeshSwap, sim_swap_snapshot
 from workbench.state import CHECKPOINT_MAX_SLOTS, EDITOR_MODE_EDIT, GIZMO_AXIS_NONE, LOG_ERR, LOG_INFO, LOG_WARN
-from workbench.state import CheckpointBank, EditorWorldState, UndoStack, editor_set_status
+from workbench.state import CheckpointBank, EditorWorldState, SceneDocument, UndoStack, editor_set_status
 from workbench.state_fmt import text_ptr
 from workbench.undo import checkpoint_bank_destroy, undo_capture_baseline, undo_destroy
 
@@ -19,7 +19,7 @@ def live_reload_tick(mut state: EditorWorldState, frame: FrameState, alloc_fn: A
     if swap:
         if swap.value().changed: state.document.saved = UInt64.max  # No revision has it, so the document counts as unsaved.
         var editing = state.mode == EDITOR_MODE_EDIT
-        var ok = _swap_history(state.undo, state.checkpoints, state.ecs, swap.value(), alloc_fn, free_fn) if editing else _swap_history(state.undo, state.checkpoints, state.pie_authored, swap.value(), alloc_fn, free_fn)
+        var ok = _swap_history(state.undo, state.checkpoints, state.document, state.ecs, swap.value(), alloc_fn, free_fn) if editing else _swap_history(state.undo, state.checkpoints, state.document, state.pie_authored, swap.value(), alloc_fn, free_fn)
         if not ok:
             checkpoint_bank_destroy(state.checkpoints, free_fn)
             undo_destroy(state.undo, free_fn)
@@ -32,12 +32,24 @@ def live_reload_tick(mut state: EditorWorldState, frame: FrameState, alloc_fn: A
         state.layout_dirty = 1
 
 
-def _swap_history(mut undo: UndoStack, mut checkpoints: CheckpointBank, scene: World, mut swap: MeshSwap, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> Bool:
-    """Takes Undo and the checkpoints to the live pool. False without memory for all of them."""
+def _swap_history(
+    mut undo: UndoStack, mut checkpoints: CheckpointBank, mut document: SceneDocument, scene: World, mut swap: MeshSwap,
+    alloc_fn: AllocPagesFn, free_fn: FreePagesFn,
+) -> Bool:
+    """Takes Undo and the checkpoints to the live pool. False without memory for all of them. A scene that was saved at a
+    step that changes counts as unsaved, also one that only Undo or Redo opens again."""
     for i in range(Int(undo.count)):
         var entry = undo.entries[i]
+        swap.changed = False
         if not sim_swap_snapshot(swap, scene, entry.buf_ptr, entry.buf_cap, entry.byte_len, alloc_fn, free_fn): return False
         undo.entries[i] = entry
+        if not swap.changed: continue
+        if document.saved == entry.revision: document.saved = UInt64.max
+        for j in range(Int(undo.count)):  # No two steps have the same revision, whatever their scene.
+            var step = undo.entries[j]
+            if step.other_document.saved == entry.revision:
+                step.other_document.saved = UInt64.max
+                undo.entries[j] = step
     for i in range(CHECKPOINT_MAX_SLOTS):
         var saved = checkpoints.slots[i]
         if saved.occupied == 0: continue

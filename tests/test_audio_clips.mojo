@@ -868,6 +868,76 @@ def test_a_track_that_fails_is_logged_once() raises:
     remove("build/clip_bad.wav")
 
 
+def test_a_failed_track_is_logged_after_others_take_its_deck() raises:
+    var good = _song(48000)
+    var bad = _small_wav(2, 16)
+    bad[0] = 0
+    _write_wav("clip_bad.wav", Span(bad))
+    _write_wav("clip_good.wav", Span(good))
+    _write_wav("clip_next.wav", Span(good))
+    var world = _project(); var audio = _dry_world(); var host = FakeHost()
+    _ = sim_play_music(world, "clip_bad.wav")
+    for _ in range(4):
+        if audio.clips.value()[].decks[0].unreported: break
+        assert_equal(_tick(world, audio, host), 0)
+    assert_true(audio.clips.value()[].decks[0].unreported)
+    _ = sim_play_music(world, "clip_good.wav")
+    _ = sim_play_music(world, "clip_next.wav")  # On the deck of the first one, before the host has asked for failures
+    assert_equal(_tick(world, audio, host), 1)
+    assert_true(sim_clips(world).value()[].requests[0].path == "clip_bad.wav")
+    for _ in range(10):
+        assert_equal(_tick(world, audio, host), 0)
+    assert_true(len(_heard(host.pcm)) > 0)
+    audio_world_destroy(audio, _free)
+    assert_equal(len(host.reads), 0)
+    sim_world_destroy(world, _free)
+    remove("build/clip_bad.wav")
+    remove("build/clip_good.wav")
+    remove("build/clip_next.wav")
+
+
+def test_missing_music_that_appears_is_not_loaded_as_a_clip() raises:
+    var root = StaticString("build\0").unsafe_ptr().as_unsafe_any_origin()
+    var words = Array[UInt64, 4](fill=UInt64(Int(root)))  # Only `list_files_fn` may be called.
+    var files = Pointer(to=words).unsafe_bitcast[FileTable]()[]
+    files.list_files_fn = _list_files
+    var io = HostIoTable(_read_file, _write_file, 0, 0, 0, UInt64(Int(Pointer(to=files))))
+    var frame = _frame()
+    frame.io_table_ptr = UInt64(Int(Pointer(to=io)))
+    var world = _project(); var authored = World.empty(); var audio = _dry_world(); var host = FakeHost()
+    _ = sim_play_music(world, "clip_live.wav")
+    assert_equal(_tick(world, audio, host), 1)
+    _ = sim_play_music(world, "clip_live.wav")
+    assert_equal(_tick(world, audio, host), 0)  # Logged once
+
+    # Nobody asks for it while it appears, as in a pause.
+    var live = LiveFiles()
+    var song = _song(48000)
+    for step in range(20):
+        if step == 5: _write_wav("clip_live.wav", Span(song))
+        live.woken = True
+        frame.time_seconds += 0.1
+        _ = live.reload(world, authored, audio, frame, root, True, _alloc, _free)
+        assert_equal(live.note.view(), "")
+    assert_equal(_used(audio), 0)
+
+    _ = sim_play_music(world, "clip_live.wav", fade_ms=0.0)
+    for _ in range(10):
+        assert_equal(_tick(world, audio, host), 0)
+    assert_true(len(_heard(host.pcm)) > 0)
+    assert_equal(_used(audio), 0)
+    _ = sim_play_clip(world, "clip_live.wav")  # An effect still loads the file, next to the track.
+    assert_equal(_drain(world, audio), 0)
+    assert_equal(_voices(audio), 2)
+    assert_true(_used(audio) > 0)
+
+    remove("build/clip_live.wav")
+    keep(words); keep(files); keep(io)
+    audio_world_destroy(audio, _free)
+    assert_equal(len(host.reads), 0)
+    sim_world_destroy(world, _free)
+
+
 def _ramp(seconds: Int, rate: Int, slope: Float32) raises -> List[UInt8]:
     """A mono WAV whose level tells the second."""
     var pcm = List[Float32](length=seconds * rate, fill=0.0)
@@ -899,13 +969,15 @@ def test_a_changed_song_goes_on_at_the_same_second() raises:
         if step > 0:  # Half of the new version is silent and logged. The rest brings the song back.
             _write_wav("clip_live.wav", Span(changed)[: len(changed) * step // 2])
             live.woken = True
+        if step == 1:
+            _ = sim_play_clip(world, "clip_live.wav")  # Refused, as `io` gives no bytes. Reload must not report it.
         for _ in range(30):
             logged += _tick(world, audio, host)
             frame.time_seconds += 0.02
             _ = live.reload(world, authored, audio, frame, root, True, _alloc, _free)
             reloads += Int(live.note.view() == "Reloaded clip_live.wav")
     assert_equal(reloads, 2)
-    assert_equal(logged, 1)
+    assert_equal(logged, 2)  # Refused clip (1) + truncated music reload (1); same-tick old read failure is replaced by reload.
     var heard = _heard(host.pcm)
     var seconds = Float32(len(heard) // 2) / 48000.0
     assert_true(seconds > 0.8, String(seconds))

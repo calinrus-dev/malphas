@@ -137,31 +137,50 @@ def _fill_object_keys(file: GlbImport, keys: Span[UInt64, MutUntrackedOrigin], t
     """Writes what `glb_object_keys` returns. `table` has room for the `_key_slots` of the objects."""
     var objects = file.instances()
     # The hash of each name and how many objects have had it, by open addressing. No name hashes to 0.
-    var slots = _key_slots(len(objects))
-    var seen = Span(unsafe_ptr=table, length=2 * slots)
+    var seen = Span(unsafe_ptr=table, length=2 * _key_slots(len(objects)))
     seen.fill(0)
     for i in range(len(objects)):
         var name = file.name_of(objects[i])
         keys[i] = vfs_fnv1a_64_span(name) if len(name) != 0 else 0
         if keys[i] == 0:
             continue
-        var at = Int(keys[i]) & (slots - 1)
-        while seen[2 * at] != 0 and seen[2 * at] != keys[i]:
-            at = (at + 1) & (slots - 1)
+        var at = _key_slot(seen, keys[i])
         seen[2 * at] = keys[i]
         keys[i] = max(fnv1a_64_mix_u32(keys[i], UInt32(seen[2 * at + 1])), 1)
         seen[2 * at + 1] += 1
 
 
-def _object_place(asset: MeshAssetRef, keys: Span[UInt64, _]) -> Int:
-    """The index of an object in its file, or -1 if the file no longer has it."""
+def _key_slot(table: Span[UInt64, _], key: UInt64) -> Int:
+    """The slot of a key in a table of `_key_slots`, or the free one where it goes. At least half of them are free."""
+    var last = len(table) // 2 - 1
+    var at = Int(key) & last
+    while table[2 * at] != 0 and table[2 * at] != key:
+        at = (at + 1) & last
+    return at
+
+
+def _index_places(keys: Span[UInt64, _], table: Pointer[UInt64, MutUntrackedOrigin]) -> Span[UInt64, MutUntrackedOrigin]:
+    """Writes the first place of each key over the table of `_fill_object_keys`, which has the same size."""
+    var places = Span(unsafe_ptr=table, length=2 * _key_slots(len(keys)))
+    places.fill(0)
+    for i in range(len(keys)):
+        if keys[i] == 0: continue
+        var at = _key_slot(places, keys[i])
+        if places[2 * at] == 0:
+            places[2 * at] = keys[i]
+            places[2 * at + 1] = UInt64(i)
+    return places
+
+
+def _object_place(asset: MeshAssetRef, keys: Span[UInt64, _], places: Span[UInt64, _]) -> Int:
+    """The index of an object in its file, or -1 if the file no longer has it. `places` comes from `_index_places`."""
     var place = Int(asset.object)
     if place < len(keys) and (asset.node == 0 or keys[place] == asset.node):
         return place
-    for i in range(len(keys) if asset.node != 0 else 0):
-        if keys[i] == asset.node:
-            return i
-    return -1
+    if len(keys) == 0 or asset.node == 0:
+        return -1
+    var at = _key_slot(places, asset.node)
+    return Int(places[2 * at + 1]) if places[2 * at] != 0 else -1
 
 
 @fieldwise_init
@@ -239,8 +258,14 @@ def _bind_mesh_assets(
         var asset = found.value()
         var file = (_live_file(host, files[first]) if len(files) != 0 else None).or_else(GlbImport.empty())
         var pages = glb_object_keys(file, alloc_fn, free_fn)
-        var keys = pages.or_else(Span[UInt64, MutUntrackedOrigin]())
-        var starved = len(files) == 0 or (not pages and len(file.instances()) != 0)
+        var table_bytes = UInt64(_key_slots(len(file.instances())) * 16)
+        var table = alloc_fn(table_bytes, 64) if pages else None
+        var keys = Span[UInt64, MutUntrackedOrigin]()
+        var places = Span[UInt64, MutUntrackedOrigin]()
+        if table:
+            keys = pages.value()
+            places = _index_places(keys, table.value().unsafe_bitcast[UInt64]())
+        var starved = len(files) == 0 or (not table and len(file.instances()) != 0)
         lacks_memory = lacks_memory or starved
         for idx in range(first, limit):
             var other = _shown_asset(world, idx, cid)
@@ -249,7 +274,7 @@ def _bind_mesh_assets(
             var one = other.value()
             var mesh = UInt32(0)
             var material = UInt32(1)
-            var place = _object_place(one, keys)
+            var place = _object_place(one, keys, places)
             if place >= 0:
                 var object = file.instances()[place]
                 one.object = UInt32(place)
@@ -267,7 +292,9 @@ def _bind_mesh_assets(
             _ = ecs_set_typed(world.raw_mut(), alloc_fn, free_fn, eid, cid, one)
             shown += 1
         if pages:
-            free_fn(keys.unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(keys) * 8))
+            free_fn(pages.value().unsafe_ptr().unsafe_bitcast[NoneType](), UInt64(len(file.instances()) * 8))
+        if table:
+            free_fn(table.value(), table_bytes)
     return MeshAssetLoad(shown, lost, lacks_memory)
 
 
@@ -336,7 +363,10 @@ def sim_load_mesh_swap(
     alloc_fn: AllocPagesFn, free_fn: FreePagesFn, mut problem: LogText,
 ) -> Optional[MeshSwap]:
     """Puts the new version of a file at a C string path in the pool. Without a result the pool is as it was, and
-    `problem` is empty if the file has the bytes of the last version. `authored` is the scene behind Play, or empty."""
+    `problem` is empty if the file has the bytes of the last version. `authored` is the scene behind Play, or empty.
+
+    If every object of the file shows a cube, no mesh leads to the last version. The new one then joins the pool as
+    another file, and `apply` gives the objects their nodes in it."""
     var old = GlbImport.empty(); var shared = False
     for _ in range(2):  # What comes before the first object of the file can share it as well.
         _find_version(world, host, asset, old, shared); _find_version(authored, host, asset, old, shared)
@@ -362,7 +392,8 @@ def sim_load_mesh_swap(
             old.instances_ptr = UInt64(Int(copy))
             var keys = Span(unsafe_ptr=table.unsafe_offset(TABLE_WORDS), length=len(found.value().instances()))
             _fill_object_keys(found.value(), keys, table)
-            return MeshSwap(asset, old, found.value(), keys, pages.value(), bytes, replaces, False, False)
+            var places = _index_places(keys, table)
+            return MeshSwap(asset, old, found.value(), keys, places, pages.value(), bytes, replaces, False, False)
         problem = LogText("The mesh pool could not be rebuilt")
     elif staged[0] != 0:
         var length = 0
@@ -380,7 +411,8 @@ struct MeshSwap(Copyable, Movable):
     var old: GlbImport  # The host may have freed it, so its objects are a copy
     var file: GlbImport
     var keys: Span[UInt64, MutUntrackedOrigin]  # Of the objects of `file`
-    var pages: OpaquePointer[MutUntrackedOrigin]  # Of `keys` and the objects of `old`
+    var places: Span[UInt64, MutUntrackedOrigin]  # Of `keys`, from `_index_places`
+    var pages: OpaquePointer[MutUntrackedOrigin]  # Of `keys`, `places` and the objects of `old`
     var page_bytes: UInt64
     var replaced: Bool  # The new version has the slots of the last one, and later files moved
     var lost: Bool  # The node of an object is missing, so that it shows a cube
@@ -408,7 +440,7 @@ struct MeshSwap(Copyable, Movable):
             var inside = mesh - self.old.first_mesh_id < self.old.mesh_count
             var follows = (self.replaced and inside) or (_same_file(asset, self.asset) and (inside or mesh == 0))
             if from_file and follows and ecs_get_authored_mesh(world, eid) == 0:
-                var place = _object_place(asset, self.keys)
+                var place = _object_place(asset, self.keys, self.places)
                 self.lost = self.lost or place < 0
                 var own = chosen == asset.material
                 asset.material = 1 if own else 0; moved = 0  # As when a scene loads without the object

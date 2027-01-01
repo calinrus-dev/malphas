@@ -59,7 +59,7 @@ A change to a scene or another source asset wakes the editor and does nothing el
 The host only wakes the core, which finds the file itself: it lists the folders in use and compares the size and time of each file. Workbench does this after a wake, after a scene load or an import, and every 0.5 s while it draws. The Player does it after a wake, a new scene or a new sound. A version loads once two checks 0.1 s apart see the same file. The Console and the log then say `Reloaded assets/model.glb`.
 
 - The new version of a `.glb` takes the slots of the last one, in a single rebuild of the mesh pool, and the old meshes and textures are freed. Objects find their nodes as when a scene opens. They follow the size and place of the node on top of what you did to them.
-- The change is no step of its own in Undo. Every Undo step, checkpoint and restart shows the new version. If an object changed its size or place, the scene counts as unsaved.
+- The change is no step of its own in Undo. Every Undo step, checkpoint and restart shows the new version. If an object changed its size or place, the scene counts as unsaved. So does any other scene with that object that Undo or Redo opens again.
 - During Play the running scene and the one behind it both change. Bodies that took their shape from the mesh are built again and keep their velocity.
 - Voices of a `.wav` go on at the same second. A clip in an `.mpak` follows the pack.
 - Music that plays from disk opens the new version at the same second, after a gap of two frames or more. It keeps no older version in memory, so a damaged file silences the track until the next good one. The log says `Reloaded` when it opens the file, and then names the file if it cannot be read.

@@ -179,8 +179,8 @@ def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Op
         editor_set_status(state, "Incompatible project module", LOG_ERR)
     if not state.clock.refused: log_kept(state, False)
     for i in range(state.clock.failed_clip_count):
-        var path = state.clock.failed_clips[i]
-        editor_set_status(state, path, LOG_ERR)
+        var path = state.clock.failed_clips[i].copy()
+        editor_set_status(state, path.view(), LOG_ERR)
         editor_set_status(state, "Cannot load this clip: missing, too large or not a PCM16 or Float32 WAV", LOG_ERR)
     state.clock.failed_clip_count = 0
     if sim_clips_overflowed(state.ecs):
