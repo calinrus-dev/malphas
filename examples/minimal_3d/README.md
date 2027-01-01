@@ -1,6 +1,6 @@
 # Minimal 3D Example
 
-Freestanding 3D simulation built on the public `ecs` (`World`, `App`, `Plugin`, `State`, `Stage`) and `physics` (`PhysicsWorld`) APIs without Workbench or GPU dependencies.
+Freestanding 3D simulation built on the public `ecs` (`World`, `Query`) and `physics` (`PhysicsWorld`) APIs without Workbench or GPU dependencies.
 
 ## Run
 

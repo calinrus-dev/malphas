@@ -17,8 +17,6 @@ from ecs.registry import (
     EventRecord,
     EventReader,
     FieldDesc,
-    schedule_add_system_256,
-    schedule_build,
 )
 from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
@@ -93,7 +91,6 @@ from ecs.access import (
     Without,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_schedule_add_typed,
 )
 from spatial import (
     Aabb32,
@@ -174,7 +171,6 @@ from ecs.world import (
     ecs_has_relation,
     ecs_is_alive,
     ecs_make_query_cache_256,
-    ecs_make_schedule,
     ecs_propagate_waves,
     ecs_query_relation_sources,
     ecs_query_relation_targets,
@@ -184,7 +180,6 @@ from ecs.world import (
     ecs_register_relation,
     ecs_remove_sparse_component,
     ecs_reparent,
-    ecs_schedule_run,
     ecs_set_dynamic_blob,
     ecs_set_local_pos,
     ecs_set_sparse_component,
@@ -1317,24 +1312,12 @@ def test_fuzz_binary_snapshot_corruption_and_10k_schema_migration() raises:
 
 
 # =========================================================================
-# 7. Parallel EcsSchedule DAG + Lock-Free Per-Worker DeferredCommand Stress
+# 7. Lock-Free Per-Worker DeferredCommand Stress
 # =========================================================================
 @fieldwise_init
-struct SchedStressCtx(TrivialRegisterPassable):
-    var target_eids_ptr: UInt64
-    var target_count: UInt32
-    var wave_trace_ptr: UInt64
-    var trace_len: UInt32
-    var record_trace: UInt32
-    var sys_hits_0: UInt32
-    var sys_hits_1: UInt32
-    var sys_hits_2: UInt32
-    var sys_hits_3: UInt32
-    var sys_hits_4: UInt32
-    var sys_hits_5: UInt32
-    var sys_hits_6: UInt32
-    var sys_hits_7: UInt32
-    var seen_alive_at_exclusive: UInt32
+struct CommandStressCtx(TrivialRegisterPassable):
+    var world_addr: UInt64
+    var targets_ptr: UInt64
 
 
 @fieldwise_init
@@ -1358,7 +1341,7 @@ def _pthread_parallel_dispatch(
     item_count: UInt32,
     grain_size: UInt32,
 ) abi("C"):
-    """Spawns real OS POSIX threads (1 per wave system, up to 8) to stress concurrent per-worker rings."""
+    """Spawns real OS POSIX threads (1 per item, up to 8) to stress concurrent per-worker rings."""
     var n = min(Int(item_count), 8)
     var tids = [UInt64(0), 0, 0, 0, 0, 0, 0, 0]
     var args = List[PthreadJobArg](capacity=8)
@@ -1389,111 +1372,27 @@ def _mock_multiworker_dispatch(
     item_count: UInt32,
     grain_size: UInt32,
 ) abi("C"):
-    """Dispatches each wave item on a distinct worker_id (0..7) to exercise all 8 lock-free command rings."""
+    """Dispatches each item on a distinct worker_id (0..7) to exercise all 8 lock-free command rings."""
     var fp = Pointer(to=fn_addr).unsafe_bitcast[def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None]()[]
     for i in range(Int(item_count)):
         fp(ctx_addr, UInt32(i), UInt32(i + 1), UInt32(i & 7))
     _ = grain_size
 
 
-def _dag_sys0_w0_spawn(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(w_addr))
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 0
-        c[].trace_len += 1
-    c[].sys_hits_0 += 1
-    for k in range(25):
-        _ = ecs_cmd_push_worker(w[], Int(wid), CMD_SPAWN, 0, 0, COMP_TRANSFORM | COMP_DATA, Float32(k), 1.0, 2.0)
-    _ = ep
+def _job_push_commands(ctx_addr: UInt64, begin: UInt32, end: UInt32, wid: UInt32) abi("C"):
+    """Each item spawns 25 entities, moves 10 targets and despawns one, all through the ring of its worker."""
+    var c = Pointer[CommandStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(ctx_addr))[]
+    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(c.world_addr))
+    var targets = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(c.targets_ptr))
+    for item in range(Int(begin), Int(end)):
+        for k in range(25):
+            _ = ecs_cmd_push_worker(w[], Int(wid), CMD_SPAWN, 0, 0, COMP_TRANSFORM | COMP_DATA, Float32(k), 1.0, 2.0)
+        for k in range(item * 10, item * 10 + 10):
+            _ = ecs_cmd_push_worker(w[], Int(wid), CMD_SET_POS, targets[unsafe_offset=k], 0, COMP_TRANSFORM, 77.5, Float32(k), -3.0)
+        _ = ecs_cmd_push_worker(w[], Int(wid), CMD_DESPAWN, targets[unsafe_offset=100 + item], 0)
 
 
-def _dag_sys1_w0_spawn(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(w_addr))
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 0
-        c[].trace_len += 1
-    c[].sys_hits_1 += 1
-    for k in range(25):
-        _ = ecs_cmd_push_worker(w[], Int(wid), CMD_SPAWN, 0, 0, COMP_TRANSFORM | COMP_VELOCITY, Float32(k), 3.0, 4.0)
-    _ = ep
-
-
-def _dag_sys2_w0_pos(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(w_addr))
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 0
-        c[].trace_len += 1
-    c[].sys_hits_2 += 1
-    var eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(c[].target_eids_ptr))
-    for k in range(20):
-        _ = ecs_cmd_push_worker(w[], Int(wid), CMD_SET_POS, eids[unsafe_offset=k], 0, COMP_TRANSFORM, 77.5, Float32(k), -3.0)
-    _ = ep
-
-
-def _dag_sys3_w1(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 1
-        c[].trace_len += 1
-    c[].sys_hits_3 += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _dag_sys4_w1(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 1
-        c[].trace_len += 1
-    c[].sys_hits_4 += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _dag_sys5_w2_despawn(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(w_addr))
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 2
-        c[].trace_len += 1
-    c[].sys_hits_5 += 1
-    var eids = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(c[].target_eids_ptr))
-    var base = Int(c[].sys_hits_5 - 1) * 10 + 100
-    for k in range(10):
-        _ = ecs_cmd_push_worker(w[], Int(wid), CMD_DESPAWN, eids[unsafe_offset=base + k], 0)
-    _ = ep
-
-
-def _dag_sys6_w3_exclusive(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var w = Pointer[EcsWorld, MutUntrackedOrigin](unsafe_from_address=Int(w_addr))
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 3
-        c[].trace_len += 1
-    c[].sys_hits_6 += 1
-    c[].seen_alive_at_exclusive = w[].alive_entity_count
-    _ = wid ^ ep
-
-
-def _dag_sys7_w4_post(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var c = Pointer[SchedStressCtx, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    if c[].record_trace != 0:
-        var trace = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c[].wave_trace_ptr))
-        trace[unsafe_offset=Int(c[].trace_len)] = 4
-        c[].trace_len += 1
-    c[].sys_hits_7 += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def test_stress_parallel_schedule_dag_and_worker_deferred_commands() raises:
+def test_stress_worker_deferred_commands() raises:
     var ecs = EcsWorld.empty()
     assert_equal(ecs_world_init(ecs, _stress_alloc, 16384, _stress_free), Int32(0))
     assert_true(ecs_ensure_cmd_buffers(ecs, _stress_alloc))
@@ -1506,82 +1405,17 @@ def test_stress_parallel_schedule_dag_and_worker_deferred_commands() raises:
         )
     assert_equal(ecs.alive_entity_count, UInt32(500))
 
-    var trace = List[UInt32](capacity=64)
-    for _ in range(64):
-        trace.append(99)
-    var sctx = SchedStressCtx(
-        UInt64(Int(targets.unsafe_ptr())), 500,
-        UInt64(Int(trace.unsafe_ptr())), 0, 1,
-        0, 0, 0, 0, 0, 0, 0, 0, 0,
-    )
-    var c_addr = UInt64(Int(Pointer(to=sctx)))
-
-    var f0: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys0_w0_spawn
-    var f1: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys1_w0_spawn
-    var f2: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys2_w0_pos
-    var f3: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys3_w1
-    var f4: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys4_w1
-    var f5: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys5_w2_despawn
-    var f6: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys6_w3_exclusive
-    var f7: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _dag_sys7_w4_post
-
-    var sched = ecs_make_schedule(ecs)
-    # Wave 0 (3 disjoint writes: COMP_TRANSFORM, COMP_DATA, resource bit 0)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f0).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.zero(), CompMask256.from_lo(COMP_TRANSFORM)) >= 0)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f1).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.zero(), CompMask256.from_lo(COMP_DATA)) >= 0)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f2).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.zero(), CompMask256.zero(), 0, 1) >= 0)
-    # Wave 1 (RAW on COMP_TRANSFORM + res bit 0 -> writes COMP_WORLD; RAW on COMP_DATA -> writes COMP_VELOCITY)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f3).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.from_lo(COMP_TRANSFORM), CompMask256.from_lo(COMP_WORLD), 1, 0) >= 0)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f4).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.from_lo(COMP_DATA), CompMask256.from_lo(COMP_VELOCITY)) >= 0)
-    # Wave 2 (WAW on COMP_WORLD + flush_after=1)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f5).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.zero(), CompMask256.from_lo(COMP_WORLD), 0, 0, 0, 1) >= 0)
-    # Wave 3 (exclusive=1 barrier)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f6).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.zero(), CompMask256.zero(), 0, 0, 1, 0) >= 0)
-    # Wave 4 (post-exclusive reader)
-    assert_true(schedule_add_system_256(sched, UInt64(Int(Pointer(to=f7).unsafe_bitcast[UInt64]()[])), c_addr, CompMask256.from_lo(COMP_TRANSFORM), CompMask256.zero()) >= 0)
-
-    assert_equal(schedule_build(sched), UInt32(5))
-
-    var disp: DispatchJobsFn = _mock_multiworker_dispatch
-    # Run 4 full DAG schedule ticks: each tick spawns +50 (Wave 0) and despawns -10 (Wave 2) => net +40/tick!
-    for tick in range(4):
-        sctx.trace_len = 0
-        var waves = ecs_schedule_run(ecs, sched, _stress_alloc, _stress_free, disp, True)
-        assert_equal(waves, UInt32(5))
-        assert_equal(sctx.trace_len, UInt32(8))
-        # Strict non-decreasing wave order proves barrier partitioning!
-        for k in range(1, 8):
-            assert_true(trace[k] >= trace[k - 1])
-        assert_equal(trace[0], UInt32(0))
-        assert_equal(trace[2], UInt32(0))
-        assert_equal(trace[3], UInt32(1))
-        assert_equal(trace[4], UInt32(1))
-        assert_equal(trace[5], UInt32(2))
-        assert_equal(trace[6], UInt32(3))
-        assert_equal(trace[7], UInt32(4))
-        # Wave 3 exclusive system MUST already observe Wave 0 spawns (+50) AND Wave 2 despawns (-10) flushed!
-        var exp_alive = UInt32(500 + (tick + 1) * 40)
-        assert_equal(sctx.seen_alive_at_exclusive, exp_alive)
-        assert_equal(ecs.alive_entity_count, exp_alive)
-
-    assert_equal(sctx.sys_hits_0, UInt32(4))
-    assert_equal(sctx.sys_hits_7, UInt32(4))
-
-    # Real OS POSIX threads concurrent dispatch pass (4 more ticks with Wave 0 on 3 real concurrent pthreads!)
-    sctx.record_trace = 0
-    var pt_disp: DispatchJobsFn = _pthread_parallel_dispatch
-    for tick in range(4, 8):
-        var waves = ecs_schedule_run(ecs, sched, _stress_alloc, _stress_free, pt_disp, True)
-        assert_equal(waves, UInt32(5))
-        var exp_alive = UInt32(500 + (tick + 1) * 40)
-        assert_equal(sctx.seen_alive_at_exclusive, exp_alive)
-        assert_equal(ecs.alive_entity_count, exp_alive)
-    assert_equal(sctx.sys_hits_0, UInt32(8))
-    assert_equal(sctx.sys_hits_1, UInt32(8))
-    assert_equal(sctx.sys_hits_2, UInt32(8))
-    assert_equal(sctx.sys_hits_7, UInt32(8))
-    # Verify Wave 0 CMD_SET_POS flushed accurately on targets[0..19]
-    for k in range(20):
+    var ctx = CommandStressCtx(UInt64(Int(Pointer(to=ecs))), UInt64(Int(targets.unsafe_ptr())))
+    var job: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_push_commands
+    var job_addr = Pointer(to=job).unsafe_bitcast[UInt64]()[]
+    # Eight workers, in turn and then on threads. The targets that the first round despawned stay dead in the second.
+    for turn in range(2):
+        if turn == 0: _mock_multiworker_dispatch(job_addr, UInt64(Int(Pointer(to=ctx))), 8, 1)
+        else: _pthread_parallel_dispatch(job_addr, UInt64(Int(Pointer(to=ctx))), 8, 1)
+        assert_equal(ecs_cmd_flush(ecs, _stress_alloc, _stress_free), UInt32(8 * 36))
+        assert_equal(ecs.alive_entity_count, UInt32(500 + (turn + 1) * 200 - 8))
+    keep(ctx)
+    for k in range(80):
         var ox: Float32 = 0.0
         var oy: Float32 = 0.0
         var oz: Float32 = 0.0
@@ -1603,7 +1437,6 @@ def test_stress_parallel_schedule_dag_and_worker_deferred_commands() raises:
     for wid in range(8):
         assert_equal(ecs_get_telemetry(ecs, targets[200 + wid * 20]).has_velocity, UInt32(1))
 
-    _ = targets[0] + UInt64(trace[0]) + UInt64(sctx.sys_hits_0)
     ecs_world_destroy(ecs, _stress_free)
     _verify_world_destroyed(ecs)
 
@@ -2805,27 +2638,9 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
 
 
 # =========================================================================
-# 15. Planar SoA Churn, AccessSpec Auto-DAG, Unfragmented Prefabs,
+# 15. Planar SoA Churn, AccessSpec, Unfragmented Prefabs,
 #     Reset + Exact Handles, Residency Filter, CompNames, Packed Aabb32
 # =========================================================================
-def _p1c_dag_a(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    p[unsafe_offset=0] += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _p1c_dag_b(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    p[unsafe_offset=1] += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
-def _p1c_dag_c(w_addr: UInt64, c_addr: UInt64, wid: UInt32, ep: UInt32) abi("C"):
-    var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(c_addr))
-    p[unsafe_offset=2] += 1
-    _ = w_addr ^ UInt64(wid) ^ UInt64(ep)
-
-
 def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     # A. 1,024-entity STORAGE_TABLE_PLANAR_SOA multi-slab SIMD + 50% swap-remove + transition + binary snapshot
     var w = World.empty()
@@ -2867,24 +2682,10 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     assert_almost_equal(out777.pos.x, Float32(785.0), atol=1e-4)
     assert_equal(out777.tick, UInt32(1277))
 
-    # B. Compile-time AccessSpec + ecs_schedule_add_typed auto-DAG
+    # B. Compile-time AccessSpec
     comptime assert access_is_disjoint[Read[CoreTransform], Mut[StressKinematics], Without[CoreData]]()
     comptime assert not access_is_disjoint[Mut[StressKinematics], Read[StressKinematics]]()
     assert_disjoint_access[Read[CoreTransform], Mut[StressKinematics]]()
-    var hits = SIMD[DType.uint32, 4](0)
-    var h_addr = UInt64(Int(Pointer(to=hits)))
-    var fa: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _p1c_dag_a
-    var fb: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _p1c_dag_b
-    var fc: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _p1c_dag_c
-    var sc = ecs_make_schedule(w.raw())
-    assert_equal(ecs_schedule_add_typed[Mut[CoreTransform]](w.raw_mut(), sc, Pointer(to=fa).unsafe_bitcast[UInt64]()[], h_addr), 0)
-    assert_equal(ecs_schedule_add_typed[Mut[StressKinematics]](w.raw_mut(), sc, Pointer(to=fb).unsafe_bitcast[UInt64]()[], h_addr), 1)
-    assert_equal(ecs_schedule_add_typed[Read[CoreTransform], Read[StressKinematics], Mut[CoreVelocity]](w.raw_mut(), sc, Pointer(to=fc).unsafe_bitcast[UInt64]()[], h_addr), 2)
-    assert_equal(schedule_build(sc), UInt32(2))
-    assert_equal(ecs_schedule_run(w.raw_mut(), sc, _stress_alloc, _stress_free, None, False), UInt32(2))
-    assert_equal(hits[0], UInt32(1))
-    assert_equal(hits[1], UInt32(1))
-    assert_equal(hits[2], UInt32(1))
 
     # C. 1,000-entity Unfragmented REL_ISA Prefabs (4 prefabs -> 1 shared archetype!) + depth-8 chain + COW
     var pm = CompMask256.zero()

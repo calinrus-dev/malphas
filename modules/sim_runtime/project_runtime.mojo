@@ -23,7 +23,7 @@ from ecs.world_mutate import ecs_mark_position_synced
 from ecs.world_rotation import _parent_of
 from ecs.world_storage import ecs_find_component_by_hash, ecs_restore_resources
 from ecs.world import (
-    LocalRotation, WorldBasis, ecs_basis_component, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
+    LocalRotation, WorldBasis, ecs_basis_component, ecs_frame, ecs_get_planar_fast, ecs_get_planar_leaf_ptr,
     ecs_get_telemetry, ecs_has_component, ecs_is_alive, ecs_mark_all_sim_dirty, ecs_parent_frame, ecs_propagate_waves,
     ecs_register_resource, ecs_set_local_pos, ecs_set_rotation, ecs_turn_children, ecs_world_snapshot_load,
     ecs_world_snapshot_save,
@@ -140,9 +140,11 @@ def _sim_shape(shape: UInt32, half: Vec3f, mesh: UInt32) -> Tuple[UInt32, Vec3f]
     return (SHAPE_BOX, half)
 
 
-def _sim_body_desc(world: World, idx: Int, ids: _BodyIds, hidden: Bool = False) -> Optional[BodyDesc]:
-    """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none.
-    With `hidden`, a disabled entity gives the body that it has once it is shown."""
+def _sim_body_desc(
+    world: World, idx: Int, ids: _BodyIds, hidden: Bool = False, use_frame: Bool = False
+) -> Optional[BodyDesc]:
+    """The body of an entity slot: dynamic with a velocity, static with a mesh or a collider, or none. With `hidden`, a
+    disabled entity gives the body that it has once it is shown. `use_frame` uses `ecs_frame` for unpropagated places."""
     ref raw = world.raw()
     var rec = raw.entities()[unsafe_offset=idx]
     if not rec.is_alive() or rec.slab_ptr == 0:
@@ -160,7 +162,7 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds, hidden: Bool = False) 
     if own and own.value().shape == COLLIDER_NONE:
         return None
     var at = COL_WORLD_X if slab_has_col(hdr, COL_WORLD_X) else COL_LOCAL_X
-    var pos = Vec3f(
+    var pos = ecs_frame(raw, eid).at if use_frame else Vec3f(
         slab_col_f32(s, at)[unsafe_offset=r], slab_col_f32(s, at + 1)[unsafe_offset=r], slab_col_f32(s, at + 2)[unsafe_offset=r]
     )
     var size = Vec3f(1.0, 1.0, 1.0)
@@ -208,8 +210,8 @@ def _sim_body_desc(world: World, idx: Int, ids: _BodyIds, hidden: Bool = False) 
 
 def sim_has_body(world: World, entity: UInt64, hidden: Bool = False) -> Bool:
     """Whether an entity has a body in Play. A `Joint` without a target holds on to its parent only if that has one.
-    With `hidden`, a disabled entity counts as if it was shown."""
-    return Bool(_sim_body_desc(world, Int(entity_index(entity)), _BodyIds.of(world), hidden))
+    With `hidden`, a disabled entity counts as if it was shown. A new copy still has the world position of its template."""
+    return Bool(_sim_body_desc(world, Int(entity_index(entity)), _BodyIds.of(world), hidden, use_frame=True))
 
 
 @always_inline

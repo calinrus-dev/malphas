@@ -3,7 +3,7 @@
 Zero untracked pointers or raw unsafe memory ops in user ECS test code: exercises
 owned `World`, variadic `spawn`/`spawn_batch_into`, all 3 `Query` tiers,
 `Changed[T]` per-component multi-reader skip, `Opt[T]`, `Cold[T]`, `Sparse[T]`,
-`Commands`, `Res`/`ResMut`, `EventWriter`/`EventReader`, `Observer`, `Schedule`,
+`Commands`, `Res`/`ResMut`, `EventWriter`/`EventReader`, `Observer`,
 `ChildOf` hierarchy propagation, M:N relations, and snapshots.
 """
 
@@ -12,7 +12,7 @@ from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_fal
 from math.vec import TILE_WIDTH, TileF32
 from ecs import (
     AccessMarker, Changed, ChildOf, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab,
-    OnDeletePolicy, Opt, PagePtr, Query, Read, Schedule, Sparse, Spawner, StorageClass, SystemCtx, TriggerKind,
+    OnDeletePolicy, Opt, PagePtr, Query, Read, Sparse, Spawner, StorageClass, TriggerKind,
     With, Without, World, WorldRef, scale_col_4x,
 )
 
@@ -331,19 +331,14 @@ def test_changed_per_component_two_readers() raises:
 
 
 # =========================================================================
-# 3. Cold[T], Sparse[T], Commands, Resources, Events, Observer, Schedule
+# 3. Cold[T], Sparse[T], Commands, Resources, Events, Observer
 # =========================================================================
 def _on_pos_added(mut world: WorldRef, e: Entity):
     if world.is_alive(e):
         _ = world.set(e, DataVal(42.0))
 
 
-def _sys_bump(mut ctx: SystemCtx):
-    var _cmds = ctx.commands()
-    _ = ctx.world.epoch()
-
-
-def test_cold_sparse_commands_res_events_observer_schedule() raises:
+def test_cold_sparse_commands_res_events_observer() raises:
     var world = _make_world()
 
     # Cold[T] & Sparse[T] auto-routing
@@ -395,22 +390,6 @@ def test_cold_sparse_commands_res_events_observer_schedule() raises:
     assert_true(world.observe[Pos, TriggerKind.on_add, _on_pos_added]())
     var obs_e = world.spawn(Pos(0.0, 0.0, 0.0), DataVal(0.0))
     assert_almost_equal(world.get[DataVal](obs_e).value().v, Float32(42.0), atol=1e-5)
-
-    # Typed DAG Schedule (conflict-free waves, zero fn_addr/ctx_addr)
-    var sched = world.schedule()
-    assert_true(sched.add_system[_sys_bump, Read[Pos], Mut[DataVal]](world) >= 0)
-    assert_true(sched.add_system[_sys_bump, Read[DataVal]](world) >= 0)
-    assert_equal(sched.build(), UInt32(2))
-    assert_equal(sched.run(world), UInt32(2))
-
-    # Opt and Changed are reads, and a second schedule does not replace the systems of the first
-    var filters = world.schedule()
-    _ = filters.add_system[_sys_bump, Mut[DataVal]](world)
-    _ = filters.add_system[_sys_bump, Read[Pos], Opt[DataVal]](world)
-    _ = filters.add_system[_sys_bump, Mut[DataVal]](world)
-    _ = filters.add_system[_sys_bump, Read[Pos], Changed[DataVal]](world)
-    assert_equal(filters.build(), UInt32(4))
-    assert_equal(sched.run(world), UInt32(2))
 
     # Deferred removal of a sparse component and deferred reparent of user Pos + WorldPos
     var sparse_e = world.spawn(DataVal(1.0), Sparse(Shield(5.0)))

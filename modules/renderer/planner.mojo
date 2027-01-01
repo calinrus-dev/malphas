@@ -594,6 +594,19 @@ def rhi_view_camera(world: World, aspect: Float32, view: SceneView) -> CameraDat
     return build_camera_from_component(camera, aspect)
 
 
+def rhi_shown_camera(world: World, aspect: Float32, view: SceneView, blend: PoseBlend, alpha: Float32) -> CameraDataGPU:
+    """The camera of `view` in a frame at `alpha` of the last tick. Only that of a game moves between two ticks."""
+    var seen = scene_game_view(world) if view == SceneView.game and alpha < 1.0 else Optional[CameraView]()
+    if not seen:
+        return rhi_view_camera(world, aspect, view)
+    var shown = seen.value()
+    var pose = blend.camera(_camera_pose(shown), alpha)
+    shown.lens.yaw = 0.0; shown.lens.pitch = 0.0
+    shown.turn = Quat.from_axes(Vec3f(pose.c0x, pose.c0y, pose.c0z), Vec3f(pose.c1x, pose.c1y, pose.c1z))
+    shown.eye = Vec3f(pose.c3x, pose.c3y, pose.c3z)
+    return build_camera_from_component(shown, aspect)
+
+
 def _camera_pose(view: CameraView) -> DirtyXformPacket:
     """The axes and the eye of a camera, as the pose of index 0."""
     var right, back = view.axes()
@@ -617,16 +630,7 @@ def rhi_sync_scene(
     if running == 0 or blend.tick == 0:
         _ = scene_step_simulation(world, 0.0, UInt64(1) if view == SceneView.game else frame.frame_index, None, False)
         rhi_keep_poses(world, blend)
-    var aspect = vp_w / max(vp_h, Float32(1.0))
-    var camera = rhi_view_camera(world, aspect, view)
-    var seen = scene_game_view(world) if view == SceneView.game and alpha < 1.0 else Optional[CameraView]()
-    if seen:
-        var shown = seen.value()
-        var pose = blend.camera(_camera_pose(shown), alpha)
-        shown.lens.yaw = 0.0; shown.lens.pitch = 0.0
-        shown.turn = Quat.from_axes(Vec3f(pose.c0x, pose.c0y, pose.c0z), Vec3f(pose.c1x, pose.c1y, pose.c1z))
-        shown.eye = Vec3f(pose.c3x, pose.c3y, pose.c3z)
-        camera = build_camera_from_component(shown, aspect)
+    var camera = rhi_shown_camera(world, vp_w / max(vp_h, Float32(1.0)), view, blend, alpha)
     system_flush_dirty_tiles_to_gpu_bda(world.raw(), blend, alpha, frame, camera, running)
     frame.active_entity_count = scene_gpu_slot_count(world)
     frame.frame_flags |= FRAME_FLAG_SCENE_WRITTEN

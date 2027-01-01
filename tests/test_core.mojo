@@ -29,11 +29,8 @@ from ecs import Entity, World
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_SPARSE_SET,
-    CompMask256,
     EventRecord,
     EventReader,
-    schedule_add_system_256,
-    schedule_build,
 )
 from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
@@ -47,7 +44,6 @@ from ecs.slab import (
     COMP_WORLD,
     COMP_RENDER,
     COMP_HIERARCHY,
-    COMP_DATA,
     SLAB_SMALL_BYTES,
     SLAB_SMALL_2K_BYTES,
     SLAB_MEDIUM_BYTES,
@@ -94,7 +90,6 @@ from ecs.world import (
     ecs_get_telemetry,
     ecs_has_relation,
     ecs_is_alive,
-    ecs_make_schedule,
     ecs_propagate_waves,
     ecs_query_relation_targets,
     ecs_read_events,
@@ -105,7 +100,6 @@ from ecs.world import (
     ecs_register_typed,
     ecs_remove_sparse_component,
     ecs_reparent,
-    ecs_schedule_run,
     ecs_send_event,
     ecs_set_dynamic_blob,
     ecs_set_local_pos,
@@ -810,13 +804,6 @@ def _test_observer_cb(world_addr: UInt64, user_ctx: UInt64, entity_id: UInt64, c
     _ = world_addr ^ entity_id ^ UInt64(cid_and_kind)
 
 
-def _test_sched_sys(world_addr: UInt64, ctx_addr: UInt64, worker_id: UInt32, last_epoch: UInt32) abi("C"):
-    if ctx_addr != 0:
-        var p = Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=Int(ctx_addr))
-        p[] += 1
-    _ = world_addr ^ UInt64(worker_id) ^ UInt64(last_epoch)
-
-
 def test_undo_snapshot_growth_oom_keeps_prior_entry() raises:
     var trk = _trk_begin()
     var live_op = external_call["calloc", OpaquePointer[MutUntrackedOrigin]](UInt64(TRK_LIVE_CAP), UInt64(8))
@@ -984,19 +971,6 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     _ = ecs_propagate_waves(ecs, True)
     assert_almost_equal(ecs_get_telemetry(ecs, chain[11]).world_x, Float32(8.0), atol=1e-4)
     assert_equal(ecs_despawn_recursive(ecs, chain[6]), UInt32(6))
-
-    var sched = ecs_make_schedule(ecs)
-    var s_hits = [UInt32(0), UInt32(0), UInt32(0)]
-    var s_base = UInt64(Int(s_hits.unsafe_ptr()))
-    var s_fn: def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None = _test_sched_sys
-    var s_addr = UInt64(Int(Pointer(to=s_fn).unsafe_bitcast[UInt64]()[]))
-    _ = schedule_add_system_256(sched, s_addr, s_base, CompMask256.zero(), CompMask256.from_lo(COMP_TRANSFORM))
-    _ = schedule_add_system_256(sched, s_addr, s_base + 4, CompMask256.zero(), CompMask256.from_lo(COMP_DATA))
-    _ = schedule_add_system_256(sched, s_addr, s_base + 8, CompMask256.from_lo(COMP_TRANSFORM), CompMask256.from_lo(COMP_WORLD))
-    assert_equal(schedule_build(sched), UInt32(2))
-    assert_equal(ecs_schedule_run(ecs, sched, _test_alloc_pages, _test_free_pages, None, False), UInt32(2))
-    assert_equal(s_hits[0] + s_hits[1] + s_hits[2], UInt32(3))
-    keep(s_hits)
 
     assert_true(ecs_ensure_cmd_buffers(ecs, _test_alloc_pages))
     assert_true(ecs_cmd_push_worker(ecs, 1, CMD_SPAWN, 0, 0, COMP_TRANSFORM, 7.0, 8.0, 9.0))

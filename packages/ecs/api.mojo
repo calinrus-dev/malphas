@@ -1,4 +1,4 @@
-"""Safe, owned Mojo 1.3.0 Public ECS API (`World`, `Query`, `EventReader`, `Schedule`).
+"""Safe, owned Mojo 1.3.0 Public ECS API (`World`, `Query`, `EventReader`).
 
 Encapsulates PAL allocators, auto-registers user component/resource/event/relation
 types by `PlanarSchema[T]`, proves access disjointness at comptime, and exposes
@@ -9,16 +9,13 @@ from std.benchmark import keep
 from std.sys import align_of, size_of
 from std.sys.intrinsics import likely, llvm_intrinsic
 from std.traits import is_trivially_deinitable
-from ecs.access import (
-    ACCESS_CHANGED, ACCESS_MUT_RES, ACCESS_OPT_READ, ACCESS_READ_RES, ACCESS_WITHOUT,
-    AccessMarker, assert_disjoint_access, ecs_schedule_add_typed,
-)
+from ecs.access import ACCESS_CHANGED, ACCESS_OPT_READ, ACCESS_WITHOUT, AccessMarker, assert_disjoint_access
 from ecs.archetype import Archetype, DEFAULT_MAX_ENTITIES, INVALID_ENTITY, ObserverFn, QueryCache, archetype_matches
 from ecs.handle import (
     Commands, ComponentId, EcsError, Entity, EventIter, EventWriter, OnDeletePolicy,
-    Res, ResMut, SystemCtx, TriggerKind, WorldRef, _ensure_comp_id, _is_child_of, _observer_trampoline, _owns_cid, _relation_id,
+    Res, ResMut, TriggerKind, WorldRef, _ensure_comp_id, _is_child_of, _observer_trampoline, _owns_cid, _relation_id,
     _spawner_all_planar_or_zst, _spawner_nonzero_count, _spawner_nth_nonzero,
-    _system_trampoline, _world_get_by_cid, is_sparse_type,
+    _world_get_by_cid, is_sparse_type,
 )
 from ecs.planar_meta import PlanarSchema, SessionState, resource_name_hash, schema_hash_of
 from ecs.planar_typed import _resource_op_of, ecs_get_inherited, ecs_set_typed, ecs_wake_resource
@@ -28,7 +25,7 @@ from ecs.query_cursor import (
     _mark_mut_from_slots, _prefetch_next_slab, _resolve_arch_slots, _resolve_slab_from_slots,
 )
 from ecs.query_iter import MutRowIter, MutSlabIter, MutTileIter, ReadRowIter, ReadSlabIter, ReadTileIter, _Reading
-from ecs.registry import CompMask256, EcsSchedule, EventRecord, RESOURCE_HELD, RESOURCE_SESSION, SystemRunFn, schedule_build
+from ecs.registry import CompMask256, EventRecord, RESOURCE_HELD, RESOURCE_SESSION
 from ecs.slab import COMP_DISABLED, COMP_PREFAB, slab_header
 from ecs.sparse_rel import REL_FLAG_ON_DELETE_CASCADE, WILDCARD_TARGET
 from ecs.typed_views import StorageClass
@@ -40,7 +37,7 @@ from ecs.world_despawn import ecs_despawn, ecs_despawn_recursive
 from ecs.world_memory import _no_alloc, _no_free
 from ecs.world_mutate import ecs_insert_planar_fast, ecs_transition_comp_id
 from ecs.world_prefab import ecs_instantiate_prefab
-from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_restart_epochs, ecs_schedule_run
+from ecs.world_runtime import ecs_cmd_flush, ecs_ensure_cmd_buffers, ecs_restart_epochs
 from ecs.world_snapshot import ecs_world_snapshot_load, ecs_world_snapshot_save
 from ecs.world_spawn import (
     ecs_resolve_archetype_256, ecs_spawn_batch_dynamic_256, ecs_spawn_batch_planar_1,
@@ -58,7 +55,7 @@ from ecs.world_storage import (
 
 
 # =========================================================================
-# EventReader & Typed DAG Schedule
+# EventReader
 # =========================================================================
 struct EventReader[Ev: TrivialRegisterPassable](TrivialRegisterPassable):
     """Persistent non-destructive event reader cursor for typed event `Ev`."""
@@ -83,35 +80,6 @@ struct EventReader[Ev: TrivialRegisterPassable](TrivialRegisterPassable):
             cid, 1 - Int(ch.cur_bank), Int(ch.cur_bank),
             ch.base_seq, ch.base_seq + UInt64(ch.prev_count), start_seq, end_seq,
         )
-
-
-struct Schedule(Movable):
-    """Typed automatic DAG parallel system schedule (zero raw `fn_addr`/`ctx_addr`)."""
-
-    var _raw: EcsSchedule
-
-    @always_inline
-    def __init__(out self):
-        self._raw = EcsSchedule()
-
-    def add_system[func: def(mut SystemCtx) thin -> None, *Ts: AccessMarker](
-        mut self, mut world: World, exclusive: Bool = False, flush_after: Bool = False
-    ) -> Int:
-        world._register_components[*Ts]()
-        var fp: SystemRunFn = _system_trampoline[func]
-        return ecs_schedule_add_typed[*Ts](
-            world._raw, self._raw, Pointer(to=fp).unsafe_bitcast[UInt64]()[], 0, 0, 0,
-            UInt8(1) if exclusive else UInt8(0), UInt8(1) if flush_after else UInt8(0),
-        )
-
-    @always_inline
-    def build(mut self) -> UInt32:
-        return schedule_build(self._raw)
-
-    @always_inline
-    def run(mut self, mut world: World) -> UInt32:
-        _ = ecs_ensure_cmd_buffers(world._raw, world._alloc)
-        return ecs_schedule_run(world._raw, self._raw, world._alloc, world._free, world._dispatch, Bool(world._dispatch))
 
 
 # =========================================================================
@@ -173,7 +141,7 @@ struct Query[*Ts: AccessMarker](Copyable, Movable):
         comptime for i in range(N):
             comptime k = Self.Ts[i].ACCESS_KIND
             var cid = Self.Ts[i].BUILTIN_CID if Self.Ts[i].BUILTIN_CID >= 0 else ecs_find_component_by_hash(world._raw, Self.Ts[i].TARGET_HASH)
-            comptime if Self.Ts[i].BUILTIN_CID < 0 and k != ACCESS_READ_RES and k != ACCESS_MUT_RES: cid = cid if _owns_cid(world._raw, ComponentId[Self.Ts[i].Target](Int32(cid))) else -1
+            comptime if Self.Ts[i].BUILTIN_CID < 0: cid = cid if _owns_cid(world._raw, ComponentId[Self.Ts[i].Target](Int32(cid))) else -1
             self._comp_ids[i] = Int16(cid)
             if cid < 0:
                 self._synced_world = 0      # another world: look again, it may register the type later
@@ -617,8 +585,7 @@ struct World(Movable):
 
     def _register_components[*Ts: AccessMarker](mut self):
         comptime for i in range(len(Ts)):
-            comptime k = Ts[i].ACCESS_KIND
-            comptime if Ts[i].BUILTIN_CID < 0 and k != ACCESS_READ_RES and k != ACCESS_MUT_RES:
+            comptime if Ts[i].BUILTIN_CID < 0:
                 _ = _ensure_comp_id[Ts[i].Target](self._raw, self._alloc, self._free)
 
     def query[*Ts: AccessMarker](mut self) -> Query[*Ts]:
@@ -711,8 +678,6 @@ struct World(Movable):
         var fp: ObserverFn = _observer_trampoline[cb]
         return ecs_register_observer_comp_id(self._raw, cid, kind.to_u32(), Pointer(to=fp).unsafe_bitcast[UInt64]()[], 0) >= 0
 
-    @always_inline
-    def schedule(self) -> Schedule: return Schedule()
     @always_inline
     def reparent(mut self, child: Entity, parent: Entity) -> Bool:
         return ecs_reparent(self._raw, self._alloc, self._free, child.raw(), parent.raw(), require_core_comps=False)

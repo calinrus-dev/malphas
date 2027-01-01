@@ -3,6 +3,7 @@ from std.sys import size_of
 
 # Primitive C-ABI callback typedefs (binary identical to host callback table,
 # zero external engine imports so malphas_ecs compiles 100% standalone).
+comptime PagePtr = OpaquePointer[MutUntrackedOrigin]
 comptime AllocPagesFn = def(UInt64, UInt32) thin abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]
 comptime FreePagesFn = def(OpaquePointer[MutUntrackedOrigin], UInt64) thin abi("C") -> None
 comptime DispatchJobsFn = def(UInt64, UInt64, UInt32, UInt32) thin abi("C") -> None

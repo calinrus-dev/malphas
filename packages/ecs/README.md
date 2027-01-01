@@ -16,8 +16,8 @@ for slab in q.slabs(world):
 
 ## Main Exports
 
-- Safe owned API (`packages/ecs/api.mojo`, `handle.mojo`, `access.mojo`): `World`, `Entity`, `ComponentId`, `Spawner`, `Query`, `Commands`, `Schedule`, `EventWriter`, `EventReader`, `StorageOrigin`, `ChildOf`, `Mut`, `Read`, `Opt`, `Changed`, `With`, `Without`, `MutRes`, `ReadRes`.
-- Composition and lifecycle: `Plugin`, `State`, `NextState`, observers, access-marker DAG scheduling (`access_is_disjoint`, `ecs_schedule_add_typed`), `ChildOf` wave hierarchy propagation, M:N relations, prefabs, and validated binary snapshots.
+- Safe owned API (`packages/ecs/api.mojo`, `handle.mojo`, `access.mojo`): `World`, `Entity`, `ComponentId`, `Spawner`, `Query`, `Commands`, `EventWriter`, `EventReader`, `StorageOrigin`, `ChildOf`, `Mut`, `Read`, `Opt`, `Changed`, `With`, `Without`.
+- Composition and lifecycle: observers, compile-time aliasing checks (`access_is_disjoint`, `assert_disjoint_access`), `ChildOf` wave hierarchy propagation, M:N relations, prefabs, and validated binary snapshots.
 - C ABI and WASM: [`sdk/include/malphas_ecs.h`](../../sdk/include/malphas_ecs.h), [`sdk/README.md`](../../sdk/README.md), and [`sdk/wasm/README.md`](../../sdk/wasm/README.md).
 
 ## Test and Build

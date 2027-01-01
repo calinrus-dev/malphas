@@ -40,6 +40,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_fps_controls.mojo"
       - "tests/test_fps_integration.py"
       - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
@@ -86,6 +87,7 @@ on:
       - "tests/test_glb_textures.py"
       - "tests/test_golden_gate.py"
       - "tests/test_playable_slice.py"
+      - "tests/test_fps_controls.mojo"
       - "tests/test_fps_integration.py"
       - "tests/test_skin_instances.py"
       - "tests/test_visual_regression.py"
@@ -173,7 +175,9 @@ jobs:
 
       - name: Win the first-person sample across a save, a second process and two scenes
         timeout-minutes: 9
-        run: python3 -m unittest -v tests/test_fps_integration.py
+        run: |
+          mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/phoenix/src -I samples/fps_integration tests/test_fps_controls.mojo
+          python3 -m unittest -v tests/test_fps_integration.py
 
       - name: Capture the live Workbench through the MCP server
         run: python3 -m unittest -v tests/test_viewport_capture.py

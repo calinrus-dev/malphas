@@ -11,7 +11,7 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | Package (`import`) | Source | Requires | Guide | Targets | Scope |
 | --- | --- | --- | --- | --- | --- |
 | `malphas_math` (`math`) | [`packages/math/`](../packages/math/) | none | [README](../packages/math/README.md) | Mojo | Vectors, quaternions, `Mat3x4`, `Mat4f`, 8-lane SIMD tiles, octahedral/RGB9E5 packing |
-| `malphas_ecs` (`ecs`) | [`packages/ecs/`](../packages/ecs/) | `math` | [README](../packages/ecs/README.md) | Mojo, C11, Python, Rust, WASM | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, DAG schedules, plugins/states, snapshots |
+| `malphas_ecs` (`ecs`) | [`packages/ecs/`](../packages/ecs/) | `math` | [README](../packages/ecs/README.md) | Mojo, C11, Python, Rust, WASM | Planar SoA slabs, origin-tracked `World`/`Query`/`Commands`, relations, prefabs, snapshots |
 | `malphas_vfs` (`vfs`) | [`packages/vfs/`](../packages/vfs/) | none | [README](../packages/vfs/README.md) | Mojo | MPAK archives, binary `.mscene` scenes and prefab overrides |
 | `malphas_input` (`input`) | [`packages/input/`](../packages/input/) | none | [`packages/input/`](../packages/input/) | Mojo | Actions, modifier chords, context priority, axes, the `RecordedInput` of replay files |
 

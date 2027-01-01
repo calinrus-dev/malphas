@@ -59,6 +59,24 @@ def _read(
     return 0 if got > 0 else Int32(min(got, -1))
 
 
+def _read_denied(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64,
+    out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    """The answer of a host to a file without read permission, which is also the one to a missing file."""
+    out_size[] = 0
+    return -1
+
+
+def _read_breaks(
+    path: Pointer[UInt8, ImmAnyOrigin], dst: OpaquePointer[MutUntrackedOrigin], cap: UInt64,
+    out_size: Pointer[UInt64, MutUntrackedOrigin],
+) abi("C") -> Int32:
+    """A disk that gives the size of a file and then fails to read it."""
+    out_size[] = 48
+    return -3
+
+
 def _write(path: Pointer[UInt8, ImmAnyOrigin], data: OpaquePointer[ImmAnyOrigin], size: UInt64, flags: UInt32) abi("C") -> Int32:
     var fd = external_call["creat", Int32](path, UInt32(0o600))
     var put = external_call["write", Int](fd, data, Int(size))
@@ -93,6 +111,19 @@ def _list(
     files: Optional[Pointer[FileEntry, MutUntrackedOrigin]], capacity: UInt32,
 ) abi("C") -> Int32:
     return -1
+
+
+def _list_settings(
+    root: Pointer[UInt8, ImmAnyOrigin], folder: Pointer[UInt8, ImmAnyOrigin],
+    files: Optional[Pointer[FileEntry, MutUntrackedOrigin]], capacity: UInt32,
+) abi("C") -> Int32:
+    """A folder with a saved game and the settings."""
+    for i in range(2):
+        var name = (StaticString("settings.mset") if i == 1 else StaticString("save.msave")).as_bytes()
+        var entry = FileEntry(StaticTuple[UInt8, 64](fill=0), 48, 1)
+        for k in range(len(name)): entry.name[k] = name[k]
+        files.value()[unsafe_offset=i] = entry
+    return 2
 
 
 @fieldwise_init
@@ -380,6 +411,26 @@ def test_unreadable_settings_give_none() raises:
     assert_false(Bool(sim_load_settings[WideVolume](game.world)))
     assert_true(sim_settings_note(game.world).startswith("settings.mset does not fit its type"))
     assert_equal(sim_load_settings[Volume](game.world).value().level, 7)
+    game.close()
+
+
+def test_settings_that_the_host_cannot_read_give_a_line() raises:
+    """A file without read permission looks like a missing one, except in the list of its folder."""
+    var game = Game()
+    _ = game.tick()
+    var io = game.page.unsafe_offset(64).unsafe_bitcast[HostIoTable]()
+    for listed in [False, True]:
+        for breaks in [False, True]:
+            if listed: game.files()[].list_files_fn = _list_settings
+            io[].read_file_fn = _read_denied
+            if breaks: io[].read_file_fn = _read_breaks
+            game.host.service.value().base = io[]
+            _ = game.tick()
+            if listed or breaks:
+                _check_refused(game, "Cannot read settings.mset")
+            else:
+                assert_false(Bool(sim_load_settings[Volume](game.world)))
+                assert_equal(sim_settings_note(game.world).byte_length(), 0)
     game.close()
 
 

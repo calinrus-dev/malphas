@@ -42,7 +42,7 @@ Every subsystem separates infrequent structural management from high-frequency p
 
 | Plane | Responsibilities | Rules |
 | :--- | :--- | :--- |
-| **Cold Control Plane** | Initialization, `PlanarSchema[T]` reflection registration, archetype transitions, compile-time `AccessSpec` DAG build, schema migration, hot-reload staging, swapchain recreation. | Exhaustive input validation, clear error codes, OS page allocation permitted; never execute inside inner entity/pixel loops. |
+| **Cold Control Plane** | Initialization, `PlanarSchema[T]` reflection registration, archetype transitions, compile-time `AccessSpec` checks, schema migration, hot-reload staging, swapchain recreation. | Exhaustive input validation, clear error codes, OS page allocation permitted; never execute inside inner entity/pixel loops. |
 | **Hot SIMD Data Plane** | `W = 8` True Per-Field SoA (`PlanarView[T]`) sweeps, self-healing depth-wave propagation, O(1) `uniform_epoch` stamping, hardware-CTZ 4-channel dirty-tile flush, eight-lane broadphase and pose sampling, wave-coalesced Sirius lookups, GPU SDF UI emission. | Zero heap/OS allocations, zero virtual dispatch, zero `libm`/PLT calls where freestanding SIMD kernels exist (`sincos_tile_fast`), 64B-aligned sequential access, 4x-unrolled FMA where profitable. |
 
 Benchmark reports identify the actual target, sample count and warmup. Keep GPU pass sums, wall intervals and per-pass snapshots separate. Validate opt-in features by their pass and resource state, since the total graph size varies.

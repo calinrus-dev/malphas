@@ -18,7 +18,8 @@ from input import INPUT_KEY_SPACE, InputActionMap
 from scene.gpu_slots import world_from_hook
 from scene.scene_state import scene_capture_pointer, scene_root, scene_sim_running
 from sim_runtime import (
-    FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_change_scene, sim_configure_voxels, sim_cues, sim_request_quit,
+    FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, make_third_person_input_map, sim_bind_input, sim_change_scene,
+    sim_configure_voxels, sim_cues, sim_request_quit,
 )
 from foley import FoleyKind
 from math.vec import Vec3f
@@ -148,6 +149,14 @@ def _tour(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C")
         _ask(w, _script()[].ask)
     _ = w.insert_resource(trip^)
     _ = w.insert_resource(visit^)
+    return 0
+
+
+def _bind_k(world: UInt64, keys: UInt64, dt_bits: UInt32, layout: UInt64) abi("C") -> Int32:
+    """Jumps with K instead of Space."""
+    var map = make_third_person_input_map()
+    _ = map.rebind_key_action(GAMEPLAY_ACTION_JUMP, UInt32(ord("K")))
+    _ = sim_bind_input(world_from_hook(world), map)
     return 0
 
 
@@ -353,6 +362,26 @@ def check_workbench(mut pio: ProjectIo, stage: Stage, flow: String) raises:
     assert_equal(registry[0], registry[2])
 
 
+def check_stop_drops_the_map(mut pio: ProjectIo, stage: Stage, flow: String) raises:
+    """Play after a Stop has the default map, not the one that the project bound in the session before."""
+    _use(pio, _bind_k)
+    var rig = _open(pio, flow, stage, False, 0)
+    rig.run(2, FIXED_DT)
+    assert_true(rig.clock()[].keys_bound)
+    rig.command(CMD_PLAY_STOP)
+    _use(pio, _tour)  # It binds no map.
+    rig.command(CMD_PLAY_TOGGLE)
+    assert_true(not rig.clock()[].keys_bound)
+    for code in [UInt32(ord("K")), INPUT_KEY_SPACE]:
+        rig.send(EVENT_KEY, code)
+        rig.run(2, FIXED_DT)
+        rig.send(EVENT_KEY_UP, code)
+        rig.run(2, FIXED_DT)
+        var jumps = rig.world()[].resource[Visit]().value().get().jumps
+        assert_equal(jumps, UInt64(Int(code == INPUT_KEY_SPACE)))
+    rig.close()
+
+
 @fieldwise_init
 struct VoxelHost(TrivialRegisterPassable):
     """The voxel pool of a renderer, and how it was last configured."""
@@ -491,6 +520,7 @@ def main() raises:
     if part == "all" or part == "refusals": check_refusals(pio, stage, flow)
     if part == "all" or part == "input": check_input(pio, stage, flow)
     if part == "all" or part == "workbench": check_workbench(pio, stage, flow)
+    if part == "all" or part == "workbench": check_stop_drops_the_map(pio, stage, flow)
     if part == "all" or part == "workbench": check_voxels(pio, stage, flow)
     if part == "all" or part == "quit": check_quit(pio, stage, flow)
     _use(pio, _menu)

@@ -1,0 +1,6 @@
+- HUD: `HudOverlay.anchor` keeps up to 64 markers on their points of the world while the camera moves between two ticks. Rebuild project systems.
+- Input: a held key no longer arrives as new presses on X11. The first-person sample rebinds gamepad buttons, and its v0.8.0 settings still load.
+- Projects: a joint of a copied object holds on to what the template held when its parent is hidden or stands elsewhere. The log says when `settings.mset` cannot be read.
+- glTF: the bounds of a mesh under several animated joints match their reach instead of growing by the root of 3 per joint. A skin that lists an animated joint above those of the first skin keeps the rest pose, with a warning. Bake the packs again.
+- Renderer: the staging buffer of the font atlas is freed once the GPU has copied it.
+- ECS and math: `App`, `Plugin`, `State`, `Schedule` and eight matrix and rotation methods are gone. The migration guide lists what to use instead.

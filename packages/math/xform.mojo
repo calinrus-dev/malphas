@@ -130,19 +130,6 @@ struct Quat(TrivialRegisterPassable):
         return Self(a.z + c.x, b.z + c.y, 1.0 - a.x - b.y + c.z, a.y - b.x).normalized()
 
     @staticmethod
-    @always_inline
-    def from_euler_xyz(pitch_x: Float32, yaw_y: Float32, roll_z: Float32) -> Self:
-        var sx = sin(pitch_x * Float32(0.5)); var cx = cos(pitch_x * Float32(0.5))
-        var sy = sin(yaw_y * Float32(0.5));   var cy = cos(yaw_y * Float32(0.5))
-        var sz = sin(roll_z * Float32(0.5));  var cz = cos(roll_z * Float32(0.5))
-        return Self(
-            sx * cy * cz + cx * sy * sz,
-            cx * sy * cz - sx * cy * sz,
-            cx * cy * sz + sx * sy * cz,
-            cx * cy * cz - sx * sy * sz,
-        ).normalized()
-
-    @staticmethod
     def from_angles(pitch: Float32, yaw: Float32, roll: Float32) -> Self:
         """Radians about X, Y and Z: the roll first, then the pitch and then the yaw, all about the axes of the parent."""
         return Self.from_yaw(yaw).mul(
@@ -327,14 +314,6 @@ struct Mat3x4(TrivialRegisterPassable):
             self.c0x * p.x + self.c1x * p.y + self.c2x * p.z + self.c3x,
             self.c0y * p.x + self.c1y * p.y + self.c2y * p.z + self.c3y,
             self.c0z * p.x + self.c1z * p.y + self.c2z * p.z + self.c3z,
-        )
-
-    @always_inline
-    def transform_dir(self, d: Vec3f) -> Vec3f:
-        return Vec3f(
-            self.c0x * d.x + self.c1x * d.y + self.c2x * d.z,
-            self.c0y * d.x + self.c1y * d.y + self.c2y * d.z,
-            self.c0z * d.x + self.c1z * d.y + self.c2z * d.z,
         )
 
 

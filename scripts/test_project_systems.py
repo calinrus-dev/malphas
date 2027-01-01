@@ -30,6 +30,8 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/cue_resource.mojo", "var level: Float32", "var occlusion: Float32"),
     ("modules/sim_runtime/crossed_cue_resource.mojo", "var dropped: Bool", "var reported: Bool"),
     ("packages/animation/cues.mojo", "var payload_u32: UInt32", "var clip: UInt32"),
+    ("modules/sim_runtime/hud_resource.mojo", "var count: Int\n", "var anchor_count: Int\n"),
+    ("modules/sim_runtime/hud_resource.mojo", "var first: UInt32", "var count: UInt32"),
     ("modules/sim_runtime/joint_resource.mojo", "var refused: Bool", "var reported: Bool"),
     ("modules/sim_runtime/joint_resource.mojo", "var owners: Pointer[UInt64", "var slots: Pointer[UInt32"),
     ("modules/sim_runtime/level_colliders.mojo", "var point_count: UInt32", "var triangle_count: UInt32"),
@@ -39,6 +41,8 @@ SHARED_FIELDS = (
     ("modules/sim_runtime/input_resource.mojo", "var map: InputActionMap", "var waiting: Bool"),
     ("modules/sim_runtime/settings.mojo", "var io: HostIoTable", "var fault: SettingsFault"),
     ("modules/scene/scene_state.mojo", "var cam_yaw: Float32", "var cam_pitch: Float32"),
+    ("runtime/abi/host.mojo", "var render_table_ptr: UInt64", "var stream_table_ptr: UInt64"),
+    ("runtime/abi/host.mojo", "var remove_file_fn: RemoveFileFn", "var save_root: UInt64"),
 )
 # A field that compiles with another type of the same size.
 RETYPED_FIELD = ("modules/scene/scene_state.mojo", "var orbit_leads: UInt32", "var orbit_leads: Int32")
@@ -115,14 +119,14 @@ def play_terrain(stage: Path) -> None:
 
 def check_layout_hash(stage: Path) -> None:
     """Prints the hash from engine sources in which a shared type has other fields or cases. It has to change."""
-    for folder in ("packages", "modules"):
+    for folder in ("packages", "modules", "runtime"):
         shutil.copytree(ROOT / folder, stage / folder)
     program = stage / "print_layout.mojo"
     program.write_text(PRINT_LAYOUT, encoding="utf-8")
 
     def layout() -> str:
-        return subprocess.run(["mojo", "run", "-O0", "-I", "packages", "-I", "modules",
-                              "-I", str(ROOT / "runtime"), "-I", str(ROOT / "deps/phoenix/src"), program.name],
+        return subprocess.run(["mojo", "run", "-O0", "-I", "packages", "-I", "modules", "-I", "runtime",
+                              "-I", str(ROOT / "deps/phoenix/src"), program.name],
                               cwd=stage, check=True, stdout=subprocess.PIPE, text=True).stdout
 
     ours = layout()

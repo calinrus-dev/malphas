@@ -14,7 +14,7 @@ pixi run play-fps
 | P | Open or close the pause menu, with **RESUME**, **SAVE**, **CONTROLS** and **QUIT** |
 | R | Leave the game for the title, except from a menu |
 
-**CONTROLS** gives F, Space and R another key, or the middle or right mouse button. Escape keeps the old one. W, A, S, D, Q and P are taken. The sample remembers the keys in `settings.mset`, beside its saved game.
+**CONTROLS** gives F, Space and R another key, or the middle or right mouse button, and each of them a gamepad button too. At first A jumps. Escape keeps the old one. W, A, S, D, Q, P, the D-pad and the guide button are taken. The sample remembers the choice in `settings.mset`, beside its saved game.
 
 A foe walks straight to a player it sees and around what stands in its way. When it loses the player, it goes to where it last saw them, turns around there for a few seconds and walks back to its post, the place where it came in. It takes three shots and strikes within 1.6 m. A strike lands 0.42 s after it starts and takes 10 health, unless the player has stepped back by then. Foes come in two waves per scene, of 2 and 1 in the yard and of 3 and 2 in the vault. A marker and a health bar follow each one, and the minimap shows them all. Clear the yard, step on the green pad and clear the vault. A win or a death returns to the title, where **CONTINUE** loads the saved game.
 
@@ -28,7 +28,7 @@ A foe walks straight to a player it sees and around what stands in its way. When
 
 ## Limits
 
-A saved game does not hold the velocity of the player, so a load starts at rest. It does not hold the trees and the agents of the foes either. After a load, a foe stands where the save has it, forgets its search and walks to the nearest post, unless it sees the player. The markers move once per tick and the camera is drawn between two ticks, so they can trail a foe by up to a tick while the player turns. The time until the next blow is the clock of the clip, which the saved game has. The sample has no dynamic bodies. It therefore says nothing about spin, sleep, contacts, joint impulses or the order in which freed entity slots are reused after a load, which issue #669 tracks.
+A saved game does not hold the velocity of the player, so a load starts at rest. It does not hold the trees and the agents of the foes either. After a load, a foe stands where the save has it, forgets its search and walks to the nearest post, unless it sees the player. The time until the next blow is the clock of the clip, which the saved game has. The sample has no dynamic bodies. It therefore says nothing about spin, sleep, contacts, joint impulses or the order in which freed entity slots are reused after a load, which issue #669 tracks.
 
 ## Verify it
 

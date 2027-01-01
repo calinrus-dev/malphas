@@ -34,7 +34,9 @@ from .gameplay import (
     make_third_person_input_map,
     third_person_input_from_map,
 )
-from .hud_resource import HUD_OVERLAY_QUADS, HudBuffer, HudOverlay, sim_bind_hud_resource, sim_hud
+from .hud_resource import (
+    HUD_OVERLAY_ANCHORS, HUD_OVERLAY_QUADS, HudBuffer, HudFrame, HudOverlay, HudWorldAnchor, sim_bind_hud_resource, sim_hud,
+)
 from .input_resource import sim_bind_input, sim_take_input
 from .joint_resource import sim_joint_travel, sim_joints_destroy, sim_joints_refused, sim_set_joint, sim_sync_joints
 from .level_colliders import (

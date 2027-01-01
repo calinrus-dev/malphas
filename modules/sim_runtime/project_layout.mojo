@@ -21,7 +21,7 @@ from scene.scene_state import SceneState
 from .clip_resource import ClipQueue, ClipRequest
 from .crossed_cue_resource import CrossedCue, CrossedCues
 from .cue_resource import CueQueue, SoundCue
-from .hud_resource import HudOverlay
+from .hud_resource import HudOverlay, HudWorldAnchor
 from .input_resource import InputRequest
 from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
@@ -73,6 +73,7 @@ def _shared_types() -> UInt64:
     hash = _fold[ClipQueue](hash)
     hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)
+    hash = _fold[HudWorldAnchor](hash)
     hash = _fold[HudInput](hash)
     hash = _fold[HudFocus](hash)
     hash = _fold[HudQuad](hash)

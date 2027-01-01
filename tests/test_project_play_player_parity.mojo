@@ -1199,10 +1199,9 @@ def check_hud_buttons(mut pio: ProjectIo, stage: Stage) raises:
                 _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_UP, 1.0)
                 _tap(rig, fps, EVENT_GAMEPAD_BTN, EVENT_GAMEPAD_BTN, INPUT_PAD_BTN_A, 1.0)
 
-                rig.send(EVENT_KEY, KEY_ENTER)  # X11 repeats a held key as a release and a press.
+                rig.send(EVENT_KEY, KEY_ENTER)  # A held key repeats its press without a release.
                 for _ in range(10):
                     rig.draw(Float32(1.0) / Float32(fps))
-                    rig.send(EVENT_KEY_UP, KEY_ENTER)
                     rig.send(EVENT_KEY, KEY_ENTER)
                 rig.run(fps // 15, Float32(1.0) / Float32(fps))
 

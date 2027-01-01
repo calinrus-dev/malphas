@@ -128,12 +128,12 @@ def test_math_oct_near_a_pole_and_rgb9e5_words() raises:
     assert_equal(pack_rgb9e5(nan, -1.0, inf), UInt32(0xFFFC0000))
 
 
-def test_math_mat4_edge_cases() raises:
+def test_math_matrix_edge_cases() raises:
     # A uniform scale of 1e-4 has a determinant of 1e-12.
-    var small = Mat4f.from_trs(Vec3f(1.0, 2.0, 3.0), Quat.identity(), Vec3f(1e-4, 1e-4, 1e-4))
-    assert_almost_equal(small.inverse_affine().c0.x, Float32(1e4), atol=1e-2)
-    var flat = Mat4f.from_trs(Vec3f(1.0, 2.0, 3.0), Quat.from_yaw(0.3), Vec3f(0.0, 1.0, 1.0))
-    assert_equal(flat.inverse_affine().c3.x, Float32(0.0))
+    var small = Quat.identity().to_mat3x4(Vec3f(1.0, 2.0, 3.0), Vec3f(1e-4, 1e-4, 1e-4))
+    assert_almost_equal(small.inverse_affine().c0x, Float32(1e4), atol=1e-2)
+    var flat = Quat.from_yaw(0.3).to_mat3x4(Vec3f(1.0, 2.0, 3.0), Vec3f(0.0, 1.0, 1.0))
+    assert_equal(flat.inverse_affine().c3x, Float32(0.0))
     # Straight down with up = +Y: right stays +X and up becomes -Z.
     var view = Mat4f.look_at(Vec3f(0.0, 5.0, 0.0), Vec3f(0.0, 0.0, 0.0))
     assert_almost_equal(view.c0.x, Float32(1.0), atol=1e-6)
@@ -141,8 +141,6 @@ def test_math_mat4_edge_cases() raises:
     # Swapped near and far give reversed Z.
     var proj = Mat4f.perspective_vk(1.0, 1.5, 100.0, 0.1)
     assert_almost_equal(proj.transform_point(Vec3f(0.0, 0.0, -0.1)).z, Float32(1.0), atol=1e-5)
-    var ortho = Mat4f.orthographic_vk(6.0, -2.0, 3.0, -1.0, 20.0, 0.5)
-    assert_almost_equal(ortho.transform_point(Vec3f(6.0, -1.0, -20.0)).x, Float32(-1.0), atol=1e-6)
     # w = 5e-7 still divides.
     var w = Mat4f.perspective_vk(1.0, 1.5, 0.1, 100.0)
     var near_eye = w.transform_point(Vec3f(1e-7, 0.0, -5e-7))
@@ -223,7 +221,7 @@ def test_math_xform_simd_kernels() raises:
     var rmid = qmid.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
     assert_almost_equal(rmid.x, Float32(0.70710678), atol=1e-4)
     assert_almost_equal(rmid.z, Float32(-0.70710678), atol=1e-4)
-    var trs = Mat4f.from_trs(Vec3f(3.0, -2.0, 5.0), Quat.from_euler_xyz(0.2, 0.6, -0.1), Vec3f(2.0, 1.5, 0.5))
+    var trs = Quat.from_angles(0.2, 0.6, -0.1).to_mat3x4(Vec3f(3.0, -2.0, 5.0), Vec3f(2.0, 1.5, 0.5))
     var inv = trs.inverse_affine()
     var orig = Vec3f(1.25, -0.75, 2.5)
     var back = inv.transform_point(trs.transform_point(orig))

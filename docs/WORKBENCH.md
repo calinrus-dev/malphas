@@ -134,9 +134,9 @@ var stored = sim_load_settings[Controls](world)
 - From the first call on, R belongs to the project, also if its map does not use it. F11 and Escape stay with the host.
 - The value of the settings has the `SavedState` trait, as in [a saved game](#save-and-load-a-game), and both calls act at once. Each project has one file, `settings.mset`, beside its saved games.
 - `sim_store_settings` returns `False` and leaves the old file if the new one would exceed 64 KiB or cannot be written. Android has no folder for it, so the call returns `False` there.
-- `sim_load_settings` returns `None` without a file. It also does for one that is damaged, too large, from a newer Malphas or of another type, and the log says which.
+- `sim_load_settings` returns `None` without a file. It also does for one that cannot be read, is damaged, too large, from a newer Malphas or of another type, and the log says which.
 
-[`controls.mojo`](../samples/fps_integration/systems/controls.mojo) of the first-person sample lets the player choose three keys.
+[`controls.mojo`](../samples/fps_integration/systems/controls.mojo) of the first-person sample lets the player choose a key and a gamepad button for three actions.
 
 ### Create objects while the game runs
 
@@ -153,7 +153,15 @@ if foe:
 - The result is `None`, and nothing of the copy stays, if no object has the role, the scene or the memory is full, or the call is inside a loop over a query. Collect the entities first, and then copy.
 - A scene pack poses 64 animated objects by themselves. Later copies show the pose of another one.
 
-`sim_view_projection(world, overlay.width, overlay.height)` gives `project_world_marker` of `hud` the matrix of the game view, after the system has placed the camera. Markers move once per tick and the view is drawn between two ticks, so a marker can trail its object by up to a tick while the camera moves. The [first-person sample](../samples/fps_integration/README.md) uses both calls.
+`sim_view_projection(world, overlay.width, overlay.height)` gives `project_world_marker` of `hud` the matrix of the game view, after the system has placed the camera. The tick draws the markers and the host draws the view between two ticks, so anchor the quads of a marker to its point, and the host moves them with the camera:
+
+```mojo
+var first = list.count
+draw_world_marker(list, marker, canvas.px(18.0), amber)
+if marker.on_screen: overlay.anchor(point, first, list.count - first)
+```
+
+Each tick has 64 anchors, and quads beyond them stay where the tick drew them. The motion of the object itself between two ticks is not followed. The [first-person sample](../samples/fps_integration/README.md) places its markers with `sim_view_projection`.
 
 ### Move characters around obstacles
 
@@ -245,7 +253,7 @@ A system ends the game with `sim_request_quit(world)`. The rest of that tick sti
 
 - A `Query` with `Changed[T]` skips every tile of eight rows that nobody wrote since its last read. Keep the query in a resource, as [this one](../tests/project_world_probe.mojo) does. A new query yields every row.
 - An event can be read in the tick that sends it and in the next one. The host rotates the events after each tick, so do not call `world.swap_events()`.
-- `par_each_slab` and `Schedule.run` use the threads of the host. A kernel must not write anything that another slab or system also uses.
+- `par_each_slab` uses the threads of the host. A kernel must not write anything that another slab also uses.
 - Observers and hooks belong to one build of the systems. See [how to register them](HOT_RELOAD.md#observers-and-hooks-of-project-systems).
 
 After each physics step, the Velocity component of an object holds the speed of its body in m/s, along the axes of the world. A new object starts at the speed in its Velocity. From then on, writing the component does not move the body, and a system calls two functions of `sim_runtime`:

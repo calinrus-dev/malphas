@@ -1,19 +1,13 @@
-from std.benchmark import keep
 from std.bit import count_trailing_zeros
 from std.sys import size_of
-from ecs.types import AllocPagesFn, DispatchJobsFn, FreePagesFn
+from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_TABLE_COLD,
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
     MAX_COMPONENTS,
-    SystemRunFn,
     EventRecord,
-    ScheduleWaveDispatchCtx,
-    EcsSchedule,
-    _job_run_schedule_wave,
-    schedule_build,
 )
 from ecs.slab import (
     COMP_VELOCITY,
@@ -66,7 +60,6 @@ from ecs.world_core import (
     _zero_raw_bytes,
     _fire_world_hooks_reset,
     _release_chunks,
-    ecs_advance_epoch,
     ecs_is_alive,
     free_pages,
 )
@@ -337,67 +330,6 @@ def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePage
         cnt_p[] = 0
         world.worker_payload_used_ptr(wid)[] = 0
     return total
-
-
-# =========================================================================
-# Automatic Parallel DAG System Schedule Executor
-# =========================================================================
-def ecs_make_schedule(world: EcsWorld) -> EcsSchedule:
-    return EcsSchedule()
-
-
-def ecs_schedule_run(
-    mut world: EcsWorld,
-    mut sched: EcsSchedule,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    dispatch_jobs: Optional[DispatchJobsFn],
-    has_dispatch: Bool,
-) -> UInt32:
-    """Executes all scheduled DAG waves with deterministic command barriers.
-
-    - Conflict-free multi-system waves run concurrently over host_dispatch_jobs (<=4 C ABI args)
-    - Deterministic per-worker command flush executes between waves automatically
-    - Updates each system's independent last_run_epoch for non-destructive Change Detection
-    - Advances the epoch after each wave, so a system sees what later waves and command flushes write
-    """
-    if sched.built == 0:
-        _ = schedule_build(sched)
-    if sched.wave_count == 0:
-        return 0
-    _ = ecs_advance_epoch(world)
-    var w_addr = UInt64(Int(Pointer(to=world)))
-
-    for w in range(Int(sched.wave_count)):
-        var w_start = Int(sched.wave_starts[w])
-        var w_end = Int(sched.wave_starts[w + 1])
-        var w_len = w_end - w_start
-        if w_len <= 0:
-            continue
-        if w_len == 1 or not has_dispatch or not dispatch_jobs:
-            for k in range(w_start, w_end):
-                var s_idx = Int(sched.wave_order[k])
-                var node = sched.systems[s_idx]
-                if node.enabled != 0 and node.fn_addr != 0:
-                    var fp = Pointer(to=node.fn_addr).unsafe_bitcast[SystemRunFn]()[]
-                    fp(w_addr, node.ctx_addr, 0, node.last_run_epoch)
-        else:
-            var dctx = ScheduleWaveDispatchCtx(
-                w_addr,
-                sched.systems.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                sched.wave_order.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                UInt32(w_start), UInt32(w_len),
-            )
-            var fn_ptr: def(UInt64, UInt32, UInt32, UInt32) thin abi("C") -> None = _job_run_schedule_wave
-            var fn_addr = UInt64(Int(Pointer(to=fn_ptr).unsafe_bitcast[UInt64]()[]))
-            dispatch_jobs.value()(fn_addr, UInt64(Int(Pointer(to=dctx))), UInt32(w_len), 1)
-            keep(dctx)
-        for k in range(w_start, w_end):
-            sched.systems[Int(sched.wave_order[k])].last_run_epoch = world.change_epoch
-        _ = ecs_advance_epoch(world)
-        if world.cmds_ptr != 0:
-            _ = ecs_cmd_flush(world, alloc_fn, free_fn)
-    return sched.wave_count
 
 
 # =========================================================================

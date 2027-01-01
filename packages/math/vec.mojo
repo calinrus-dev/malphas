@@ -221,10 +221,6 @@ struct Vec4f(TrivialRegisterPassable):
             self.w + (other.w - self.w) * t,
         )
 
-    @always_inline
-    def xyz(self) -> Vec3f:
-        return Vec3f(self.x, self.y, self.z)
-
 
 @always_inline
 def clamp_f32(x: Float32, lo: Float32, hi: Float32) -> Float32:

@@ -49,7 +49,7 @@ from scene.scene_components import (
     verify_scene_component_layouts,
 )
 from sim_runtime import (
-    HudBuffer, LiveFiles, LogText, ProjectIo, ProjectManifest, SessionTape, SimClock, SimHost, make_third_person_input_map,
+    HudBuffer, HudFrame, LiveFiles, LogText, ProjectIo, ProjectManifest, SessionTape, SimClock, SimHost, make_third_person_input_map,
     project_scene_path, read_project_manifest, sim_build_physics, sim_clips_overflowed, sim_drop_closed_systems,
     scene_name, sim_enter_scene, sim_scene_requested, sim_misread_note, sim_take_quit_request, sim_write_save,
     sim_hud, sim_joints_refused, sim_load_mscene, sim_motions_overflowed, sim_next_kept, sim_restart_authored,
@@ -62,7 +62,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x16B1BCEBBF22D2EF
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x668D43CF85C4BA52
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -552,7 +552,8 @@ def malphas_tick(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
         var atlas = wp[].hud_font.prepare(fp[], h[].alloc_pages_fn, h[].free_pages_fn)
         if unread and wp[].hud_font.state == HudFontState.missing:
             _log_error(h, "Cannot load assets/ui_atlas.mui. The HUD draws its text with the built-in 5x7 font", LOG_LEVEL_WARN)
-        hud_draw_frame(hud.value()[].view(), fp[], atlas)
+        var shown = HudFrame(wp[].ecs, hud.value()[], SceneView.game, wp[].clock.blend, wp[].clock.alpha())
+        hud_draw_frame(shown.view(), fp[], atlas)
     fp[].selected_entity_id = 0
     fp[].cursor_shape = CURSOR_DEFAULT
     var is_idle = (

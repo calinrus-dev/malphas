@@ -191,6 +191,15 @@ class HygieneMetrics(unittest.TestCase):
         self.assertEqual([failure.split(": ")[0] for failure in failures],
                          ["examples/game/main.mojo:1", "samples/game/systems/arena.mojo:3"])
 
+    def test_windows_packs_reject_heap_types_and_tan(self):
+        self.write("samples/game/systems/arena.mojo", "# List\nvar text: StringSpan = 'Dict'\nvar foes = List[Entity]()\n")
+        self.write("modules/scene/lens.mojo", "from std.math import atan2, tan\n")
+        self.write("samples/game/main.mojo", "var name = String()\n")  # A console program
+        self.write("modules/audio/bank.mojo", "var clips: Dict[Int, Int]\n")
+        failures = check_hygiene.check_windows_pack_sources(self.root)
+        self.assertEqual([failure.split(": ")[0] for failure in failures],
+                         ["samples/game/systems/arena.mojo:3", "modules/scene/lens.mojo:1"])
+
     def test_public_ecs_api_and_purity_guards(self):
         self.write(
             "packages/ecs/api.mojo",
