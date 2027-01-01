@@ -348,13 +348,14 @@ class FpsIntegrationTest(unittest.TestCase):
             player, foe = places()
             self.assertTrue(hidden(player, foe))
             self.assertGreater(math.dist(player, foe), 5)
+            # inspect_scene rounds positions to 0.01 m (up to 0.007 m XZ diagonal error vs REACH = 1.6 m).
             for _ in range(120):
-                if math.dist(player, foe) < 1.6:
+                if math.dist(player, foe) < 1.61:
                     break
                 step(10)
                 player, foe = places()
                 self.assertFalse(in_cover(*foe), foe)
-            self.assertLess(math.dist(player, foe), 1.6)
+            self.assertLess(math.dist(player, foe), 1.61)
 
         self.play("cover", script)
 
