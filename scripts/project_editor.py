@@ -19,7 +19,9 @@ from project_update import _scene_pack, read_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE_OPTIONS = frozenset({"--ai-ipc", "--hdri", "--import", "--pak", "--screenshot"})
+FILE_OPTIONS = frozenset({
+    "--ai-ipc", "--core", "--hdri", "--import", "--pak", "--resource-dir", "--screenshot", "--shaders",
+})
 MESSAGE_CHARS = 79  # ProjectIo.message in pal/pal_project.h, without its terminator.
 
 

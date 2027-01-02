@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -370,7 +371,19 @@ def check_against_baseline(
     return errors
 
 
-def check_baseline_integrity(current: dict, head_baseline: dict, base_baseline: dict, allowed: set[str]) -> list[str]:
+def load_pillar_dirs_from_ref(root: Path, base_ref: str) -> dict[str, tuple[str, ...]]:
+    """The source folders of each pillar in `PILLARS` of `base_ref`, which HEAD may have dropped from its own."""
+    source = subprocess.check_output(["git", "show", f"{base_ref}:scripts/audit_engine.py"], cwd=root, text=True)
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "PILLARS":
+            return {pillar: cfg["dirs"] for pillar, cfg in ast.literal_eval(node.value).items()}
+    raise ValueError(f"{base_ref}:scripts/audit_engine.py has no PILLARS table")
+
+
+def check_baseline_integrity(
+    current: dict, head_baseline: dict, base_baseline: dict, allowed: set[str], root: Path,
+    base_dirs: dict[str, tuple[str, ...]],
+) -> list[str]:
     """Rejects two-PR baseline sandbagging: HEAD's baseline JSON cannot drop keys/pillars or loosen metrics/R."""
     errors = check_against_baseline(head_baseline, base_baseline, allowed_regressions=allowed)
     head_m = head_baseline.get("metrics", {})
@@ -384,7 +397,10 @@ def check_baseline_integrity(current: dict, head_baseline: dict, base_baseline: 
     for pillar, base_p in base_pillars.items():
         head_p = head_pillars.get(pillar)
         cur_p = cur_pillars.get(pillar)
-        if cur_p is None:  # Its package is gone.
+        if cur_p is None:
+            left = [d for d in base_dirs.get(pillar, ()) if any((root / d).rglob("*.mojo"))]
+            if left:
+                errors.append(f"AUDIT-001 pillar.{pillar}: pillar removed from the audit, but {', '.join(left)} remains.")
             continue
         if head_p is None:
             errors.append(f"AUDIT-001 pillar.{pillar}: pillar removed from baseline JSON.")
@@ -521,7 +537,9 @@ def main(argv: list[str] | None = None) -> int:
                 if base_baseline is not None:
                     for err in check_against_baseline(current, base_baseline, allowed_regressions=allowed):
                         errors.append(f"{err} (vs {args.base}; declare `Audit-regression: <metric> <reason>` if intentional)")
-                    for err in check_baseline_integrity(current, head_baseline, base_baseline, allowed):
+                    dropped = base_baseline.get("pillars", {}).keys() - current["pillars"].keys()
+                    base_dirs = load_pillar_dirs_from_ref(root, args.base) if dropped else {}
+                    for err in check_baseline_integrity(current, head_baseline, base_baseline, allowed, root, base_dirs):
                         errors.append(f"{err} (baseline file vs {args.base})")
                 errors.extend(check_cathedral_gate(root, args.base, current, base_baseline or head_baseline))
         for error in errors:

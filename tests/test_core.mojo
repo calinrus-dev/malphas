@@ -26,6 +26,7 @@ from abi.host import (
 )
 from math.vec import Vec3f, TileF32
 from ecs import Entity, World
+from ecs.handle import EventIter
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_SPARSE_SET,
@@ -952,7 +953,14 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_true(ecs_send_event(ecs, ch, EventRecord(de1, target_a, 88, 3.5, 4.5)))
     var channel = ecs.event_channels()[unsafe_offset=ch]
     assert_equal((channel.prev_count, channel.cur_count), (UInt32(1), UInt32(1)))
-    assert_equal(ecs.events()[unsafe_offset=(ch * 2 + Int(channel.cur_bank)) * EVENT_CHANNEL_CAP].payload_u64, UInt64(88))
+    var cur_bank = Int(channel.cur_bank)
+    assert_equal(ecs.events()[unsafe_offset=(ch * 2 + 1 - cur_bank) * EVENT_CHANNEL_CAP].payload_u64, UInt64(77))
+    assert_equal(ecs.events()[unsafe_offset=(ch * 2 + cur_bank) * EVENT_CHANNEL_CAP].payload_u64, UInt64(88))
+    var first = channel.base_seq
+    var payloads = List[UInt64]()
+    for event in EventIter[EventRecord](ecs.events().as_imm(), ch, 1 - cur_bank, cur_bank, first, first + 1, first, first + 2):
+        payloads.append(event.payload_u64)
+    assert_equal(payloads, [UInt64(77), 88])
 
     var h_mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var chain = List[UInt64](capacity=12)

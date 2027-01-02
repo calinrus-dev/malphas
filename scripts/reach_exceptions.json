@@ -3,10 +3,12 @@
     "until": "2.0.0",
     "reason": "The stable Mojo tier of docs/API_POLICY.md without a product that calls it yet. The CPU benchmark builds its rigs with these, and the package guide binds a skeleton.",
     "symbols": [
+      "packages/animation/skeleton.mojo:AnimClipAsset",
       "packages/animation/skeleton.mojo:anim_clip_destroy",
       "packages/animation/skeleton.mojo:anim_clip_init",
       "packages/animation/skeleton.mojo:anim_clip_init_in_buffer",
       "packages/animation/skeleton.mojo:anim_clip_required_bytes",
+      "packages/animation/skeleton.mojo:anim_clip_sample_pose",
       "packages/animation/skeleton.mojo:anim_clip_set_keyframe",
       "packages/animation/skeleton.mojo:skeleton_compute_inv_bind_from_bind_pose"
     ]

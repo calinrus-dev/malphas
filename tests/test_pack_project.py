@@ -524,6 +524,56 @@ define i32 @malphas_system_tick(i64 %world, i64 %keys, i32 %dt, i64 %layout) {
         pack(bundle)
         self.assertTrue((bundle / "manifest.json").is_file())
 
+    def test_bad_out_is_refused_before_the_systems_build(self) -> None:
+        file = self.tmp / "file"
+        file.write_text("keep", encoding="utf-8")
+        victim = self.tmp / "documents"
+        victim.mkdir()
+        (victim / "notes.txt").write_text("keep", encoding="utf-8")
+        with patch.object(pack_project, "_compile_project_systems") as build:
+            for out_dir in (file, victim, self.project_dir, self.tmp):
+                with self.subTest(out_dir=out_dir.name), self.assertRaisesRegex(ValueError, "Refusing"):
+                    pack_project.pack_project(self.project_dir, "debug", out_dir, build_dir=self.build_dir)
+        build.assert_not_called()
+        self.assertEqual(file.read_text(encoding="utf-8"), "keep")
+
+    def test_late_failure_keeps_the_earlier_bundle(self) -> None:
+        out = self.tmp / "late"
+        bundle = out / "bundle"
+
+        def pack() -> None:
+            pack_project.pack_project(self.project_dir, "release", bundle, build_dir=self.build_dir, skip_systems_build=True)
+
+        pack()
+        before = self._assert_sha256sums_valid(bundle)
+        private = self.tmp / "private.txt"
+        private.write_text("not for the game", encoding="utf-8")
+        link = self.project_dir / "assets" / "notes.txt"
+        link.symlink_to(private)
+        with self.assertRaisesRegex(RuntimeError, "outside the project"):
+            pack()
+        link.unlink()
+        with patch.object(pack_project, "verify_packed_bundle", side_effect=RuntimeError("damaged")), \
+                self.assertRaisesRegex(RuntimeError, "damaged"):
+            pack()
+
+        rename = Path.rename
+
+        def locked(path: Path, target: Path) -> Path:
+            if path.name == "bundle" and target == bundle.resolve():
+                raise PermissionError("in use")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", locked), self.assertRaisesRegex(PermissionError, "in use"):
+            pack()
+        self.assertEqual(self._assert_sha256sums_valid(bundle), before)
+        self.assertEqual([path.name for path in out.iterdir()], ["bundle"])
+
+        (self.project_dir / "assets" / "level_config.json").write_text("{}\n", encoding="utf-8")
+        pack()
+        self.assertNotEqual(self._assert_sha256sums_valid(bundle), before)
+        self.assertEqual([path.name for path in out.iterdir()], ["bundle"])
+
     def _pack_to(self, name: str, *args: str) -> subprocess.CompletedProcess[str]:
         return self._run_cli(str(self.project_dir), "--profile", "release", "--build-dir", str(self.build_dir),
                              "--skip-systems-build", "-o", str(self.tmp / "out" / name), *args)

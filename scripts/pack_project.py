@@ -38,9 +38,10 @@ from package_common import (  # noqa: E402
     ENGINE_VERSION,
     LAUNCHER_PROLOGUE,
     _assert_zero_editor_symbols,
-    _clear_bundle_dir,
+    _check_bundle_dir,
     _capture,
     _make_executable,
+    _replace_bundle_dir,
     _sha256_file,
     _stage_engine_assets,
     _write_tar_gz,
@@ -392,14 +393,32 @@ def pack_project(
     skip_systems_build: bool = False,
     target: str = "host",
 ) -> dict[str, object]:
-    """Packages a validated Malphas project using the selected build profile (`debug` or `release`)."""
+    """Packages a project with the `debug` or `release` profile. An earlier bundle stays until the new one is verified."""
     if profile not in PROFILES:
         raise ValueError(f"Unsupported profile {profile!r}; expected one of {PROFILES}")
 
     project_dir = project_dir.resolve()
     out_dir = out_dir.resolve()
     fields = validate_project(project_dir)
+    _check_bundle_dir(out_dir, project_dir)
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".malphas-pack-", dir=out_dir.parent) as td:
+        staged = Path(td) / "bundle"
+        manifest = _write_bundle(project_dir, fields, profile, staged, build_dir, skip_systems_build, target)
+        _replace_bundle_dir(staged, out_dir, project_dir)
+    return manifest
 
+
+def _write_bundle(
+    project_dir: Path,
+    fields: dict[str, str],
+    profile: str,
+    out_dir: Path,
+    build_dir: Path | None,
+    skip_systems_build: bool,
+    target: str,
+) -> dict[str, object]:
+    """Builds the systems, writes the bundle to the new directory `out_dir` and verifies it."""
     win64 = target == "win64"
     sys_name = "win64" if win64 else platform.system().lower()
     arch = "x86_64" if win64 else platform.machine().lower()
@@ -439,15 +458,10 @@ def pack_project(
     built = release_manifest()
     git_sha = built["git_sha"] if built else _capture(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"])
     has_systems_lib = not skip_systems_build
-    systems_lib = f"libmalphas_project_systems{lib_ext}"
-    with tempfile.TemporaryDirectory(prefix="malphas_pack_lib_") as td:
-        # Build first: a failed build must keep the earlier bundle.
-        if has_systems_lib:
-            _compile_project_systems(project_dir, fields["systems"], profile, Path(td) / systems_lib, target)
-        _clear_bundle_dir(out_dir, project_dir)
-        (out_dir / "lib").mkdir(parents=True)
-        if has_systems_lib:
-            shutil.copy2(Path(td) / systems_lib, out_dir / "lib" / systems_lib)
+    (out_dir / "lib").mkdir(parents=True)
+    if has_systems_lib:
+        systems_lib = out_dir / "lib" / f"libmalphas_project_systems{lib_ext}"
+        _compile_project_systems(project_dir, fields["systems"], profile, systems_lib, target)
     for sub in (
         "bin",
         "libexec",

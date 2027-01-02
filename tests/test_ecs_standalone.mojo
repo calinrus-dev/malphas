@@ -10,9 +10,10 @@ from std.testing import assert_equal, assert_false, assert_true, assert_almost_e
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
 from ecs.planar_meta import (
+    SessionState,
     EcsColdTag, PersistedComponent, RenamedComponent, UiColorTag, UiReadOnlyTag, has_struct_annotation,
 )
-from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND
+from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND, RESOURCE_SESSION
 from ecs.typed_views import StorageClass
 from ecs.types import (
     AllocPagesFn,
@@ -97,7 +98,7 @@ from ecs.query import (
 from ecs.world_core import ecs_register_observer_comp_id
 from ecs.world_migrate import _read_struct, ecs_claim_component, ecs_claim_names, ecs_copy_registrations, ecs_migrate_components
 from ecs.world_mutate import ecs_mark_position_synced
-from ecs.world_storage import ecs_component_rows
+from ecs.world_storage import ecs_component_rows, ecs_move_session_resources
 from ecs.access import (
     CoreTransform,
     CoreVelocity,
@@ -1296,6 +1297,37 @@ def test_snapshot_loads_into_a_world_with_other_component_ids() raises:
     _standalone_free(buf, BYTES)
     _standalone_free(copy, BYTES)
     ecs_world_destroy(r, _standalone_free)
+
+
+@fieldwise_init
+struct SessionScore(SessionState, TrivialRegisterPassable):
+    var points: UInt32
+
+
+@fieldwise_init
+struct SceneScore(TrivialRegisterPassable):
+    var points: UInt32
+
+
+def test_resource_mut_takes_the_session_trait_of_the_running_build() raises:
+    var raw = EcsWorld.empty(); var fresh = EcsWorld.empty()
+    assert_equal(ecs_world_init(raw, _standalone_alloc, 64, _standalone_free), Int32(0))
+    assert_equal(ecs_world_init(fresh, _standalone_alloc, 64, _standalone_free), Int32(0))
+    var world = World.from_raw(raw^)
+    assert_true(world.insert_resource(SessionScore(7)) and world.insert_resource(SceneScore(1)))
+    # As a build in which the two types had the opposite traits left the slots.
+    for i in range(2):
+        ref slot = world.raw_mut().resources()[unsafe_offset=i]
+        slot.flags ^= RESOURCE_SESSION
+    world.resource_mut[SessionScore]().value().get().points += 1
+    world.resource_mut[SceneScore]().value().get().points += 1
+    var next = World.from_raw(fresh^)
+    ecs_move_session_resources(world.raw_mut(), next.raw_mut())
+    var moved = next.resource[SessionScore]()
+    assert_true(Bool(moved))
+    assert_equal(moved.value().get().points, UInt32(8))
+    assert_false(Bool(next.resource[SceneScore]()))
+    assert_equal(world.resource[SceneScore]().value().get().points, UInt32(2))
 
 
 def test_reset_keeps_earlier_handles_dead() raises:

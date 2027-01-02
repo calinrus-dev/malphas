@@ -651,6 +651,7 @@ struct World(Movable):
             return None
         ref slot = self._raw.resources()[unsafe_offset=rid]
         slot.changed_epoch = self._raw.change_epoch; slot.op_fn = _resource_op_of[T]()
+        slot.flags = RESOURCE_HELD | (RESOURCE_SESSION if conforms_to(T, SessionState) else 0)  # A reload can change it
         return ResMut(slot.block[T, origin_of(self._raw.resource_refused)]())
 
     def event_writer[E: TrivialRegisterPassable](mut self) -> EventWriter[E, origin_of(self._raw.events_ptr)]:
