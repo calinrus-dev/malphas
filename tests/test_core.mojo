@@ -29,8 +29,8 @@ from ecs import Entity, World
 from ecs.registry import (
     STORAGE_TABLE_BLOB,
     STORAGE_SPARSE_SET,
+    EVENT_CHANNEL_CAP,
     EventRecord,
-    EventReader,
 )
 from ecs.sparse_rel import (
     REL_FLAG_EXCLUSIVE,
@@ -77,7 +77,6 @@ from ecs.world import (
     MAX_SLAB_SCRATCH,
     ecs_add_relation,
     ecs_cmd_flush,
-    ecs_cmd_push,
     ecs_cmd_push_worker,
     ecs_despawn,
     ecs_despawn_recursive,
@@ -92,7 +91,6 @@ from ecs.world import (
     ecs_is_alive,
     ecs_propagate_waves,
     ecs_query_relation_targets,
-    ecs_read_events,
     ecs_register_component,
     ecs_register_event_channel,
     ecs_register_relation,
@@ -887,15 +885,16 @@ def test_planar_ecs_sincos_arena_queries_commands_and_observers() raises:
     var obs_addr = UInt64(Int(Pointer(to=obs_fn).unsafe_bitcast[UInt64]()[]))
     assert_true(ecs_register_observer_comp_id(ecs, 0, OBS_ON_SET, obs_addr, obs_ctx) >= 0)  # Transform
     assert_true(ecs_register_observer_comp_id(ecs, 1, OBS_ON_REMOVE, obs_addr, obs_ctx) >= 0)  # Velocity
-    assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_SET_POS, first_id, COMP_TRANSFORM, 42.5, 3.0, -7.25))
-    assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_REMOVE_COMP, first_id, COMP_VELOCITY))
+    assert_true(ecs_ensure_cmd_buffers(ecs, _test_alloc_pages))
+    assert_true(ecs_cmd_push_worker(ecs, 0, CMD_SET_POS, first_id, 0, x=42.5, y=3.0, z=-7.25))
+    assert_true(ecs_cmd_push_worker(ecs, 0, CMD_REMOVE_COMP, first_id, 1))  # Velocity
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(2))
     var ox: Float32 = 0.0; var oy: Float32 = 0.0; var oz: Float32 = 0.0
     assert_true(ecs_get_pos_checked(ecs, first_id, ox, oy, oz))
     assert_almost_equal(ox, Float32(42.5), atol=1e-5)
     assert_true(obs_hits >= 2)
     keep(obs_hits)
-    assert_true(ecs_cmd_push(ecs, _test_alloc_pages, CMD_DESPAWN, first_id, 0))
+    assert_true(ecs_cmd_push_worker(ecs, 0, CMD_DESPAWN, first_id, 0))
     assert_equal(ecs_cmd_flush(ecs, _test_alloc_pages, _test_free_pages), UInt32(1))
     ecs_world_destroy(ecs, _test_free_pages)
 
@@ -951,12 +950,9 @@ def test_planar_ecs_dynamic_sparse_relations_resources_events_dag_snapshot() rai
     assert_true(ecs_send_event(ecs, ch, EventRecord(de1, target_a, 77, 1.5, 2.5)))
     ecs_events_swap_frame(ecs)
     assert_true(ecs_send_event(ecs, ch, EventRecord(de1, target_a, 88, 3.5, 4.5)))
-    var r_a = EventReader(UInt32(ch), 0)
-    var ev_out = List[EventRecord](capacity=8)
-    for _ in range(8): ev_out.append(EventRecord.empty())
-    assert_equal(ecs_read_events(ecs, r_a, Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(ev_out.unsafe_ptr())), 8), 2)
-    assert_equal(ev_out[1].payload_u64, UInt64(88))
-    keep(ev_out)
+    var channel = ecs.event_channels()[unsafe_offset=ch]
+    assert_equal((channel.prev_count, channel.cur_count), (UInt32(1), UInt32(1)))
+    assert_equal(ecs.events()[unsafe_offset=(ch * 2 + Int(channel.cur_bank)) * EVENT_CHANNEL_CAP].payload_u64, UInt64(88))
 
     var h_mask = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY
     var chain = List[UInt64](capacity=12)

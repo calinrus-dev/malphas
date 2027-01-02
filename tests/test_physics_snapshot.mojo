@@ -197,28 +197,26 @@ def test_a_fixed_body_keeps_no_trace_of_a_joint() raises:
 
 
 def test_the_next_sync_sees_a_load() raises:
-    """A box that slept through the snapshot is written again, though it does not wake."""
+    """A box that slept through the snapshot counts as moved, though it does not wake."""
     var w, bank = rig(64, 16)
     w.sleep_delay_sec = 0.3
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
-    var box = [physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(1, 0.5, 0), Vec3f(0.5, 0.5, 0.5)))]
+    var box = physics_spawn_body(w, BodyDesc.dynamic_box(Vec3f(1, 0.5, 0), Vec3f(0.5, 0.5, 0.5)))
     for _ in range(60):
         physics_step(w, bank, DT)
-    assert_true(physics_is_sleeping(w, box[0]))
-    var x = [Float32(0)]; var y = [Float32(0)]; var z = [Float32(0)]; var dirty = [UInt64(0)]
-    assert_equal(physics_sync_to_spans(w, Span(box), Span(x), Span(y), Span(z), Span(dirty)), 1)
+    assert_true(physics_is_sleeping(w, box))
+    w.u32_col(w.off_flags)[unsafe_offset=body_handle_index(box)] &= ~BODY_FLAG_DIRTY_OUT
     var bytes = physics_snapshot_bytes(w, bank)
     var buffer = List[UInt8](length=Int(bytes), fill=0)
     var at = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(buffer.unsafe_ptr()))
     assert_equal(physics_snapshot_save(w, bank, at, bytes), bytes)
-    physics_set_position(w, box[0], Vec3f(5, 3, 0))
+    physics_set_position(w, box, Vec3f(5, 3, 0))
     physics_step(w, bank, DT)
-    _ = physics_sync_to_spans(w, Span(box), Span(x), Span(y), Span(z), Span(dirty))
-    assert_equal(x[0], Float32(5))
+    w.u32_col(w.off_flags)[unsafe_offset=body_handle_index(box)] &= ~BODY_FLAG_DIRTY_OUT
     assert_true(physics_snapshot_load(w, bank, at, bytes))
-    _ = physics_sync_to_spans(w, Span(box), Span(x), Span(y), Span(z), Span(dirty))
-    assert_equal(x[0], Float32(1))
-    assert_true(physics_is_sleeping(w, box[0]))
+    assert_true((w.u32_col(w.off_flags)[unsafe_offset=body_handle_index(box)] & BODY_FLAG_DIRTY_OUT) != 0)
+    assert_equal(physics_get_position(w, box).x, Float32(1))
+    assert_true(physics_is_sleeping(w, box))
     _ = len(buffer)
 
 

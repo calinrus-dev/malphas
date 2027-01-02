@@ -15,30 +15,16 @@ from .types import (
     BoneMask,
     BoneTransform,
     PoseBuffer,
-    RootMotionDelta,
     verify_anim_core_layouts,
 )
-from .curves import (
-    CURVE_CUBIC_HERMITE,
-    CURVE_EASE_IN_OUT,
-    CURVE_LINEAR,
-    CURVE_STEP,
+from .cues import (
     WRAP_CLAMP,
     WRAP_LOOP,
     WRAP_PING_PONG,
-    CurveInterp,
-    CurveWrap,
-    ScalarKeyframe,
-    TransformKeyframe,
-    curve_wrap_time,
-    eval_scalar_curve,
-    eval_transform_curve,
-    verify_curve_layouts,
-)
-from .cues import (
     AnimCue,
     AnimCueTrack,
     CueKind,
+    CurveWrap,
     collect_cues_in_step,
     verify_cue_layouts,
 )
@@ -49,7 +35,6 @@ from .skeleton import (
     anim_clip_init,
     anim_clip_init_in_buffer,
     anim_clip_required_bytes,
-    anim_clip_sample_bone,
     anim_clip_sample_pose,
     anim_clip_set_keyframe,
     anim_compute_skin_palette,
@@ -63,10 +48,7 @@ from .skeleton import (
     skeleton_set_inv_bind,
 )
 from .blend import (
-    anim_extract_root_motion,
     anim_pose_apply_additive,
-    anim_pose_blend,
-    anim_pose_blend_masked,
     anim_pose_make_additive,
 )
 from .blend_tree import (
@@ -74,11 +56,9 @@ from .blend_tree import (
     MAX_BLEND_POSES,
     MAX_BLEND_SAMPLES,
     BlendSpace1D,
-    BlendSpace2D,
     BlendWeights,
     apply_additive_pose,
     blend_poses_weighted,
-    extract_root_motion_delta,
     make_additive_pose,
 )
 from .inertia import (
@@ -89,10 +69,8 @@ from .inertia import (
 from .state_machine import (
     ANIM_TRIGGER_NONE,
     MAX_ANIM_STATES,
-    MAX_ANIM_TRANSITIONS,
     AnimState,
     AnimStateMachine,
-    AnimTransition,
 )
 from .ik import (
     anim_solve_look_at_ik,

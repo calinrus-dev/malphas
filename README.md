@@ -15,14 +15,14 @@
 
 <p align="center">
   <strong>Malphas</strong> is a data-oriented 3D engine with a freestanding Mojo 1.3.0 simulation core, a C11 Vulkan 1.3 platform layer, <a href="https://github.com/calinrus-dev/stolas">Stolas</a> SDF UI, and <a href="https://github.com/calinrus-dev/phoenix">Phoenix</a> spatial audio.
-  Use the full runtime (Malphas Workbench and zero-editor Player) or import any of the 16 standalone Mojo packages and C11, Python, Rust, and WebAssembly SDK targets directly.
+  Use the full runtime (Malphas Workbench and zero-editor Player) or import any of the 15 standalone Mojo packages and C11, Python, Rust, and WebAssembly SDK targets directly.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> |
   <a href="#status">Status</a> |
   <a href="#benchmarks">Benchmarks</a> |
-  <a href="#standalone-packages-16-packages">Packages</a> |
+  <a href="#standalone-packages-15-packages">Packages</a> |
   <a href="#platforms">Platforms</a> |
   <a href="docs/GETTING_STARTED.md">Getting Started</a> |
   <a href="docs/ARCHITECTURE.md">Architecture</a> |
@@ -83,7 +83,7 @@ Every standalone package compiles with zero dependency on Vulkan, the PAL, or Wo
 
 ```bash
 pixi run test-sim-batch          # build build/sim_batch/libsim_batch.so and verify NumPy/DLPack pointer identity
-pixi run test-standalone         # compile and test all 16 isolated Mojo packages
+pixi run test-standalone         # compile and test all 15 isolated Mojo packages
 pixi run test-sdk                # build and test libmalphas_ecs.so, libmalphas_physics.so, libmalphas_nav.so
 pixi run test-wasm               # build and test the standalone wasm32 ECS + physics C ABI
 ```
@@ -111,15 +111,15 @@ Subsystem status tracked in [`docs/maturity.json`](docs/maturity.json) with clos
 <!-- AUTO:STATUS_TABLE:START -->
 | Subsystem | Status | Verified Evidence | Known Limit |
 | --- | --- | --- | --- |
-| Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal, but modules/ and runtime/ still reach it through World.raw() and World.raw_mut(); 44 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
+| Planar ECS and Data Plane | `CI verified` | [`packages/ecs`](packages/ecs/README.md), [`test_ecs_api`](tests/test_ecs_api.mojo), [`test_ecs_rejects`](tests/test_ecs_rejects.py), [`test_wasm_target`](tests/test_wasm_target.py) | Raw EcsWorld remains internal, but modules/ and runtime/ still reach it through World.raw() and World.raw_mut(); 43 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET). |
 | Vulkan 1.3 and Sirius GI | `CI verified` | [`vk_sirius.c`](pal/vk_sirius.c), [`test_vk_render_gates`](tests/test_vk_render_gates.c), [`visual-ci.yml`](.github/workflows/visual-ci.yml), [`SIRIUS_CALIBRATION`](docs/SIRIUS_CALIBRATION.md) | Visual CI renders on Lavapipe only, mostly Tier 0 SDF. Ray query has two smoke tests and the voxel tests there, and no job runs on a hardware GPU. Tier 0 thin-occluder proxy fidelity lags hardware RT on narrow slits; VK_KHR_opacity_micromap remains open. Voxels light and shade only within 56 to 72 cells of the camera (depending on window position), each cell keeps only the two voxels with largest coverage, and at most 1,024 emissive voxels are sampled directly as lamps. |
 | 3D Physics and Batched Sim | `CI verified` | [`packages/physics`](packages/physics/README.md), [`test_physics_batch`](tests/test_physics_batch.mojo), [`examples/sim_batch`](examples/sim_batch/README.md), [`bench/PHYSICS`](bench/PHYSICS.md) | Unbraced 40-box columns sag 108 mm with sleep disabled; threads share ball joints in loops from 512 on, at most four of them in the 870-net, and other joints in loops stay on one. Each edit of a voxel chunk rebuilds its whole collider, and after a load the chunk is a box of one voxel for one step, until the project sets it again. Voxel chunks, hulls and meshes share one table of geometry ids, a copy made with sim_spawn shares the id of its original, and the points of a despawned chunk stay allocated until the next sim_set_voxel_collider. |
-| Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | A scene stores the name of a custom cue as a hash, so Workbench lists it without its name, and an object holds 32 cues for all its clips. A pack plays at most 16 animated meshes and 16 clips. |
-| Standalone Packages (16) and SDK | `CI verified` | [`STANDALONE_PACKAGES`](docs/STANDALONE_PACKAGES.md), [`sdk`](sdk/README.md), [`check_standalone_packages`](scripts/check_standalone_packages.py), [`sdk/wasm`](sdk/wasm/README.md) | net is verified standalone and via SDK tests without an engine-runtime consumer yet. |
+| Animation and Spatial Audio | `CI verified` | [`packages/animation`](packages/animation/README.md), [`packages/foley`](packages/foley/README.md), [`test_skin_runtime`](tests/test_skin_runtime.mojo), [`test_audio_host`](tests/test_audio_host.mojo) | A scene stores the name of a custom cue as a hash, so Workbench lists it without its name, and an object holds 32 cues for all its clips. A pack plays at most 16 animated meshes and 16 clips. A mesh keeps its rest pose if a joint that moves it stores a matrix or lies above the joints of the first skin. |
+| Standalone Packages (15) and SDK | `CI verified` | [`STANDALONE_PACKAGES`](docs/STANDALONE_PACKAGES.md), [`sdk`](sdk/README.md), [`check_standalone_packages`](scripts/check_standalone_packages.py), [`sdk/wasm`](sdk/wasm/README.md) | No engine module uses procgen. Its only product is the samples/procgen_nav_terrain project. |
 | Playable Slice and Gameplay Kit | `CI verified` | [`samples`](samples/README.md), [`test_playable_slice`](tests/test_playable_slice.py), [`test_project_parity`](tests/test_project_play_player_parity.mojo) | Tests play the packaged slice only on Linux, under Xvfb and Lavapipe; none plays a project on Win64 or macOS. Android has no folder for project settings. In fps_integration, the body of a dead foe blocks its cells for one tick, the navigation grid is rebuilt every tick, and foes that stand still play the walk clip. |
 | Malphas Workbench and Player | `CI verified` | [`WORKBENCH`](docs/WORKBENCH.md), [`test_player_lifecycle`](tests/test_player_lifecycle.c), [`test_malphas_mcp`](tests/test_malphas_mcp.py), [`test_pal_watcher`](tests/test_pal_watcher.c) | 14 typed-accessor raw-address sites remain in Workbench (locked by WORKBENCH_RAW_ADDRESS_BUDGET); Win32 assistant IPC remains open. A Play recording does not store the name of its scene, edits to objects during Play or moves of the editor camera, and keeps every gamepad axis event, so two moving sticks fill its 4 MiB in about 12 minutes at 60 Hz. Replays run at wall-clock speed, and the packaged Player does not record. |
 | CLI, Packaging and CI Gates | `CI verified` | [`CONTRIBUTING`](CONTRIBUTING.md), [`test_malphas_cli`](tests/test_malphas_cli.py), [`check_hygiene`](scripts/check_hygiene.py), [`ci.yml`](.github/workflows/ci.yml) | Release binaries are not code-signed; an extracted release needs the Mojo version that built it to compile and pack projects. |
-| Platforms: Linux x86-64 and Win64 | `CI verified` | [`test_linux_packaging`](tests/test_linux_packaging.py), [`test_win64_zip`](tests/test_win64_zip.py), [`test_win32_pal_gates`](tests/test_win32_pal_gates.c) | Win64 CI verifies MSVC /W4 /WX PAL build and extracted ZIP layout; physical Windows 11 GPU soak remains manual. |
+| Platforms: Linux x86-64 and Win64 | `CI verified` | [`test_linux_packaging`](tests/test_linux_packaging.py), [`test_win64_zip`](tests/test_win64_zip.py), [`test_win32_pal_gates`](tests/test_win32_pal_gates.c) | Win64 CI verifies MSVC /W4 /WX PAL build and extracted ZIP layout; physical Windows 11 GPU soak remains manual. An X11 server without XKEYBOARD repeats a held key as new presses. |
 | Platform: Android ARM64 | `Measured manually` | [`ANDROID`](docs/ANDROID.md), [`bench/ANDROID`](bench/ANDROID.md), [`test_android_lifecycle`](tests/test_android_lifecycle.c), [`build_android_pal`](scripts/build_android_pal.py) | CI links NDK API 31+ libmalphas_android_pal.so with 16 KiB pages; live APK surface, multitouch, and suspend/resume need device runs. |
 | Platform: macOS Apple Silicon | `Experimental` | [`pal_macos_win.c`](pal/pal_macos_win.c), [`macos.yml`](.github/workflows/macos.yml), [`CI`](docs/CI.md) | macos.yml builds the PAL and runs the C gates outside pull requests; Cocoa/MoltenVK surface presentation and core loading require manual testing on Apple Silicon. |
 <!-- AUTO:STATUS_TABLE:END -->
@@ -169,9 +169,9 @@ Measured on `2026-12-25` on Linux x86-64 (Mojo `1.3.0`, NVIDIA driver `580.82.07
 
 ---
 
-## Standalone Packages (16 Packages)
+## Standalone Packages (15 Packages)
 
-All 16 packages build independently with zero engine ABI or editor imports (`pixi run test-standalone`). See [`docs/STANDALONE_PACKAGES.md`](docs/STANDALONE_PACKAGES.md) for the dependency graph, `.mojoc` packaging, C11/Python/Rust SDK, and `wasm32` build details.
+All 15 packages build independently with zero engine ABI or editor imports (`pixi run test-standalone`). See [`docs/STANDALONE_PACKAGES.md`](docs/STANDALONE_PACKAGES.md) for the dependency graph, `.mojoc` packaging, C11/Python/Rust SDK, and `wasm32` build details.
 
 ### Core Data and Math
 
@@ -187,11 +187,10 @@ All 16 packages build independently with zero engine ABI or editor imports (`pix
 | Import | Source | Requires | Capabilities |
 | --- | --- | --- | --- |
 | `physics` | [`packages/physics/`](packages/physics/README.md) | `math` | 3D rigid bodies, hulls, triangle meshes, CCD, joints, character controller, `VectorizedWorld`, C11 & WASM SDK |
-| `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, IK and ragdoll blending |
+| `animation` | [`packages/animation/`](packages/animation/README.md) | `math` | Skeletons/IBM, SIMD skinning, 1D blendspaces, inertialization, state machine, IK and ragdoll blending |
 | `nav` | [`packages/nav/`](packages/nav/README.md) | `math` | Walkable grid baked from boxes and terrain heights, dynamic obstacles, integer A* with string pulling, crowd steering, C11/Python/Rust SDK (`libmalphas_nav.so`) |
 | `behavior` | [`packages/behavior/`](packages/behavior/README.md) | `math` | Shared flat behavior trees with per-agent runtime and halt hooks, and typed blackboards |
-| `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
-| `net` | [`packages/net/`](packages/net/README.md) | `math` | Bit packing, quantized entity delta snapshots, interest areas, input rollback, and packet links with selective ACKs (no socket I/O) |
+| `tween` | [`packages/tween/`](packages/tween/README.md) | `math` | Easing curves, closed-form damped springs, fixed-capacity `TweenPool` |
 | `procgen` | [`packages/procgen/`](packages/procgen/README.md) | `math` | Seeded PCG32, SIMD noise and fractals, terrain heightfields, Catmull-Rom splines and Poisson-disk scatter |
 
 ### Audio, HUD and Rendering Foundations
@@ -262,7 +261,7 @@ Drop a `.glb` directly onto the Workbench window to use it without baking. A pro
 
 | Path | Contents |
 | --- | --- |
-| [`packages/`](packages/) | 16 standalone Mojo libraries (14 in-tree plus Stolas and Phoenix submodules) with zero engine ABI or editor imports |
+| [`packages/`](packages/) | 15 standalone Mojo libraries (13 in-tree plus Stolas and Phoenix submodules) with zero engine ABI or editor imports |
 | [`modules/`](modules/) | Engine integration modules (`scene`, `renderer`, `anim_runtime`, `audio`, `sim_runtime`, `hud_overlay`, `gameplay`) |
 | [`runtime/`](runtime/) | Host binary ABI (`abi/`), zero-editor [Player](runtime/player/), and [Malphas Workbench](runtime/workbench/) |
 | [`pal/`](pal/) & [`shaders/`](shaders/) | C11 platform hosts, Vulkan 1.3 renderer, native `AssetWatcher`, Slang shaders, and [submodules](.gitmodules) |

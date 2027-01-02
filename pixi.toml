@@ -1,7 +1,7 @@
 [workspace]
 name = "malphas"
 version = "0.10.0"
-description = "Data-oriented Mojo 1.3 game engine with sixteen standalone Mojo packages, Vulkan 1.3 RHI, Sirius GI, and Stolas PAL/UI"
+description = "Data-oriented Mojo 1.3 game engine with fifteen standalone Mojo packages, Vulkan 1.3 RHI, Sirius GI, and Stolas PAL/UI"
 channels = ["https://conda.modular.com/max", "conda-forge"]
 platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 
@@ -102,7 +102,7 @@ build/verify/test_core_reload player build/host-player/libmalphas_core.* && \
 build/verify/test_core_reload editor build/host-editor/libmalphas_core.*""", depends-on = ["build-player", "build-editor"] }
 test-sdk = "python3 scripts/build_sdk.py --test"
 test-wasm = "python3 -m unittest tests/test_wasm_target.py"
-test-samples = "mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src samples/net_loopback/main.mojo && mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src examples/minimal_3d/main.mojo"
+test-samples = "mojo run -O0 -I packages -I modules -I deps/stolas/src -I deps/phoenix/src examples/minimal_3d/main.mojo"
 # CI runs the three shards of `test` on separate machines.
 test-tools = { depends-on = ["test-hygiene", "test-invariants", "test-contributions", "test-mcp", "test-project", "test-project-systems", "test-project-parity", "test-savegame", "test-bench", "test-abi", "test-workbench", "test-baker", "test-packages", "test-sdk", "test-wasm", "test-core-reload"] }
 test-engine = { depends-on = ["test-ecs-api", "test-physics-batch", "test-sim-batch", "test-mojo", "test-stress", "test-subsystems", "test-gameplay", "test-replay", "test-audio", "test-modal-synth", "test-outparam-safety", "test-skin-runtime", "test-samples"] }

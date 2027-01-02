@@ -151,6 +151,8 @@ class GlbPersistTests(unittest.TestCase):
         return any(color[channel] > max(color[:channel] + color[channel + 1 :]) + 60 for color in colors)
 
     def assert_alike(self, image: PpmImage, reference: PpmImage) -> None:
+        """40 dB is an RMS difference of 2.6 of 255 levels. It leaves room for the noise of two runs, and the model with its
+        two objects swapped fails it, as `test_unnamed_nodes_follow_their_index` checks."""
         self.assertGreater(compare_images(image, reference).psnr, 40)
 
     def send(self, ask: Ask, tool: str, **arguments: object) -> dict:
@@ -224,11 +226,11 @@ class GlbPersistTests(unittest.TestCase):
                 return found
 
     def seen_within(self, seen: Callable[[], bool], seconds: float) -> bool:
+        """The editor answers one request per frame, so a check that asks it waits for a frame."""
         deadline = time.monotonic() + seconds
         while not seen():
             if time.monotonic() > deadline:
                 return False
-            time.sleep(0.05)
         return True
 
     def wait_for(self, seen: Callable[[], bool], what: str) -> None:
@@ -240,6 +242,8 @@ class GlbPersistTests(unittest.TestCase):
 
         def repeats() -> bool:
             nonlocal last
+            for _ in range(4):  # Frames between captures, so that slow changes add up
+                self.send(ask, "play_state")
             before, last = last, self.capture(ask)
             return compare_images(last, before).psnr > 40
 
@@ -369,6 +373,7 @@ class GlbPersistTests(unittest.TestCase):
             host = subprocess.Popen(command, cwd=self.folder, env=env, stdout=out, stderr=out)
             try:
                 def logged(text: str) -> bool:
+                    time.sleep(0.05)  # The Player has no assistant socket, so nothing here follows its frames.
                     self.assertIsNone(host.poll(), log.read_text(errors="replace"))
                     return text in log.read_text(errors="replace")
 

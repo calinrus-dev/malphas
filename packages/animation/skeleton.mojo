@@ -425,28 +425,6 @@ def _clip_segment(clip: AnimClipAsset, time_s: Float32) -> Tuple[Int, Float32]:
     return (k0, min(max(seg_f - Float32(k0), Float32(0.0)), Float32(1.0)))
 
 
-def anim_clip_sample_bone(clip: AnimClipAsset, bone_idx: Int, time_s: Float32) -> BoneTransform:
-    """Samples a single bone from `clip` at `time_s` with shortest-path NLERP."""
-    if clip.base_ptr == 0 or bone_idx < 0 or bone_idx >= Int(clip.bone_count):
-        return BoneTransform.identity()
-    var seg = _clip_segment(clip, time_s)
-    var stride = Int(clip.kf_stride_floats)
-    var o0 = seg[0] * stride + bone_idx
-    var o1 = o0 + stride
-
-    var t0 = BoneTransform(
-        Vec3f(clip.channel(0).unsafe_get(o0), clip.channel(1).unsafe_get(o0), clip.channel(2).unsafe_get(o0)),
-        Quat(clip.channel(3).unsafe_get(o0), clip.channel(4).unsafe_get(o0), clip.channel(5).unsafe_get(o0), clip.channel(6).unsafe_get(o0)),
-        Vec3f(clip.channel(7).unsafe_get(o0), clip.channel(8).unsafe_get(o0), clip.channel(9).unsafe_get(o0)),
-    )
-    var t1 = BoneTransform(
-        Vec3f(clip.channel(0).unsafe_get(o1), clip.channel(1).unsafe_get(o1), clip.channel(2).unsafe_get(o1)),
-        Quat(clip.channel(3).unsafe_get(o1), clip.channel(4).unsafe_get(o1), clip.channel(5).unsafe_get(o1), clip.channel(6).unsafe_get(o1)),
-        Vec3f(clip.channel(7).unsafe_get(o1), clip.channel(8).unsafe_get(o1), clip.channel(9).unsafe_get(o1)),
-    )
-    return t0.lerp(t1, seg[1])
-
-
 def anim_clip_sample_pose(clip: AnimClipAsset, time_s: Float32, mut out_pose: PoseBuffer):
     """Direct sampling uses `clip.looping`. The state machine uses each state's looping flag."""
     var n = min(Int(clip.bone_count), MAX_ANIM_BONES)

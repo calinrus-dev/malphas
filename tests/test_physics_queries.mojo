@@ -1,4 +1,4 @@
-"""Broadphase pairs, rays, sweeps and mesh tests against exact references."""
+"""Broadphase pairs, rays and sweeps against exact references."""
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
@@ -6,10 +6,8 @@ from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_tru
 
 from math import Quat, Vec3f
 from physics.broadphase import sort_pairs, sweep_pairs
-from physics.character import physics_sweep_capsule
-from physics.queries import (
-    TriMeshTriangle, physics_raycast, physics_spherecast, physics_trimesh_raycast, physics_trimesh_resolve_sphere,
-)
+from physics.character import physics_sweep_capsule, physics_sweep_sphere
+from physics.queries import physics_raycast
 from physics.solver import physics_step
 from physics.types import (
     BODY_FLAG_ALIVE, BODY_FLAG_CCD, BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC, BODY_FLAG_SLEEPING, BODY_FLAG_TRIGGER,
@@ -248,36 +246,6 @@ def test_long_rays_find_small_bodies() raises:
     physics_world_destroy(w, _test_free)
 
 
-def test_mesh_has_no_gaps_and_holds_small_balls() raises:
-    var rng = Random(2)
-    for cell in [Float32(1), Float32(0.01), Float32(0.0001)]:
-        var q = rng.turn()
-        var up = q.rotate_vec3(Vec3f(0, 1, 0))
-        var corner = [Vec3f(0, 0, 0) for _ in range(36)]
-        for i in range(36):
-            corner[i] = Vec3f(3, -2, 5) * cell + q.rotate_vec3(Vec3f(Float32(i % 6), 0, Float32(i // 6)) * cell)
-        var tris = List[TriMeshTriangle]()
-        for i in range(25):
-            var k = i // 5 * 6 + i % 5
-            tris.append(TriMeshTriangle(corner[k], corner[k + 1], corner[k + 6]))
-            tris.append(TriMeshTriangle(corner[k + 1], corner[k + 7], corner[k + 6]))
-        var mesh = Pointer[TriMeshTriangle, ImmAnyOrigin](unsafe_from_address=Int(tris.unsafe_ptr()))
-        for _ in range(3000):
-            # A point of an inner edge: along a row, along a column, or on a diagonal
-            var k = (1 + rng.below(3)) * 6 + 1 + rng.below(3)
-            var kind = rng.below(3)
-            var a = corner[k + 6] if kind == 2 else corner[k]
-            var b = corner[k + 6] if kind == 1 else corner[k + 1]
-            var target = a + (b - a) * rng.between(0, 1)
-            var origin = target + (up * 2 + rng.direction()) * (2 * cell)
-            assert_equal(physics_trimesh_raycast(mesh, len(tris), origin, target - origin, 100).hit, UInt32(1))
-        # Over the middle of a triangle, too small to reach its edges
-        var ball = corner[14] + (corner[15] + corner[20] - corner[14] * 2) * Float32(1.0 / 3.0) + up * (0.1 * cell)
-        _ = physics_trimesh_resolve_sphere(mesh, len(tris), ball, 0.2 * cell)
-        assert_almost_equal((ball - corner[14]).dot(up) / cell, Float32(0.2), atol=1e-3)
-        _ = tris
-
-
 def test_capsule_sweep_stops_at_the_surface() raises:
     # A sweep of 65 balls along the axis is the reference; the gap between them is under 0.2 mm
     var w = PhysicsWorld.empty()
@@ -295,9 +263,8 @@ def test_capsule_sweep_stops_at_the_surface() raises:
         var way = rng.direction() * 0.8 - start
         var first = way.length()
         for k in range(65):
-            var ball = physics_spherecast(w, start + Vec3f(0, 0.6 * (Float32(k) / 32 - 1), 0), way, 0.3, first)
-            if ball.hit != 0:
-                first = ball.distance
+            var center = start + Vec3f(0, 0.6 * (Float32(k) / 32 - 1), 0)
+            first *= physics_sweep_sphere(w, center, center + way.normalized() * first, 0.3).toi
         var hit = physics_sweep_capsule(w, start, start + way, 0.3, 0.6)
         assert_almost_equal(hit.toi * way.length(), first, atol=0.003)
         if hit.hit != 0:

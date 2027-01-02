@@ -10,20 +10,12 @@ from .types import (
     SHAPE_HULL,
     SHAPE_MESH,
     SHAPE_PLANE,
-    BodyKind,
-    ShapeKind,
-    JointKind,
-    PhysicsEventKind,
     SphereShape,
     BoxShape,
     CapsuleShape,
     PlaneShape,
     ColliderShape,
-    collider_shape_kind,
     collider_shape_from_raw,
-    body_kind_from_u32,
-    shape_kind_from_u32,
-    shape_kind_to_u32,
     BODY_FLAG_ALIVE,
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_KINEMATIC,
@@ -80,12 +72,6 @@ from .world import (
     physics_set_layers,
     physics_contact_began,
 )
-from .sync import (
-    physics_sync_from_soa,
-    physics_sync_from_spans,
-    physics_sync_to_soa,
-    physics_sync_to_spans,
-)
 from .jobs import DispatchJobsFn
 from .solver import physics_step
 from .joint_bank import (
@@ -108,7 +94,6 @@ from .joint_bank import (
     physics_joint_travel,
     verify_joint_layouts,
 )
-from .joints import physics_solve_joints
 from .events import (
     PHYS_EVENT_COLLISION,
     PHYS_EVENT_TRIGGER,
@@ -117,20 +102,11 @@ from .events import (
 )
 from .hull import PhysicsHull, physics_hull_build
 from .hull_bodies import physics_spawn_hull
-from .mesh import PhysicsMesh, physics_mesh_build, physics_mesh_destroy, physics_mesh_raycast
+from .mesh import PhysicsMesh, physics_mesh_build, physics_mesh_destroy
 from .mesh_bodies import physics_spawn_mesh
 from .snapshot import physics_snapshot_bytes, physics_snapshot_load, physics_snapshot_save
 from .batch import ACT_PER_BODY, ActionKind, OBS_PER_BODY, VectorizedWorld, physics_batch_destroy, physics_batch_init
-from .queries import (
-    TriMeshTriangle,
-    physics_body_of,
-    physics_raycast,
-    physics_overlap_sphere,
-    physics_spherecast,
-    physics_trimesh_raycast,
-    physics_trimesh_resolve_sphere,
-    verify_trimesh_layout,
-)
+from .queries import physics_body_of, physics_overlap_sphere, physics_raycast
 from .contact import verify_contact_layouts
 from .character import (
     SweepHit,
@@ -143,7 +119,6 @@ from .character import (
 
 
 def verify_constraint_layouts():
-    """Layout checks of the joints, contact patches and mesh triangles."""
+    """Layout checks of the joints and contact patches."""
     verify_joint_layouts()
     verify_contact_layouts()
-    verify_trimesh_layout()

@@ -8,7 +8,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 
 | Library | Path | Product name | Symbol prefix | Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| `malphas_math` | `packages/math/` | Malphas Math | *(type-led: `QuatTile`, `aabb_*`, `clarberg_*`)* | `W = 8` SIMD math, floating origin, octahedral mapping, `RGB9E5`. |
+| `malphas_math` | `packages/math/` | Malphas Math | *(type-led: `QuatTile`, `aabb_*`, `clarberg_*`)* | `W = 8` SIMD math, octahedral mapping, `RGB9E5`. |
 | `malphas_ecs` | `packages/ecs/` | **Planar ECS** | `ecs_*` (`slab_*`, `relation_*` internally) | Entities, archetypes, planar SoA storage, scheduling, snapshots. |
 | `malphas_vfs` | `packages/vfs/` | **Pack & Scene Archive** | `vfs_*`, `mpak_*`, `mscene_*` | `.mpak` archives, `.mscene` scenes. |
 | `malphas_input` | `packages/input/` | **Action/Axis Input** | `input_*` | Context-layered input maps, chords, 1D/2D axes, buffering, rebinding. |
@@ -17,13 +17,12 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | `malphas_sirius` | `packages/sirius/` | **Sirius Light Guiding** | `sirius_*` | Light-guide cell layout and spatial key helpers. |
 | `malphas_sirius` | `packages/sirius/` | **Sirius GI** | `sirius_*`, `sdf_*` | Radiance cache, ReSTIR DI/PT, denoiser, Global SDF Clipmap. |
 | `malphas_physics` | `packages/physics/` | **SoA Physics** | `physics_*` | SoA rigid bodies, sleeping islands, sub-stepped soft contacts, raycasts. |
-| `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, root motion, state machine, Two-Bone & LookAt IK. |
+| `malphas_animation` | `packages/animation/` | **Skeletal Animation & IK** | `skeleton_*`, `anim_*` | Bind/IBM skeletons, SoA clips, pose blending, state machine, Two-Bone & LookAt IK. |
 | `malphas_nav` | `packages/nav/` | **Navigation** | `nav_*` | Walkable grid, terrain heights, dynamic obstacles, A* paths, crowd steering. |
 | `malphas_hud` | `packages/hud/` | **Game HUD** | `draw_*`, `hud_*` / type-led | Anchored 2D layout, bars, minimap, world markers, proportional ASCII and Latin-1 text. |
-| `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool, timeline, time scale. |
+| `malphas_tween` | `packages/tween/` | **Motion Tweening** | *(type-led: `TweenPool`, `Spring*`, `ease_*`)* | Easing curves, damped springs, tween pool. |
 | `malphas_foley` | `packages/foley/` | **Foley Synthesis** | *(type-led: `Foley*`)* | Procedural footsteps, jumps, landings, thuds and chimes with wall occlusion, one mono signal per voice. |
 | `malphas_behavior` | `packages/behavior/` | **Behavior Trees** | *(type-led: `Bt*`, `Blackboard`)* | Shared behavior trees and per-agent state with typed blackboards. |
-| `malphas_net` | `packages/net/` | **Rollback and Snapshot Replication** | *(type-led: `BitWriter`, `RollbackSession`, `NetLink`, `snapshot_*`)* | Bit streams, snapshot deltas, interest areas, input rollback, packet links (no socket I/O). |
 | `malphas_procgen` | `packages/procgen/` | **Procedural Generation** | *(type-led: `Heightfield`, `Spline3D`, `*_noise`)* | Seeded noise, terrain heightfields, splines, blue-noise scatter. |
 | `malphas_audio` | `modules/audio/` | **Audio Bridge** | `audio_*` | The only spatializer and mixer: 64 foley, 16 modal impact and 32 clip voices, buses, FDTD room IR calibration. |
 | `malphas_rhi` | `modules/renderer/` | Malphas RHI | `rhi_*` | Vulkan command planning, GPU scene mirror. |
@@ -43,7 +42,7 @@ Canonical names for libraries, modules, symbols, files, and documentation in Mal
 | Kind | Style | Example |
 | :--- | :--- | :--- |
 | Functions, variables, fields, modules | `snake_case` | `ecs_world_snapshot_save`, `frame_index`, `scene_fmt.mojo` |
-| Structs and traits | `PascalCase` | `PlanarView`, `LightGuideCell`, `AccessMarker` |
+| Structs and traits | `PascalCase` | `ReadPlanar`, `LightGuideCell`, `AccessMarker` |
 | Compile-time constants | `UPPER_SNAKE_CASE` via `comptime` | `comptime TILE_WIDTH: Int = 8` |
 | C ABI types (`pal/*.h`) | `Malphas` + `PascalCase` | `MalphasHostTable`, `MalphasFrameState` |
 | C ABI constants and macros | `MALPHAS_` + `UPPER_SNAKE_CASE` | `MALPHAS_KEY_ESC`, `MALPHAS_JOB_POOL_MAX_THREADS` |

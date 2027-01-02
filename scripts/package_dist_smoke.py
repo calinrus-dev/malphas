@@ -6,7 +6,7 @@ from std.collections import List
 from std.ffi import external_call
 from std.memory import OpaquePointer
 from math import Vec3f, Quat, TILE_WIDTH, verify_xform_layouts
-from vfs import MpakReader, MpakSlice, VFS_OK, mpak_open, mpak_read_slice, verify_vfs_layouts
+from vfs import MpakReader, MpakTocEntry, VFS_OK, mpak_find_hash, mpak_open, verify_vfs_layouts, vfs_fnv1a_64_span
 from input import InputActionMap, verify_input_layouts
 from ui import UI_ATLAS_W, UI_ATLAS_H, verify_all_ui_layouts
 from phx_audio import AcousticEnvProbe, AudioArena, Fdtd2DSolver
@@ -27,7 +27,6 @@ from hud import verify_hud_layouts
 from tween import TweenDesc, TweenPool
 from foley import FoleyBank
 from behavior import Blackboard
-from net import RollbackSession
 from procgen import ValueNoise
 
 
@@ -51,7 +50,7 @@ def main() raises:
     physics_step(pworld, Float32(1.0 / 60.0))
     var fsm = AnimStateMachine()
     var pose = PoseBuffer(4)
-    _ = fsm.state_count + pose.bone_count + Int(RollbackSession[UInt32, 2, 16]().current_frame)
+    _ = fsm.state_count + pose.bone_count
     var tweens = TweenPool[8]()
     _ = tweens.play(TweenDesc(0.0, 1.0, 0.5))
     _ = FoleyBank(48000).active_voices()
@@ -79,9 +78,9 @@ def main() raises:
     var rdr = MpakReader.empty()
     if mpak_open(Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=buf), UInt64(rd), rdr) != VFS_OK:
         raise Error("mpak_open failed on bundled showcase.mpak")
-    var sl = MpakSlice.empty()
-    if mpak_read_slice(rdr, "mesh/0.mmesh", sl) != VFS_OK or sl.size < 64:
+    var entry = MpakTocEntry.empty()
+    if mpak_find_hash(rdr, vfs_fnv1a_64_span("mesh/0.mmesh".as_bytes()), entry) != VFS_OK or entry.data_size < 64:
         raise Error("missing mesh/0.mmesh in bundled showcase.mpak")
     external_call["free", NoneType](OpaquePointer[MutUntrackedOrigin](unsafe_from_address=buf))
-    print("PASS EXTERNAL PACKAGE CONSUMER | imported 16 .mojoc packages & verified bundled showcase.mpak")
+    print("PASS EXTERNAL PACKAGE CONSUMER | imported 15 .mojoc packages & verified bundled showcase.mpak")
 """

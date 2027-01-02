@@ -11,8 +11,8 @@ from sim_runtime import LogText, sim_load_mscene, sim_world_destroy
 from vfs.archive import vfs_fnv1a_64_span, vfs_wr_u64_span
 from vfs.scene_fmt import (
     MSCENE_FLAG_PREFAB_OVERRIDES, MSCENE_HEADER_BYTES, MsceneOverrideOp, MsceneOverrideTable,
-    MscenePrefabOverride, MsceneView, mscene_encode_overrides_span, mscene_load,
-    mscene_load_overrides_span, mscene_open_overrides_span, mscene_overrides_required_size, mscene_required_size, mscene_save,
+    MSCENE_OVERRIDE_MAGIC, MsceneView, mscene_load, mscene_load_overrides_span, mscene_open_overrides_span, mscene_required_size,
+    mscene_save,
 )
 from vfs.vfs import MsceneCamera, VFS_OK
 from scene_fixtures import (
@@ -388,24 +388,24 @@ def check_prefab_overrides_roundtrip(mut frame: FrameState, dir: String) raises:
     assert_equal(legacy_view.header.flags & MSCENE_FLAG_PREFAB_OVERRIDES, UInt32(0))
     _ = legacy_path.as_bytes()[0]
 
-    # Encode a nested prefab override section and retain it across save/load roundtrip.
+    # A section with one nested prefab override: header, record, both paths and the payload, up to a multiple of 16.
     var prefab_p = StaticString("prefabs/tower.mscene").as_bytes()
     var target_p = StaticString("root/courtyard/tower_01/lantern").as_bytes()
-    var payload = List[UInt8](length=4, fill=0)
-    payload[0] = 0x11; payload[1] = 0x22; payload[2] = 0x33; payload[3] = 0x44
-    var rec = MscenePrefabOverride[ImmAnyOrigin](
-        MsceneOverrideOp.modify, UInt32(12), vfs_fnv1a_64_span(prefab_p), vfs_fnv1a_64_span(target_p), UInt64(0xCAFEBABE12345678),
-        Span[UInt8, ImmAnyOrigin](unsafe_ptr=prefab_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(prefab_p)),
-        Span[UInt8, ImmAnyOrigin](unsafe_ptr=target_p.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), length=len(target_p)),
-        Span[UInt8, ImmAnyOrigin](unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(payload.unsafe_ptr())), length=len(payload)),
-    )
-    var records = List[MscenePrefabOverride[ImmAnyOrigin]]()
-    records.append(rec)
-    var section = List[UInt8](length=Int(mscene_overrides_required_size(Span(records))), fill=0)
-    var encoded_len: UInt64 = 0
-    assert_true(mscene_encode_overrides_span(Span(records), Span(section), encoded_len).is_ok())
+    var target_hash = vfs_fnv1a_64_span(target_p)
+    var schema_hash = UInt64(0xCAFEBABE12345678)
+    var data_bytes = len(prefab_p) + len(target_p) + 4
+    var words = [
+        MSCENE_OVERRIDE_MAGIC, UInt64(1) | UInt64(data_bytes) << 32, UInt64(MsceneOverrideOp.modify.to_u32()) | UInt64(12) << 32,
+        vfs_fnv1a_64_span(prefab_p), target_hash, schema_hash, UInt64(len(prefab_p)) << 32, UInt64(len(target_p)) | UInt64(4) << 32,
+    ]
+    var section = List[UInt8](length=64, fill=0)
+    for i in range(len(words)): _ = vfs_wr_u64_span(Span(section), 8 * i, words[i])
+    section.extend(prefab_p)
+    section.extend(target_p)
+    for byte in [UInt8(0x11), UInt8(0x22), UInt8(0x33), UInt8(0x44)]: section.append(byte)
+    while len(section) % 16 != 0: section.append(0)
     var sec_span = Span[UInt8, ImmAnyOrigin](
-        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(section.unsafe_ptr())), length=Int(encoded_len)
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(section.unsafe_ptr())), length=len(section)
     )
     assert_true(state.prefab_overrides.set(_test_alloc_pages, _test_free_pages, sec_span))
     move_x(state, frame, 42)
@@ -431,7 +431,7 @@ def check_prefab_overrides_roundtrip(mut frame: FrameState, dir: String) raises:
     assert_equal(len(retained_span), len(loaded_tbl.section))
     var retained_tbl = MsceneOverrideTable(retained_span, 0)
     assert_true(mscene_open_overrides_span(retained_span, retained_tbl).is_ok())
-    var got_idx = retained_tbl.find(rec.target_hash, rec.schema_hash)
+    var got_idx = retained_tbl.find(target_hash, schema_hash)
     assert_true(Bool(got_idx))
     var got = retained_tbl.at(got_idx.value()).value()
     assert_true(got.op == MsceneOverrideOp.modify)

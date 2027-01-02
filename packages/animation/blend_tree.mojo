@@ -1,18 +1,16 @@
-"""Blend tree nodes: 1D and 2D blendspaces, weighted multi-pose blending, masked additive
-layers, and root motion taken out of the pose. Nothing here allocates."""
+"""Blend tree nodes: 1D blendspaces, weighted multi-pose blending and masked additive layers. Nothing here allocates."""
 
-from std.math import floor, isfinite, log, sqrt
+from std.math import isfinite
 from math.vec import Vec3f
 from math.xform import Quat
-from .blend import _rigid_inverse, _rigid_mul, anim_pose_apply_additive, anim_pose_make_additive
-from .skeleton import AnimClipAsset, anim_clip_sample_bone
-from .types import MAX_ANIM_BONES, BoneMask, BoneTransform, PoseBuffer, RootMotionDelta
+from .blend import anim_pose_apply_additive, anim_pose_make_additive
+from .types import MAX_ANIM_BONES, BoneMask, BoneTransform, PoseBuffer
 
 comptime MAX_BLEND_SAMPLES: Int = 16
 comptime MAX_BLEND_POSES: Int = 4
 
 comptime BLEND_PARAM_LIMIT: Float32 = 1.0e6
-"""Largest magnitude of a sample coordinate or duration. Queries are clamped to it."""
+"""Largest magnitude of a sample threshold or duration."""
 
 comptime _WEIGHT_UNITS: Int32 = 1 << 24
 """Weights are multiples of 2^-24: Float32 holds every such value up to 1, so they add up to 1 without rounding."""
@@ -32,7 +30,7 @@ def _unit_sum[N: SIMDLength](w: SIMD[DType.float32, N]) -> SIMD[DType.float32, N
 
 @fieldwise_init
 struct BlendWeights(Copyable, Movable, TrivialRegisterPassable):
-    """The samples to blend, heaviest first in a 2D space. The first `count` weights are positive and add up to 1.
+    """The samples to blend. The first `count` weights are positive and add up to 1.
     The rest are 0."""
     var indices: SIMD[DType.int32, MAX_BLEND_POSES]  # Sample index, in `add_sample` order
     var weights: SIMD[DType.float32, MAX_BLEND_POSES]
@@ -68,7 +66,7 @@ struct BlendSpace1D(Copyable, Movable):
 
     def add_sample(mut self, threshold: Float32, duration_s: Float32) -> Bool:
         """Append a sample. Thresholds must arrive in strictly ascending order."""
-        if self.count >= MAX_BLEND_SAMPLES or not _valid_sample(threshold, 0.0, duration_s):
+        if self.count >= MAX_BLEND_SAMPLES or not _valid_sample(threshold, duration_s):
             return False
         if self.count > 0 and threshold <= self.thresholds[self.count - 1]:
             return False
@@ -104,113 +102,10 @@ struct BlendSpace1D(Copyable, Movable):
         )
 
 
-struct BlendSpace2D(Copyable, Movable):
-    """
-    Up to `MAX_BLEND_SAMPLES` clips at scattered points `(x, y)`, such as strafe velocities, without a triangulation.
-
-    Gradient band interpolation (Johansen 2009) in polar coordinates. Each pair of samples (i, j) has a band across
-    which the influence of i falls from 1 at i to 0 at j. The original takes the minimum of linear bands over
-    (magnitude, angle), which has creases, and a jump where the angle wraps or the magnitude is 0. Here the point maps
-    to `(p / rho, log(rho))` with `rho = sqrt(|p|^2 + soft_radius^2)`, smooth everywhere, and the influence is the
-    product of smoothstep bands. It is C1. The sample nearest in that space is at most halfway across each of its
-    bands, so the sum is never 0.
-    """
-    var features: Array[SIMD[DType.float32, 4], MAX_BLEND_SAMPLES]
-    var durations: Array[Float32, MAX_BLEND_SAMPLES]
-    var soft_radius: Float32
-    var count: Int
-
-    def __init__(out self, soft_radius: Float32 = 0.5):
-        """`soft_radius` is the magnitude under which direction fades out, in the units of the samples."""
-        self.features = Array[SIMD[DType.float32, 4], MAX_BLEND_SAMPLES](fill=SIMD[DType.float32, 4](0.0))
-        self.durations = Array[Float32, MAX_BLEND_SAMPLES](fill=1.0)
-        self.soft_radius = soft_radius if soft_radius > 1e-3 else Float32(1e-3)
-        self.count = 0
-
-    @always_inline
-    def _feature(self, x: Float32, y: Float32) -> SIMD[DType.float32, 4]:
-        var rho = sqrt(x * x + y * y + self.soft_radius * self.soft_radius)
-        return SIMD[DType.float32, 4](x / rho, y / rho, log(rho), 0.0)
-
-    def add_sample(mut self, x: Float32, y: Float32, duration_s: Float32) -> Bool:
-        """Append a sample in any order. A point that coincides with an earlier one is rejected."""
-        if self.count >= MAX_BLEND_SAMPLES or not _valid_sample(x, y, duration_s):
-            return False
-        var f = self._feature(x, y)
-        for i in range(self.count):
-            var d = f - self.features[i]
-            if (d * d).reduce_add() < 1e-6:
-                return False
-        self.features[self.count] = f
-        self.durations[self.count] = duration_s
-        self.count += 1
-        return True
-
-    def sample_weights(self, x: Float32, y: Float32) -> SIMD[DType.float32, MAX_BLEND_SAMPLES]:
-        """Weight of every sample. They add up to 1, and at a sample point only that sample counts. A NaN coordinate
-        counts as 0."""
-        var w = SIMD[DType.float32, MAX_BLEND_SAMPLES](0.0)
-        if self.count == 0:
-            return w
-        var f = self._feature(_clamp_param(x), _clamp_param(y))
-        for i in range(self.count):
-            var from_i = f - self.features[i]
-            var influence = Float32(1.0)
-            for j in range(self.count):
-                if j == i:
-                    continue
-                var band = self.features[j] - self.features[i]
-                var t = (from_i * band).reduce_add() / (band * band).reduce_add()
-                var u = min(max(Float32(1.0) - t, Float32(0.0)), Float32(1.0))
-                influence *= u * u * (Float32(3.0) - Float32(2.0) * u)
-            w[i] = influence
-        return _unit_sum(w)
-
-    def evaluate(self, x: Float32, y: Float32) -> BlendWeights:
-        """The `MAX_BLEND_POSES` heaviest samples.
-
-        When more are active, the fifth weight is subtracted from the four kept. A sample then enters and leaves the
-        selection at weight 0 instead of popping.
-        """
-        if self.count == 0:
-            return BlendWeights.empty()
-        var rest = self.sample_weights(x, y)
-        var out = BlendWeights.empty()
-        for k in range(MAX_BLEND_POSES):
-            var best = 0
-            for i in range(1, self.count):
-                if rest[i] > rest[best]:
-                    best = i
-            out.indices[k] = Int32(best)
-            out.weights[k] = rest[best]
-            rest[best] = 0.0
-        var dropped = rest.reduce_max()
-        if out.weights[0] > dropped:  # Equal when five or more samples tie for the lead.
-            out.weights = max(out.weights - dropped, SIMD[DType.float32, MAX_BLEND_POSES](0.0))
-        out.weights = _unit_sum(out.weights)
-        for k in range(MAX_BLEND_POSES):
-            if out.weights[k] > 0.0:
-                out.count += 1
-                out.duration_s += out.weights[k] * self.durations[Int(out.indices[k])]
-            else:
-                out.indices[k] = 0
-        return out
-
-
 @always_inline
-def _valid_sample(x: Float32, y: Float32, duration_s: Float32) -> Bool:
+def _valid_sample(x: Float32, duration_s: Float32) -> Bool:
     # NaN fails every comparison.
-    return (
-        abs(x) <= BLEND_PARAM_LIMIT and abs(y) <= BLEND_PARAM_LIMIT
-        and duration_s > 0.0 and duration_s <= BLEND_PARAM_LIMIT
-    )
-
-
-@always_inline
-def _clamp_param(v: Float32) -> Float32:
-    if v != v:
-        return 0.0
-    return min(max(v, -BLEND_PARAM_LIMIT), BLEND_PARAM_LIMIT)
+    return abs(x) <= BLEND_PARAM_LIMIT and duration_s > 0.0 and duration_s <= BLEND_PARAM_LIMIT
 
 
 @always_inline
@@ -324,76 +219,3 @@ def apply_additive_pose(
                 Vec3f(b.scale.x * s.x, b.scale.y * s.y, b.scale.z * s.z),
             )
         out_pose.set_bone(i, b)
-
-
-@always_inline
-def _ground_frame(root: BoneTransform) -> BoneTransform:
-    """Position and yaw of the root, without its pitch and roll: the twist of the rotation about +Y."""
-    return BoneTransform(root.pos, Quat(0.0, root.rot.y, 0.0, root.rot.w).normalized(), Vec3f(1.0, 1.0, 1.0))
-
-
-def extract_root_motion_delta(
-    clip: AnimClipAsset,
-    prev_time_s: Float32,
-    curr_time_s: Float32,
-    mut pose: PoseBuffer,
-    root_bone: Int = 0,
-) -> RootMotionDelta:
-    """
-    Move the translation and yaw of `root_bone` from the pose at `curr_time_s` to the entity that carries it.
-
-    With `G(t)` the position and yaw of the root, the entity has moved by `M(t) = G(t) * inverse(G(0))` since the
-    start of the clip. The result is `inverse(M(prev)) * M(curr)`, to apply as `pos += rot * delta_pos`, then
-    `rot = rot * delta_rot`. The root in `pose` becomes `inverse(M(curr)) * root(curr)`: the place and heading of the
-    first key, with the pitch, roll and scale of the current time. The entity and the stripped pose together give
-    back the clip. `anim_extract_root_motion` returns the full rotation instead and leaves the pose alone.
-
-    A looping clip takes unbounded times and repeats `M(end)` once per seam crossed, so a wrap does not jump back.
-    With a wrapped clock, pass `phase + n * duration` as `curr_time_s`.
-    """
-    if (
-        clip.base_ptr == 0
-        or root_bone < 0
-        or root_bone >= Int(clip.bone_count)
-        or not isfinite(prev_time_s)
-        or not isfinite(curr_time_s)
-    ):
-        return RootMotionDelta.zero()
-    var keys = clip.copy()
-    keys.looping = 0  # Keep the end of the cycle on the last key instead of wrapping it to the first.
-    var u0 = prev_time_s * clip.inv_duration
-    var u1 = curr_time_s * clip.inv_duration
-    var cycles = 0
-    if clip.looping != 0:
-        if not isfinite(u0) or not isfinite(u1):
-            return RootMotionDelta.zero()
-        var k0 = floor(u0)
-        var k1 = floor(u1)
-        var dk = k1 - k0
-        if not isfinite(dk) or abs(dk) > Float32(1.0e15):
-            return RootMotionDelta.zero()
-        u0 -= k0
-        u1 -= k1
-        cycles = Int(dk)
-
-    var to_origin = _rigid_inverse(_ground_frame(anim_clip_sample_bone(keys, root_bone, 0.0)))
-    var root = anim_clip_sample_bone(keys, root_bone, u1 * clip.duration)
-    var from_m = _rigid_mul(_ground_frame(anim_clip_sample_bone(keys, root_bone, u0 * clip.duration)), to_origin)
-    var to_m = _rigid_mul(_ground_frame(root), to_origin)
-
-    var stripped = _rigid_mul(_rigid_inverse(to_m), root)
-    stripped.scale = root.scale
-    pose.set_bone(root_bone, stripped)
-
-    if cycles != 0:
-        var cycle = _rigid_mul(_ground_frame(anim_clip_sample_bone(keys, root_bone, clip.duration)), to_origin)
-        if cycles < 0:
-            cycle = _rigid_inverse(cycle)
-        var n = abs(cycles)
-        while n > 0:
-            if (n & 1) != 0:
-                to_m = _rigid_mul(cycle, to_m)
-            cycle = _rigid_mul(cycle, cycle)
-            n >>= 1
-    var delta = _rigid_mul(_rigid_inverse(from_m), to_m)
-    return RootMotionDelta(delta.pos, delta.rot, True)

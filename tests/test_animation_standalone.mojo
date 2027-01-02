@@ -5,8 +5,6 @@ from std.math import cos, sin
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 from math import HALF_PI, Mat3x4, Quat, Vec3f
 from animation import (
-    CURVE_CUBIC_HERMITE,
-    CURVE_LINEAR,
     WRAP_CLAMP,
     WRAP_LOOP,
     WRAP_PING_PONG,
@@ -19,24 +17,17 @@ from animation import (
     CueKind,
     CurveWrap,
     PoseBuffer,
-    ScalarKeyframe,
     SkeletonAsset,
-    TransformKeyframe,
     anim_clip_init_in_buffer,
     anim_clip_required_bytes,
     anim_clip_sample_pose,
     anim_clip_set_keyframe,
     anim_compute_skin_palette,
-    anim_extract_root_motion,
     anim_pose_apply_additive,
-    anim_pose_blend,
-    anim_pose_blend_masked,
     anim_pose_make_additive,
     anim_solve_look_at_ik,
     anim_solve_two_bone_ik,
     collect_cues_in_step,
-    eval_scalar_curve,
-    eval_transform_curve,
     skeleton_build_branch_mask,
     skeleton_compute_inv_bind_from_bind_pose,
     skeleton_init_in_buffer,
@@ -44,7 +35,6 @@ from animation import (
     skeleton_set_bone,
     verify_anim_core_layouts,
     verify_cue_layouts,
-    verify_curve_layouts,
 )
 
 
@@ -65,9 +55,17 @@ def _random(mut state: UInt64) -> Float32:
     return Float32(Int(state >> 40)) / Float32(1 << 24)
 
 
-def test_skeleton_ibm_skinning_and_curves() raises:
+def _show(fsm: AnimStateMachine, clips: Pointer[AnimClipAsset, ImmAnyOrigin], mut pose: PoseBuffer):
+    """The pose on screen: a transition shows its source until the next update measures the offset."""
+    var leaving = fsm.inertia_pending
+    var state = fsm.states[fsm.prev_state if leaving else fsm.current_state]
+    var time_s = fsm.prev_time_s if leaving else fsm.current_time_s
+    state._sample_pose(clips[unsafe_offset=Int(state.clip_idx)], time_s, pose)
+    fsm.inertia.apply(pose)
+
+
+def test_skeleton_ibm_and_skinning() raises:
     verify_anim_core_layouts()
-    verify_curve_layouts()
 
     var skel_buf = List[UInt8](length=Int(skeleton_required_bytes(4)) + 64, fill=0)
     var skel = SkeletonAsset.empty()
@@ -99,22 +97,10 @@ def test_skeleton_ibm_skinning_and_curves() raises:
     assert_almost_equal(model_mats[3].c3y, Float32(2.5), atol=1e-4)
     assert_almost_equal(skin_mats[3].c3y, Float32(0.0), atol=1e-4)
     assert_almost_equal(skin_mats[3].c1y, Float32(1.0), atol=1e-4)
-
-    var keys = Array[ScalarKeyframe, 2](fill=ScalarKeyframe(0.0, 0.0, 0.0, 0.0))
-    keys[1] = ScalarKeyframe(1.0, 10.0, 0.0, 0.0)
-    var mid_lin = eval_scalar_curve(
-        Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
-        2, 0.5, CURVE_LINEAR, WRAP_LOOP,
-    )
-    assert_almost_equal(mid_lin, Float32(5.0), atol=1e-4)
-    var mid_herm = eval_scalar_curve(
-        Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr())),
-        2, 0.5, CURVE_CUBIC_HERMITE, WRAP_LOOP,
-    )
-    assert_almost_equal(mid_herm, Float32(5.0), atol=1e-4)
+    _ = skel_buf.unsafe_ptr()
 
 
-def test_blend_masks_additive_root_motion_and_fsm() raises:
+def test_masks_additive_and_fsm() raises:
     var skel_buf = List[UInt8](length=Int(skeleton_required_bytes(4)) + 64, fill=0)
     var skel = SkeletonAsset.empty()
     assert_true(skeleton_init_in_buffer(skel, Int(skel_buf.unsafe_ptr()), UInt64(len(skel_buf)), 4))
@@ -136,11 +122,6 @@ def test_blend_masks_additive_root_motion_and_fsm() raises:
     assert_true(anim_clip_set_keyframe(c1, 0, 2, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0))
     assert_true(anim_clip_set_keyframe(c1, 1, 2, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0))
 
-    # Root motion continuity across loop boundary [0.75s -> 1.25s] == +2.0m in Z
-    var rm = anim_extract_root_motion(c0, 0.75, 1.25, 0)
-    assert_true(rm.valid)
-    assert_almost_equal(rm.delta_pos.z, Float32(2.0), atol=1e-3)
-
     # Partial-body BoneMask on branch starting at bone 2
     var mask = BoneMask(4, 0.0)
     skeleton_build_branch_mask(skel, 2, mask, 1.0)
@@ -150,14 +131,11 @@ def test_blend_masks_additive_root_motion_and_fsm() raises:
     assert_almost_equal(mask.get_weight(3), Float32(1.0), atol=1e-5)
     assert_equal(mask.bone_count, 4)
 
-    var p0 = PoseBuffer(4); var p1 = PoseBuffer(4); var pm = PoseBuffer(4)
+    var p0 = PoseBuffer(4); var p1 = PoseBuffer(4)
     anim_clip_sample_pose(c0, 0.5, p0)
     anim_clip_sample_pose(c1, 0.5, p1)
     assert_equal(p0.bone_count, 4)
     assert_almost_equal(p0.get_bone(0).pos.z, Float32(2.0), atol=1e-4)
-    anim_pose_blend_masked(p0, p1, mask, 1.0, pm)
-    assert_almost_equal(pm.get_bone(0).pos.z, Float32(2.0), atol=1e-4)
-    assert_almost_equal(pm.get_bone(2).pos.x, Float32(2.0), atol=1e-4)
 
     # Additive round-trip
     var delta = PoseBuffer(4); var applied = PoseBuffer(4)
@@ -171,15 +149,20 @@ def test_blend_masks_additive_root_motion_and_fsm() raises:
     var fsm = AnimStateMachine()
     var s_walk = fsm.add_state(0, 1.0, True)
     var s_aim = fsm.add_state(1, 1.0, True)
-    _ = fsm.add_transition(s_walk, s_aim, 42, 0.2)
-    fsm.trigger(42)
-    fsm.update(0.05, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
-    fsm.update(0.10, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
+    assert_equal(fsm.current_state, s_walk)
+    var cp = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr()))
+    fsm.update(0.05, cp, 2)
+    fsm.force_state(s_aim, 0.2)
+    fsm.update(0.10, cp, 2)
     assert_equal(fsm.current_state, s_aim)
     assert_true(fsm.is_blending())
     var pfsm = PoseBuffer(4)
-    fsm.sample_pose(Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2, pfsm)
+    _show(fsm, cp, pfsm)
     assert_almost_equal(pfsm.get_bone(2).pos.x, Float32(1.0), atol=1e-3)
+    _ = clips.unsafe_ptr()
+    _ = skel_buf.unsafe_ptr()
+    _ = c0_buf.unsafe_ptr()
+    _ = c1_buf.unsafe_ptr()
 
 
 def test_state_looping_on_shared_clip() raises:
@@ -195,7 +178,7 @@ def test_state_looping_on_shared_clip() raises:
             _ = fsm.add_state(0, looping=state_loops)
             _ = fsm.add_state(0, looping=not state_loops)
             fsm.update(1.25, clips, 1)
-            fsm.sample_pose(clips, 1, pose)
+            _show(fsm, clips, pose)
             assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if state_loops else 4.0))
 
             # Only the target plays. The offset left at 0.5 s is 2 m with equal velocities, and half of it
@@ -203,12 +186,8 @@ def test_state_looping_on_shared_clip() raises:
             fsm.current_time_s = 0.5
             fsm.force_state(1, 2.5)
             fsm.update(1.25, clips, 1)
-            fsm.sample_pose(clips, 1, pose)
+            _show(fsm, clips, pose)
             assert_almost_equal(pose.get_bone(0).pos.z, Float32(5.0 if state_loops else 2.0), atol=1e-4)
-
-            _ = fsm.add_transition(1, 0, exit_time_norm=0.5)
-            fsm.update(0.25, clips, 1)
-            assert_equal(fsm.current_state, 1 if state_loops else 0)
         anim_clip_sample_pose(clip, 1.25, pose)
         assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if clip_loops else 4.0))
     _ = buf.unsafe_ptr()
@@ -278,22 +257,22 @@ def test_interrupted_transitions_stay_continuous() raises:
     for interruption in range(40):
         # Land anywhere in the running fade, then take samples 2e and e before the request.
         fsm.update(e + _random(rng) * 0.3, cp, 4)
-        fsm.sample_pose(cp, 4, shown[0])
+        _show(fsm, cp, shown[0])
         fsm.update(e, cp, 4)
-        fsm.sample_pose(cp, 4, shown[1])
+        _show(fsm, cp, shown[1])
         fsm.update(e, cp, 4)
-        fsm.sample_pose(cp, 4, shown[2])
+        _show(fsm, cp, shown[2])
         # Every third request is replaced before any update.
         for _ in range(2 if interruption % 3 == 0 else 1):
             var next = (fsm.current_state + 1 + Int(_random(rng) * 3.0)) % 4
             fsm.force_state(next, 0.25 + _random(rng) * 0.25)
-        fsm.sample_pose(cp, 4, shown[3])
+        _show(fsm, cp, shown[3])
         for b in range(3):
             assert_true(shown[3].get_bone(b).pos.distance(shown[2].get_bone(b).pos) < 1e-6)
         fsm.update(e, cp, 4)
-        fsm.sample_pose(cp, 4, shown[3])
+        _show(fsm, cp, shown[3])
         fsm.update(e, cp, 4)
-        fsm.sample_pose(cp, 4, shown[4])
+        _show(fsm, cp, shown[4])
         for b in range(3):
             var a2 = shown[0].get_bone(b); var a1 = shown[1].get_bone(b); var at = shown[2].get_bone(b)
             var c1 = shown[3].get_bone(b); var c2 = shown[4].get_bone(b)
@@ -312,7 +291,7 @@ def test_interrupted_transitions_stay_continuous() raises:
     assert_true(not fsm.is_blending())
     var expected = PoseBuffer(3)
     anim_clip_sample_pose(clips[fsm.current_state], fsm.current_time_s, expected)
-    fsm.sample_pose(cp, 4, shown[0])
+    _show(fsm, cp, shown[0])
     for b in range(3):
         assert_equal(shown[0].get_bone(b).pos.y, expected.get_bone(b).pos.y)
         assert_equal(shown[0].get_bone(b).rot.w, expected.get_bone(b).rot.w)
@@ -346,13 +325,13 @@ def test_transition_velocity_from_a_one_shot_end() raises:
         fsm.force_state(1, 0.25)
         var e = Float32(1.0 / 8192.0)
         fsm.update(e, cp, 2)
-        fsm.sample_pose(cp, 2, pose)
+        _show(fsm, cp, pose)
         assert_almost_equal((pose.get_bone(0).pos.x - shows[i]) / e, rates[i], atol=0.05)
         if rates[i] == 0.0:
             # The offset starts at rest, so it only shrinks: no step outside [0, 10].
             for _ in range(32):
                 fsm.update(1.0 / 128.0, cp, 2)
-                fsm.sample_pose(cp, 2, pose)
+                _show(fsm, cp, pose)
                 assert_true(pose.get_bone(0).pos.x >= -1e-5 and pose.get_bone(0).pos.x <= shows[i] + 1e-5)
     _ = buf.unsafe_ptr()
     _ = clips^
@@ -370,50 +349,10 @@ def test_looping_clock_keeps_time_after_nine_hours() raises:
     for _ in range(600):
         fsm.update(1.0 / 60.0, clips, 1)
     var pose = PoseBuffer(1)
-    fsm.sample_pose(clips, 1, pose)
+    _show(fsm, clips, pose)
     # (32766 + 10) mod 3 = 1.
     assert_almost_equal(pose.get_bone(0).pos.z, Float32(1.0), atol=1e-3)
     assert_true(fsm.current_time_s < 3.0)
-    _ = buf.unsafe_ptr()
-
-
-def test_root_motion_composes_over_splits() raises:
-    """A quarter turn of radius 1 per cycle: four cycles close the circle, however the interval is cut."""
-    var buf = List[UInt8](length=Int(anim_clip_required_bytes(1, 9)) + 64, fill=0)
-    var clip = AnimClipAsset.empty()
-    assert_true(anim_clip_init_in_buffer(clip, Int(buf.unsafe_ptr()), UInt64(len(buf)), 1, 9, 1.0, True))
-    for k in range(9):
-        var th = Float32(k) * HALF_PI / 8.0
-        var q = Quat.from_yaw(th)
-        assert_true(anim_clip_set_keyframe(clip, k, 0, 1.0 - cos(th), 0.0, sin(th), q.x, q.y, q.z, q.w))
-
-    var rng = UInt64(11)
-    var t = Float32(0.3)
-    var pos = Vec3f(0.0, 0.0, 0.0)
-    var rot = Quat.identity()
-    while t < 9.3:
-        var next = min(t + _random(rng) * 2.5, Float32(9.3))
-        var step = anim_extract_root_motion(clip, t, next)
-        pos = pos + rot.rotate_vec3(step.delta_pos)
-        rot = rot.mul(step.delta_rot).normalized()
-        t = next
-    var whole = anim_extract_root_motion(clip, 0.3, 9.3)
-    assert_true(pos.distance(whole.delta_pos) < 1e-4)
-    assert_true(_angle_between(rot, whole.delta_rot) < 1e-4)
-
-    var circle = anim_extract_root_motion(clip, 0.3, 4.3)
-    assert_true(circle.delta_pos.length() < 1e-4)
-    assert_true(_angle_between(circle.delta_rot, Quat.identity()) < 1e-4)
-
-    # Backwards is the inverse motion.
-    var back = anim_extract_root_motion(clip, 9.3, 0.3)
-    assert_true((whole.delta_pos + whole.delta_rot.rotate_vec3(back.delta_pos)).length() < 1e-4)
-
-    # Every cycle of a straight walk counts: 2.5 cycles of 1 m.
-    assert_true(anim_clip_set_keyframe(clip, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
-    for k in range(1, 9):
-        assert_true(anim_clip_set_keyframe(clip, k, 0, 0.0, 0.0, Float32(k) / 8.0, 0.0, 0.0, 0.0, 1.0))
-    assert_almost_equal(anim_extract_root_motion(clip, 0.25, 2.75).delta_pos.z, Float32(2.5), atol=1e-5)
     _ = buf.unsafe_ptr()
 
 
@@ -482,26 +421,6 @@ def test_two_bone_ik_edge_cases() raises:
         assert_true(anim_solve_look_at_ik(skel, look, 0, Vec3f(sin(ang), 0.0, cos(ang)), max_angle_rad=1.2))
         assert_almost_equal(_angle_between(look.get_bone(0).rot, Quat.identity()), 2.0 * sin(Float32(0.6)), atol=1e-5)
     _ = buf.unsafe_ptr()
-
-
-def test_transform_curve_cubic_hermite() raises:
-    """Catmull-Rom tangents reproduce a quadratic on uneven keys; a looping track keeps its velocity at the seam."""
-    var times = [Float32(0.0), 0.5, 2.0, 3.0, 3.5]
-    var keys = Array[TransformKeyframe, 5](fill=TransformKeyframe(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0))
-    for i in range(5):
-        keys[i] = TransformKeyframe(times[i], times[i] * times[i], 0.0, 0.0, 1.0, 1.0, 1.0, 0.0)
-    var ptr = Pointer[TransformKeyframe, ImmAnyOrigin](unsafe_from_address=Int(keys.unsafe_ptr()))
-    for t in [Float32(0.8), 1.7, 2.4]:
-        var got = eval_transform_curve(ptr, 5, t, CURVE_CUBIC_HERMITE, WRAP_CLAMP)
-        assert_almost_equal(got.px, t * t, atol=1e-5)
-        assert_almost_equal(got.sx, Float32(1.0), atol=1e-6)
-
-    var h = Float32(1.0 / 512.0)
-    var left = eval_transform_curve(ptr, 5, 3.5 - h, CURVE_CUBIC_HERMITE, WRAP_LOOP).px
-    var right = eval_transform_curve(ptr, 5, 3.5 + h, CURVE_CUBIC_HERMITE, WRAP_LOOP).px
-    var first = eval_transform_curve(ptr, 5, 0.0, CURVE_CUBIC_HERMITE, WRAP_LOOP).px
-    # The sample past the seam restarts at the first key, so compare each side with its own end.
-    assert_almost_equal((keys[4].px - left) / h, (right - first) / h, atol=0.1)
 
 
 def test_short_pose_skins_to_bind() raises:
@@ -625,24 +544,6 @@ def test_cue_output_and_time_bounds() raises:
     assert_equal(hits[2].tag_hash, 1)
     assert_equal(hits[3].tag_hash, 9)
     assert_equal(collect_cues_in_step(track, 0.0, 9.0, 1.0, WRAP_LOOP, Span(hits)[:0]), 0)
-
-
-def test_one_shot_clock_stops_at_the_last_exit_of_its_state() raises:
-    var fsm = AnimStateMachine()
-    for _ in range(3):
-        _ = fsm.add_state(0, 1.0, False)
-    _ = fsm.add_transition(0, 1, trigger_id=1, exit_time_norm=3.0)
-    _ = fsm.add_transition(1, 2, trigger_id=2, exit_time_norm=5.0)
-    for _ in range(10):
-        assert_true(not fsm.step(1.0, 1.0, 1.0, False))
-    assert_almost_equal(fsm.current_time_s, Float32(3.0))
-    _ = fsm.add_transition(-1, 2, trigger_id=3, exit_time_norm=4.0)
-    assert_true(not fsm.step(0.5, 1.0, 1.0, False))
-    assert_true(not fsm.step(0.5, 1.0, 1.0, False))
-    assert_almost_equal(fsm.current_time_s, Float32(4.0))
-    fsm.trigger(3)
-    assert_true(fsm.step(0.5, 1.0, 1.0, False))
-    assert_equal(fsm.current_state, 2)
 
 
 def main() raises:

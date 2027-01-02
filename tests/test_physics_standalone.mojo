@@ -9,6 +9,7 @@ from math.vec import HALF_PI, QUARTER_PI, Vec3f
 from math.xform import Quat
 from physics import (
     BODY_DYNAMIC,
+    BODY_FLAG_DIRTY_OUT,
     INVALID_BODY,
     BodyDesc,
     JOINT_DISTANCE,
@@ -20,27 +21,16 @@ from physics import (
     SHAPE_CAPSULE,
     SHAPE_PLANE,
     SHAPE_SPHERE,
-    BodyKind,
-    ShapeKind,
-    JointKind,
-    PhysicsEventKind,
-    SphereShape,
     BoxShape,
     CapsuleShape,
     PlaneShape,
     ColliderShape,
-    collider_shape_kind,
+    body_handle_index,
     compute_shape_inv_inertia,
     shape_world_aabb_extents,
-    physics_sync_from_spans,
-    physics_sync_to_spans,
-    body_kind_from_u32,
     compute_local_inv_inertia,
-    shape_kind_from_u32,
-    shape_kind_to_u32,
     PhysicsJointBank,
     PhysicsWorld,
-    TriMeshTriangle,
     physics_apply_angular_impulse,
     physics_apply_impulse,
     physics_apply_impulse_at_point,
@@ -62,14 +52,8 @@ from physics import (
     physics_set_position,
     physics_set_trigger,
     physics_set_velocity,
-    physics_solve_joints,
     physics_spawn_body,
-    physics_spherecast,
     physics_step,
-    physics_sync_from_soa,
-    physics_sync_to_soa,
-    physics_trimesh_raycast,
-    physics_trimesh_resolve_sphere,
     physics_world_destroy,
     physics_world_init,
     verify_constraint_layouts,
@@ -88,6 +72,17 @@ def _test_alloc(size_bytes: UInt64, align_bytes: UInt32) abi("C") -> Optional[Op
 def _test_free(ptr: OpaquePointer[MutUntrackedOrigin], size_bytes: UInt64) abi("C") -> None:
     _ = size_bytes
     external_call["free", NoneType](ptr)
+
+
+def _take_moved(w: PhysicsWorld, handles: List[UInt64]) -> Int:
+    """Counts the bodies marked as moved and clears the mark, as a scene that copies their poses does."""
+    var flags = w.u32_col(w.off_flags)
+    var moved = 0
+    for handle in handles:
+        var b = body_handle_index(handle)
+        moved += Int((flags[unsafe_offset=b] & BODY_FLAG_DIRTY_OUT) != 0)
+        flags[unsafe_offset=b] &= ~BODY_FLAG_DIRTY_OUT
+    return moved
 
 
 def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
@@ -122,41 +117,18 @@ def test_gravity_bounce_stacking_and_sleep_zero_write() raises:
     assert_true(physics_is_sleeping(w, b2))
     assert_true(physics_is_sleeping(w, cap))
 
-    # The first sync after falling asleep delivers the resting poses. Later ones write nothing.
+    # The marks left from before they fell asleep give the resting poses once. Later reads find nothing.
     var handles: List[UInt64] = [s1, b1, b2, cap]
-    var px: List[Float32] = [0.0, 0.0, 0.0, 0.0]
-    var py: List[Float32] = [0.0, 0.0, 0.0, 0.0]
-    var pz: List[Float32] = [0.0, 0.0, 0.0, 0.0]
-    var dirty: List[UInt64] = [0]
     for expected in [4, 0]:
-        var written_sleep = physics_sync_to_soa(
-            w,
-            Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
-            4,
-        )
-        assert_equal(written_sleep, expected)
-        assert_equal(py[2], p_b2.y)
+        assert_equal(_take_moved(w, handles), expected)
 
-    # Impulse wakes sphere and writes exactly 1 body back
+    # Impulse wakes the sphere alone
     physics_apply_impulse(w, s1, Vec3f(3.0, 4.0, 0.0))
     assert_false(physics_is_sleeping(w, s1))
     physics_step(w, Float32(1.0 / 60.0))
-    var written_awake = physics_sync_to_soa(
-        w,
-        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
-        Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
-        Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
-        4,
-    )
-    assert_equal(written_awake, 1)
-    assert_true(px[0] > 0.01 and py[0] > 0.5)
-    keep(handles); keep(px); keep(py); keep(pz); keep(dirty)
+    assert_equal(_take_moved(w, handles), 1)
+    var flown = physics_get_position(w, s1)
+    assert_true(flown.x > 0.01 and flown.y > 0.5)
 
     # Generational ABA safety on despawn
     assert_true(physics_despawn_body(w, cap))
@@ -277,20 +249,13 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     assert_equal(out_ov[0], target)
     keep(out_ov)
 
-    # 10,000 dynamic bodies bulk spawn + step + sync benchmark gate
+    # 10,000 dynamic bodies bulk spawn + step benchmark gate
     var count = 10000
     var handles = List[UInt64](capacity=count)
-    var px = List[Float32](capacity=count)
-    var py = List[Float32](capacity=count)
-    var pz = List[Float32](capacity=count)
-    var dirty = List[UInt64](capacity=(count + 63) // 64)
-    for _ in range((count + 63) // 64):
-        dirty.append(0)
     for i in range(count):
         var gx = Float32(i % 100) * 3.0
         var gz = Float32(i // 100) * 3.0
         handles.append(physics_spawn_body(w, BodyDesc.dynamic_sphere(Vec3f(gx, 0.5, gz), 0.5, 1.0, 0.0, 0.8)))
-        px.append(gx); py.append(0.5); pz.append(gz)
 
     # Step 40 frames until all 10,000 resting spheres fall asleep cleanly
     for _ in range(40):
@@ -299,35 +264,11 @@ def test_raycast_overlap_and_10k_sleeping_scale() raises:
     assert_equal(w.stats.sleeping_count, UInt32(count))
     assert_equal(w.stats.active_dynamic, UInt32(0))
     for expected in [count, 0]:
-        var sync_sleep = physics_sync_to_soa(
-            w,
-            Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
-            Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
-            Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
-            count,
-        )
-        assert_equal(sync_sleep, expected)
+        assert_equal(_take_moved(w, handles), expected)
 
-    # Dirty-push 3 bodies from caller SoA -> wakes exactly those 3
-    for i in range(len(dirty)):
-        dirty[i] = 0
-    dirty[0] = UInt64(0b1011)
-    py[0] = 2.0; py[1] = 2.0; py[3] = 2.0
-    var pushed = physics_sync_from_soa(
-        w,
-        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(handles.unsafe_ptr())),
-        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(px.unsafe_ptr())),
-        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(py.unsafe_ptr())),
-        Pointer[Float32, ImmAnyOrigin](unsafe_from_address=Int(pz.unsafe_ptr())),
-        Pointer[UInt64, ImmAnyOrigin](unsafe_from_address=Int(dirty.unsafe_ptr())),
-        count,
-    )
-    assert_equal(pushed, 3)
-    keep(handles); keep(px); keep(py); keep(pz); keep(dirty)
-    assert_true(body_kind_from_u32(BODY_DYNAMIC) == BodyKind.dynamic)
-    assert_true(shape_kind_from_u32(shape_kind_to_u32(ShapeKind.capsule)) == ShapeKind.capsule)
+    # Moving 3 bodies wakes exactly those 3
+    for i in [0, 1, 3]:
+        physics_set_position(w, handles[i], Vec3f(Float32(i) * 3.0, 2.0, 0.0))
     physics_step(w, Float32(1.0 / 60.0))
     assert_equal(w.stats.active_dynamic, UInt32(3))
 
@@ -378,7 +319,7 @@ def test_trigger_pairs_emit_once_without_stopping_fall() raises:
                 physics_world_destroy(w, _test_free)
 
 
-def test_joints_triggers_spherecast_and_trimesh() raises:
+def test_joints_and_triggers() raises:
     verify_constraint_layouts()
     var w = PhysicsWorld.empty()
     assert_equal(physics_world_init(w, _test_alloc, 128), Int32(0))
@@ -409,29 +350,6 @@ def test_joints_triggers_spherecast_and_trimesh() raises:
         if ev.kind == PHYS_EVENT_TRIGGER and ((ev.entity_a == 200 and ev.entity_b == 101) or (ev.entity_a == 101 and ev.entity_b == 200)):
             saw_trigger = True
     assert_true(saw_trigger)
-
-    # 3. Swept SphereCast catches target that a thin ray beside it would miss
-    var target = physics_spawn_body(w, BodyDesc.static_box(Vec3f(5.0, 1.0, 0.0), Vec3f(0.5, 0.5, 0.5), 0.2, 0.5, 300))
-    assert_true(physics_is_alive(w, target))
-    var sc_hit = physics_spherecast(w, Vec3f(5.0, 1.8, -5.0), Vec3f(0.0, 0.0, 1.0), 0.45, 20.0)
-    assert_equal(sc_hit.hit, UInt32(1))
-    assert_equal(sc_hit.user_entity_id, UInt64(300))
-
-    # 4. Möller-Trumbore TriMesh raycast + closest-point sphere penetration resolution
-    var tris = List[TriMeshTriangle](capacity=2)
-    tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0)))
-    tris.append(TriMeshTriangle(Vec3f(-4.0, 0.0, -4.0), Vec3f(4.0, 0.0, 4.0), Vec3f(-4.0, 0.0, 4.0)))
-    var tp = Pointer[TriMeshTriangle, ImmAnyOrigin](unsafe_from_address=Int(tris.unsafe_ptr()))
-    var thit = physics_trimesh_raycast(tp, 2, Vec3f(0.5, 3.0, 0.5), Vec3f(0.0, -1.0, 0.0), 10.0)
-    assert_equal(thit.hit, UInt32(1))
-    assert_almost_equal(thit.distance, Float32(3.0), atol=1e-4)
-    assert_almost_equal(thit.normal.y, Float32(1.0), atol=1e-4)
-
-    var sph_c = Vec3f(0.5, 0.2, 0.5)
-    var resolved = physics_trimesh_resolve_sphere(tp, 2, sph_c, Float32(0.5))
-    assert_true(resolved >= 1)
-    assert_almost_equal(sph_c.y, Float32(0.5), atol=1e-4)
-    _ = tris[0]
 
     physics_joint_bank_destroy(bank, _test_free)
     physics_world_destroy(w, _test_free)
@@ -553,8 +471,6 @@ def test_full_collider_geometry_sweeps_raycast_overlap_and_character() raises:
     _ = physics_spawn_body(w_box, BodyDesc.static_box(Vec3f(0.0, 0.0, 0.0), Vec3f(1.0, 1.0, 1.0)))
     var sw_corner = physics_sweep_sphere(w_box, Vec3f(-2.0, 1.4, 1.4), Vec3f(2.0, 1.4, 1.4), Float32(0.5))
     assert_equal(sw_corner.hit, UInt32(0))
-    var sc_corner = physics_spherecast(w_box, Vec3f(-2.0, 1.4, 1.4), Vec3f(1.0, 0.0, 0.0), Float32(0.5), Float32(4.0))
-    assert_equal(sc_corner.hit, UInt32(0))
     physics_world_destroy(w_box, _test_free)
 
     # 2c. Spheres of radii 1 and 0.1 at (0, 0, 0) and (0.9, 0.9, 0) must have zero overlaps
@@ -592,8 +508,7 @@ def test_hinge_joint_explicit_axis_vs_fixed() raises:
     )
     assert_true(j1 >= 0)
     for _ in range(60):
-        physics_step(w1, dt)
-        physics_solve_joints(w1, b1, dt, 4)
+        physics_step(w1, b1, dt)
     var p1 = physics_get_position(w1, sph1)
     var rel1 = p1 - Vec3f(0.0, 2.0, 0.0)
     var dist1 = sqrt(rel1.length_sq())
@@ -619,8 +534,7 @@ def test_hinge_joint_explicit_axis_vs_fixed() raises:
     )
     assert_true(j2 >= 0)
     for _ in range(60):
-        physics_step(w2, dt)
-        physics_solve_joints(w2, b2, dt, 4)
+        physics_step(w2, b2, dt)
     var p2 = physics_get_position(w2, sph2)
     assert_almost_equal(p2.z, Float32(0.0), atol=0.01)
     assert_almost_equal(sqrt((p2 - Vec3f(0.0, 2.0, 0.0)).length_sq()), Float32(1.0), atol=0.02)
@@ -642,8 +556,7 @@ def test_hinge_joint_explicit_axis_vs_fixed() raises:
     )
     assert_true(j3 >= 0)
     for _ in range(60):
-        physics_step(w3, dt)
-        physics_solve_joints(w3, b3, dt, 4)
+        physics_step(w3, b3, dt)
     var p3 = physics_get_position(w3, sph3)
     assert_almost_equal(p3.x, Float32(1.0), atol=0.01)
     assert_almost_equal(p3.y, Float32(2.0), atol=0.01)
@@ -776,17 +689,12 @@ def test_rotated_obb_and_capsule_queries_and_broadphase() raises:
     assert_equal(r_x.hit, UInt32(1))
     assert_almost_equal(r_x.distance, Float32(3.0) - sqrt(Float32(2.0)), atol=0.01)
 
-    # Sphere sweep & SphereCast match rotated OBB exactly
+    # Sphere sweep matches rotated OBB exactly
     var sw_hit = physics_sweep_sphere(w, Vec3f(1.3, -2.0, 0.0), Vec3f(1.3, 2.0, 0.0), Float32(0.1))
     assert_equal(sw_hit.hit, UInt32(1))
     assert_equal(sw_hit.body, obb)
     var sw_miss = physics_sweep_sphere(w, Vec3f(0.95, -2.0, 0.95), Vec3f(0.95, 2.0, 0.95), Float32(0.1))
     assert_equal(sw_miss.hit, UInt32(0))
-
-    var sc_hit = physics_spherecast(w, Vec3f(1.3, -2.0, 0.0), Vec3f(0.0, 1.0, 0.0), Float32(0.1), Float32(4.0))
-    assert_equal(sc_hit.hit, UInt32(1))
-    var sc_miss = physics_spherecast(w, Vec3f(0.95, -2.0, 0.95), Vec3f(0.0, 1.0, 0.0), Float32(0.1), Float32(4.0))
-    assert_equal(sc_miss.hit, UInt32(0))
 
     # Overlap sphere matches rotated OBB
     var ov_out: List[UInt64] = [0, 0, 0, 0]
@@ -879,19 +787,11 @@ def test_rotational_hinge_and_fixed_orientation_lock() raises:
     physics_world_destroy(wf, _test_free)
 
 
-def test_physics_collider_union_and_spans() raises:
-    # Exhaustive ColliderShape sum type + inertia & rotated AABB parity
-    var sph = ColliderShape.sphere(SphereShape(0.5))
+def test_physics_collider_union() raises:
+    # Inertia and rotated AABB of the ColliderShape sum type
     var bx = ColliderShape.box(BoxShape(Vec3f(1.0, 2.0, 3.0)))
     var cap = ColliderShape.capsule(CapsuleShape(0.4, 0.9))
     var pln = ColliderShape.plane(PlaneShape(Vec3f(0.0, 1.0, 0.0)))
-    assert_true(collider_shape_kind(sph) == ShapeKind.sphere)
-    assert_true(collider_shape_kind(bx) == ShapeKind.box)
-    assert_true(collider_shape_kind(cap) == ShapeKind.capsule)
-    assert_true(collider_shape_kind(pln) == ShapeKind.plane)
-    assert_true(JointKind.from_u32(JointKind.hinge.to_u32()) == JointKind.hinge)
-    assert_true(PhysicsEventKind.from_u32(PhysicsEventKind.trigger.to_u32()) == PhysicsEventKind.trigger)
-
     var inv_b = compute_shape_inv_inertia(bx, 3.0)
     assert_true(inv_b.x > 0.0 and inv_b.y > 0.0 and inv_b.z > 0.0)
     assert_equal(compute_shape_inv_inertia(pln, 3.0).x, Float32(0.0))
@@ -899,31 +799,17 @@ def test_physics_collider_union_and_spans() raises:
     assert_almost_equal(ext_c.y, Float32(1.3), atol=1e-5)
 
     var ball = BodyDesc.dynamic_sphere(Vec3f(0.0, 0.45, 0.0), 0.5)
-    assert_true(collider_shape_kind(ball.collider()) == ShapeKind.sphere)
+    assert_equal(
+        compute_shape_inv_inertia(ball.collider(), 2.0).x, compute_local_inv_inertia(SHAPE_SPHERE, 0.5, 0.5, 0.5, 2.0).x
+    )
     var w = PhysicsWorld.empty()
     assert_equal(physics_world_init(w, _test_alloc, 16), Int32(0))
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, 1.0, 0.0)))
-    var ball_h = physics_spawn_body(w, ball)
+    _ = physics_spawn_body(w, ball)
     physics_step(w, Float32(1.0 / 60.0))
     assert_true(w.stats.contact_count >= 1)
     var contact = w.contacts_ptr()[]
     assert_true(abs(contact.ny) > Float32(0.5) and contact.penetration > Float32(0.0))
-
-    # Span-based SoA sync roundtrip
-    var hs = List[UInt64](capacity=1)
-    hs.append(ball_h)
-    var px = List[Float32](capacity=1); px.append(0.0)
-    var py = List[Float32](capacity=1); py.append(0.0)
-    var pz = List[Float32](capacity=1); pz.append(0.0)
-    var db = List[UInt64](capacity=1); db.append(0)
-    var synced_out = physics_sync_to_spans(w, Span(hs), Span(px), Span(py), Span(pz), Span(db))
-    assert_equal(synced_out, 1)
-    assert_true(py[0] > Float32(0.4) and (db[0] & 1) == 1)
-    px[0] = Float32(2.5)
-    var synced_in = physics_sync_from_spans(w, Span(hs), Span(px), Span(py), Span(pz), Span(db))
-    assert_equal(synced_in, 1)
-    assert_almost_equal(physics_get_position(w, ball_h).x, Float32(2.5), atol=1e-5)
-
     physics_world_destroy(w, _test_free)
 
 
@@ -991,7 +877,7 @@ def test_physics_rejects_nan_inf_and_invalid_shapes() raises:
     assert_equal(physics_raycast(w, Vec3f(nan, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), 10.0).hit, UInt32(0))
     assert_equal(physics_raycast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(0.0, 0.0, 0.0), 10.0).hit, UInt32(0))
     assert_equal(physics_raycast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), nan).hit, UInt32(0))
-    assert_equal(physics_spherecast(w, Vec3f(0.0, 5.0, 0.0), Vec3f(1.0, 0.0, 0.0), nan, 10.0).hit, UInt32(0))
+    assert_equal(physics_sweep_sphere(w, Vec3f(-5.0, 5.0, 0.0), Vec3f(5.0, 5.0, 0.0), nan).hit, UInt32(0))
     assert_equal(physics_sweep_sphere(w, Vec3f(0.0, 5.0, 0.0), Vec3f(nan, 5.0, 0.0), 0.5).hit, UInt32(0))
     var ov_out = List[UInt64](length=4, fill=0)
     assert_equal(physics_overlap_sphere(w, Vec3f(nan, 5.0, 0.0), 1.0, Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(ov_out.unsafe_ptr())), 4), 0)

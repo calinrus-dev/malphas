@@ -169,51 +169,6 @@ def sirius_hash_bucket_pair(
     return (b0, b1)
 
 
-@always_inline
-def sirius_luminance_adaptive_ema_alpha(
-    next_samples: UInt32,
-    prev_lum: Float32,
-    new_lum: Float32,
-    warmup_samples: UInt32 = EMA_WARMUP_SAMPLES,
-    min_alpha: Float32 = EMA_MIN_ALPHA,
-) -> Float32:
-    """Luminance-reactive EMA step (same shape as shaders/sirius_guide.slang, with its own floor/warmup): smooth in steady state, fast on light toggles."""
-    var base_a = max(Float32(4.0) / Float32(max(next_samples, warmup_samples)), min_alpha)  # An update adds 4 samples
-    var rel_diff = abs(new_lum - prev_lum) / max(max(prev_lum, new_lum), Float32(0.1))
-    var t = min(max((rel_diff - Float32(0.35)) * Float32(0.6), Float32(0.0)), Float32(1.0))
-    return min(max(base_a + t * Float32(0.25), min_alpha), Float32(0.35))
-
-
-@always_inline
-def sirius_cell_world_bounds(
-    ix: Int32,
-    iy: Int32,
-    iz: Int32,
-    cascade: UInt32,
-    base_cell_size: Float32,
-) -> Tuple[Vec3f, Vec3f]:
-    """Reconstructs world-space cell AABB [min_p, max_p] from unpacked key coordinates."""
-    var scale = Float32(UInt32(1) << (cascade & 0x7))
-    var csize = max(base_cell_size, Float32(1e-4)) * scale
-    var mn = Vec3f(Float32(ix) * csize, Float32(iy) * csize, Float32(iz) * csize)
-    var mx = Vec3f(mn.x + csize, mn.y + csize, mn.z + csize)
-    return (mn, mx)
-
-
-@always_inline
-def sirius_aabb_overlaps(
-    a_min: Vec3f, a_max: Vec3f, b_min: Vec3f, b_max: Vec3f
-) -> Bool:
-    return (
-        a_min.x <= b_max.x
-        and a_max.x >= b_min.x
-        and a_min.y <= b_max.y
-        and a_max.y >= b_min.y
-        and a_min.z <= b_max.z
-        and a_max.z >= b_min.z
-    )
-
-
 @fieldwise_init
 struct LightGuideCell(TrivialRegisterPassable):
     """32-byte fused World Cache + 4x4 Clarberg Equal-Area Light Guide cell.

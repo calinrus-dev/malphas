@@ -25,7 +25,7 @@ from sim_runtime import (
 )
 from sim_runtime.project_manifest import project_file_path
 from sim_runtime.settings import SETTINGS_MAX_BYTES
-from vfs.vfs import vfs_fnv1a_64_span, vfs_wr_u32_span, vfs_wr_u64_span
+from vfs.vfs import vfs_fnv1a_64_span, vfs_wr_u64_span
 
 comptime AT_FDCWD: Int32 = -100
 comptime FIRE: Int = 2
@@ -395,7 +395,7 @@ def test_unreadable_settings_give_none() raises:
     ]
     for case_ in cases:
         var bad = good.copy()
-        _ = vfs_wr_u32_span(Span(bad), case_[0], case_[1])
+        for i in range(4): bad[case_[0] + i] = UInt8((case_[1] >> UInt32(8 * i)) & 0xFF)
         if case_[2]: _ = vfs_wr_u64_span(Span(bad), 40, vfs_fnv1a_64_span(Span(bad)[0:40].as_imm()))
         game.put_settings_file(bad)
         _check_refused(game, case_[3])

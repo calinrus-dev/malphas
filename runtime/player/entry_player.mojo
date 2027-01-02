@@ -14,7 +14,7 @@ from input import (
     INPUT_PAD_AXIS_LX, INPUT_PAD_AXIS_LY, INPUT_PAD_AXIS_RX, INPUT_PAD_AXIS_RY, INPUT_PAD_BTN_A,
     InputActionMap, RawInputEvent, verify_input_layouts,
 )
-from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
+from animation import verify_anim_core_layouts, verify_cue_layouts
 from math.mat4 import verify_mat4_layout
 from math.vec import TileF32, Vec3f
 from math.xform import verify_xform_layouts
@@ -62,7 +62,7 @@ from sirius.light_guide import verify_sirius_layouts
 from vfs.vfs import MSCENE_SIRIUS_GUIDING, MsceneCamera, VFS_OK, verify_vfs_layouts
 
 # Standalone game runtime entrypoint (zero editor dependencies).
-comptime PLAYER_SCHEMA_HASH: UInt64 = 0x7BFDBEB429552AB4
+comptime PLAYER_SCHEMA_HASH: UInt64 = 0x08795B5D6102B1AC
 comptime PLAYER_PAGE_BYTES: UInt64 = 65536
 comptime PLAYER_CONTACT_SCRATCH_BYTES: UInt64 = UInt64(DEFAULT_MAX_ENTITIES // 8)  # A bit per slot for `_sim_sync_bodies`
 comptime LOG_LEVEL_INFO: UInt32 = 0
@@ -316,7 +316,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_physics_layouts()
     verify_constraint_layouts()
     verify_anim_core_layouts()
-    verify_curve_layouts()
     verify_cue_layouts()
     verify_hud_layouts()
     verify_ecs_layouts()

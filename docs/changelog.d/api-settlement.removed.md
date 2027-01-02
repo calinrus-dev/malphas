@@ -1,0 +1,3 @@
+- Packages: 104 public symbols that no product used are gone from `animation`, `ecs`, `math`, `physics`, `sirius`, `tween` and `vfs`, with the helpers that only they used. The migration guide lists each one and what to use instead.
+- Networking: the `net` package and the `net_loopback` sample are gone, since no game used them. The tag `v0.10.0` keeps both.
+- Animation: `AnimStateMachine` changes state only through `force_state`. Its transition table is gone, and `step` returns nothing.

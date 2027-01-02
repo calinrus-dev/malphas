@@ -1,13 +1,11 @@
-"""Zero-heap Animation State Machine with inertialized transitions & exit-time triggers."""
+"""Zero-heap Animation State Machine with inertialized transitions."""
 
-from std.bit import count_trailing_zeros
 from std.math import floor
 from .inertia import ANIM_VELOCITY_STEP_S, PoseInertializer, anim_velocity_sample
 from .skeleton import AnimClipAsset, anim_clip_sample_pose
 from .types import PoseBuffer
 
 comptime MAX_ANIM_STATES: Int = 16
-comptime MAX_ANIM_TRANSITIONS: Int = 32
 comptime ANIM_TRIGGER_NONE: UInt32 = 0xFFFFFFFF
 
 
@@ -30,66 +28,18 @@ struct AnimState(Copyable, Movable, TrivialRegisterPassable):
         anim_clip_sample_pose(state_clip, time_s, out_pose)
 
 
-@fieldwise_init
-struct AnimTransition(Copyable, Movable, TrivialRegisterPassable):
-    """Leaves `from_state` (-1: any) at an exit time, on a trigger, or at the exit time once the trigger is set."""
-    var from_state: Int32
-    var to_state: Int32
-    var trigger_id: UInt32  # ANIM_TRIGGER_NONE: the exit time is enough
-    var fade_duration_s: Float32
-    var exit_time_norm: Float32  # In clip lengths. <= 0.0: the trigger is enough
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(-1, -1, ANIM_TRIGGER_NONE, 0.2, -1.0)
-
-    @always_inline
-    def crosses_exit(
-        self, start: Float32, end: Float32, duration: Float32, looping: Bool, loops: Int = 0
-    ) -> Bool:
-        """Check the first exit in (start, end] before wrapping the sample clock. `loops` counts the cycles
-        already wrapped out of `start`, for exits above 1.0."""
-        if self.exit_time_norm <= 0.0 or duration <= Float32(1e-4) or end <= start:
-            return False
-        var target = self.exit_time_norm * duration
-        if looping and self.exit_time_norm > 1.0:
-            target = (self.exit_time_norm - Float32(loops)) * duration
-        elif looping:
-            target += floor(start / duration) * duration
-            if target <= start:
-                target += duration
-        return start < target and target <= end
-
-    @always_inline
-    def exit_is_behind(
-        self, start: Float32, end: Float32, duration: Float32, looping: Bool, loops: Int
-    ) -> Bool:
-        """Whether no later step can cross the exit, so that a trigger alone is enough. A loop crosses an exit up
-        to 1.0 in every cycle. A clip without a duration, or one that plays backwards, crosses none."""
-        if duration <= Float32(1e-4) or end < start:
-            return True
-        if looping and self.exit_time_norm <= 1.0:
-            return False
-        return (self.exit_time_norm - Float32(loops)) * duration <= start
-
-
 struct AnimStateMachine(Copyable, Movable):
     """
     Fixed-capacity freestanding animation FSM with inertialized transitions.
 
     `current_time_s` is the phase inside the clip and `loops` the cycles completed since the state was entered.
     Only the current state plays. `prev_state` and `prev_time_s` hold the pose that was on screen when the last
-    transition started, which `sample_pose` keeps showing until the offset to the target has been measured.
+    transition started, which stays on screen until the offset to the target has been measured.
     `holding` marks a one-shot pose that stands still at an end of its clip, `prev_holding` the same for that
     source: the clock alone cannot tell it from the step that has just arrived there.
     """
     var states: Array[AnimState, MAX_ANIM_STATES]
-    var transitions: Array[AnimTransition, MAX_ANIM_TRANSITIONS]
     var state_count: Int
-    var transition_count: Int
-    var exits: Array[UInt32, MAX_ANIM_STATES]  # Per state, bit `i` set when `transitions[i]` can leave it
-    var last_exit_norm: Array[Float32, MAX_ANIM_STATES]  # Per state, the latest of those exits, 1.0 at least
 
     var current_state: Int
     var current_time_s: Float32
@@ -106,11 +56,7 @@ struct AnimStateMachine(Copyable, Movable):
 
     def __init__(out self):
         self.states = Array[AnimState, MAX_ANIM_STATES](fill=AnimState.empty())
-        self.transitions = Array[AnimTransition, MAX_ANIM_TRANSITIONS](fill=AnimTransition.empty())
         self.state_count = 0
-        self.transition_count = 0
-        self.exits = Array[UInt32, MAX_ANIM_STATES](fill=0)
-        self.last_exit_norm = Array[Float32, MAX_ANIM_STATES](fill=1.0)
         self.current_state = 0
         self.current_time_s = 0.0
         self.loops = 0
@@ -134,29 +80,8 @@ struct AnimStateMachine(Copyable, Movable):
             self.holding = speed < 0.0
         return idx
 
-    def add_transition(
-        mut self,
-        from_state: Int,
-        to_state: Int,
-        trigger_id: UInt32 = ANIM_TRIGGER_NONE,
-        fade_duration_s: Float32 = 0.2,
-        exit_time_norm: Float32 = -1.0,
-    ) -> Int:
-        if self.transition_count >= MAX_ANIM_TRANSITIONS:
-            return -1
-        var idx = self.transition_count
-        self.transitions.unsafe_ptr()[unsafe_offset=idx] = AnimTransition(
-            Int32(from_state), Int32(to_state), trigger_id, max(fade_duration_s, Float32(0.0)), exit_time_norm
-        )
-        self.transition_count += 1
-        for s in range(MAX_ANIM_STATES):
-            if from_state == s or from_state == -1:
-                self.exits[s] |= UInt32(1) << UInt32(idx)
-                self.last_exit_norm[s] = max(self.last_exit_norm[s], exit_time_norm)
-        return idx
-
     def trigger(mut self, trigger_id: UInt32):
-        """Set the trigger of the next step. It replaces one that still waits for an exit time."""
+        """Set `pending_trigger` until the next step. The owner of the machine maps it to a state."""
         self.pending_trigger = trigger_id
 
     def force_state(mut self, state_idx: Int, fade_duration_s: Float32 = 0.15):
@@ -204,16 +129,11 @@ struct AnimStateMachine(Copyable, Movable):
         speed_scale: Float32,
         duration: Float32,
         looping: Bool,
-    ) -> Bool:
-        """
-        Advance the clock of the current state, whose clip is `duration` seconds long, and take at most one
-        transition. A trigger lasts one step, or until the exit time if a transition of the state waits for it.
-        Returns whether a transition matched. After it, a caller that samples poses measures the pending offset.
-        """
+    ):
+        """Advance the clock of the current state, whose clip is `duration` seconds long, and drop the trigger."""
         var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
         var start = self.current_time_s
         var end = start + dt_seconds * st.speed * speed_scale
-        var loops = self.loops
         self.track_hold(start, st.speed * speed_scale, duration, looping, dt_seconds)
 
         self.inertia.advance(dt_seconds)
@@ -235,29 +155,8 @@ struct AnimStateMachine(Copyable, Movable):
                 self.current_time_s = phase
                 self.loops += cycles
             else:
-                # A one-shot clock only has to reach the last exit that can leave the state.
-                var last = self.last_exit_norm.unsafe_ptr()[unsafe_offset=self.current_state]
-                self.current_time_s = min(max(end, Float32(0.0)), last * duration)
-
-        var waiting = False
-        var exits = self.exits.unsafe_ptr()[unsafe_offset=self.current_state]
-        while exits != 0:
-            var tr = self.transitions.unsafe_ptr()[unsafe_offset=Int(count_trailing_zeros(exits))]
-            exits &= exits - 1
-            var triggered = tr.trigger_id != ANIM_TRIGGER_NONE
-            if triggered and tr.trigger_id != self.pending_trigger:
-                continue
-            var at_exit = tr.crosses_exit(start, end, duration, looping, loops)
-            if triggered and not at_exit:
-                at_exit = tr.exit_time_norm <= 0.0 or tr.exit_is_behind(start, end, duration, looping, loops)
-                waiting = waiting or not at_exit
-            if at_exit:
-                self.pending_trigger = ANIM_TRIGGER_NONE
-                self.force_state(Int(tr.to_state), tr.fade_duration_s)
-                return True
-        if not waiting:
-            self.pending_trigger = ANIM_TRIGGER_NONE
-        return False
+                self.current_time_s = min(max(end, Float32(0.0)), duration)
+        self.pending_trigger = ANIM_TRIGGER_NONE
 
     def _measure_pending(mut self, clips: Pointer[AnimClipAsset, ImmAnyOrigin], clip_count: Int):
         if not self.inertia_pending:
@@ -270,14 +169,10 @@ struct AnimStateMachine(Copyable, Movable):
         if sidx < 0 or sidx >= clip_count or didx < 0 or didx >= clip_count:
             return
         var time_s = self.prev_time_s
-        var speed = src.speed
-        var duration = clips[unsafe_offset=sidx].duration
-        if not src.looping:
-            # Sample the pose on screen: the clock may run past the clip for a later exit.
-            time_s = min(max(time_s, Float32(0.0)), duration)
-            if self.prev_holding:
-                speed = 0.0
-        var back = anim_velocity_sample(time_s, speed, duration, src.looping, -ANIM_VELOCITY_STEP_S)
+        var speed = Float32(0.0) if self.prev_holding and not src.looping else src.speed
+        var back = anim_velocity_sample(
+            time_s, speed, clips[unsafe_offset=sidx].duration, src.looping, -ANIM_VELOCITY_STEP_S
+        )
         var ahead = anim_velocity_sample(
             self.current_time_s, dst.speed, clips[unsafe_offset=didx].duration, dst.looping, ANIM_VELOCITY_STEP_S
         )
@@ -307,22 +202,4 @@ struct AnimStateMachine(Copyable, Movable):
         if cidx >= 0 and cidx < clip_count:
             curr_dur = clips[unsafe_offset=cidx].duration
             looping = st.looping
-        _ = self.step(max(dt_seconds, Float32(0.0)), 1.0, curr_dur, looping)
-        self._measure_pending(clips, clip_count)
-
-    def sample_pose(
-        self,
-        clips: Pointer[AnimClipAsset, ImmAnyOrigin],
-        clip_count: Int,
-        mut out_pose: PoseBuffer,
-    ):
-        if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
-            return
-        var idx = self.prev_state if self.inertia_pending else self.current_state
-        var st = self.states.unsafe_ptr()[unsafe_offset=idx]
-        var cidx = Int(st.clip_idx)
-        if cidx < 0 or cidx >= clip_count:
-            return
-        var time_s = self.prev_time_s if self.inertia_pending else self.current_time_s
-        st._sample_pose(clips[unsafe_offset=cidx], time_s, out_pose)
-        self.inertia.apply(out_pose)
+        self.step(max(dt_seconds, Float32(0.0)), 1.0, curr_dur, looping)

@@ -27,7 +27,7 @@ from sim_runtime import (
     CLIP_CAPACITY, ClipPlay, LiveFiles, sim_bind_clip_resource, sim_clips, sim_clips_overflowed, sim_drain_clips, sim_play_clip,
     sim_play_music, sim_set_bus_gain, sim_set_bus_mute, sim_stop_clip, sim_world_destroy,
 )
-from vfs.archive import MpakEntryMode, MpakWriter, mpak_write_add_span, mpak_write_begin_span, mpak_write_finish_status
+from vfs.archive import MPAK_MAGIC, vfs_fnv1a_64_span, vfs_wr_u64_span
 
 
 def _page_count() -> Optional[Pointer[Int64, MutUntrackedOrigin]]:
@@ -361,18 +361,25 @@ def test_a_changed_file_loads_once_it_is_complete() raises:
     sim_world_destroy(world, _free)
 
 
+def _pack(name: StaticString, data: List[UInt8]) -> List[UInt8]:
+    """An archive of one entry: the header, its table and the bytes."""
+    var out = List[UInt8](length=96, fill=0)
+    var entry = [vfs_fnv1a_64_span(name.as_bytes()), UInt64(96), UInt64(len(data)), UInt64(0)]
+    for i in range(4): _ = vfs_wr_u64_span(Span(out), 64 + 8 * i, entry[i])
+    var header = [
+        MPAK_MAGIC, UInt64(1), UInt64(1), UInt64(64), UInt64(96), UInt64(96 + len(data)), vfs_fnv1a_64_span(Span(out)[64:].as_imm()),
+    ]
+    for i in range(7): _ = vfs_wr_u64_span(Span(out), 8 * i, header[i])
+    out.extend(Span(data))
+    return out^
+
+
 def test_a_project_plays_its_files_and_the_entries_of_its_packs() raises:
     var wav = _tone()
-    var pack = List[UInt8](length=65536, fill=0)
-    var writer = MpakWriter.empty()
-    var packed = UInt64(0)
-    assert_true(mpak_write_begin_span(writer, Span(pack), 1, _alloc).is_ok())
-    assert_true(mpak_write_add_span(writer, String("hit.wav"), 0, MpakEntryMode.raw, Span(wav)).is_ok())
-    assert_true(mpak_write_finish_status(writer, _free, packed).is_ok())
     with open("build/clip_tone.wav", "w") as f:
         f.write_bytes(wav)
     with open("build/clip_pack.mpak", "w") as f:
-        f.write_bytes(Span(pack)[: Int(packed)])
+        f.write_bytes(_pack("hit.wav", wav))
 
     var audio = _dry_world()
     var world = World.empty()

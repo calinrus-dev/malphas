@@ -318,39 +318,6 @@ struct Mat3x4(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct Mat3x4Tile(TrivialRegisterPassable):
-    """8-wide SoA column-major 3x4 affine transform tile (12 TileF32 registers)."""
-    var c0x: TileF32
-    var c0y: TileF32
-    var c0z: TileF32
-    var c1x: TileF32
-    var c1y: TileF32
-    var c1z: TileF32
-    var c2x: TileF32
-    var c2y: TileF32
-    var c2z: TileF32
-    var c3x: TileF32
-    var c3y: TileF32
-    var c3z: TileF32
-
-    @staticmethod
-    @always_inline
-    def identity() -> Self:
-        var z = TileF32(0.0)
-        var o = TileF32(1.0)
-        return Self(o, z, z, z, o, z, z, z, o, z, z, z)
-
-    @always_inline
-    def extract_lane(self, lane: Int) -> Mat3x4:
-        return Mat3x4(
-            self.c0x[lane], self.c0y[lane], self.c0z[lane],
-            self.c1x[lane], self.c1y[lane], self.c1z[lane],
-            self.c2x[lane], self.c2y[lane], self.c2z[lane],
-            self.c3x[lane], self.c3y[lane], self.c3z[lane],
-        )
-
-
-@fieldwise_init
 struct AabbTile(TrivialRegisterPassable):
     """8-wide SoA axis-aligned bounding box tile."""
     var min_x: TileF32
@@ -404,47 +371,6 @@ struct FrustumSIMD(TrivialRegisterPassable):
             TileF32(q0[3], q1[3], q2[3], q3[3], q4[3], q5[3], 0.0, 0.0),
         )
 
-    @staticmethod
-    @always_inline
-    def from_box(
-        min_x: Float32,
-        min_y: Float32,
-        min_z: Float32,
-        max_x: Float32,
-        max_y: Float32,
-        max_z: Float32,
-    ) -> Self:
-        """Constructs an exact axis-aligned 6-plane frustum covering [min, max]."""
-        return Self(
-            TileF32(1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            TileF32(0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0),
-            TileF32(0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0),
-            TileF32(-min_x, max_x, -min_y, max_y, -min_z, max_z, 0.0, 0.0),
-        )
-
-    @staticmethod
-    @always_inline
-    def from_view_proj(
-        m0: Float32, m1: Float32, m2: Float32, m3: Float32,
-        m4: Float32, m5: Float32, m6: Float32, m7: Float32,
-        m8: Float32, m9: Float32, m10: Float32, m11: Float32,
-        m12: Float32, m13: Float32, m14: Float32, m15: Float32,
-        vulkan_depth: Bool = True,
-    ) -> Self:
-        """Gribb-Hartmann frustum extraction from a column-major 4x4 ViewProj matrix."""
-        var n_nx = m2 if vulkan_depth else (m3 + m2)
-        var n_ny = m6 if vulkan_depth else (m7 + m6)
-        var n_nz = m10 if vulkan_depth else (m11 + m10)
-        var n_d = m14 if vulkan_depth else (m15 + m14)
-        return Self.from_planes(
-            m3 + m0, m7 + m4, m11 + m8, m15 + m12,   # Left
-            m3 - m0, m7 - m4, m11 - m8, m15 - m12,   # Right
-            m3 + m1, m7 + m5, m11 + m9, m15 + m13,   # Bottom
-            m3 - m1, m7 - m5, m11 - m9, m15 - m13,   # Top
-            n_nx, n_ny, n_nz, n_d,                   # Near
-            m3 - m2, m7 - m6, m11 - m10, m15 - m14,  # Far
-        )
-
 
 @always_inline
 def quat_normalize_tile(q: QuatTile) -> QuatTile:
@@ -488,108 +414,6 @@ def quat_mul_tile(a: QuatTile, b: QuatTile) -> QuatTile:
 
 
 @always_inline
-def quat_rotate_vec3_tile(
-    q: QuatTile,
-    vx: TileF32,
-    vy: TileF32,
-    vz: TileF32,
-) -> Tuple[TileF32, TileF32, TileF32]:
-    """8-wide SIMD vector rotation by unit quaternion: v' = v + w*t + cross(q.xyz, t)."""
-    var two = TileF32(2.0)
-    var tx = two * q.y.fma(vz, -(q.z * vy))
-    var ty = two * q.z.fma(vx, -(q.x * vz))
-    var tz = two * q.x.fma(vy, -(q.y * vx))
-    var cx = q.y.fma(tz, -(q.z * ty))
-    var cy = q.z.fma(tx, -(q.x * tz))
-    var cz = q.x.fma(ty, -(q.y * tx))
-    var rx = q.w.fma(tx, vx + cx)
-    var ry = q.w.fma(ty, vy + cy)
-    var rz = q.w.fma(tz, vz + cz)
-    return (rx, ry, rz)
-
-
-@always_inline
-def quat_from_yaw_tile(yaw: TileF32) -> QuatTile:
-    """8-wide SIMD unit quaternion for right-handed rotation around +Y (zero libm)."""
-    var sc = sincos_tile_fast(yaw * TileF32(0.5))
-    var z = TileF32(0.0)
-    return QuatTile(z, sc[0], z, sc[1])
-
-
-@always_inline
-def quat_to_mat3x4_tile(
-    q: QuatTile,
-    px: TileF32,
-    py: TileF32,
-    pz: TileF32,
-    sx: TileF32,
-    sy: TileF32,
-    sz: TileF32,
-) -> Mat3x4Tile:
-    """8-wide SIMD TRS (unit QuatTile + translation + scale) -> column-major Mat3x4Tile."""
-    var x2 = q.x + q.x
-    var y2 = q.y + q.y
-    var z2 = q.z + q.z
-
-    var wx = q.w * x2
-    var wy = q.w * y2
-    var wz = q.w * z2
-    var dx = q.x.fma(-x2, TileF32(1.0))
-    var dz = q.z.fma(-z2, TileF32(1.0))
-
-    return Mat3x4Tile(
-        q.y.fma(-y2, dz) * sx, q.x.fma(y2, wz) * sx, q.x.fma(z2, -wy) * sx,
-        q.x.fma(y2, -wz) * sy, q.x.fma(-x2, dz) * sy, q.y.fma(z2, wx) * sy,
-        q.x.fma(z2, wy) * sz, q.y.fma(z2, -wx) * sz, q.y.fma(-y2, dx) * sz,
-        px, py, pz,
-    )
-
-
-@always_inline
-def mat3x4_mul_tile(parent: Mat3x4Tile, child: Mat3x4Tile) -> Mat3x4Tile:
-    """8-wide SIMD hierarchical affine composition: world = parent * child."""
-    var c0x = parent.c0x.fma(child.c0x, parent.c1x.fma(child.c0y, parent.c2x * child.c0z))
-    var c0y = parent.c0y.fma(child.c0x, parent.c1y.fma(child.c0y, parent.c2y * child.c0z))
-    var c0z = parent.c0z.fma(child.c0x, parent.c1z.fma(child.c0y, parent.c2z * child.c0z))
-
-    var c1x = parent.c0x.fma(child.c1x, parent.c1x.fma(child.c1y, parent.c2x * child.c1z))
-    var c1y = parent.c0y.fma(child.c1x, parent.c1y.fma(child.c1y, parent.c2y * child.c1z))
-    var c1z = parent.c0z.fma(child.c1x, parent.c1z.fma(child.c1y, parent.c2z * child.c1z))
-
-    var c2x = parent.c0x.fma(child.c2x, parent.c1x.fma(child.c2y, parent.c2x * child.c2z))
-    var c2y = parent.c0y.fma(child.c2x, parent.c1y.fma(child.c2y, parent.c2y * child.c2z))
-    var c2z = parent.c0z.fma(child.c2x, parent.c1z.fma(child.c2y, parent.c2z * child.c2z))
-
-    var c3x = parent.c0x.fma(child.c3x, parent.c1x.fma(child.c3y, parent.c2x.fma(child.c3z, parent.c3x)))
-    var c3y = parent.c0y.fma(child.c3x, parent.c1y.fma(child.c3y, parent.c2y.fma(child.c3z, parent.c3y)))
-    var c3z = parent.c0z.fma(child.c3x, parent.c1z.fma(child.c3y, parent.c2z.fma(child.c3z, parent.c3z)))
-
-    return Mat3x4Tile(c0x, c0y, c0z, c1x, c1y, c1z, c2x, c2y, c2z, c3x, c3y, c3z)
-
-
-@always_inline
-def aabb_transform_tile(m: Mat3x4Tile, aabb: AabbTile) -> AabbTile:
-    """8-wide Arvo abs-matrix AABB transform (exact under rotation, shear, negative scale)."""
-    var half = TileF32(0.5)
-    var cx = (aabb.min_x + aabb.max_x) * half
-    var cy = (aabb.min_y + aabb.max_y) * half
-    var cz = (aabb.min_z + aabb.max_z) * half
-    var ex = (aabb.max_x - aabb.min_x) * half
-    var ey = (aabb.max_y - aabb.min_y) * half
-    var ez = (aabb.max_z - aabb.min_z) * half
-
-    var tcx = m.c0x.fma(cx, m.c1x.fma(cy, m.c2x.fma(cz, m.c3x)))
-    var tcy = m.c0y.fma(cx, m.c1y.fma(cy, m.c2y.fma(cz, m.c3y)))
-    var tcz = m.c0z.fma(cx, m.c1z.fma(cy, m.c2z.fma(cz, m.c3z)))
-
-    var tex = abs(m.c0x).fma(ex, abs(m.c1x).fma(ey, abs(m.c2x) * ez))
-    var tey = abs(m.c0y).fma(ex, abs(m.c1y).fma(ey, abs(m.c2y) * ez))
-    var tez = abs(m.c0z).fma(ex, abs(m.c1z).fma(ey, abs(m.c2z) * ez))
-
-    return AabbTile(tcx - tex, tcy - tey, tcz - tez, tcx + tex, tcy + tey, tcz + tez)
-
-
-@always_inline
 def aabb_overlap_tile(a: AabbTile, b: AabbTile) -> TileBool:
     """8-wide closed-interval AABB overlap predicate."""
     return (
@@ -600,24 +424,6 @@ def aabb_overlap_tile(a: AabbTile, b: AabbTile) -> TileBool:
         & a.min_z.le(b.max_z)
         & a.max_z.ge(b.min_z)
     )
-
-
-@always_inline
-def aabb_sphere_overlap_tile(
-    aabb: AabbTile,
-    cx: TileF32,
-    cy: TileF32,
-    cz: TileF32,
-    radius_sq: TileF32,
-) -> TileBool:
-    """8-wide AABB-sphere overlap check via clamped closest-point squared distance."""
-    var px = min(max(cx, aabb.min_x), aabb.max_x)
-    var py = min(max(cy, aabb.min_y), aabb.max_y)
-    var pz = min(max(cz, aabb.min_z), aabb.max_z)
-    var dx = cx - px
-    var dy = cy - py
-    var dz = cz - pz
-    return dx.fma(dx, dy.fma(dy, dz * dz)).le(radius_sq)
 
 
 @always_inline

@@ -1,4 +1,3 @@
-from std.bit import count_trailing_zeros
 from std.sys import size_of
 from ecs.types import AllocPagesFn, FreePagesFn
 from ecs.registry import (
@@ -238,23 +237,6 @@ def ecs_cmd_push_event_worker(
         world, worker_id, CMD_SEND_EVENT, ev.entity_a, UInt32(channel_id),
         ev.entity_b, ev.f0, ev.f1, 0.0, ev.payload_u64, 0,
     )
-
-
-@always_inline
-def ecs_cmd_push(
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    op: UInt32,
-    entity_id: UInt64,
-    comp_bit: UInt64,
-    x: Float32 = 0.0,
-    y: Float32 = 0.0,
-    z: Float32 = 0.0,
-) -> Bool:
-    if not ecs_ensure_cmd_buffers(world, alloc_fn):
-        return False
-    var cid = UInt32(count_trailing_zeros(comp_bit)) if comp_bit != 0 else UInt32(0)
-    return ecs_cmd_push_worker(world, 0, op, entity_id, cid, comp_bit, x, y, z)
 
 
 def ecs_cmd_flush(mut world: EcsWorld, alloc_fn: AllocPagesFn, free_fn: FreePagesFn) -> UInt32:

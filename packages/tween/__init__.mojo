@@ -15,14 +15,6 @@ A sum of products goes through an explicit `fma`: -O3 contracts `a * b + c` and 
 gives different bits at each level.
 """
 
-from .ease import CubicBezier, Ease, ease, ease_tile
-from .pool import (
-    REPEAT_FOREVER,
-    TimeScaleController,
-    Timeline,
-    TweenDesc,
-    TweenEvent,
-    TweenHandle,
-    TweenPool,
-)
-from .spring import Spring, SpringFloat, SpringQuat, SpringStep, SpringVec3, springs_advance
+from .ease import Ease, ease, ease_tile
+from .pool import REPEAT_FOREVER, TweenDesc, TweenEvent, TweenHandle, TweenPool
+from .spring import Spring, SpringFloat, SpringStep

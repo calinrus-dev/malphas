@@ -12,7 +12,7 @@ from std.sys import size_of
 from math.vec import TILE_WIDTH, TileF32, Vec3f, Vec3Tile
 from math.xform import TileBool, TileU32
 from .distance import Vec3d, _cross, _dot, _wide
-from .types import BODY_COORD_LIMIT, PhysicsAllocFn, PhysicsFreeFn, RaycastHit, _vec3_within
+from .types import BODY_COORD_LIMIT, PhysicsAllocFn, PhysicsFreeFn, _vec3_within
 
 
 @always_inline
@@ -499,18 +499,3 @@ def mesh_ray(mesh: PhysicsMesh, origin: Vec3f, dir: Vec3f, max_t: Float32, mut h
                 best = t
                 hit = place
     return best
-
-
-def physics_mesh_raycast(mesh: PhysicsMesh, origin: Vec3f, direction: Vec3f, max_dist: Float32) -> RaycastHit:
-    """First triangle on a ray, in the axes of the mesh. `handle` and `entity` give its place in the list
-    the mesh was built from."""
-    if mesh.triangle_count == 0 or not max_dist > Float32(0.0) or not direction.length_sq() > Float32(1e-12):
-        return RaycastHit.miss()
-    var d = direction.normalized()
-    var place = -1
-    var t = mesh_ray(mesh, origin, d, max_dist, place)
-    if place < 0:
-        return RaycastHit.miss()
-    var tri = mesh.triangles()[unsafe_offset=place]
-    var n = tri.normal if tri.normal.dot(d) <= Float32(0.0) else -tri.normal
-    return RaycastHit(UInt64(tri.over[3]), UInt64(tri.over[3]), origin + d * t, n, t, 1)

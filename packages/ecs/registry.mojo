@@ -332,13 +332,6 @@ struct EventChannel(TrivialRegisterPassable):
         return Self(0, 0, 0, 0, 0, 0)
 
 
-@fieldwise_init
-struct EventReader(TrivialRegisterPassable):
-    """Independent non-destructive reader cursor into a double-buffered EventChannel."""
-    var channel_id: UInt32
-    var next_seq: UInt64
-
-
 def verify_registry_layouts():
     comptime assert size_of[CompMask256]() == 32, "CompMask256 must be 32 bytes"
     comptime assert size_of[FieldDesc]() == 48, "FieldDesc must be 48 bytes"

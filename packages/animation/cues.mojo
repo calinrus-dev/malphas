@@ -2,7 +2,19 @@
 
 from std.math import ceil, floor, isfinite
 from std.sys import size_of
-from .curves import WRAP_CLAMP, WRAP_PING_PONG, CurveWrap
+
+
+enum CurveWrap(TrivialRegisterPassable, Equatable):
+    """How a clip continues outside its range."""
+
+    case clamp
+    case loop
+    case ping_pong
+
+
+comptime WRAP_CLAMP = CurveWrap.clamp
+comptime WRAP_LOOP = CurveWrap.loop
+comptime WRAP_PING_PONG = CurveWrap.ping_pong
 
 
 enum CueKind(TrivialRegisterPassable, Equatable):

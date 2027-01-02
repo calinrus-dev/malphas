@@ -34,7 +34,6 @@ from .access import (
     Without,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_make_query_typed,
 )
 from .api import (
     EventReader,
@@ -53,7 +52,6 @@ from .handle import (
     EventIter,
     EventWriter,
     OnDeletePolicy,
-    RelationId,
     Res,
     ResMut,
     Sparse,
@@ -71,7 +69,6 @@ from .views import (
     ReadTile,
 )
 from .saved_state import SavedState, StateReader, StateWriter
-from .planar_views import add_col_4x, copy_col_4x, fma_col_4x, scale_col_4x
 from .archetype import (
     ENTITY_GEN_MASK,
     INVALID_ENTITY,
@@ -93,18 +90,13 @@ from .planar_meta import (
     Cold,
     PersistedComponent,
     PlanarSchema,
-    PlanarView,
     RenamedComponent,
     SessionState,
-    SoATileView,
 )
 from .planar_typed import (
-    ecs_get_cold,
     ecs_get_inherited,
     ecs_get_typed,
-    ecs_register_cold,
     ecs_register_typed,
-    ecs_set_cold,
     ecs_set_typed,
 )
 from .types import (
@@ -124,7 +116,6 @@ from .world import (
     SNAP_FLAG_EXACT_HANDLES,
     SNAP_FLAG_HAS_GENERATIONS,
     EcsColdTag,
-    EcsStatus,
     EcsWorld,
     StorageClass,
     UiAngleTag,
@@ -133,17 +124,11 @@ from .world import (
     ecs_add_relation,
     ecs_advance_epoch,
     ecs_any_dirty_channel,
-    ecs_arch_blob_view,
-    ecs_arch_cold_view,
-    ecs_arch_planar_view,
     ecs_clear_dirty_channel,
     ecs_cmd_flush,
-    ecs_cmd_push,
     ecs_despawn,
     ecs_despawn_recursive,
     ecs_events_swap_frame,
-    ecs_for_each_planar,
-    ecs_for_each_planar_ctx,
     ecs_get_pos_checked,
     ecs_get_resource,
     ecs_get_sparse_component,
@@ -153,7 +138,6 @@ from .world import (
     ecs_propagate_waves,
     ecs_query_relation_sources,
     ecs_query_relation_targets,
-    ecs_read_events,
     ecs_register_component,
     ecs_register_event_channel,
     ecs_register_relation,
@@ -174,12 +158,5 @@ from .world import (
     ecs_world_snapshot_load,
     ecs_world_snapshot_save,
     has_struct_annotation,
-    planar_col_named,
-    planar_field_index,
-    planar_load_tile_named,
-    planar_read_row,
-    planar_span_named,
-    planar_store_tile_named,
-    planar_write_row,
     verify_ecs_layouts,
 )

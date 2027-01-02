@@ -13,7 +13,7 @@ from math.vec import TILE_WIDTH, TileF32
 from ecs import (
     AccessMarker, Changed, ChildOf, Cold, CoreDisabled, CorePrefab, DispatchJobsFn, EcsError, Entity, Mut, MutSlab,
     OnDeletePolicy, Opt, PagePtr, Query, Read, Sparse, Spawner, StorageClass, TriggerKind,
-    With, Without, World, WorldRef, scale_col_4x,
+    With, Without, World, WorldRef,
 )
 
 

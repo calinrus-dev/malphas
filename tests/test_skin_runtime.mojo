@@ -5,7 +5,7 @@ from std.ffi import external_call
 from std.math import cos, isfinite, sin
 from std.testing import assert_almost_equal, assert_equal, assert_true, TestSuite
 from abi.host import AnimClipDesc, FrameState, HostRenderTable, SkinDesc
-from animation import ANIM_TRIGGER_NONE, AnimClipAsset, PoseBuffer
+from animation import ANIM_TRIGGER_NONE, PoseBuffer
 from ecs import Entity, StateReader, StateWriter, World
 from ecs.slab import COMP_RENDER, COMP_TRANSFORM, COMP_WORLD
 from ecs.world import (
@@ -396,57 +396,7 @@ def _make_frame_3bone(state: Int, mut tbl_addr: Int, mut io_addr: Int) -> FrameS
     return fs
 
 
-def _check_loop_exit(
-    start: Float32, dt: Float32, threshold: Float32, fire: Int, steps: Int, source_phase: Float32
-) raises:
-    var clips = Array[AnimClipAsset, 2](fill=AnimClipAsset.empty())
-    var descs = Array[AnimClipDesc, 2](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
-    var skin = SkinDesc.zero()
-    skin.clip_count = 2
-    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
-    for use_skin in [False, True]:
-        var g = SkinGraphSlot()
-        g.fsm_enabled = 1
-        _ = g.fsm.add_state(0)
-        _ = g.fsm.add_state(1)
-        _ = g.fsm.add_transition(0, 1, fade_duration_s=0.25, exit_time_norm=threshold)
-        if steps == 1:
-            # Even a multi-loop update must not traverse a second edge.
-            _ = g.fsm.add_transition(1, 0, exit_time_norm=0.01)
-        g.fsm.current_time_s = start
-        for step in range(1, steps + 1):
-            if use_skin:
-                skin_graph_step(g, skin, dt, 1.0)
-            else:
-                g.fsm.update(dt, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 2)
-            assert_equal(g.fsm.current_state, 1 if step >= fire else 0)
-            if step == fire:
-                assert_equal(g.fsm.prev_state, 0)
-                assert_equal(g.fsm.blend_duration_s, Float32(0.25))
-                assert_equal(g.fsm.blend_elapsed_s, Float32(0.0))
-                assert_equal(g.fsm.current_time_s, Float32(0.0))
-                if use_skin:
-                    assert_almost_equal(g.fsm.prev_time_s, source_phase, atol=1e-6)
-    _ = descs.unsafe_ptr()
-
-
-def test_loop_exit_boundaries() raises:
-    _check_loop_exit(0, 1.0 / 32, 1.0, 32, 64, 0.0)
-    _check_loop_exit(0, 1.0 / 32, 0.75, 24, 64, 0.75)
-    _check_loop_exit(0, 1.0 / 32, 2.5, 80, 96, 0.5)
-
-
-def test_loop_exit_waits_for_next_crossing() raises:
-    _check_loop_exit(0.875, 0.125, 0.75, 7, 8, 0.75)
-
-
-def test_loop_exit_overshoot() raises:
-    _check_loop_exit(0.98, 0.04, 1.0, 1, 1, 0.02)
-    _check_loop_exit(0.98, 2.04, 1.0, 1, 1, 0.02)
-    _check_loop_exit(0.625, 0.5, 0.75, 1, 1, 0.125)
-
-
-def test_default_clip_triggers() raises:
+def test_triggers_play_their_clip() raises:
     var clips = Array[AnimClipDesc, 16](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
     var skin = SkinDesc.zero()
     skin.clips_ptr = UInt64(Int(clips.unsafe_ptr()))
@@ -462,106 +412,12 @@ def test_default_clip_triggers() raises:
             skin_graph_step(g, skin, 0.016, 1.0)
             assert_equal(g.fsm.current_state, target)
             assert_equal(g.fsm.blend_duration_s, Float32(0.25))
-        assert_equal(g.fsm.add_transition(count - 1, 2, 1, 0.5), 0)
-        for trigger in [1, count]:
-            g.fsm.trigger(UInt32(trigger))
-            skin_graph_step(g, skin, 0.016, 1.0)
-            assert_equal(g.fsm.current_state, 2)
-            assert_equal(g.fsm.blend_duration_s, Float32(0.5))
+        # A trigger without a clip is spent in its step.
+        g.fsm.trigger(UInt32(count))
+        skin_graph_step(g, skin, 0.016, 1.0)
+        assert_equal(g.fsm.current_state, count - 1)
+        assert_equal(g.fsm.pending_trigger, ANIM_TRIGGER_NONE)
     _ = clips.unsafe_ptr()
-
-
-def test_any_state_transition() raises:
-    var skin = SkinDesc.zero()
-    var g = SkinGraphSlot()
-    g.fsm_enabled = 1
-    _ = g.fsm.add_state(0)
-    _ = g.fsm.add_state(0)
-    _ = g.fsm.add_transition(-1, 1, trigger_id=7)
-    g.fsm.trigger(7)
-    skin_graph_step(g, skin, 0.016, 1.0)
-    assert_equal(g.fsm.current_state, 1)
-
-
-def _leaves_at(
-    use_skin: Bool, looping: Bool, duration: Float32, speed: Float32, exit: Float32, set_at: Int
-) raises -> Int:
-    """Step of 1/8 s that takes a transition with a trigger and an exit time when the trigger is set before step
-    `set_at` (0: never). Zero if none of 24 steps does."""
-    var clip = AnimClipAsset.empty()
-    clip.duration = duration
-    var clips = Array[AnimClipAsset, 1](fill=clip)
-    var descs = Array[AnimClipDesc, 1](fill=AnimClipDesc(0, 0, 0, 0, 0, duration, UInt32(looping)))
-    var skin = SkinDesc.zero()
-    skin.clip_count = 1
-    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
-    var g = SkinGraphSlot()
-    g.fsm_enabled = 1
-    _ = g.fsm.add_state(0, speed, looping)
-    _ = g.fsm.add_state(0, speed, looping)
-    _ = g.fsm.add_transition(0, 1, trigger_id=7, exit_time_norm=exit)
-    var left = 0
-    for step in range(1, 25):
-        if step == set_at:
-            g.fsm.trigger(7)
-        if use_skin:
-            skin_graph_step(g, skin, 0.125, 1.0)
-        else:
-            g.fsm.update(0.125, Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr())), 1)
-        if g.fsm.current_state == 1:
-            left = step
-            break
-    _ = descs.unsafe_ptr()
-    return left
-
-
-def test_a_triggered_exit_needs_both() raises:
-    for use_skin in [False, True]:
-        # A loop reaches the exit in every cycle, or once if it lies beyond the first.
-        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 0), 0)
-        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 2), 6)
-        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 0.75, 7), 14)
-        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 1.75, 2), 14)
-        assert_equal(_leaves_at(use_skin, True, 1.0, 1.0, 1.75, 17), 17)
-        # A one-shot stays past its exit, also while it holds the last pose.
-        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 0), 0)
-        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 2), 6)
-        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 0.75, 7), 7)
-        assert_equal(_leaves_at(use_skin, False, 1.0, 1.0, 1.0, 20), 20)
-        # A still pose and a clip that plays backwards have no exit to wait for.
-        assert_equal(_leaves_at(use_skin, True, 0.0, 1.0, 0.75, 3), 3)
-        assert_equal(_leaves_at(use_skin, True, 1.0, -1.0, 0.75, 3), 3)
-
-
-def test_a_waiting_trigger_ends_with_its_state() raises:
-    var descs = Array[AnimClipDesc, 3](fill=AnimClipDesc(0, 0, 0, 0, 0, 1.0, 1))
-    var skin = SkinDesc.zero()
-    skin.clip_count = 3
-    skin.clips_ptr = UInt64(Int(descs.unsafe_ptr()))
-
-    # While trigger 1 waits, the default route to clip 1 does not take it, and it is spent at the exit.
-    var routed = SkinGraphSlot()
-    skin_graph_init_default_fsm(routed, 3)
-    routed.fsm_enabled = 1
-    _ = routed.fsm.add_transition(0, 2, trigger_id=1, exit_time_norm=0.75)
-    routed.fsm.trigger(1)
-    for step in range(1, 9):
-        skin_graph_step(routed, skin, 0.125, 1.0)
-        assert_equal(routed.fsm.current_state, 0 if step < 6 else 2)
-
-    # Another transition leaves first, so the trigger does not move the next state.
-    var left = SkinGraphSlot()
-    left.fsm_enabled = 1
-    for clip in range(3):
-        _ = left.fsm.add_state(clip)
-    _ = left.fsm.add_transition(0, 1, exit_time_norm=0.5)
-    _ = left.fsm.add_transition(0, 2, trigger_id=7, exit_time_norm=0.75)
-    _ = left.fsm.add_transition(1, 2, trigger_id=7)
-    left.fsm.trigger(7)
-    for step in range(1, 9):
-        skin_graph_step(left, skin, 0.125, 1.0)
-        assert_equal(left.fsm.current_state, 0 if step < 4 else 1)
-    _ = descs.unsafe_ptr()
 
 
 comptime CHAIN_JOINTS = 256

@@ -108,31 +108,6 @@ struct ComponentId[T: AnyType](TrivialRegisterPassable, Equatable):
 
 
 @fieldwise_init
-struct RelationId[R: AnyType](TrivialRegisterPassable, Equatable):
-    """Typed registration token for M:N relationship tag `R`."""
-
-    var _id: UInt32
-
-    comptime INVALID: Self = Self(0)
-
-    @always_inline
-    def is_valid(self) -> Bool:
-        return self._id != 0
-
-    @always_inline
-    def raw(self) -> UInt32:
-        return self._id
-
-    @always_inline
-    def __eq__(self, other: Self) -> Bool:
-        return self._id == other._id
-
-    @always_inline
-    def __ne__(self, other: Self) -> Bool:
-        return self._id != other._id
-
-
-@fieldwise_init
 struct Sparse[T: Copyable & Deinitable](Copyable, StorageWrapper):
     """Zero-cost wrapper routing component `T` to non-fragmenting `STORAGE_SPARSE_SET`."""
 

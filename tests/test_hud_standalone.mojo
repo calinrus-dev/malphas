@@ -179,12 +179,18 @@ def test_minimap_blips() raises:
 
 def test_world_markers() raises:
     var eye = Vec3f(0.0, 2.0, 5.0)
-    var view_proj = Mat4f.perspective_vk(1.0, 16.0 / 9.0, 0.1, 100.0).mul(Mat4f.look_at(eye, Vec3f(0.0, 2.0, 0.0)))
+    # Vertical field of view of 1 rad at 16:9, near 0.1 and far 100, with Y down in clip space.
+    comptime F = Float32(1.8304877)
+    var projection = Mat4f(
+        Vec4f(F * 9.0 / 16.0, 0.0, 0.0, 0.0), Vec4f(0.0, -F, 0.0, 0.0),
+        Vec4f(0.0, 0.0, -100.0 / 99.9, -1.0), Vec4f(0.0, 0.0, -10.0 / 99.9, 0.0),
+    )
+    var view_proj = projection.mul(Mat4f.look_at(eye, Vec3f(0.0, 2.0, 0.0)))
     var near = project_world_marker(view_proj, Vec3f(1.0, 3.0, 0.0), SCREEN, 20.0)
-    var ndc = view_proj.transform_point(Vec3f(1.0, 3.0, 0.0))
     assert_true(near.on_screen)
-    assert_almost_equal(near.position.x, 640.0 + ndc.x * 640.0, atol=1e-3)
-    assert_almost_equal(near.position.y, 360.0 + ndc.y * 360.0, atol=1e-3)
+    # The target is 1 m right, 1 m up and 5 m ahead.
+    assert_almost_equal(near.position.x, 640.0 + F * 9.0 / 16.0 / 5.0 * 640.0, atol=1e-3)
+    assert_almost_equal(near.position.y, 360.0 - F / 5.0 * 360.0, atol=1e-3)
     assert_almost_equal(near.depth, Float32(5.0), atol=1e-5)
 
     # Off-screen targets, in front and then behind, with the edge point and the direction to turn.

@@ -61,22 +61,22 @@ class AuditEngineTest(unittest.TestCase):
             "schema": 1,
             "metrics": {},
             "pillars": {
-                "net": {"R": 0.0, "rigor": 8.75, "gap": 8.75, "symbols": 25, "prod_symbols": 0},
+                "procgen": {"R": 0.0, "rigor": 8.75, "gap": 8.75, "symbols": 19, "prod_symbols": 0},
                 "physics": {"R": 7.5, "rigor": 8.0, "gap": 0.5, "symbols": 400, "prod_symbols": 350},
             },
         }
         same_r = copy.deepcopy(baseline)
         raised_r = copy.deepcopy(baseline)
-        raised_r["pillars"]["net"]["R"] = 1.5
-        raised_r["pillars"]["net"]["gap"] = 7.25
+        raised_r["pillars"]["procgen"]["R"] = 1.5
+        raised_r["pillars"]["procgen"]["gap"] = 7.25
 
-        with mock.patch.object(subprocess, "check_output", return_value="65\t0\tpackages/net/link.mojo\n"):
+        with mock.patch.object(subprocess, "check_output", return_value="65\t0\tpackages/procgen/noise.mojo\n"):
             errors = audit_engine.check_cathedral_gate(ROOT, "HEAD~1", same_r, baseline)
             self.assertEqual(len(errors), 1, errors)
-            self.assertIn("CATH-001 net", errors[0])
+            self.assertIn("CATH-001 procgen", errors[0])
             self.assertEqual(audit_engine.check_cathedral_gate(ROOT, "HEAD~1", raised_r, baseline), [])
 
-        with mock.patch.object(subprocess, "check_output", return_value="40\t0\tpackages/net/link.mojo\n"):
+        with mock.patch.object(subprocess, "check_output", return_value="40\t0\tpackages/procgen/noise.mojo\n"):
             self.assertEqual(audit_engine.check_cathedral_gate(ROOT, "HEAD~1", same_r, baseline), [])
 
         with mock.patch.object(subprocess, "check_output", return_value="120\t0\tpackages/physics/world.mojo\n"):
@@ -105,6 +105,12 @@ class AuditEngineTest(unittest.TestCase):
         worse["pillars"]["physics"]["R"] -= 1.0
         errors = audit_engine.check_baseline_integrity(current, worse, base, set())
         self.assertEqual(len(errors), 2, errors)
+
+    def test_pillar_of_a_retired_package_leaves_the_baseline(self):
+        current = audit_engine.collect_audit(ROOT)
+        base = copy.deepcopy(current)
+        base["pillars"]["retired"] = {"R": 0.0, "rigor": 8.75, "gap": 8.75, "symbols": 25, "prod_symbols": 0}
+        self.assertEqual(audit_engine.check_baseline_integrity(current, current, base, set()), [])
 
     def test_base_ratchet_blocks_self_certified_baseline_inflation(self):
         """A PR cannot hide a metric regression by inflating scripts/audit_baseline.json in HEAD."""

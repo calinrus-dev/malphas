@@ -18,7 +18,6 @@ from ecs.registry import (
     ResourceSlot,
     EventRecord,
     EventChannel,
-    EventReader,
 )
 from ecs.planar_meta import saved_name_hash
 from ecs.saved_state import SavedRecord, StateWriter
@@ -462,39 +461,6 @@ def ecs_events_swap_frame(mut world: EcsWorld):
         ch.cur_count = 0
         ch.cur_bank = 1 - ch.cur_bank
         chs[unsafe_offset=c] = ch
-
-
-def ecs_read_events(
-    world: EcsWorld,
-    mut reader: EventReader,
-    out_buf: Pointer[EventRecord, MutUntrackedOrigin],
-    max_out: Int,
-) -> Int:
-    """Non-destructive pull read advancing only this reader's cursor."""
-    var cid = Int(reader.channel_id)
-    if cid < 0 or cid >= Int(world.event_channel_count) or world.events_ptr == 0:
-        return 0
-    var ch = world.event_channels()[unsafe_offset=cid]
-    var buf = world.events()
-    var start_seq = max(reader.next_seq, ch.base_seq)
-    var end_seq = ch.base_seq + UInt64(ch.prev_count) + UInt64(ch.cur_count)
-    if start_seq >= end_seq:
-        return 0
-    var prev_bank = 1 - Int(ch.cur_bank)
-    var prev_end = ch.base_seq + UInt64(ch.prev_count)
-    var written = 0
-    var seq = start_seq
-    while seq < end_seq and written < max_out:
-        if seq < prev_end:
-            var idx = Int(seq - ch.base_seq)
-            out_buf[unsafe_offset=written] = buf[unsafe_offset=(cid * 2 + prev_bank) * EVENT_CHANNEL_CAP + idx]
-        else:
-            var idx = Int(seq - prev_end)
-            out_buf[unsafe_offset=written] = buf[unsafe_offset=(cid * 2 + Int(ch.cur_bank)) * EVENT_CHANNEL_CAP + idx]
-        written += 1
-        seq += 1
-    reader.next_seq = seq
-    return written
 
 
 # =========================================================================

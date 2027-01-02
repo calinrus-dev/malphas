@@ -25,12 +25,12 @@ from sim_runtime import (
 )
 from sim_runtime.project_runtime import SIM_MAX_SNAP_BYTES, SIM_MAX_STATE_BYTES
 from sim_runtime.replay import ecs_world_state_hash_fnv64
-from scene_fixtures import _list, _remove, disk_read, disk_write
+from scene_fixtures import _list, _remove, disk_read, disk_write, put_u32
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_addr, _trk_begin, _trk_end
 from test_project_play_player_parity import RING_BYTES, Rig, Stage, _c_str, _posix_read_file, _posix_write_file, _use
 from vfs.vfs import (
     MSCENE_FLAG_STATE, VFS_ERR_CORRUPT, VFS_ERR_MAGIC, VFS_OK, MsceneView, mscene_load, vfs_fnv1a_64_span, vfs_rd_u32_span,
-    vfs_wr_u32_span, vfs_wr_u64_span,
+    vfs_wr_u64_span,
 )
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import CMD_NEW_SCENE, CMD_PLAY_STOP, EditorCommand, editor_dispatch_command
@@ -363,7 +363,7 @@ def check_fresh_process(bench: Bench, other: String, saves: String) raises:
 def _sealed(good: List[UInt8], at: Int, value: UInt32) raises -> List[UInt8]:
     """A file with another u32 and the right checksums."""
     var bad = good.copy()
-    _ = vfs_wr_u32_span(Span(bad), at, value)
+    put_u32(Span(bad), at, value)
     var end = Int(vfs_rd_u32_span(Span(good), 72).value() + vfs_rd_u32_span(Span(good), 80).value())
     _ = vfs_wr_u64_span(Span(bad), 88, vfs_fnv1a_64_span(Span(bad)[96:end].as_imm()))
     var covered = bad.copy()
@@ -380,12 +380,12 @@ def _with_records(good: List[UInt8], state: Int, name: StaticString, count: Int,
         var at = i * (40 + size)
         for k in range(name.byte_length()): records[at + k] = name.as_bytes()[k]
         if count > 1: records[at + name.byte_length()] = UInt8(33 + i)
-        _ = vfs_wr_u32_span(Span(records), at + 32, UInt32(size))
+        put_u32(Span(records), at + 32, UInt32(size))
     var file = List[UInt8](Span(good)[: state + 48])
     file.extend(Span(records))
     file.extend(Span(good)[state + 48 :])
     for at in [80, state + 8]:
-        _ = vfs_wr_u32_span(Span(file), at, vfs_rd_u32_span(Span(good), at).value() + UInt32(len(records)))
+        put_u32(Span(file), at, vfs_rd_u32_span(Span(good), at).value() + UInt32(len(records)))
     return _sealed(file, state + 12, vfs_rd_u32_span(Span(good), state + 12).value() + UInt32(count))
 
 

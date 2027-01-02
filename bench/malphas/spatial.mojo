@@ -667,7 +667,7 @@ struct _Query[is_sphere: Bool](TrivialRegisterPassable):
         var lo = b.unsafe_load[width=4](0); var hi = b.unsafe_load[width=2](4)
         comptime if Self.is_sphere:
             var d = self.center - min(max(self.center, lo), Float4(lo[3], hi[0], hi[1], 0.0))
-            # As aabb_sphere_overlap_tile. A plain sum of products would round as the optimizer fuses it
+            # Explicit FMAs. A plain sum of products would round as the optimizer fuses it
             return d[0].fma(d[0], d[1].fma(d[1], d[2] * d[2])) <= self.r2
         comptime FAR = Float32.max
         var v = lo.join(hi.join(SIMD[DType.float32, 2](0.0)))

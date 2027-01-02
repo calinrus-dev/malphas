@@ -924,6 +924,53 @@ static void test_failed_rebuild_leaves_no_half_built_swapchain(void) {
     puts("PASS ANDROID SWAPCHAIN | outdated frames, failed rebuilds and rotated screens");
 }
 
+static VkResult VK_CALL fake_create_sampler(VkDevice dev, const VkSamplerCreateInfo* ci, const void* a, VkSampler* out) {
+    (void)dev; (void)ci; (void)a;
+    *out = (VkSampler)(uintptr_t)1u;
+    return VK_SUCCESS;
+}
+static void VK_CALL fake_destroy_sampler(VkDevice dev, VkSampler sampler, const void* a) { (void)dev; (void)sampler; (void)a; }
+static VkResult VK_CALL fake_wait_fences(VkDevice dev, uint32_t n, const VkFence* fences, VkBool32 all, uint64_t ns) {
+    (void)dev; (void)n; (void)fences; (void)all; (void)ns;
+    return VK_SUCCESS;
+}
+static uint64_t vram_used(const MalphasVkRenderer* r) {
+    MalphasVramStats stats;
+    malphas_vram_get_stats(&r->vram, &stats);
+    return stats.used_bytes;
+}
+
+/* The staging buffer goes once the frame that copies it ends, not with the other frame in flight. */
+static void test_atlas_staging_ends_with_its_frame(void) {
+    static const uint8_t texels[64 * 64 * 4];
+    MalphasVkRuntime rt;
+    memset(&rt, 0, sizeof(rt));
+    void* renderer = NULL;
+    assert(fake_create_mesh_renderer(NULL, &renderer) == 0);
+    MalphasVkRenderer* r = (MalphasVkRenderer*)renderer;
+    use_fake_swapchain(r);
+    r->create_sampler = fake_create_sampler; r->destroy_sampler = fake_destroy_sampler;
+    r->wait_fences = fake_wait_fences;
+    r->rt = &rt;
+    images_left = 2u;
+    assert(malphas_vk_renderer_upload_ui_atlas(r, texels, 64u, 64u) == 0);
+    const uint64_t uploaded = vram_used(r);
+
+    /* What malphas_vk_renderer_draw_frame leaves in frame slot 0 after it submits the copy. */
+    r->ui_atlas_upload_pending = 0u; r->ui_atlas_initialized = 1u; r->ui_atlas_copy_slot = 1u;
+    r->frame_submitted[0] = r->frame_submitted[1] = 1u;
+    assert(malphas_vk_renderer_begin_frame(r, 1u, NULL) == 0);
+    assert(r->buf_ui_atlas_staging.mapped && vram_used(r) == uploaded);
+    assert(malphas_vk_renderer_begin_frame(r, 2u, NULL) == 0);
+    assert(!r->buf_ui_atlas_staging.buf && vram_used(r) + sizeof(texels) / 4u <= uploaded);
+
+    assert(malphas_vk_renderer_upload_ui_atlas(r, texels, 64u, 64u) == 0);
+    assert(r->buf_ui_atlas_staging.mapped && vram_used(r) == uploaded);
+    malphas_vk_renderer_destroy(r);
+    assert(live_images == 0u);
+    puts("PASS ANDROID ATLAS | the staging buffer ends with the frame that copies it");
+}
+
 static void assert_no_window_resources(void) {
     assert(live_surfaces == 0u && live_swapchains == 0u && live_images == 0u && live_semaphores == 0u);
 }
@@ -1050,6 +1097,7 @@ int main(void) {
     test_scoped_pak_selection();
     test_step_draws_an_outdated_frame_again();
     test_failed_rebuild_leaves_no_half_built_swapchain();
+    test_atlas_staging_ends_with_its_frame();
     test_window_detach_keeps_the_core();
     test_failures_reach_the_log();
     return 0;

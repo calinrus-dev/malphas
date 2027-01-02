@@ -29,8 +29,8 @@ When examples or defaults change, update the [corresponding guide](../CONTRIBUTI
 - **Stable Facades:** Keep thin facades (`packages/ecs/world.mojo`, `packages/vfs/vfs.mojo`, `packages/input/input.mojo`, `packages/sirius/light_guide.mojo`, `packages/physics/physics.mojo`, `modules/audio/audio.mojo`, and external `deps/stolas/src/ui/ui.mojo` + `deps/phoenix/src/phx_audio/__init__.mojo`) re-exporting public types and entrypoints so downstream consumers stay decoupled from internal file structure.
 - **Physical Standalone Isolation:**
   - `packages/math/`, `packages/vfs/`, `packages/input/`, external `deps/stolas/src/ui/`, and external `deps/phoenix/src/phx_audio/` must have **zero** internal engine dependencies (`std.*` + own package only).
-  - `packages/ecs/`, `packages/sirius/`, `packages/animation/`, `packages/physics/`, `packages/nav/`, `packages/hud/`, `packages/tween/`, `packages/foley/`, `packages/behavior/`, `packages/net/` and `packages/procgen/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
-  - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`, `16/16`). Every suite runs at `-O0` and `-O3` with `--Werror`.
+  - `packages/ecs/`, `packages/sirius/`, `packages/animation/`, `packages/physics/`, `packages/nav/`, `packages/hud/`, `packages/tween/`, `packages/foley/`, `packages/behavior/` and `packages/procgen/` may import **only** `math` and their own package (zero `abi`, `pal`, `rhi`, `ui`, `vfs`, `audio`, `editor`, or sibling imports).
+  - Verified with the real Mojo compiler inside clean temporary `-I` directories by [`scripts/check_standalone_packages.py`](../scripts/check_standalone_packages.py) (`pixi run test-standalone`, `15/15`). Every suite runs at `-O0` and `-O3` with `--Werror`.
 - **Unidirectional Dependencies:** Follow the strict layer graph in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md). Runtime modules and `runtime/player/entry_player.mojo` must never import `runtime/workbench/`.
 - **Naming & No Versioning:** Follow [`NAMING_GUIDE.md`](NAMING_GUIDE.md). Code, shaders, tests, scripts, and docs use canonical names (`Sirius` GI, `Planar ECS`, `Edge-cached O(1)`, `Non-fragmenting SparsePool`) and never carry internal version labels (`<Subsystem> vN`), versioned file or identifier suffixes (`*_vN`, `*_new`), or devlog milestone labels. External versions (`Vulkan 1.3`, `Mojo 1.3.0`, `Flecs v4.2.0`) stay explicit. Enforced by `scripts/check_hygiene.py` (`[5/6] Clean Nomenclature Gate`).
 
@@ -43,13 +43,13 @@ Every subsystem separates infrequent structural management from high-frequency p
 | Plane | Responsibilities | Rules |
 | :--- | :--- | :--- |
 | **Cold Control Plane** | Initialization, `PlanarSchema[T]` reflection registration, archetype transitions, compile-time `AccessSpec` checks, schema migration, hot-reload staging, swapchain recreation. | Exhaustive input validation, clear error codes, OS page allocation permitted; never execute inside inner entity/pixel loops. |
-| **Hot SIMD Data Plane** | `W = 8` True Per-Field SoA (`PlanarView[T]`) sweeps, self-healing depth-wave propagation, O(1) `uniform_epoch` stamping, hardware-CTZ 4-channel dirty-tile flush, eight-lane broadphase and pose sampling, wave-coalesced Sirius lookups, GPU SDF UI emission. | Zero heap/OS allocations, zero virtual dispatch, zero `libm`/PLT calls where freestanding SIMD kernels exist (`sincos_tile_fast`), 64B-aligned sequential access, 4x-unrolled FMA where profitable. |
+| **Hot SIMD Data Plane** | `W = 8` True Per-Field SoA (`MutPlanar`, `ReadPlanar`) sweeps, self-healing depth-wave propagation, O(1) `uniform_epoch` stamping, hardware-CTZ 4-channel dirty-tile flush, eight-lane broadphase and pose sampling, wave-coalesced Sirius lookups, GPU SDF UI emission. | Zero heap/OS allocations, zero virtual dispatch, zero `libm`/PLT calls where freestanding SIMD kernels exist (`sincos_tile_fast`), 64B-aligned sequential access, 4x-unrolled FMA where profitable. |
 
 Benchmark reports identify the actual target, sample count and warmup. Keep GPU pass sums, wall intervals and per-pass snapshots separate. Validate opt-in features by their pass and resource state, since the total graph size varies.
 
 ### Non-Negotiable Cache & GPU Transfer Rules
 1. **True Per-Field SoA & Strict Hot/Cold Separation (`STORAGE_TABLE_PLANAR_SOA` + `Cold[T]`):**
-   - Route hot scalar POD user structs into 64B-aligned per-leaf SIMD columns (`PlanarView[T]`, matching `GpuPlanarLayoutDesc`).
+   - Route hot scalar POD user structs into 64B-aligned per-leaf SIMD columns (`MutPlanar` and `ReadPlanar`, matching `GpuPlanarLayoutDesc`).
    - Tag cold gameplay blobs, quest/inventory payloads, or infrequent state with `Cold[T]` (`STORAGE_TABLE_COLD`) so they live in lazily allocated `cold_slab_ptr` sibling chunks; hot `W = 8` SIMD sweeps must touch zero cold cache lines.
    - Pack hot indirection and spatial structs to cache-line multiples (`EntityRecord` = `16 B`, 4/line; `LightGuideCell` = `32 B`, 4 per 128B GPU L2 sector; `SlabHeader` = `128 B`).
 2. **Zero Reads on Write-Combining (WC) PCIe BAR Memory:**
@@ -87,7 +87,7 @@ The host supplies runtime page storage through PAL virtual page pools (`alloc_pa
 
 - **Persistent handles.** Use an entity or asset handle to refer to an object across frames. Entity handles store an index and generation. Asset handles also carry a kind. The [visibility buffer](../shaders/visibility.slang) carries tagged indices for picking. Resolve a pick against the current scene before using it as a persistent handle.
 - **Handle validation.** Check bounds, liveness and generation at lookup. Include removal and slot reuse in regression tests.
-- **Pointer Scoping:** Raw chunk, `PlanarView[T]`, or BDA pointers are internal to their owning subsystem and valid only within a single synchronized wave/frame.
+- **Pointer Scoping:** Raw chunk, column or BDA pointers are internal to their owning subsystem and valid only within a single synchronized wave/frame.
 
 ---
 

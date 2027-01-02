@@ -22,7 +22,7 @@ comptime OFF_SPARSE_POOLS: Int = 546816                            #   32 * 64  
 comptime OFF_RESOURCES: Int = 548864                               #   64 * 48  =   3,072 B
 comptime OFF_EVENT_CHANNELS: Int = 551936                          #   16 * 32  =     512 B
 comptime OFF_ARENA_BLOCKS: Int = 552448                            # 2048 * 8   =  16,384 B
-comptime OFF_QUERY_SCRATCH: Int = 568832                           # 64 * 1024 * 2 = 131,072 B
+comptime OFF_QUERY_SCRATCH: Int = 568832                           # 131,072 B without a user. Removing it would move every later offset
 comptime OFF_FIELD_DESCS: Int = 699904                             # 1024 * 48  =  49,152 B
 comptime OFF_WORKER_CMD_COUNTS: Int = 752896                       #   64 * 64  =   4,096 B (64B padded)
 comptime OFF_DEPTH_LEVEL_PTRS: Int = 756992                        #   32 * 8   =     256 B

@@ -13,20 +13,13 @@ from math.xform import (
     AabbTile,
     FrustumSIMD,
     Mat3x4,
-    Mat3x4Tile,
     Quat,
     QuatTile,
     aabb_overlap_tile,
-    aabb_sphere_overlap_tile,
-    aabb_transform_tile,
     frustum_test_aabb_tile,
-    mat3x4_mul_tile,
-    quat_from_yaw_tile,
     quat_mul_tile,
     quat_nlerp_tile,
     quat_normalize_tile,
-    quat_rotate_vec3_tile,
-    quat_to_mat3x4_tile,
     sincos_tile_fast,
     verify_xform_layouts,
 )
@@ -68,20 +61,6 @@ from rig_pool import (
     verify_anim_layouts,
 )
 from animation import PoseBuffer, anim_clip_sample_pose, anim_compute_skin_palette
-from animation.curves import (
-    CURVE_CUBIC_HERMITE,
-    CURVE_EASE_IN_OUT,
-    CURVE_LINEAR,
-    CURVE_STEP,
-    WRAP_CLAMP,
-    WRAP_LOOP,
-    WRAP_PING_PONG,
-    ScalarKeyframe,
-    TransformKeyframe,
-    eval_scalar_curve,
-    eval_transform_curve,
-    verify_curve_layouts,
-)
 from ecs import Entity, StateWriter, World
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.planar_meta import resource_name_hash, schema_hash_of
@@ -535,7 +514,7 @@ def test_xform_sincos_accuracy() raises:
 
 
 # ==============================================================================
-# Test 2: xform.mojo - QuatTile + Mat3x4Tile exact parity & shortest-path NLERP
+# Test 2: xform.mojo - QuatTile parity with Quat & shortest-path NLERP
 # ==============================================================================
 def test_xform_quat_and_mat3x4_parity() raises:
     # Degenerate zero quaternion normalization -> identity (0, 0, 0, 1)
@@ -554,8 +533,9 @@ def test_xform_quat_and_mat3x4_parity() raises:
     # Shortest-path NLERP sign flip: nlerp(a, -b, t) must equal nlerp(a, b, t)
     var yaw_a = TileF32(0.0, 0.2, 0.5, 1.0, -0.4, 2.1, -1.7, 0.9)
     var yaw_b = yaw_a + TileF32(0.3, -0.25, 0.4, -0.5, 0.6, -0.35, 0.2, -0.15)
-    var qa = quat_from_yaw_tile(yaw_a)
-    var qb = quat_from_yaw_tile(yaw_b)
+    var half_a = sincos_tile_fast(yaw_a * 0.5); var half_b = sincos_tile_fast(yaw_b * 0.5)
+    var qa = QuatTile(TileF32(0.0), half_a[0], TileF32(0.0), half_a[1])
+    var qb = QuatTile(TileF32(0.0), half_b[0], TileF32(0.0), half_b[1])
     var qb_neg = QuatTile(-qb.x, -qb.y, -qb.z, -qb.w)
     var t_vec = TileF32(0.0, 0.15, 0.35, 0.5, 0.65, 0.8, 0.95, 1.0)
     var n_pos = quat_nlerp_tile(qa, qb, t_vec)
@@ -572,7 +552,6 @@ def test_xform_quat_and_mat3x4_parity() raises:
         assert_almost_equal(n_pos.z[lane], n_neg.z[lane], atol=1e-5)
         assert_almost_equal(n_pos.w[lane], n_neg.w[lane], atol=1e-5)
 
-    # quat_mul_tile + quat_rotate_vec3_tile consistency with matrix rotation
     var rng: UInt64 = 0x123456789ABCDEF
     # Two axes of any length give the quaternion back, in each of its four quadrants. Parallel ones give the identity.
     for i in range(200):
@@ -586,12 +565,8 @@ def test_xform_quat_and_mat3x4_parity() raises:
         var up = Quat.from_angles(PI * Float32(0.5 if i % 2 == 0 else -0.5), a.y, a.z)
         a = up.angles()
         assert_almost_equal(abs(Quat.from_angles(a.x, a.y, a.z).dot(up)), Float32(1.0), atol=1e-5)
-    var p_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
-    var c_q = QuatTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0))
-    var p_px = TileF32(0.0); var p_py = TileF32(0.0); var p_pz = TileF32(0.0)
-    var p_sx = TileF32(1.0); var p_sy = TileF32(1.0); var p_sz = TileF32(1.0)
-    var c_px = TileF32(0.0); var c_py = TileF32(0.0); var c_pz = TileF32(0.0)
-    var c_sx = TileF32(1.0); var c_sy = TileF32(1.0); var c_sz = TileF32(1.0)
+    var p_q = QuatTile.identity()
+    var c_q = QuatTile.identity()
     for lane in range(TILE_WIDTH):
         p_q.x[lane] = _lcg_f32(rng) * 2.0 - 1.0
         p_q.y[lane] = _lcg_f32(rng) * 2.0 - 1.0
@@ -601,104 +576,39 @@ def test_xform_quat_and_mat3x4_parity() raises:
         c_q.y[lane] = _lcg_f32(rng) * 2.0 - 1.0
         c_q.z[lane] = _lcg_f32(rng) * 2.0 - 1.0
         c_q.w[lane] = _lcg_f32(rng) * 2.0 - 1.0
-        p_px[lane] = (_lcg_f32(rng) - 0.5) * 20.0
-        p_py[lane] = (_lcg_f32(rng) - 0.5) * 20.0
-        p_pz[lane] = (_lcg_f32(rng) - 0.5) * 20.0
-        p_sx[lane] = 0.5 + _lcg_f32(rng) * 2.0
-        p_sy[lane] = 0.5 + _lcg_f32(rng) * 2.0
-        p_sz[lane] = 0.5 + _lcg_f32(rng) * 2.0
-        c_px[lane] = (_lcg_f32(rng) - 0.5) * 10.0
-        c_py[lane] = (_lcg_f32(rng) - 0.5) * 10.0
-        c_pz[lane] = (_lcg_f32(rng) - 0.5) * 10.0
-        c_sx[lane] = 0.5 + _lcg_f32(rng) * 1.5
-        c_sy[lane] = 0.5 + _lcg_f32(rng) * 1.5
-        c_sz[lane] = 0.5 + _lcg_f32(rng) * 1.5
     p_q = quat_normalize_tile(p_q)
     c_q = quat_normalize_tile(c_q)
 
-    # Check R(p_q * c_q) * v == quat_rotate_vec3_tile(p_q * c_q, v)
+    # The matrix of the product is the product of the matrices, in the tile and in the scalar type
     var q_prod = quat_mul_tile(p_q, c_q)
-    var vx = TileF32(1.0, -2.0, 0.5, 3.0, -1.5, 0.25, 4.0, -0.75)
-    var vy = TileF32(0.5, 1.0, -3.0, 0.2, 2.5, -1.2, 0.1, 3.3)
-    var vz = TileF32(-1.0, 0.5, 2.0, -2.5, 0.8, 3.1, -1.7, 0.4)
-    var rot_v = quat_rotate_vec3_tile(q_prod, vx, vy, vz)
-    var m_rot = quat_to_mat3x4_tile(
-        q_prod, TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(1.0), TileF32(1.0), TileF32(1.0)
+    var at = Vec3f(3.0, -2.0, 5.0)
+    for lane in range(TILE_WIDTH):
+        var p = Quat(p_q.x[lane], p_q.y[lane], p_q.z[lane], p_q.w[lane])
+        var c = Quat(c_q.x[lane], c_q.y[lane], c_q.z[lane], c_q.w[lane])
+        var sp = _scalar_quat_to_mat3x4(p.x, p.y, p.z, p.w, at.x, at.y, at.z, 1.0, 1.0, 1.0)
+        var sc = _scalar_quat_to_mat3x4(c.x, c.y, c.z, c.w, 0.0, 0.0, 0.0, 2.0, 1.5, 0.5)
+        var want = _scalar_mat3x4_mul(sp, sc)
+        var got = Quat(q_prod.x[lane], q_prod.y[lane], q_prod.z[lane], q_prod.w[lane])
+        _assert_mat3x4_close(got.to_mat3x4(at, Vec3f(2.0, 1.5, 0.5)), want, 1e-4)
+        _assert_mat3x4_close(p.to_mat3x4(at).mul(c.to_mat3x4(scale=Vec3f(2.0, 1.5, 0.5))), want, 1e-4)
+
+
+# ==============================================================================
+# Test 3: xform.mojo - aabb_overlap_tile & frustum_test_aabb_tile
+# ==============================================================================
+def _box_frustum(
+    min_x: Float32, min_y: Float32, min_z: Float32, max_x: Float32, max_y: Float32, max_z: Float32
+) -> FrustumSIMD:
+    return FrustumSIMD.from_planes(
+        1.0, 0.0, 0.0, -min_x, -1.0, 0.0, 0.0, max_x,
+        0.0, 1.0, 0.0, -min_y, 0.0, -1.0, 0.0, max_y,
+        0.0, 0.0, 1.0, -min_z, 0.0, 0.0, -1.0, max_z,
     )
-    for lane in range(TILE_WIDTH):
-        var ml = m_rot.extract_lane(lane)
-        var mx = ml.c0x * vx[lane] + ml.c1x * vy[lane] + ml.c2x * vz[lane]
-        var my = ml.c0y * vx[lane] + ml.c1y * vy[lane] + ml.c2y * vz[lane]
-        var mz = ml.c0z * vx[lane] + ml.c1z * vy[lane] + ml.c2z * vz[lane]
-        assert_almost_equal(rot_v[0][lane], mx, atol=1e-5)
-        assert_almost_equal(rot_v[1][lane], my, atol=1e-5)
-        assert_almost_equal(rot_v[2][lane], mz, atol=1e-5)
-
-    # Check quat_to_mat3x4_tile + mat3x4_mul_tile vs scalar reference
-    var mp = quat_to_mat3x4_tile(p_q, p_px, p_py, p_pz, p_sx, p_sy, p_sz)
-    var mc = quat_to_mat3x4_tile(c_q, c_px, c_py, c_pz, c_sx, c_sy, c_sz)
-    var mw = mat3x4_mul_tile(mp, mc)
-    for lane in range(TILE_WIDTH):
-        var sp = _scalar_quat_to_mat3x4(
-            p_q.x[lane], p_q.y[lane], p_q.z[lane], p_q.w[lane],
-            p_px[lane], p_py[lane], p_pz[lane], p_sx[lane], p_sy[lane], p_sz[lane],
-        )
-        var sc = _scalar_quat_to_mat3x4(
-            c_q.x[lane], c_q.y[lane], c_q.z[lane], c_q.w[lane],
-            c_px[lane], c_py[lane], c_pz[lane], c_sx[lane], c_sy[lane], c_sz[lane],
-        )
-        var sw = _scalar_mat3x4_mul(sp, sc)
-        _assert_mat3x4_close(mw.extract_lane(lane), sw, 1e-4)
 
 
-# ==============================================================================
-# Test 3: xform.mojo - aabb_transform_tile (Arvo) & frustum_test_aabb_tile
-# ==============================================================================
 def test_xform_aabb_and_frustum() raises:
-    # Arvo AABB transform: compare transformed AABB against brute-force 8 transformed corners
-    var yaws = TileF32(0.0, PI * 0.25, PI * 0.5, PI * 0.75, -0.6, 1.3, 2.2, -1.9)
-    var q = quat_from_yaw_tile(yaws)
-    var m = quat_to_mat3x4_tile(
-        q,
-        TileF32(1.0, -3.0, 5.0, 0.0, 2.0, -4.0, 7.0, -1.0),
-        TileF32(2.0, 1.0, -2.0, 4.0, -5.0, 3.0, 0.5, 6.0),
-        TileF32(-1.0, 4.0, 0.0, -3.0, 1.5, 2.5, -6.0, 8.0),
-        TileF32(1.0, 2.0, -1.5, 0.5, 3.0, -2.0, 1.2, 0.8),
-        TileF32(1.0, 0.5, 2.0, -1.0, 1.5, 2.5, -0.7, 1.3),
-        TileF32(1.0, 1.5, 0.7, 2.0, -1.2, 0.9, 1.8, -2.5),
-    )
-    var src = AabbTile(
-        TileF32(-1.0, -2.0, 0.0, -1.5, -0.5, -3.0, 1.0, -2.0),
-        TileF32(-1.0, -1.0, -2.0, 0.5, -1.0, -0.5, -2.0, -1.5),
-        TileF32(-1.0, 0.0, -1.0, -2.0, 0.5, -1.5, -0.5, 1.0),
-        TileF32(1.0, 3.0, 2.0, 1.5, 2.5, 1.0, 4.0, 0.5),
-        TileF32(1.0, 2.0, 1.0, 3.5, 1.0, 2.5, 0.5, 2.0),
-        TileF32(1.0, 2.0, 3.0, 1.0, 2.0, 0.5, 3.5, 4.0),
-    )
-    var dst = aabb_transform_tile(m, src)
-    for lane in range(TILE_WIDTH):
-        var ml = m.extract_lane(lane)
-        var r_min_x: Float32 = 1e30; var r_min_y: Float32 = 1e30; var r_min_z: Float32 = 1e30
-        var r_max_x: Float32 = -1e30; var r_max_y: Float32 = -1e30; var r_max_z: Float32 = -1e30
-        for ci in range(8):
-            var cx = src.max_x[lane] if (ci & 1) != 0 else src.min_x[lane]
-            var cy = src.max_y[lane] if (ci & 2) != 0 else src.min_y[lane]
-            var cz = src.max_z[lane] if (ci & 4) != 0 else src.min_z[lane]
-            var tx = ml.c0x * cx + ml.c1x * cy + ml.c2x * cz + ml.c3x
-            var ty = ml.c0y * cx + ml.c1y * cy + ml.c2y * cz + ml.c3y
-            var tz = ml.c0z * cx + ml.c1z * cy + ml.c2z * cz + ml.c3z
-            r_min_x = min(r_min_x, tx); r_max_x = max(r_max_x, tx)
-            r_min_y = min(r_min_y, ty); r_max_y = max(r_max_y, ty)
-            r_min_z = min(r_min_z, tz); r_max_z = max(r_max_z, tz)
-        assert_almost_equal(dst.min_x[lane], r_min_x, atol=1e-4)
-        assert_almost_equal(dst.min_y[lane], r_min_y, atol=1e-4)
-        assert_almost_equal(dst.min_z[lane], r_min_z, atol=1e-4)
-        assert_almost_equal(dst.max_x[lane], r_max_x, atol=1e-4)
-        assert_almost_equal(dst.max_y[lane], r_max_y, atol=1e-4)
-        assert_almost_equal(dst.max_z[lane], r_max_z, atol=1e-4)
-
     # Frustum culling: inside, outside each of 6 planes, straddling, giant enclosing
-    var fr = FrustumSIMD.from_box(-10.0, -10.0, 1.0, 10.0, 10.0, 50.0)
+    var fr = _box_frustum(-10.0, -10.0, 1.0, 10.0, 10.0, 50.0)
     var test_boxes = AabbTile(
         # lanes: 0=inside, 1=out-left, 2=out-right, 3=out-bottom, 4=out-top, 5=out-near, 6=straddle-far, 7=giant-enclosing
         TileF32(-2.0, -15.0, 11.0, -1.0, -1.0, -1.0, -1.0, -100.0),
@@ -718,14 +628,11 @@ def test_xform_aabb_and_frustum() raises:
     assert_true(fmask[6])       # straddling far plane
     assert_true(fmask[7])       # giant enclosing box
 
-    # Also test Gribb-Hartmann from_view_proj (symmetric 90-deg Vulkan perspective looking down -Z, near=1, far=100)
-    # Col-major: c0=(1,0,0,0), c1=(0,1,0,0), c2=(0,0,-100/99,-1), c3=(0,0,-100/99,0)
-    var f_vp = FrustumSIMD.from_view_proj(
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, Float32(-100.0 / 99.0), -1.0,
-        0.0, 0.0, Float32(-100.0 / 99.0), 0.0,
-        True,
+    # Symmetric 90 degree frustum that looks down -Z, near 1 and far 100
+    var f_vp = FrustumSIMD.from_planes(
+        1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0,
+        0.0, 1.0, -1.0, 0.0, 0.0, -1.0, -1.0, 0.0,
+        0.0, 0.0, -1.0, -1.0, 0.0, 0.0, 1.0, 100.0,
     )
     # At z = -10, frustum spans x,y in [-10, 10]. At z = +5, behind camera!
     var vp_boxes = AabbTile(
@@ -746,7 +653,7 @@ def test_xform_aabb_and_frustum() raises:
     assert_true(vpm[6])         # centered at z=-49 -> inside
     assert_true(vpm[7])         # straddling near plane z=-1 -> inside
 
-    # AABB & sphere overlap primitives
+    # AABB overlap
     var a1 = AabbTile(TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(2.0), TileF32(2.0), TileF32(2.0))
     var b1 = AabbTile(
         TileF32(1.0, 2.0, 2.01, -3.0, 0.0, 0.0, 0.0, 1.99),
@@ -758,10 +665,6 @@ def test_xform_aabb_and_frustum() raises:
     )
     var om = aabb_overlap_tile(a1, b1)
     assert_true(om[0] and om[1] and (not om[2]) and (not om[3]) and (not om[4]) and (not om[5]) and (not om[6]) and om[7])
-    var sm = aabb_sphere_overlap_tile(
-        b1, TileF32(0.0), TileF32(0.0), TileF32(0.0), TileF32(4.0)
-    )
-    assert_true(sm[0] and sm[1] and (not sm[2]) and sm[3] and (not sm[4]) and (not sm[5]) and sm[6] and sm[7])
 
 
 # ==============================================================================
@@ -1083,7 +986,7 @@ def test_anim_2k_rigs_64_bones_parity_and_leaks() raises:
         assert_true(anim_clip_set_keyframe(clip, 1, b, p1x, p1y, p1z, a1x, a1y, a1z, a1w, s1x, s1y, s1z))
 
     # Populate 2,000 rigs: exactly 60% (1,200) inside frustum [-50, 50]^3, 40% (800) outside
-    var frustum = FrustumSIMD.from_box(-50.0, -50.0, -50.0, 50.0, 50.0, 50.0)
+    var frustum = _box_frustum(-50.0, -50.0, -50.0, 50.0, 50.0, 50.0)
     var rig_times = List[Float32](capacity=N_RIGS)
     for r in range(N_RIGS):
         var t0 = Float32(r) * Float32(0.0137)
@@ -1590,29 +1493,6 @@ def test_planner_empties_the_gpu_slots_of_prefabs() raises:
         assert_equal(instances[slot].sphere_r > 0.0, shown)
         assert_equal(instances[slot].c0x, Float32(1.0) if shown else Float32(0.0))
     w^.destroy()
-
-
-# ==============================================================================
-# Test 7: Milestone 10 - Keyframe Property & Transform Curve Tracks + ECS Sync
-# ==============================================================================
-def test_milestone10_keyframe_scalar_and_transform_curves() raises:
-    verify_curve_layouts()
-    var sk = List[ScalarKeyframe](capacity=3)
-    sk.append(ScalarKeyframe(0.0, 0.0, 0.0, 2.0))
-    sk.append(ScalarKeyframe(1.0, 10.0, 2.0, 0.0))
-    sk.append(ScalarKeyframe(2.0, 2.0, 0.0, 0.0))
-    var sp = Pointer[ScalarKeyframe, ImmAnyOrigin](unsafe_from_address=Int(sk.unsafe_ptr()))
-    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_STEP, WRAP_CLAMP), Float32(0.0), atol=1e-5)
-    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_LINEAR, WRAP_CLAMP), Float32(5.0), atol=1e-5)
-    assert_almost_equal(eval_scalar_curve(sp, 3, 0.5, CURVE_EASE_IN_OUT, WRAP_CLAMP), Float32(5.0), atol=1e-5)
-    assert_almost_equal(eval_scalar_curve(sp, 3, 0.25, CURVE_EASE_IN_OUT, WRAP_CLAMP), Float32(1.5625), atol=1e-4)
-    # Cubic Hermite tangent influence at midpoint (0.5 -> 5.0 + (2-2)/8 = 5.0; at 0.25 > linear 2.5 due to out_tangent=2)
-    var h25 = eval_scalar_curve(sp, 3, 0.25, CURVE_CUBIC_HERMITE, WRAP_CLAMP)
-    assert_true(h25 > Float32(1.0) and h25 < Float32(4.5))
-    # Loop & Ping-Pong wrap modes
-    assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_LOOP), Float32(5.0), atol=1e-4)
-    assert_almost_equal(eval_scalar_curve(sp, 3, 2.5, CURVE_LINEAR, WRAP_PING_PONG), Float32(6.0), atol=1e-4)
-    keep(sk)
 
 
 def test_scene_physics_follows_yaw_and_keeps_the_resting_pose() raises:

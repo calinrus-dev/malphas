@@ -1595,11 +1595,12 @@ def check_skin_clocks() raises:
         assert_equal(skin_runtime_sync(skin, frame, _test_alloc_pages, _test_free_pages), 1)
         if scenario == 1:
             skin_runtime_enable_fsm(skin, 0, True)
-            assert_true(_graph_at(skin, 0)[].fsm.add_transition(0, 1, 7, 0.0) >= 0)
             for _ in range(20):
                 skin_runtime_advance(skin, 0, FIXED_DT)
-            skin_runtime_fsm_trigger(skin, 0, 7)
+            skin_runtime_fsm_trigger(skin, 0, 1)
             skin_runtime_advance(skin, 0, FIXED_DT)
+            # The palette has to show the clip alone, without the offset of the fade.
+            _graph_at(skin, 0)[].fsm.inertia.reset()
             assert_equal(_graph_at(skin, 0)[].fsm.current_state, 1)
             assert_equal(skin_runtime_show(skin, frame, 0.5), 1)
             assert_almost_equal(_clip_time(mock), Float32(0), atol=1e-4)

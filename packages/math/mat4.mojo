@@ -1,15 +1,8 @@
-"""Freestanding 64-byte column-major Mat4f (Vulkan 0..1 RH clip-space projection and view)."""
+"""Freestanding 64-byte column-major Mat4f and its right-handed view matrix."""
 
-from std.math import sqrt, tan
+from std.math import sqrt
 from std.sys import size_of
 from .vec import Vec3f, Vec4f
-from .xform import F32x4
-
-
-@always_inline
-def _extent(lo: Float32, hi: Float32) -> Float32:
-    """Signed length of a projection range. An empty range gives 1e-5."""
-    return hi - lo if hi != lo else Float32(1e-5)
 
 
 @fieldwise_init
@@ -38,17 +31,6 @@ struct Mat4f(TrivialRegisterPassable):
             self.c0.z * v.x + self.c1.z * v.y + self.c2.z * v.z + self.c3.z * v.w,
             self.c0.w * v.x + self.c1.w * v.y + self.c2.w * v.z + self.c3.w * v.w,
         )
-
-    @always_inline
-    def transform_point(self, p: Vec3f) -> Vec3f:
-        var r = F32x4(self.c3.x, self.c3.y, self.c3.z, self.c3.w)
-        r = F32x4(self.c2.x, self.c2.y, self.c2.z, self.c2.w).fma(p.z, r)
-        r = F32x4(self.c1.x, self.c1.y, self.c1.z, self.c1.w).fma(p.y, r)
-        r = F32x4(self.c0.x, self.c0.y, self.c0.z, self.c0.w).fma(p.x, r)
-        # w == 1 is an affine point and w == 0 a point at infinity.
-        if r[3] != Float32(0.0) and r[3] != Float32(1.0):
-            r *= Float32(1.0) / r[3]
-        return Vec3f(r[0], r[1], r[2])
 
     @always_inline
     def mul(self, b: Self) -> Self:
@@ -98,19 +80,6 @@ struct Mat4f(TrivialRegisterPassable):
             Vec4f(s.y, u.y, -f.y, 0.0),
             Vec4f(s.z, u.z, -f.z, 0.0),
             Vec4f(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
-        )
-
-    @staticmethod
-    @always_inline
-    def perspective_vk(fov_y_rad: Float32, aspect: Float32, z_near: Float32, z_far: Float32) -> Self:
-        """Right-handed Vulkan clip-space perspective (Y flipped, Z in [0, 1])."""
-        var f = Float32(1.0) / tan(fov_y_rad * Float32(0.5))
-        var inv_range = Float32(1.0) / _extent(z_near, z_far)
-        return Self(
-            Vec4f(f / max(aspect, Float32(1e-4)), 0.0, 0.0, 0.0),
-            Vec4f(0.0, -f, 0.0, 0.0),
-            Vec4f(0.0, 0.0, -z_far * inv_range, -1.0),
-            Vec4f(0.0, 0.0, -(z_far * z_near) * inv_range, 0.0),
         )
 
 

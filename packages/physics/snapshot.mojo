@@ -144,7 +144,7 @@ def physics_snapshot_load(
     _pass_joints(bank, tape)
     _link_entities(world)
     # A step refills the solver rows of the bodies that move and relies on those of the fixed ones.
-    # The pose of the others counts as new for a copy outside, such as `physics_sync_to_soa` keeps.
+    # The pose of the others counts as new for a copy outside, such as the one of a scene.
     var flags = world.u32_col(world.off_flags)
     for i in range(world.high_water):
         if (flags[unsafe_offset=i] & BODY_FLAG_DYNAMIC) == 0:
