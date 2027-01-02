@@ -7,7 +7,7 @@ from input import INPUT_KEY_SPACE, INPUT_PAD_BTN_A, InputActionMap
 from math import Vec3f
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    find_role, sim_bind_input, sim_configure_voxels, sim_cues, sim_emit_particles, sim_set_velocity, sim_set_voxel_collider,
+    find_role, sim_bind_input, sim_configure_voxels, sim_contacts, sim_cues, sim_emit_particles, sim_set_velocity, sim_set_voxel_collider,
     sim_spawn, sim_write_voxels,
 )
 
@@ -24,6 +24,7 @@ comptime PILLAR_CUBES: Int = 3
 comptime PROPS: Int = MAX_BOULDERS + LAMPS + 2 * PILLAR_CUBES
 comptime FIRST_WALKER: Int = CELLS + PROPS
 comptime SLOTS: Int = FIRST_WALKER + WALKERS
+comptime LANDING_SPEED: Float32 = 1.5  # In m/s. A fragment that hits at less raises no dust
 
 comptime STONE = Vec3f(0.42, 0.40, 0.38)
 comptime LAMP = Vec3f(1.0, 0.75, 0.35)
@@ -86,6 +87,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
             _draw_terrain(world, world.resource[Trek]().value().get().terrain)
     elif keys.action_just_pressed(ACTION_BLAST):
         _blast(world)
+    _raise_dust(world)
     ref trek = world.resource_mut[Trek]().value().get()
     var arrived = trek.step(dt)
     var places = trek.walkers.places.copy()
@@ -128,6 +130,16 @@ def _blast(mut world: World):
         _ = world.despawn(oldest)
     var sounds = sim_cues(world)
     if sounds: _ = sounds.value()[].strike(AUDIO_MAT_STONE, crater.center, 1.8, 0.5)
+
+
+def _raise_dust(world: World):
+    """Puffs where fragments hit the ground or each other. Nothing else in the scene has a body that moves."""
+    for contact in sim_contacts(world):
+        if contact.speed < LANDING_SPEED: continue
+        var at = contact.point
+        _ = sim_emit_particles(world, ParticleEmitter(
+            at.x, at.y + 0.05, at.z, 0.15, 0.0, 1.0, 0.0, 0.8, 0.35, 0.28, 0.2, 0.025, 0.6, 0.8, 1.0, 1.5, 0.3, at.y, 0.02, 24,
+        ))
 
 
 def _spawn_walkers(mut world: World):

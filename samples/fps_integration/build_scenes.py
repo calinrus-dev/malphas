@@ -41,7 +41,7 @@ FALLEN = (8, 0.9, 5)  # Template of a corpse, hidden too
 SCENES = {"yard": {"cover": (3, 1, 1), "exit": (0, 0.03, 0)}, "vault": {"cover": (3, 1, -3)}}
 FOE_SIZE = (0.8, 1.8, 0.8)  # Of its collider while it lives
 # A foe is one box per bone. Parent, joint, center and size of the box, then mass in kg and the range of the hinge about X of
-# its body. The joint and the center are in the foe, whose origin is that of its pelvis. `combat.mojo` knows the chest and the count.
+# its body. The joint and the center are in the foe, whose origin is that of its pelvis. `combat.mojo` knows the chest.
 BONES = (
     (None, (0, 0, 0), (0, 0, 0), (0.44, 0.3, 0.28), 12, None),
     (0, (0, 0.15, 0), (0, 0.375, 0), (0.5, 0.42, 0.28), 20, (-0.5, 0.9)),
@@ -53,7 +53,7 @@ BONES = (
 )
 CHEST, LEGS = 1, (5, 6)
 # Axis, and seconds and radians, of each bone that a clip turns. The chest sways about Z in a walk, leans back and then hits
-# about X in a strike, and breathes in the last clip, which a corpse plays until its bodies take over.
+# about X in a strike, and breathes in the last clip, which a foe that stands still plays, and a corpse until its bodies take over.
 CLIPS = (
     {CHEST: (2, ((0, 0), (0.25, 0.1), (0.5, 0), (0.75, -0.1), (1, 0))),
      LEGS[0]: (0, ((0, 0), (0.25, 0.35), (0.5, 0), (0.75, -0.35), (1, 0))),

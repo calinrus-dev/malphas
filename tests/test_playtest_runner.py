@@ -31,7 +31,7 @@ class FakeEditor:
         self.playing, self.x, self.speed, self.pending, self.errors = False, START_X, 0.0, 0, 0
         self.roles: set[str] = set()
         self.tape = {"mode": "idle", "ticks": 0, "mismatch_tick": 0}
-        self.ending = "replayed"
+        self.ending, self.disk_full = "replayed", False
 
     def ask(self, request: dict) -> dict:
         self.requests.append(request)
@@ -40,9 +40,13 @@ class FakeEditor:
             return {"ok": False, "tool": tool, "error": "command_failed", "detail": "The recording started from another scene"}
         if tool == "play_replay":
             self.playing, self.x, self.tape = True, START_X, {"mode": "replaying", "ticks": 0, "mismatch_tick": 0}
+        elif tool == "play_record":
+            self.playing, self.x, self.tape = True, START_X, {"mode": "recording", "ticks": 0, "mismatch_tick": 0}
         elif tool == "play_toggle" and self.tape["mode"] == "replaying":
             self.pending, self.speed = 120, 2.0
         elif tool in ("play_toggle", "play_stop"):
+            if self.tape["mode"] == "recording" and self.disk_full:
+                done["detail"] = "The recording was not written"
             self.playing, self.x, self.pending = tool == "play_toggle", START_X, 0
         elif tool == "play_step":
             if not self.playing:
@@ -150,7 +154,8 @@ class PlaytestRunnerTests(unittest.TestCase):
             (({"capture": "walk.jpg"},), "step 1: `capture` takes the name of a .png file"),
             (({"ticks": 1},), 'step 1: `ticks` needs {"play": true} before it'),
             ((play, {"play": False}, moved(0)), 'step 3: `expect` needs {"play": true} before it'),
-            (({"replay": ""},), "step 1: `replay` takes the name of a recording"),
+            (({"record": ""},), "step 1: `record` takes a name for the recording"),
+            (({"replay": ""},),"step 1: `replay` takes the name of a recording"),
             (({"replay": "walk", "hashes": 1},), "step 1: `hashes` takes true or false"),
             (({"replay": "walk", "keys": ["D"]},), "step 1: `replay` does not take `keys`"),
         ):
@@ -214,6 +219,23 @@ class PlaytestRunnerTests(unittest.TestCase):
         self.assertEqual(
             str(caught.exception), "the editor refused play_replay: command_failed (The recording started from another scene)"
         )
+
+    def test_a_recording_takes_ticks_until_play_stops(self) -> None:
+        editor = FakeEditor(self.folder)
+        steps = [BIND, {"record": "walk"}, {"ticks": 60, "keys": ["D"]}, moved(2.0), {"play": False}]
+        self.assertEqual(self.runner.load_script(self.script(*steps))["steps"], steps)
+        test = self.runner.Playtest(steps, editor.ask)
+        for step in steps:
+            test.run(step)
+        sent = [request for request in editor.requests if request["tool"] != "play_state"]
+        self.assertEqual(sent, [
+            BIND, {"tool": "play_record", "name": "walk", "paused": True}, {"tool": "play_step", "ticks": 60, "keys": ["D"]},
+            {"tool": "play_stop"},
+        ])
+        test.run(steps[1])
+        editor.disk_full = True
+        with self.assertRaisesRegex(ValueError, "The recording was not written"):
+            test.run(steps[-1])
 
     def test_stalled_ticks_time_out(self) -> None:
         import malphas_ctl

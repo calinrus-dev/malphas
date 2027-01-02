@@ -4,13 +4,16 @@ from math.vec import Vec2f, Vec3f
 from nav import (
     NavAgentShape, NavCrowd, NavError, NavGrid, NavPathStatus, NavScratch, nav_crowd_step, nav_crowd_storage, nav_find_path,
 )
-from physics import BODY_FLAG_ALIVE, INVALID_BODY, SHAPE_PLANE, PhysicsWorld
+from physics import ALL_LAYERS, BODY_FLAG_ALIVE, INVALID_BODY, SHAPE_PLANE, PhysicsWorld
 from physics.types import body_handle_make
 from physics.world import load_vec3
 
 
-def nav_block_bodies(mut grid: NavGrid, physics: PhysicsWorld, shape: NavAgentShape, skip: Span[UInt64, _]):
-    """Blocks the box of each live body, also of a trigger, except body handles in `skip` (from `sim_body_of`).
+def nav_block_bodies(
+    mut grid: NavGrid, physics: PhysicsWorld, shape: NavAgentShape, skip: Span[UInt64, _], mask: UInt32 = ALL_LAYERS
+):
+    """Blocks the box of each live body in a layer of `mask`, also of a trigger, except body handles in `skip` (from
+    `sim_body_of`).
 
     Skip the agents themselves, and a terrain mesh, whose box covers all of it. An infinite plane has no box and blocks
     nothing. Call `grid.build` afterwards.
@@ -18,6 +21,7 @@ def nav_block_bodies(mut grid: NavGrid, physics: PhysicsWorld, shape: NavAgentSh
     for i in range(physics.high_water):
         if physics.flags_span()[i] & BODY_FLAG_ALIVE == 0: continue
         if physics.u32_col(physics.off_shape)[unsafe_offset=i] == SHAPE_PLANE: continue
+        if physics.u32_col(physics.off_layers)[unsafe_offset=i] & mask == 0: continue
         var handle = body_handle_make(UInt32(i), physics.u32_col(physics.off_gen)[unsafe_offset=i])
         var skipped = False
         for k in range(len(skip)):

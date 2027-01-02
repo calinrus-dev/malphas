@@ -3,7 +3,7 @@
 from std.math import acos, cos
 from abi.host import AllocPagesFn, FreePagesFn
 from ecs import Entity, World
-from ecs.archetype import INVALID_ENTITY, entity_index
+from ecs.archetype import INVALID_ENTITY, entity_index, make_entity_id
 from ecs.planar_meta import schema_hash_of
 from ecs.registry import (
     DTYPE_BOOL, DTYPE_F32, DTYPE_I32, DTYPE_I64, DTYPE_U32, FIELD_FLAG_UI_READONLY, FIELD_LEAF_SHIFT, FieldDesc,
@@ -20,7 +20,7 @@ from ecs.world import (
 from math.vec import Vec3f
 from scene.acoustic_material import AcousticMaterial
 from scene.scene_components import (
-    Collider, Joint, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
+    Collider, CollisionLayers, Joint, SceneAnimator, MaterialCoverage, rhi_register_scene_components,
     SceneCompIds, SceneLight, SceneCamera, SceneEnvironment, PbrMaterial, LIGHT_KIND_POINT,
     LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS, rhi_lookup_scene_comp_ids,
 )
@@ -43,6 +43,7 @@ def attachment_id(world: World, eid: UInt64, ids: SceneCompIds, kind: UInt32) ->
     if kind == 9: return ids.acoustic_cid
     if kind == 10: return ids.blend_cid if ecs_has_component(world.raw(), eid, ids.animator_cid) else -1
     if kind == 11: return ids.ragdoll_cid if sim_ragdoll_owner(world, eid) != INVALID_ENTITY else -1
+    if kind == 12: return ids.layers_cid
     return Int(kind) if project_component(world, ids, Int(kind)) else -1
 
 
@@ -54,7 +55,7 @@ def of_project(ids: SceneCompIds, cid: Int) -> Bool:
 def typed_whole(ids: SceneCompIds, cid: Int, fd: FieldDesc) -> Bool:
     """Whether the Inspector types this Bool or integer as a number. The others of the scene are choices, flags and slots."""
     if cid == ids.animator_cid: return field_named(fd, "layer_clip") or field_named(fd, "layer_root_bone")
-    return cid == ids.blend_cid or cid == ids.ragdoll_cid or of_project(ids, cid)
+    return cid == ids.blend_cid or cid == ids.ragdoll_cid or cid == ids.layers_cid or of_project(ids, cid)
 
 
 def project_component(world: World, ids: SceneCompIds, cid: Int) -> Bool:
@@ -79,7 +80,7 @@ def holds_component(world: World, eid: UInt64, cid: Int) -> Bool:
 def attachable(world: World, eid: UInt64, ids: SceneCompIds, cid: Int) -> Bool:
     """Whether + Components adds a component to this object, so that the Inspector can also remove it. Morph weights come
     with the first edit in the animation card, and without them the clip plays again."""
-    for kind in range(1, 12):
+    for kind in range(1, 13):
         if cid >= 0 and attachment_id(world, eid, ids, UInt32(kind)) == cid:
             return True
     return cid == ids.morphs_cid or project_component(world, ids, cid)
@@ -99,6 +100,8 @@ def attach_scene_component(
     ref raw = world.raw_mut()
     if kind == 9:
         return ecs_set_typed[AcousticMaterial](raw, alloc_fn, free_fn, eid, cid, AcousticMaterial.metal())
+    if kind == 12:
+        return ecs_set_typed[CollisionLayers](raw, alloc_fn, free_fn, eid, cid, CollisionLayers.default())
     if kind > 9:
         return ecs_set_dynamic_blob(raw, alloc_fn, free_fn, eid, cid, 0, 0)
     if kind == 1:
@@ -130,6 +133,10 @@ def remove_component(
     if cid == ids.animator_cid:  # They belong to the skin that it drives.
         for part in [ids.cues_cid, ids.morphs_cid, ids.blend_cid]:
             if ecs_has_component(raw, eid, part): _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, part, 1)
+        for idx in range(1, Int(raw.next_entity_index)):
+            var limb = make_entity_id(UInt32(idx), raw.generation_of(idx))
+            if ecs_has_component(raw, limb, ids.ragdoll_cid) and sim_ragdoll_owner(world, limb) == eid:
+                _ = ecs_transition_comp_id(raw, alloc_fn, free_fn, limb, ids.ragdoll_cid, 1)
     return ecs_transition_comp_id(raw, alloc_fn, free_fn, eid, cid, 1)
 
 

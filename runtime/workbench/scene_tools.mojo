@@ -40,7 +40,7 @@ def component_command(world: World, target: UInt64, name: LabelText[32], remove:
     cmd.entity_id = target
     cmd.kind = CMD_REMOVE_COMPONENT if remove else CMD_ATTACH_SCENE_COMP
     cmd.arg0 = UInt32(max(cid, 0))
-    for kind in range(1, 12):
+    for kind in range(1, 13):
         if not remove and cid >= 0 and attachment_id(world, target, ids, UInt32(kind)) == cid:
             cmd.arg0 = UInt32(kind)
     return cid >= 0

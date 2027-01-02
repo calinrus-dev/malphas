@@ -161,6 +161,13 @@ def skin_runtime_pose(rt: SkinRuntime, eid: UInt64) -> Int:
     return -1
 
 
+def skin_runtime_hand_over(mut rt: SkinRuntime, dead: UInt64, heir: UInt64):
+    """Gives the pose of `dead` to an entity without one. Call it before `skin_runtime_sync_ecs`, which frees the poses of
+    dead owners, and keeps this one only if `heir` names the same slot."""
+    var pose = skin_runtime_pose(rt, dead)
+    if pose >= 0 and skin_runtime_pose(rt, heir) < 0: _slots(rt)[pose].owner = heir
+
+
 def skin_runtime_owner(world: World, rt: SkinRuntime, slot: Int) -> UInt64:
     """The entity that drives `slot`, or the one that the next `skin_runtime_sync_ecs` gives it, or INVALID_ENTITY."""
     var cid = rhi_lookup_scene_comp_ids(world).animator_cid

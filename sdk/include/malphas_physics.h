@@ -158,6 +158,22 @@ typedef struct MphysBodyColumns {
     uint32_t  body_count;
 } MphysBodyColumns;
 
+#define MPHYS_EVENT_COLLISION     1u
+#define MPHYS_EVENT_TRIGGER       2u
+
+typedef struct MphysEvent {
+    uint32_t kind;          /* MPHYS_EVENT_* */
+    uint32_t began;         /* 1 on a collision whose bodies did not touch in the step before */
+    uint64_t user_entity_a; /* of a trigger event, the trigger */
+    uint64_t user_entity_b;
+    float    pos[3];        /* of a trigger event, the center of body b */
+    float    normal[3];
+    float    impulse;       /* of the whole step, 0 for a trigger */
+    float    penetration;
+    uint32_t row_a;         /* rows of MphysBodyColumns */
+    uint32_t row_b;
+} MphysEvent;
+
 /* ---- World ------------------------------------------------------------- */
 
 MPHYS_API uint32_t mphys_abi_version(void);
@@ -190,6 +206,9 @@ MPHYS_API int32_t mphys_get_fixed_step(const MphysWorld* world, float* out_fixed
  * max_substeps steps is dropped. out_alpha may be NULL, else it receives the
  * leftover fraction of a step in [0, 1). */
 MPHYS_API int32_t mphys_advance(MphysWorld* world, float frame_dt, float* out_alpha);
+/* Returns how many events of the last step were written, at most max_events. Bodies that overlap
+ * a trigger come first, one event per pair, then one event per contact point. */
+MPHYS_API int32_t mphys_events(const MphysWorld* world, MphysEvent* out_events, uint32_t max_events);
 
 /* ---- Bodies ------------------------------------------------------------ */
 
@@ -254,6 +273,7 @@ MPHYS_STATIC_ASSERT(sizeof(MphysBodyInfo) == 56 && offsetof(MphysBodyInfo, half_
 MPHYS_STATIC_ASSERT(sizeof(MphysStats) == 32);
 MPHYS_STATIC_ASSERT(sizeof(MphysCapsuleSweep) == 40 && offsetof(MphysCapsuleSweep, ignore_body) == 32);
 MPHYS_STATIC_ASSERT(sizeof(MphysBodyColumns) == 136 && offsetof(MphysBodyColumns, high_water) == 128);
+MPHYS_STATIC_ASSERT(sizeof(MphysEvent) == 64 && offsetof(MphysEvent, pos) == 24 && offsetof(MphysEvent, row_a) == 56);
 
 #ifdef __cplusplus
 }

@@ -52,6 +52,7 @@ STEPS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "capture": (lambda value: isinstance(value, str) and value.endswith(".png"), "the name of a .png file"),
     "tool": (lambda value: isinstance(value, str) and value != "", "the name of an editor tool"),
     "replay": (lambda value: isinstance(value, str) and value != "", "the name of a recording without .mlrp"),
+    "record": (lambda value: isinstance(value, str) and value != "", "a name for the recording without .mlrp"),
 }
 OPTIONS = {"ticks": {"keys"}, "replay": {"hashes"}}
 
@@ -80,7 +81,7 @@ def load_script(path: Path) -> dict[str, Any]:
             raise ValueError(f"step {number}: `keys` takes a list of key names")
         if verb == "replay" and not isinstance(step.get("hashes", False), bool):
             raise ValueError(f"step {number}: `hashes` takes true or false")
-        started = step[verb] if verb == "play" else started or verb == "replay"
+        started = step[verb] if verb == "play" else started or verb in ("record", "replay")
         if not started and (verb in ("ticks", "restart") or verb == "expect" and "role" in step[verb]):
             raise ValueError(f'step {number}: `{verb}` needs {{"play": true}} before it')
     return script
@@ -115,6 +116,11 @@ class Playtest:
         """Starts Play paused at tick 0 and records the start position of every role in the script."""
         self.send(tool, **arguments, paused=True)
         self.start = {role: self.position(role) for role in self.roles}
+
+    def stop(self) -> None:
+        """Stops Play. The reply has a detail when the editor could not write the recording."""
+        if detail := self.send("play_stop").get("detail"):
+            raise ValueError(f"play_stop: {detail}")
 
     def replay(self, name: str, hashes: bool) -> None:
         """Plays a recording to its end, where the editor pauses. Fails after STALL_S without a tick."""
@@ -162,18 +168,20 @@ class Playtest:
             self.expect(**step["expect"])
         elif "replay" in step:
             self.replay(step["replay"], step.get("hashes", False))
+        elif "record" in step:
+            self.begin("play_record", name=step["record"])
         elif "capture" in step:
             self.capture(Path(step["capture"]))
         elif "tool" in step:
             self.send(**step)
         elif "restart" in step:
             for _ in range(step["restart"]):
-                self.send("play_stop")
+                self.stop()
                 self.begin()
         elif step["play"]:
             self.begin()
         else:
-            self.send("play_stop")
+            self.stop()
 
 
 def _last_problem(log: Path) -> str:

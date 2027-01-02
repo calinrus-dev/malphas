@@ -28,7 +28,7 @@ from sim_runtime.project_manifest import ProjectIo
 from sim_runtime.project_runtime import (
     sim_bind_host_swarm_resource, sim_mark_synced_positions, sim_step_physics_with_audio, sim_tick_project_systems,
 )
-from sim_runtime.ragdoll import sim_sync_ragdolls
+from sim_runtime.ragdoll import sim_drain_handovers, sim_sync_ragdolls
 from sim_runtime.scene_request import sim_quit_requested, sim_save_requested, sim_scene_requested
 from sim_runtime.session_tape import TAPE_DROP, TAPE_VIEW, SessionTape, TapeMode
 from sim_runtime.settings import sim_bind_settings
@@ -188,6 +188,7 @@ def _act_on_cue(
 
 def sim_sync_skins(mut world: World, mut skin: SkinRuntime, mut blend: PoseBlend, take_triggers: Bool = True):
     """Gives the animated entities their poses, and `blend` the meshes that show them."""
+    sim_drain_handovers(world, skin)
     _ = skin_runtime_sync_ecs(world, skin, take_triggers)
     blend.posed = skin_runtime_posed(skin)
     blend.posed_first = skin.first_mesh

@@ -332,8 +332,8 @@ def editor_dispatch_command(
     if cmd.kind == CMD_PLAY_STEP:
         guard state.mode != EDITOR_MODE_EDIT else:
             return CommandResult.fail(CMD_ERR_NOT_PLAYING)
-        guard not state.tape.active() else:  # A step holds keys without an event that a tape could keep.
-            editor_set_status(state, "No single steps during a recording or a replay", LOG_WARN)
+        if state.tape.mode == TapeMode.replaying and (cmd.tag_len != 0 or cmd.flags != 0):
+            editor_set_status(state, "A replay takes its keys from the recording", LOG_WARN)
             return CommandResult.fail(CMD_ERR_TAPE_ACTIVE)
         state.pie_steps = max(cmd.arg0, UInt32(1))
         state.pie_step_mods = UInt32(cmd.flags)

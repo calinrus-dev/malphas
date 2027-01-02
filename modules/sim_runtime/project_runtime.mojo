@@ -6,7 +6,7 @@ from abi.host import AllocPagesFn, FreePagesFn, GpuTelemetry, HostIoTable, HostR
 from audio import (
     AUDIO_MAT_METAL, AUDIO_MAT_STONE, MalphasAudioWorld, audio_play_foley, audio_reset_playback, audio_trigger_modal_impact,
 )
-from ecs import World
+from ecs import Entity, World
 from ecs.archetype import DEFAULT_MAX_ENTITIES, INVALID_ENTITY, entity_index, make_entity_id
 from ecs.slab import (
     COL_LOCAL_X, COL_PACKED_META, COL_SCALE_X, COL_SCALE_Y, COL_SCALE_Z,
@@ -44,12 +44,13 @@ from physics.world import body_handle_index, body_quat, load_vec3
 from scene.acoustic_material import AcousticMaterial
 from scene.scene_components import (
     COLLIDER_BOX, COLLIDER_CAPSULE, COLLIDER_HULL, COLLIDER_MESH, COLLIDER_NONE, COLLIDER_SPHERE, COLLIDER_TRIMESH,
-    PRIM_CAPSULE, PRIM_SPHERE, Collider, LevelColliderRef, rhi_register_scene_components,
+    PRIM_CAPSULE, PRIM_SPHERE, Collider, CollisionLayers, LevelColliderRef, rhi_register_scene_components,
 )
 from scene.scene_refs import AuthoredMeshRef, MeshAssetRef
 from scene.scene_runtime import scene_rebind_world_hooks, scene_world_init
 from scene.scene_state import CAM_DIST_MAX, scene_state_get, scene_state_set
 from sim_runtime.clip_resource import sim_bind_clip_resource
+from sim_runtime.contact_resource import BodyContact, sim_clear_contacts, sim_layer_body, sim_push_contact
 from sim_runtime.crossed_cue_resource import sim_bind_crossed_cues
 from sim_runtime.cue_resource import sim_bind_cue_resource, sim_cues
 from sim_runtime.joint_resource import sim_joints_destroy, sim_sync_joints
@@ -88,6 +89,7 @@ struct _BodyIds(TrivialRegisterPassable):
     var mesh: Int
     var level_ref: Int
     var asset: Int
+    var layers: Int
 
     @staticmethod
     def of(world: World) -> Self:
@@ -99,6 +101,7 @@ struct _BodyIds(TrivialRegisterPassable):
             ecs_find_component_by_hash(raw, schema_hash_of[AuthoredMeshRef]()),
             ecs_find_component_by_hash(raw, schema_hash_of[LevelColliderRef]()),
             ecs_find_component_by_hash(raw, schema_hash_of[MeshAssetRef]()),
+            ecs_find_component_by_hash(raw, schema_hash_of[CollisionLayers]()),
         )
 
 
@@ -288,7 +291,9 @@ def _sim_new_body(mut physics: PhysicsWorld, mut world: World, idx: Int, ids: _B
         var vel = desc.vel
         desc = _sim_body_desc(world, idx, ids).value()
         desc.vel = vel
-    return _spawn_desc(physics, desc, _sim_turn(world, idx, ids), _sim_level_shape(world, desc, ids))
+    var body = _spawn_desc(physics, desc, _sim_turn(world, idx, ids), _sim_level_shape(world, desc, ids))
+    sim_layer_body(physics, world, ids.layers, body, desc.user_entity_id)
+    return body
 
 
 def _sim_spawn_body(mut physics: PhysicsWorld, mut world: World, idx: Int, mut ids: _BodyIds):
@@ -387,6 +392,7 @@ def _sim_sync_bodies[o: MutOrigin, //](mut ecs: World, mut physics: PhysicsWorld
             continue
         if idx < slots:
             has_body[idx >> 3] |= UInt8(1) << UInt8(idx & 7)
+        sim_layer_body(physics, ecs, ids.layers, body, eid)
         var turn = _sim_turn(ecs, idx, ids)
         var target_pos = want.value().pos
         var target_turn = turn
@@ -444,9 +450,10 @@ def _sim_impact_material(
 
 
 def _sim_strike_new_contacts(
-    ecs: World, physics: PhysicsWorld, mut audio: MalphasAudioWorld, materials_published: Bool, builtin_pool: Bool
+    mut ecs: World, physics: PhysicsWorld, mut audio: MalphasAudioWorld, materials_published: Bool, builtin_pool: Bool
 ) -> UInt32:
-    """Plays one impact per pair of bodies that began to touch in the last step."""
+    """Plays one impact per pair of bodies that began to touch in the last step, and lists them for `sim_contacts`."""
+    sim_clear_contacts(ecs)
     var entities = physics.u64_col(physics.off_entity)
     var inv_mass = physics.f32_col(physics.off_inv_mass)
     var contacts = physics.contacts_ptr()
@@ -469,13 +476,14 @@ def _sim_strike_new_contacts(
             i += 1
         if not began or hits == 0:
             continue
-        var mat = _sim_impact_material(
-            ecs, entities[unsafe_offset=Int(first.body_a)], entities[unsafe_offset=Int(first.body_b)],
-            acoustic_cid, materials_published, builtin_pool,
-        )
+        var a = entities[unsafe_offset=Int(first.body_a)]
+        var b = entities[unsafe_offset=Int(first.body_b)]
+        var mat = _sim_impact_material(ecs, a, b, acoustic_cid, materials_published, builtin_pool)
         # The change of speed of the lighter body. The impulse alone would make every heavy body strike at full volume.
-        var velocity = impulse * max(inv_mass[unsafe_offset=Int(first.body_a)], inv_mass[unsafe_offset=Int(first.body_b)]) * mat[1]
-        if audio_trigger_modal_impact(audio, mat[0], center * (Float32(1.0) / Float32(hits)), velocity, mat[2]) >= 0:
+        var speed = impulse * max(inv_mass[unsafe_offset=Int(first.body_a)], inv_mass[unsafe_offset=Int(first.body_b)])
+        var point = center * (Float32(1.0) / Float32(hits))
+        sim_push_contact(ecs, BodyContact(Entity.from_raw(a), Entity.from_raw(b), point, speed))
+        if audio_trigger_modal_impact(audio, mat[0], point, speed * mat[1], mat[2]) >= 0:
             triggered += 1
     return triggered
 

@@ -41,6 +41,9 @@ struct MphysStats { body_count: u32, awake_count: u32, sleeping_count: u32, pair
 #[repr(C)]
 struct MphysCapsuleSweep { start: [f32; 3], end: [f32; 3], radius: f32, half_height: f32, ignore_body: u64 }
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct MphysEvent { kind: u32, began: u32, user_entity_a: u64, user_entity_b: u64, pos: [f32; 3], normal: [f32; 3], impulse: f32, penetration: f32, row_a: u32, row_b: u32 }
+#[repr(C)]
 struct MphysBodyColumns { columns: [*mut c_void; 16], high_water: u32, body_count: u32 }
 #[repr(C)]
 struct MnavAgentShape { radius: f32, height: f32, step_height: f32 }
@@ -249,6 +252,12 @@ unsafe fn physics() {
     assert_eq!(columns.columns[0], soa.columns[0].cast());
     assert_eq!(mphys_get_stats(w, &mut stats), 0);
     assert!(stats.body_count == 2 && stats.awake_count == 1);
+    let mut events: [MphysEvent; 4] = zeroed();
+    assert_eq!(size_of::<MphysEvent>(), 64);
+    assert_eq!(mphys_set_trigger(w, b, 1), 0);
+    assert_eq!(mphys_set_pos(w, b, zero.as_ptr()), 0);
+    assert_eq!(mphys_events(w, events.as_mut_ptr(), 4), 1);
+    assert!(events[0].kind == 2 && events[0].user_entity_a == 9);
     assert_eq!(mphys_despawn_body(w, b), 0);
     assert_eq!(mphys_despawn_body(w, b), -2);
     assert_eq!(mphys_world_clear(w), 0);

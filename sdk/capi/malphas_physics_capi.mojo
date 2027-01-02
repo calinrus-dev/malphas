@@ -20,11 +20,14 @@ from physics import (
     BodyDesc,
     CharacterConfig,
     CharacterState,
+    PhysicsEvent,
+    PhysicsJointBank,
     body_handle_index,
     body_handle_make,
     physics_apply_angular_impulse,
     physics_apply_impulse,
     physics_apply_impulse_at_point,
+    physics_collect_events,
     physics_despawn_body,
     physics_get_angular_velocity,
     physics_get_orientation,
@@ -265,6 +268,17 @@ def mphys_advance(world: WorldArg, frame_dt: Float32, out_alpha: FloatsOut) abi(
     if out_alpha:
         out_alpha.value()[] = hp[].alpha
     return steps
+
+
+@export("mphys_events")
+def mphys_events(
+    world: WorldArg, out_events: Optional[Pointer[PhysicsEvent, MutUntrackedOrigin]], max_events: UInt32
+) abi("C") -> Int32:
+    if not world or not out_events:
+        return MPHYS_ERR_INVALID_ARGUMENT
+    # A bank without joints, whose events are the buffer of the caller
+    var bank = PhysicsJointBank(0, 0, 0, 0, Int(out_events.value()), 0, Int(min(max_events, UInt32(1) << 28)), 0)
+    return Int32(physics_collect_events(open_world(world)[].world, bank))
 
 
 # =========================================================================

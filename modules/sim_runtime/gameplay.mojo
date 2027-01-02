@@ -7,7 +7,7 @@ from input import (
     INPUT_PAD_BTN_DOWN, INPUT_PAD_BTN_LEFT, INPUT_PAD_BTN_RIGHT, INPUT_PAD_BTN_UP, InputActionMap,
 )
 from math.vec import Vec3f
-from physics import INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld, physics_move_character
+from physics import ALL_LAYERS, INVALID_BODY, CharacterConfig, CharacterState, PhysicsWorld, physics_move_character
 
 comptime GAMEPLAY_ACTION_JUMP: Int = 0
 comptime GAMEPLAY_ACTION_SPRINT: Int = 1
@@ -149,8 +149,9 @@ struct ThirdPersonController(Copyable, Movable):
 
     def step(
         mut self, physics: PhysicsWorld, cam_forward_xz: Vec3f, cam_right_xz: Vec3f,
-        inp: ThirdPersonInput, dt: Float32, ignore_body: UInt64 = INVALID_BODY,
+        inp: ThirdPersonInput, dt: Float32, ignore_body: UInt64 = INVALID_BODY, mask: UInt32 = ALL_LAYERS,
     ):
+        """Moves through the bodies that are in no layer of `mask`."""
         self.last_step_emitted_footstep = False
         self.last_step_emitted_landing = False
         self.last_landing_speed = 0.0
@@ -209,7 +210,7 @@ struct ThirdPersonController(Copyable, Movable):
         var move = self.body.velocity * dt
         if self.body.grounded != 0 and not jumped:
             move.y = Float32(-1.2) * self.cfg.char_cfg.skin_width  # Reach the floor every step, or the height oscillates.
-        physics_move_character(physics, self.cfg.char_cfg, self.body, move, ignore_body)
+        physics_move_character(physics, self.cfg.char_cfg, self.body, move, ignore_body, mask)
         if self.body.velocity.y > Float32(0.0):
             self.body.grounded = 0  # A short step leaves a rising jump within reach of the ground probe.
 
