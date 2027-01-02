@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
+### Added
+- Voxels: reflections show the external voxels of a project, and voxels stop the sun in volumetric fog and the local lights that cast shadows, with and without ray query. Glossy voxels use their own roughness in reflections. Up to 1,024 emissive voxels near the camera are sampled as lamps, which lowers the noise of small ones, and an edit makes the cached light around it update sooner. A point light inside a voxel no longer shines out of it: move it beside the cube.
+- Physics: put the bodies of an object in layers with `CollisionLayers`, which is also in **+ Components**, and read the pairs that began to touch in this tick with `sim_contacts(world)`, up to 64 with the place and the change of speed. `nav_block_bodies` and `ThirdPersonController.step` take a mask of layers. Objects without the component collide as before.
+- Physics: a distance joint of length 0 keeps to a cone if its `high_limit` is above 0. `Joint.distance` leaves it at -1.
+- Animation: `sim_hand_pose(world, dead, heir)` lets the copy that replaces a dead object go on from its pose. In `fps_integration` the chest of a foe killed in the middle of a strike no longer jumps, shots and the player go through corpses, and a foe that stands still plays its idle clip.
+- Workbench: `play_step` works during a recording, with its keys, and advances a replay without them. A script of `malphas playtest` starts a recording with a `record` step. Removing **Animation** also removes the **Ragdoll bone** of the limbs below.
+- C SDK: `mphys_events` copies the trigger and contact events of the last step. Triggers come first, also in `physics_collect_events`, so a full buffer no longer hides them.
+
+### Removed
+- Packages: 104 public symbols that no product used are gone from `animation`, `ecs`, `math`, `physics`, `sirius`, `tween` and `vfs`, with the helpers that only they used. The migration guide lists each one and what to use instead.
+- Networking: the `net` package and the `net_loopback` sample are gone, since no game used them. The tag `v0.10.0` keeps both.
+- Animation: `AnimStateMachine` changes state only through `force_state`. Its transition table is gone, and `step` returns nothing.
+
 ## [0.10.0] - 2027-01-02
 
 ### Added
