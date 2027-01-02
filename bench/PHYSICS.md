@@ -81,9 +81,102 @@ taskset -c 4 ./scenes -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
 taskset -c 0-11 ./scenes -t 8 -r 6 -s ms ./malphas.so ./box3d.so ./jolt.so ./rapier.so
 ```
 
+## Results of v0.11.0 on the i7-12700H
+
+Recorded on 2 January 2027 with Malphas at `a7b8ba3f` (`v0.11.0`) on the laptop of the last section. Only Malphas was rebuilt for this run. A time is the best of three rounds (`-r 3`), taken in turns.
+
+The one-thread run is pinned with `taskset -c 0` to P-core 0 (4.6 GHz max). The eight-thread run was made without `taskset`, so Linux could place its threads on P-cores and E-cores. Part of any difference between the two tables can come from that placement.
+
+One thread, pinned to P-core 0:
+
+| | Exact | Malphas | Box3D | Jolt | Rapier |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Block of 1000 boxes, ms |  | 2.898 | 5.862 | 3.959 | 7.738 |
+| Pyramid of 465 boxes, ms |  | 1.051 | 0.361 | 1.222 | 0.775 |
+| Pile of 4096 balls, ms |  | 7.156 | 6.290 | 13.2 | 14.0 |
+| 2000 mixed bodies in a pit, ms |  | 3.887 | 2.421 | 7.001 | 4.994 |
+| Their worst step as they fall in, ms |  | 4.240 | 5.595 | 9.439 | 9.931 |
+| Net of 870 balls and 1711 joints, ms |  | 0.755 | 0.985 | 0.849 | 1.031 |
+| Heap of 100 chains of 6 capsules, ms |  | 4.895 | 0.570 | 0.936 | 1.097 |
+| 4096 boxes that touch nothing, ms |  | 0.549 | 0.490 | 1.053 | 1.469 |
+| Drift of the block in 5 s, mm | 0 | 6.384 | 16.0 | 93.6 | 48.1 |
+| Drift of the pyramid in 5 s, mm | 0 | 15.6 | 62.7 | 249.4 | 60.7 |
+| Worst joint of the net after 5 s, mm | 0 | 0.029 | 0.908 | 127.2 | 4.471 |
+| Same bits in the pit with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the net with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the block with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the pyramid with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in a column of 40 boxes with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Box at 10 m/s, mu 0.5, stops after, m | 10.19 | 10.2 | 10.2 | 10.1 | 10.2 |
+| Creep of a box on a 25 degree ramp in 10 s, mm | 0 | 0.000 | 0.003 | 0.001 | 0.017 |
+| Ball that rolls down a ramp, share of its speed | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Rebound of a drop of 2 m, e 0.8, m | 1.28 | 1.280 | 1.249 | 1.282 | 1.249 |
+| Last ball of a row hit at 5 m/s, e 1, m/s | 5 | 5.000 | 1.704 | 1.664 | 2.083 |
+| Energy of 27 elastic boxes after 5 s | 1 | 0.997 | 0.402 | 0.897 | 2.331 |
+| Angular momentum lost by a flipping plate in 20 s, % | 0 | 0.012 | 21.8 | 15.7 | 3.569 |
+| Sink of a top at 200 rad/s in 10 s, mm | 0 | 0.291 | 283.1 | 295.7 | 282.3 |
+| Sink of 100 kg on 1 kg, mm | 0 | 8.714 | 34.9 | 31.8 | 34.9 |
+| Stretch of 10 links with 100 times their weight, mm | 0 | 0.000 | 155.2 | 289.9 | 127.2 |
+| The same with 1000 times, mm | 0 | 0.000 | 579.8 | 5072 | 451.5 |
+| Drift of a column of 20 boxes in 20 s, mm | 0 | 26.6 | 106.4 | 14110 | 106.4 |
+| The same with 40 boxes, mm | 0 | 108.4 | 433.6 | 19636 | 433.8 |
+| With 40 slabs of 0.8 x 0.2 x 0.5 m, mm | 0 | 173.7 | 694.7 | 8544 | 694.9 |
+| With 40 pillars of 0.4 x 0.8 x 0.3 m, mm | 0 | 53.4 | 216.2 | 31514 | 224.2 |
+| With 40 boxes of 5 kg and 1 kg in turn, mm | 0 | 190.9 | 948.8 | 20215 | 1708 |
+| Balls at 200 m/s that cross a 2 cm wall, % | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+With one thread Malphas is the fastest of the four on three of the eight timed rows: the block (2.898 ms, Jolt 3.959), the worst step of the pit (4.240 ms, Box3D 5.595) and the net (0.755 ms, Jolt 0.849). Box3D is the fastest on the other five: 2.9 times faster than Malphas on the pyramid, 1.6 in the pit, 1.1 on the pile and on the free boxes, and 8.6 on the heap of chains, where Malphas is the slowest of the four. Rapier also beats Malphas on the pyramid.
+
+Eight threads (`-t 8`), not pinned:
+
+| | Exact | Malphas | Box3D | Jolt | Rapier |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Block of 1000 boxes, ms |  | 1.092 | 3.901 | 1.489 | 2.336 |
+| Pyramid of 465 boxes, ms |  | 0.546 | 0.233 | 0.713 | 0.674 |
+| Pile of 4096 balls, ms |  | 3.299 | 1.847 | 4.995 | 5.434 |
+| 2000 mixed bodies in a pit, ms |  | 2.145 | 1.135 | 3.409 | 1.915 |
+| Their worst step as they fall in, ms |  | 2.820 | 2.781 | 4.248 | 6.036 |
+| Net of 870 balls and 1711 joints, ms |  | 1.091 | 0.490 | 0.659 | 0.710 |
+| Heap of 100 chains of 6 capsules, ms |  | 11.9 | 0.393 | 0.349 | 0.979 |
+| 4096 boxes that touch nothing, ms |  | 0.221 | 0.188 | 0.634 | 1.558 |
+| Drift of the block in 5 s, mm | 0 | 6.384 | 16.0 | 93.6 | 48.1 |
+| Drift of the pyramid in 5 s, mm | 0 | 15.6 | 62.7 | 249.4 | 60.7 |
+| Worst joint of the net after 5 s, mm | 0 | 0.029 | 0.908 | 127.2 | 4.471 |
+| Same bits in the pit with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the net with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the block with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in the pyramid with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Same bits in a column of 40 boxes with 1 and 8 threads | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Box at 10 m/s, mu 0.5, stops after, m | 10.19 | 10.2 | 10.2 | 10.1 | 10.2 |
+| Creep of a box on a 25 degree ramp in 10 s, mm | 0 | 0.000 | 0.003 | 0.001 | 0.017 |
+| Ball that rolls down a ramp, share of its speed | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Rebound of a drop of 2 m, e 0.8, m | 1.28 | 1.280 | 1.249 | 1.282 | 1.249 |
+| Last ball of a row hit at 5 m/s, e 1, m/s | 5 | 5.000 | 1.704 | 1.664 | 2.083 |
+| Energy of 27 elastic boxes after 5 s | 1 | 0.997 | 0.402 | 0.897 | 2.331 |
+| Angular momentum lost by a flipping plate in 20 s, % | 0 | 0.012 | 21.8 | 15.7 | 3.569 |
+| Sink of a top at 200 rad/s in 10 s, mm | 0 | 0.291 | 283.1 | 295.7 | 282.3 |
+| Sink of 100 kg on 1 kg, mm | 0 | 8.714 | 34.9 | 31.8 | 34.9 |
+| Stretch of 10 links with 100 times their weight, mm | 0 | 0.000 | 155.2 | 289.9 | 127.2 |
+| The same with 1000 times, mm | 0 | 0.000 | 579.8 | 5072 | 451.5 |
+| Drift of a column of 20 boxes in 20 s, mm | 0 | 26.6 | 106.4 | 14110 | 106.4 |
+| The same with 40 boxes, mm | 0 | 108.4 | 433.6 | 19636 | 433.8 |
+| With 40 slabs of 0.8 x 0.2 x 0.5 m, mm | 0 | 173.7 | 694.7 | 8544 | 694.9 |
+| With 40 pillars of 0.4 x 0.8 x 0.3 m, mm | 0 | 53.4 | 216.2 | 31514 | 224.2 |
+| With 40 boxes of 5 kg and 1 kg in turn, mm | 0 | 190.9 | 948.8 | 20215 | 1708 |
+| Balls at 200 m/s that cross a 2 cm wall, % | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+With eight threads Malphas is the fastest of the four on the block only. Box3D is faster on the other seven timed rows, and Malphas is the slowest on the net and on the heap of chains. The heap goes from 4.895 ms with one thread on the P-core to 11.9 ms with eight, where Jolt takes 0.349 ms and Box3D 0.393. On 28 December 2026 the same row took 4.739 ms with eight threads pinned to the P-cores (see the next section). The slowdown is tracked in [#817](https://github.com/calinrus-dev/malphas/issues/817). The pit, the net, the block, the pyramid and the column of 40 boxes give the same bits with one and eight threads, and that column drifts 108.4 mm.
+
+```sh
+bash bench/physics/build.sh malphas
+cd bench/build/physics
+taskset -c 0 ./scenes -r 3 ./malphas.so ./box3d.so ./jolt.so ./rapier.so
+./scenes -t 8 -r 3 ./malphas.so ./box3d.so ./jolt.so ./rapier.so
+```
+
 ## Processor time of the threads
 
-A thread that waits for the next loop of a step spins. It costs the renderer, the audio and the battery as much as one that works, and `-c` counts it: the processor time of all threads per step. Each cell has Malphas at `0ae0a1c9`, whose threads stayed for the whole step, and the commit that added this section. Recorded on 28 December 2026 on the i7-12700H of the last section, pinned as there, the best of ten rounds (four with one thread) on a warm machine. The sixteen threads, the number the Player takes there, run on all twenty hardware threads.
+A thread that waits for the next loop of a step spins. It costs the renderer, the audio and the battery as much as one that works, and `-c` counts it: the processor time of all threads per step. Each cell has Malphas at `0ae0a1c9`, whose threads stayed for the whole step, and the commit that added this section. Recorded on 28 December 2026 on the i7-12700H, pinned as in [its first section](#results-on-an-i7-12700h), the best of ten rounds (four with one thread) on a warm machine. The sixteen threads, the number the Player takes there, run on all twenty hardware threads.
 
 | | 1 thread | 8 threads | Processor time of 8 | 16 threads | Processor time of 16 |
 | --- | ---: | ---: | ---: | ---: | ---: |
