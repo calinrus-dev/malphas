@@ -58,7 +58,6 @@ STANDALONE_PACKAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("tween", "packages", ("math",)),
     ("foley", "packages", ("math",)),
     ("behavior", "packages", ("math",)),
-    ("net", "packages", ("math",)),
     ("procgen", "packages", ("math",)),
 )
 

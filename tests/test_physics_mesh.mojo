@@ -8,7 +8,10 @@ from math import Quat, Vec3f
 from physics import *
 from physics.contact import ContactSet
 from physics.narrowphase import collide_bodies
-from physics.mesh import EDGE_BENDS, EDGE_PLACE, MESH_INVALID, MESH_OK, MeshTriangle, NO_TRIANGLE, NearTriangles, TrianglesOnWay
+from physics.mesh import (
+    EDGE_BENDS, EDGE_PLACE, MESH_INVALID, MESH_OK, MeshTriangle, NO_TRIANGLE, NearTriangles, TrianglesOnWay, _across_ray,
+    _edge_side, mesh_ray,
+)
 
 comptime DT: Float32 = 1.0 / 60.0
 
@@ -86,11 +89,31 @@ def test_rays_along_the_axes_stop_at_the_rims_of_a_cube() raises:
         for end in [Float32(-1), Float32(1)]:
             for i in range(25):
                 var from_ = turned(Vec3f(Float32(i % 5 - 2) / 2, Float32(i // 5 - 2) / 2, -3 * end), axis)
-                assert_almost_equal(physics_mesh_raycast(mesh, from_, turned(Vec3f(0, 0, end), axis), 9).distance, 2)
+                var hit = -1
+                assert_almost_equal(mesh_ray(mesh, from_, turned(Vec3f(0, 0, end), axis), 9, hit), 2)
 
 
 def turned(p: Vec3f, axis: Int) -> Vec3f:
     return p if axis == 0 else (Vec3f(p.y, p.z, p.x) if axis == 1 else Vec3f(p.z, p.x, p.y))
+
+
+def search(mesh: PhysicsMesh, origin: Vec3f, way: Vec3f, until: Float32, mut hit: Int) -> Float32:
+    """What `mesh_ray` returns, from the same test on every triangle."""
+    var along = 0 if abs(way.x) > max(abs(way.y), abs(way.z)) else (1 if abs(way.y) > abs(way.z) else 2)
+    var first = until
+    for place in range(mesh.triangle_count):
+        var t = mesh.triangles()[unsafe_offset=place]
+        var a = _across_ray(t.a - origin, way, along)
+        var b = _across_ray(t.b - origin, way, along)
+        var c = _across_ray(t.c - origin, way, along)
+        var u = _edge_side(c, b); var v = _edge_side(a, c); var w = _edge_side(b, a)
+        if (min(u, v, w) < 0.0 and max(u, v, w) > 0.0) or u + v + w == 0.0:
+            continue
+        var at = Float32((u * Float64(a.z) + v * Float64(b.z) + w * Float64(c.z)) / (u + v + w))
+        if at > 1e-5 and at < first:
+            first = at
+            hit = place
+    return first
 
 
 def test_the_tree_finds_what_a_search_over_all_finds() raises:
@@ -98,25 +121,20 @@ def test_the_tree_finds_what_a_search_over_all_finds() raises:
     var hits = 0
     for count in [1, 2, 7, 8, 9, 63, 65, 700]:
         var soup = Soup()
-        var list = List[TriMeshTriangle]()
         for _ in range(count):
             var at = r.point(3)
-            var a = at + r.point(1); var b = at + r.point(1); var c = at + r.point(1)
-            soup.add(a, b, c)
-            list.append(TriMeshTriangle(a, b, c))
+            soup.add(at + r.point(1), at + r.point(1), at + r.point(1))
         var mesh = PhysicsMesh.empty()
         assert_equal(soup.build(mesh), MESH_OK)
         assert_equal(mesh.triangle_count, count)
-        var all = Pointer[TriMeshTriangle, ImmAnyOrigin](unsafe_from_address=Int(list.unsafe_ptr()))
         for _ in range(300):
             var from_ = r.point(5)
-            var way = r.point(1)
-            var want = physics_trimesh_raycast(all, count, from_, way, 12)
-            var got = physics_mesh_raycast(mesh, from_, way, 12)
-            assert_equal(got.hit, want.hit)
-            assert_equal(got.body_handle, want.body_handle)
-            assert_almost_equal(got.distance, want.distance, atol=1e-5)
-            hits += Int(got.hit)
+            var way = r.point(1).normalized()
+            var want = -1; var got = -1
+            var distance = search(mesh, from_, way, 12, want)
+            assert_almost_equal(mesh_ray(mesh, from_, way, 12, got), distance, atol=1e-5)
+            assert_equal(got, want)
+            hits += Int(got >= 0)
         for _ in range(100):
             var lo = r.point(6)
             var hi = lo + r.point(1) + Vec3f(1, 1, 1)
@@ -157,9 +175,36 @@ def test_the_tree_finds_what_a_search_over_all_finds() raises:
         for _ in range(count):
             assert_true(everywhere.next(mesh) >= 0)
         assert_equal(everywhere.next(mesh), -1)
-        _ = len(list)
         physics_mesh_destroy(mesh, free)
     assert_true(hits > 100)
+
+
+def test_rays_do_not_slip_between_triangles() raises:
+    var r = Random(2)
+    for cell in [Float32(1), Float32(0.01)]:
+        var q = Quat(r.between(-1, 1), r.between(-1, 1), r.between(-1, 1), r.between(-1, 1)).normalized()
+        var up = q.rotate_vec3(Vec3f(0, 1, 0))
+        var corner = List[Vec3f]()
+        for i in range(36):
+            corner.append(Vec3f(3, -2, 5) * cell + q.rotate_vec3(Vec3f(Float32(i % 6), 0, Float32(i // 6)) * cell))
+        var soup = Soup()
+        for i in range(25):
+            var k = i // 5 * 6 + i % 5
+            soup.add(corner[k], corner[k + 1], corner[k + 6])
+            soup.add(corner[k + 1], corner[k + 7], corner[k + 6])
+        var mesh = PhysicsMesh.empty()
+        assert_equal(soup.build(mesh), MESH_OK)
+        for i in range(3000):
+            # A point of an inner edge: along a row, along a column, or on a diagonal
+            var k = (1 + Int(r.between(0, 2.99))) * 6 + 1 + Int(r.between(0, 2.99))
+            var a = corner[k + 6] if i % 3 == 2 else corner[k]
+            var b = corner[k + 6] if i % 3 == 1 else corner[k + 1]
+            var target = a + (b - a) * r.between(0, 1)
+            var origin = target + (up * 2 + r.point(0.5)) * (2 * cell)
+            var hit = -1
+            _ = mesh_ray(mesh, origin, (target - origin).normalized(), 100, hit)
+            assert_true(hit >= 0)
+        physics_mesh_destroy(mesh, free)
 
 
 def bends(soup: Soup) raises -> Tuple[Int, Int, Int]:
@@ -228,7 +273,7 @@ def test_bad_lists_are_refused() raises:
     soup.add(Vec3f(0, 0, 0), Vec3f(0, 0, 1), Vec3f(1, 0, 0))
     assert_equal(soup.build(mesh), MESH_OK)
     assert_equal(mesh.triangle_count, 1)
-    assert_equal(physics_mesh_raycast(mesh, Vec3f(0.2, 1, 0.2), Vec3f(0, -1, 0), 5).body_handle, 1)
+    assert_equal(Int(mesh.triangles()[].over[3]), 1)  # Its place in the list
     physics_mesh_destroy(mesh, free)
     soup.indices[4] = 99
     assert_equal(soup.build(mesh), MESH_INVALID)
@@ -582,9 +627,9 @@ def test_a_moving_mesh_carries_and_queries_meet_it() raises:
     var down = physics_raycast(w, Vec3f(0, 3, 0.8), Vec3f(0, -1, 0), 9)
     assert_equal(down.user_entity_id, 7)
     assert_almost_equal(down.distance, 3 - p.y, atol=1e-4)
-    var ball = physics_spherecast(w, Vec3f(0, 3, 0.8), Vec3f(0, -1, 0), 0.25, 9)
-    assert_equal(ball.user_entity_id, 7)
-    assert_almost_equal(ball.distance, 2.75 - p.y, atol=1e-4)
+    var ball = physics_sweep_sphere(w, Vec3f(0, 3, 0.8), Vec3f(0, -6, 0.8), 0.25)
+    assert_equal(ball.body, lift)
+    assert_almost_equal(ball.toi, (2.75 - p.y) / 9, atol=1e-4)
     var man = physics_sweep_capsule(w, Vec3f(0, 3, 0.8), Vec3f(0, -3, 0.8), 0.1, 0.3)
     assert_almost_equal(man.toi, (2.6 - p.y) / 6, atol=1e-4)
     assert_almost_equal(man.point.y, p.y, atol=1e-4)

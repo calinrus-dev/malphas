@@ -206,15 +206,6 @@ def ecs_register_typed[T: Copyable & Deinitable](
     return cid
 
 
-def ecs_register_cold[T: Copyable & Deinitable](
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: Optional[FreePagesFn] = None,
-) -> Int:
-    """Registers component T explicitly into STORAGE_TABLE_COLD sibling chunks with full PlanarSchema[T] metadata."""
-    return ecs_register_typed[T](world, alloc_fn, free_fn, STORAGE_TABLE_COLD)
-
-
 def ecs_set_typed[T: Copyable & Deinitable](
     mut world: EcsWorld,
     alloc_fn: AllocPagesFn,
@@ -352,32 +343,6 @@ def ecs_get_typed[T: Copyable & Deinitable](
                 z_p[unsafe_offset=i] = 0
             return True
     return False
-
-
-@always_inline
-def ecs_set_cold[T: Copyable & Deinitable](
-    mut world: EcsWorld,
-    alloc_fn: AllocPagesFn,
-    free_fn: FreePagesFn,
-    entity_id: UInt64,
-    comp_id: Int,
-    val: T,
-) -> Bool:
-    if comp_id < 64 or comp_id >= MAX_COMPONENTS or world.comp_descs()[unsafe_offset=comp_id].storage_kind != STORAGE_TABLE_COLD:
-        return False
-    return ecs_set_typed[T](world, alloc_fn, free_fn, entity_id, comp_id, val)
-
-
-@always_inline
-def ecs_get_cold[T: Copyable & Deinitable](
-    world: EcsWorld,
-    entity_id: UInt64,
-    comp_id: Int,
-    mut out_val: T,
-) -> Bool:
-    if comp_id < 64 or comp_id >= MAX_COMPONENTS or world.comp_descs()[unsafe_offset=comp_id].storage_kind != STORAGE_TABLE_COLD:
-        return False
-    return ecs_get_typed[T](world, entity_id, comp_id, out_val)
 
 
 def ecs_get_inherited[T: Copyable & Deinitable](

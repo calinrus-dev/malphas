@@ -9,23 +9,11 @@ from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true, assert_almost_equal, TestSuite
 from math.vec import TILE_WIDTH, TileF32
 from math.xform import sincos_tile_fast
-from ecs.planar_meta import EcsColdTag, PersistedComponent, PlanarView, RenamedComponent, has_struct_annotation
-from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND
-from ecs.typed_views import (
-    EcsStatus,
-    StorageClass,
-    UiColorTag,
-    UiReadOnlyTag,
-    ecs_for_each_planar,
-    ecs_for_each_planar_ctx,
-    planar_col_named,
-    planar_field_index,
-    planar_load_tile_named,
-    planar_read_row,
-    planar_span_named,
-    planar_store_tile_named,
-    planar_write_row,
+from ecs.planar_meta import (
+    EcsColdTag, PersistedComponent, RenamedComponent, UiColorTag, UiReadOnlyTag, has_struct_annotation,
 )
+from ecs.registry import COMP_FLAG_RETIRED, COMP_FLAG_SHARED, COMP_FLAG_UNBOUND
+from ecs.typed_views import StorageClass
 from ecs.types import (
     AllocPagesFn,
     FreePagesFn,
@@ -121,7 +109,6 @@ from ecs.access import (
     Without,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_make_query_typed,
 )
 from ecs.world import (
     EcsWorld,
@@ -131,7 +118,6 @@ from ecs.world import (
     SNAP_FLAG_HAS_SCHEMAS,
     Cold,
     PlanarSchema,
-    PlanarView,
     verify_ecs_layouts,
     ecs_world_init,
     ecs_world_reset,
@@ -152,15 +138,11 @@ from ecs.world import (
     ecs_get_telemetry,
     ecs_transition_component,
     ecs_register_typed,
-    ecs_register_cold,
     ecs_set_typed,
     ecs_get_typed,
-    ecs_set_cold,
-    ecs_get_cold,
-    ecs_arch_planar_view,
+    ecs_get_planar_leaf_ptr,
     ecs_get_comp_name,
     ecs_get_component_field_range,
-    ecs_make_query_cache_256,
     ecs_propagate_waves,
     ecs_register_relation,
     ecs_reparent,
@@ -259,10 +241,6 @@ struct PrefabStats(TrivialRegisterPassable):
     var faction: UInt64
 
 
-struct UnregComp(TrivialRegisterPassable):
-    var v: UInt32
-
-
 def _poison_free(ptr: OpaquePointer[MutUntrackedOrigin], size: UInt64) abi("C"):
     """Scribbles freed pages so any use-after-free read yields 0xAB garbage."""
     var bytes = Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(ptr))
@@ -293,8 +271,11 @@ def _comp_name_str(world: EcsWorld, cid: Int) -> String:
     return out
 
 
-def _matches(world: EcsWorld, query: QueryCache) -> List[Int]:
-    """Archetypes that a query with these masks visits."""
+def _matches(world: EcsWorld, required: UInt64) -> List[Int]:
+    """Archetypes that a query for these core components visits."""
+    var query = QueryCache.create_256(
+        CompMask256.from_lo(required), CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB), CompMask256.zero(), 0
+    )
     var found = List[Int]()
     for i in range(Int(world.archetype_count)):
         if archetype_matches(world.archetypes()[unsafe_offset=i], query):
@@ -370,7 +351,7 @@ def test_default_velocity_integration() raises:
 
 
 # =========================================================================
-# 2. STORAGE_TABLE_PLANAR_SOA, PlanarView[T], Reflection, GPU Layout 10M
+# 2. STORAGE_TABLE_PLANAR_SOA, Reflection, GPU Layout 10M
 # =========================================================================
 def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
     # A. 1-field wrapper struct MUST NOT collapse to DTYPE_OPAQUE_POD
@@ -409,7 +390,7 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
     assert_equal(gpu10m.total_blocks_64, UInt32(410_000_000 >> 6))
 
     # E. Runtime STORAGE_TABLE_PLANAR_SOA lifecycle: register, FieldDesc dotted paths,
-    #    chunk promotion (8 -> 64 -> 512), PlanarView[T] 64B-aligned AVX2 tiles,
+    #    chunk promotion (8 -> 64 -> 512), 64B-aligned AVX2 tiles,
     #    swap-remove, archetype transition, and binary snapshot roundtrip!
     var w = EcsWorld.empty()
     assert_equal(ecs_world_init(w, _standalone_alloc, 2048, _standalone_free), Int32(0))
@@ -462,21 +443,15 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
 
     # All 80 entities must live in promoted 512-cap slab with 100% intact data!
     var r0 = w.entities()[unsafe_offset=Int(entity_index(eids[0]))]
-    var arch = w.archetypes()[unsafe_offset=Int(r0.archetype_idx)]
     assert_equal(slab_header(r0.slab_ptr)[].entity_capacity, UInt16(512))
     assert_equal(slab_header(r0.slab_ptr)[].entity_count, UInt16(80))
 
-    # PlanarView[RigidState]: verify 64B alignment on every leaf & 1-instruction AVX2 SIMD tile edit!
-    var pv = ecs_arch_planar_view[RigidState](arch, r0.slab_ptr, cid_rs)
-    assert_true(pv.is_valid())
+    # Every leaf has a 64B-aligned column of its own, which takes a tile edit.
     for lf in range(10):
-        assert_equal(Int(pv.leaf_col_addrs[lf]) & 63, 0)
-    var t_px = pv.load_f32_tile(0, 0)
-    var t_vx = pv.load_f32_tile(3, 0)
-    pv.store_f32_tile(0, 0, t_px + t_vx * TileF32(10.0))
-    assert_almost_equal(pv.col_f32(0)[unsafe_offset=5], Float32(15.0), atol=1e-5)
-    assert_almost_equal(pv.col_ptr[DType.float64](7)[unsafe_offset=79], Float64(49.5), atol=1e-6)
-    assert_equal(pv.col_u32(8)[unsafe_offset=79], UInt32(0x1000 + 79))
+        assert_equal(Int(ecs_get_planar_leaf_ptr(w, eids[0], cid_rs, lf)) & 63, 0)
+    var px = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(w, eids[0], cid_rs, 0)))
+    var vx = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(w, eids[0], cid_rs, 3)))
+    px.unsafe_store(0, px.unsafe_load[width=TILE_WIDTH](0) + vx.unsafe_load[width=TILE_WIDTH](0) * TileF32(10.0))
 
     # Swap-remove middle entity (eids[10]): tail entity (eids[79]) moves into row 10 with ALL 10 leaves intact!
     assert_true(ecs_despawn(w, eids[10]))
@@ -518,7 +493,7 @@ def test_standalone_planar_soa_reflection_and_gpu_layout() raises:
 
 
 # =========================================================================
-# 3. Compile-Time AccessSpec & Typed Query Masks
+# 3. Compile-Time AccessSpec
 # =========================================================================
 def test_standalone_access_spec() raises:
     # Compile-time disjointness & aliasing detection
@@ -531,28 +506,6 @@ def test_standalone_access_spec() raises:
     comptime assert not access_is_disjoint[Mut[WrapHealth], Mut[WrapHealth]]()
     assert_disjoint_access[Read[CoreTransform], Mut[CoreVelocity], Mut[WrapHealth]]()
 
-    var w = EcsWorld.empty()
-    assert_equal(ecs_world_init(w, _standalone_alloc, 512, _standalone_free), Int32(0))
-    var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
-    var cid_bf = ecs_register_typed[BoolFlags](w, _standalone_alloc, _standalone_free)
-
-    # Typed query builder
-    var qc = ecs_make_query_typed[Read[CoreTransform], With[WrapHealth], Without[BoolFlags]](w, 0)
-    var inc = CompMask256(qc.include_lo, qc.include_hi, qc.include_w2, qc.include_w3)
-    var exc = CompMask256(qc.exclude_lo, qc.exclude_hi, qc.exclude_w2, qc.exclude_w3)
-    assert_true(inc.has(0))
-    assert_true(inc.has(cid_hp))
-    assert_true(exc.has(cid_bf))
-    assert_true(exc.has(5))  # COMP_PREFAB (bit 5) auto-excluded!
-    assert_true(exc.has(6))  # COMP_DISABLED (bit 6) auto-excluded!
-
-    # Unregistered required component matches nothing (never silently matches all)
-    for _ in range(5):
-        _ = ecs_spawn_archetype(w, _standalone_alloc, _standalone_free, COMP_TRANSFORM, 0, INVALID_ENTITY, 0.0, 0.0, 0.0)
-    assert_true(len(_matches(w, ecs_make_query_typed[Read[CoreTransform]](w, 0))) > 0)
-    assert_equal(len(_matches(w, ecs_make_query_typed[Read[CoreTransform], Read[UnregComp]](w, 1))), 0)
-    ecs_world_destroy(w, _standalone_free)
-
 
 # =========================================================================
 # 4. Unfragmented Lazy Prefabs (`(IsA, Prefab)` + COW Override + Depth-8 Chain)
@@ -561,7 +514,7 @@ def test_standalone_unfragmented_prefabs() raises:
     var w = EcsWorld.empty()
     assert_equal(ecs_world_init(w, _standalone_alloc, 2048, _standalone_free), Int32(0))
     var cid_hp = ecs_register_typed[WrapHealth](w, _standalone_alloc, _standalone_free)
-    var cid_stats = ecs_register_cold[PrefabStats](w, _standalone_alloc, _standalone_free)
+    var cid_stats = ecs_register_typed[PrefabStats](w, _standalone_alloc, _standalone_free, STORAGE_TABLE_COLD)
 
     # Create 2 distinct prefabs (base + elite inheriting from base)
     var pm = CompMask256.zero()
@@ -575,8 +528,8 @@ def test_standalone_unfragmented_prefabs() raises:
     ecs_set_local_pos(w, pref_elite, 10.0, 20.0, 30.0)
     assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, pref_base, cid_hp, WrapHealth(100.0)))
     assert_true(ecs_set_typed[WrapHealth](w, _standalone_alloc, _standalone_free, pref_elite, cid_hp, WrapHealth(500.0)))
-    assert_true(ecs_set_cold[PrefabStats](w, _standalone_alloc, _standalone_free, pref_base, cid_stats, PrefabStats(25.0, 50, 0xA1)))
-    assert_true(ecs_set_cold[PrefabStats](w, _standalone_alloc, _standalone_free, pref_elite, cid_stats, PrefabStats(90.0, 250, 0xE2)))
+    assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, pref_base, cid_stats, PrefabStats(25.0, 50, 0xA1)))
+    assert_true(ecs_set_typed(w, _standalone_alloc, _standalone_free, pref_elite, cid_stats, PrefabStats(90.0, 250, 0xE2)))
 
     # Instantiate 64 from base and 64 from elite -> MUST land in the SAME 1 unfragmented archetype!
     var b_eids = List[UInt64](capacity=64)
@@ -637,7 +590,7 @@ def test_standalone_unfragmented_prefabs() raises:
     assert_equal(st_deep.xp_reward, UInt32(50))
 
     # Default query excludes COMP_PREFAB entities (sees only 129 instances, not the 7 prefabs!)
-    var visited = _matches(w, ecs_make_query_cache_256(w, 0, CompMask256.from_lo(COMP_TRANSFORM)))
+    var visited = _matches(w, COMP_TRANSFORM)
     assert_equal(len(visited), 2)
     for aidx in visited:
         assert_equal(w.archetypes()[unsafe_offset=aidx].comp_mask & COMP_PREFAB, UInt64(0))
@@ -717,7 +670,7 @@ def test_standalone_residency_names_reset_and_exact_handles() raises:
     slab_col_f32(r_gpu.slab_ptr, 3)[unsafe_offset=Int(r_gpu.row_in_slab)] = 10.0
     w.archetypes()[unsafe_offset=Int(r_gpu.archetype_idx)].residency = RESIDENCY_GPU_SWARM
 
-    var visited = _matches(w, ecs_make_query_cache_256(w, 0, CompMask256.from_lo(COMP_TRANSFORM | COMP_VELOCITY)))
+    var visited = _matches(w, COMP_TRANSFORM | COMP_VELOCITY)
     assert_equal(len(visited), 1)
     assert_equal(visited[0], Int(r_cpu.archetype_idx))
 
@@ -910,29 +863,11 @@ struct Kin13(TrivialRegisterPassable):
     var id: UInt32
 
 
-def _sweep_kin13_add_vx(view: PlanarView[Kin13]):
-    var xs = planar_span_named[Kin13, "x", DType.float32](view)
-    var vxs = planar_span_named[Kin13, "vx", DType.float32](view)
-    for t in range(view.full_tiles()):
-        var xt = planar_load_tile_named[Kin13, "x", DType.float32](view, t)
-        var vt = planar_load_tile_named[Kin13, "vx", DType.float32](view, t)
-        planar_store_tile_named[Kin13, "x", DType.float32](view, t, xt + vt)
-    for row in range(view.full_tiles() * TILE_WIDTH, Int(view.entity_count)):
-        xs[row] = xs[row] + vxs[row]
-
-
-def _sweep_kin13_count(view: PlanarView[Kin13], mut total: Int):
-    total += Int(view.entity_count)
-
-
-def test_mojo_13_typed_views_spans_and_annotations() raises:
+def test_storage_codes_and_annotations() raises:
     # 1. Enum codes
     assert_equal(StorageClass.planar_soa.to_u8(), STORAGE_TABLE_PLANAR_SOA)
     assert_equal(StorageClass.table_cold.to_u8(), STORAGE_TABLE_COLD)
     assert_equal(StorageClass.sparse_set.to_u8(), STORAGE_SPARSE_SET)
-    assert_true(EcsStatus.from_code(0) == EcsStatus.ok)
-    assert_true(EcsStatus.from_code(-1) == EcsStatus.invalid_entity)
-    assert_true(EcsStatus.from_code(-4) == EcsStatus.corrupt_snapshot)
 
     # 2. Annotation detection & automatic Cold routing
     assert_true(has_struct_annotation[AnnotatedColdMeta, EcsColdTag]())
@@ -947,44 +882,6 @@ def test_mojo_13_typed_views_spans_and_annotations() raises:
     assert_equal(world.comp_descs()[unsafe_offset=cold_cid].storage_kind, STORAGE_TABLE_COLD)
     assert_equal(world.comp_descs()[unsafe_offset=kin_cid].storage_kind, STORAGE_TABLE_PLANAR_SOA)
 
-    # 3. Named field index, Span, SIMD tile load/store, and field_ref scatter/gather
-    assert_equal(planar_field_index[Kin13, "x"](), 0)
-    assert_equal(planar_field_index[Kin13, "vx"](), 1)
-    assert_equal(planar_field_index[Kin13, "id"](), 2)
-
-    var mask = CompMask256.zero()
-    mask = mask.with_bit(kin_cid)
-    for i in range(10):
-        var e = ecs_spawn_dynamic_archetype_256(world, _standalone_alloc, _standalone_free, mask.w0, mask.w1, mask.w2, mask.w3)
-        assert_true(e != INVALID_ENTITY)
-        var rec = world.entities()[unsafe_offset=Int(entity_index(e))]
-        var arch = world.archetypes()[unsafe_offset=Int(rec.archetype_idx)]
-        var pv = ecs_arch_planar_view[Kin13](arch, rec.slab_ptr, kin_cid)
-        assert_true(pv.is_valid())
-        planar_write_row[Kin13](pv, Int(rec.row_in_slab), Kin13(Float32(i), Float32(2.5), UInt32(100 + i)))
-
-    ecs_for_each_planar[Kin13, _sweep_kin13_add_vx](world, kin_cid)
-    var seen_rows = 0
-    ecs_for_each_planar_ctx[Kin13, Int, _sweep_kin13_count](world, kin_cid, seen_rows)
-    assert_equal(seen_rows, 10)
-
-    # Check both SIMD tile rows (0..7) and tail rows (8..9) via field_ref read
-    var archs = world.archetypes()
-    for ai in range(Int(world.archetype_count)):
-        var arch = archs[unsafe_offset=ai]
-        var slot = arch.find_blob_slot(UInt8(kin_cid))
-        if slot < 0:
-            continue
-        var pv = ecs_arch_planar_view[Kin13](arch, arch.head_slab_ptr, kin_cid)
-        var xs = planar_span_named[Kin13, "x", DType.float32](pv)
-        assert_equal(len(xs), 10)
-        for row in range(10):
-            var out_k = Kin13(0.0, 0.0, 0)
-            planar_read_row[Kin13](pv, row, out_k)
-            assert_almost_equal(out_k.x, Float32(row) + Float32(2.5), atol=1e-5)
-            assert_almost_equal(xs[row], out_k.x, atol=1e-5)
-            assert_equal(out_k.id, UInt32(100 + row))
-    _ = planar_col_named[Kin13, "x", DType.float32]
     ecs_world_destroy(world, _standalone_free)
 
 

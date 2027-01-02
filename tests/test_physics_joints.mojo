@@ -233,24 +233,6 @@ def test_spring_sag_and_first_dip() raises:
         assert_true(4 - lowest > Float32(0.04) and 4 - lowest < Float32(0.0448))
 
 
-def test_projection_assembles_and_lets_joints_sleep() raises:
-    var w, bank = rig(0)
-    var wall = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 2, 0), Vec3f(0.1, 0.1, 0.1)))
-    var arm = physics_spawn_body(w, box(Vec3f(1, 2, 0), Vec3f(0.2, 0.1, 0.1), 1))
-    var k = physics_joint_add(bank, JOINT_HINGE, wall, arm, Vec3f(0, 0, 0), Vec3f(-1, 0, 0))
-    physics_solve_joints(w, bank, DT)
-    var flags = w.u32_col(w.off_flags)
-    var idx = body_handle_index(arm)
-    flags[unsafe_offset=idx] |= BODY_FLAG_SLEEPING
-    physics_solve_joints(w, bank, DT)
-    assert_true(physics_is_sleeping(w, arm))
-    w.f32_col(w.off_px)[unsafe_offset=idx] = 1.2
-    w.f32_col(w.off_py)[unsafe_offset=idx] = 2.1
-    physics_solve_joints(w, bank, DT, 8)
-    assert_false(physics_is_sleeping(w, arm))
-    assert_true(_gap(w, bank, Int(k)) < Float32(1e-4))
-
-
 def test_dead_bodies_drop_their_joints_and_free_the_slot() raises:
     var w, bank = rig(0)
     var gone = physics_spawn_body(w, box(Vec3f(2, 0, 0), Vec3f(0.1, 0.1, 0.1), 1))

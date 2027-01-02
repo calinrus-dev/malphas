@@ -20,8 +20,8 @@ For caller-owned storage, query `physics_world_required_bytes(max_bodies)` and p
 
 ## Main Exports
 
-- Rigid-body world and shapes: `PhysicsWorld`, `BodyDesc`, `BodyKind`, `ShapeKind`, `ColliderShape` (`SphereShape`, `BoxShape`, `CapsuleShape`, `PlaneShape`), `PhysicsHull` (`physics_hull_build`, `physics_spawn_hull`), `PhysicsMesh` (`physics_mesh_build`, `physics_spawn_mesh`), `BODY_FLAG_CCD`.
-- Queries and character motion: `physics_body_of`, `RaycastHit`, `SweepHit`, `physics_spherecast`, `physics_sweep_capsule`, `physics_sweep_sphere`, `physics_mesh_raycast`, `physics_trimesh_raycast`, `CharacterConfig`, `CharacterState`, `physics_move_character`.
+- Rigid-body world and shapes: `PhysicsWorld`, `BodyDesc`, `ColliderShape` (`SphereShape`, `BoxShape`, `CapsuleShape`, `PlaneShape`), `PhysicsHull` (`physics_hull_build`, `physics_spawn_hull`), `PhysicsMesh` (`physics_mesh_build`, `physics_spawn_mesh`), `BODY_FLAG_CCD`.
+- Queries and character motion: `physics_body_of`, `physics_raycast`, `RaycastHit`, `SweepHit`, `physics_sweep_capsule`, `physics_sweep_sphere`, `CharacterConfig`, `CharacterState`, `physics_move_character`.
 - Constraints, determinism and snapshots: `PhysicsJoint`, `PhysicsJointBank` (fixed, distance, hinge, slider), `physics_joint_bank_grow`, `physics_joint_set_axis`, `physics_joint_set_spring`, `physics_joint_remove`, `physics_snapshot_bytes`, `physics_snapshot_save`, `physics_snapshot_load`.
 - Batched simulation: `VectorizedWorld`, `ActionKind`, `OBS_PER_BODY`, `ACT_PER_BODY`, `physics_batch_init`, `physics_batch_destroy`.
 

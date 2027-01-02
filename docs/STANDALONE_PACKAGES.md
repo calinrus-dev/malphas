@@ -1,10 +1,10 @@
 # Standalone Mojo Packages and SDK
 
-Malphas ships 16 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror`) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
+Malphas ships 15 standalone Mojo 1.3.0 packages that compile and run with zero dependency on the editor, runtime hosts, Vulkan, Python, or OS stdlib I/O. Every package is checked in isolation by `pixi run test-standalone` (at `-O0` and `-O3` with `--Werror`) and exported as compiled `.mojoc` libraries and a source archive by `pixi run build-packages`.
 
 Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared libraries (`libmalphas_ecs.so`, `libmalphas_physics.so`, and `libmalphas_nav.so`) with C11, Python (NumPy/ctypes/DLPack), and Rust bindings in [`sdk/`](../sdk/README.md). The ECS and physics C ABI also builds to standalone WebAssembly (`wasm32`) via [`sdk/wasm/`](../sdk/wasm/README.md).
 
-## Package Catalog (16 Packages)
+## Package Catalog (15 Packages)
 
 ### Core Data and Math
 
@@ -20,11 +20,10 @@ Three packages (`ecs`, `physics`, and `nav`) also export freestanding C11 shared
 | Package (`import`) | Source | Requires | Guide | Targets | Scope |
 | --- | --- | --- | --- | --- | --- |
 | `malphas_physics` (`physics`) | [`packages/physics/`](../packages/physics/) | `math` | [README](../packages/physics/README.md) | Mojo, C11, Python, Rust, WASM | SoA 3D rigid bodies, convex hulls, static triangle meshes, CCD, joints, character controller, `VectorizedWorld` |
-| `malphas_animation` (`animation`) | [`packages/animation/`](../packages/animation/) | `math` | [README](../packages/animation/README.md) | Mojo | Skeletons/IBM, SIMD skinning, 1D/2D blendspaces, inertialization, state machine, 2-bone/look-at IK, ragdoll blending |
+| `malphas_animation` (`animation`) | [`packages/animation/`](../packages/animation/) | `math` | [README](../packages/animation/README.md) | Mojo | Skeletons/IBM, SIMD skinning, 1D blendspaces, inertialization, state machine, 2-bone/look-at IK, ragdoll blending |
 | `malphas_nav` (`nav`) | [`packages/nav/`](../packages/nav/) | `math` | [README](../packages/nav/README.md) | Mojo, C11, Python, Rust | Walkable grid baked from AABBs and terrain heights, dynamic obstacles, integer A* with string pulling, caller-owned crowd avoidance |
 | `malphas_behavior` (`behavior`) | [`packages/behavior/`](../packages/behavior/) | `math` | [README](../packages/behavior/README.md) | Mojo | Shared flat behavior trees with per-agent runtime and halt notifications, and typed blackboards |
-| `malphas_tween` (`tween`) | [`packages/tween/`](../packages/tween/) | `math` | [README](../packages/tween/README.md) | Mojo | Easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop and slow motion |
-| `malphas_net` (`net`) | [`packages/net/`](../packages/net/) | `math` | [README](../packages/net/README.md) | Mojo | Bit reader/writer, quantized entity delta snapshots, interest areas, input rollback, packet links with selective ACKs (no socket I/O) |
+| `malphas_tween` (`tween`) | [`packages/tween/`](../packages/tween/) | `math` | [README](../packages/tween/README.md) | Mojo | Easing curves, closed-form damped springs, fixed-capacity `TweenPool` |
 | `malphas_procgen` (`procgen`) | [`packages/procgen/`](../packages/procgen/) | `math` | [README](../packages/procgen/README.md) | Mojo | Seeded PCG32, SIMD gradient/simplex/value/Worley noise, fractals, heightfields, Catmull-Rom splines, Poisson scatter |
 
 ### Audio, HUD and Rendering Foundations
@@ -46,20 +45,20 @@ Layer 0 (no internal dependencies):
   math, vfs, input, ui (Stolas), phx_audio (Phoenix)
 
 Layer 1 (depends only on math):
-  ecs, physics, animation, sirius, nav, hud, tween, foley, behavior, net, procgen
+  ecs, physics, animation, sirius, nav, hud, tween, foley, behavior, procgen
 
 Forbidden inside all packages/:
   modules/*, runtime/*, pal/*, Python interop, OS stdlib I/O
 ```
 
-Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `procgen` generates the terrain of the `samples/procgen_nav_terrain/` project. `net` is verified by its standalone test suite and does not have an engine-runtime consumer yet. The native renderer compiles its frame graph in `pal/vk_graph.c`.
+Current runtime adoption note: `math`, `ecs`, `vfs`, `input`, `physics`, `animation`, `sirius`, `ui`, `phx_audio`, `foley`, `hud`, `tween`, `nav` (`NavGrid`/`nav_find_path`), and `behavior` are wired into engine modules or the playable slice (`samples/playable_slice/`). `procgen` generates the terrain of the `samples/procgen_nav_terrain/` project. The native renderer compiles its frame graph in `pal/vk_graph.c`.
 
 ## Consuming Packages
 
 ### From Mojo
 
 ```bash
-# Run isolated compilation and unit tests across all 16 packages
+# Run isolated compilation and unit tests across all 15 packages
 pixi run test-standalone
 
 # Build .mojoc artifacts and the standalone source archive

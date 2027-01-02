@@ -2,8 +2,7 @@
 
 from std.math import isfinite
 from abi.host import SkinDesc
-from animation.cues import AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
-from animation.curves import WRAP_CLAMP, WRAP_LOOP
+from animation.cues import WRAP_CLAMP, WRAP_LOOP, AnimCue, AnimCueTrack, CueKind, collect_cues_in_step
 from anim_runtime.skin_anim_graph import skin_get_clip_desc, skin_graph_rate
 from anim_runtime.skin_runtime import SkinRuntime, _graph_at, _has_pose, skin_runtime_advance, skin_runtime_get_slot
 from ecs import Entity, World

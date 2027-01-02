@@ -115,7 +115,7 @@ BLOCK_LAYOUTS = {
 
 CORE_PACKAGES = frozenset({
     "math", "ecs", "physics", "animation", "input", "sirius", "vfs",
-    "nav", "net", "procgen", "behavior", "foley", "tween", "hud",
+    "nav", "procgen", "behavior", "foley", "tween", "hud",
 })
 
 # Copies of the version in pixi.toml. Tools hold a literal because an installed bundle does not ship that file.

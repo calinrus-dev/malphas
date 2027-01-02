@@ -96,11 +96,6 @@ PILLARS: dict[str, dict[str, tuple[str, ...]]] = {
         "tests": ("test_behavior_", "test_gameplay_", "test_tween_", "test_hud_"),
         "e2e_dirs": ("samples/playable_slice",),
     },
-    "net": {
-        "dirs": ("packages/net",),
-        "tests": ("test_net_",),
-        "e2e_dirs": (),
-    },
     "procgen": {
         "dirs": ("packages/procgen",),
         "tests": ("test_procgen_",),
@@ -389,10 +384,10 @@ def check_baseline_integrity(current: dict, head_baseline: dict, base_baseline: 
     for pillar, base_p in base_pillars.items():
         head_p = head_pillars.get(pillar)
         cur_p = cur_pillars.get(pillar)
+        if cur_p is None:  # Its package is gone.
+            continue
         if head_p is None:
             errors.append(f"AUDIT-001 pillar.{pillar}: pillar removed from baseline JSON.")
-            continue
-        if cur_p is None:
             continue
         if head_p.get("R", 0.0) < min(base_p.get("R", 0.0), cur_p.get("R", 0.0)):
             errors.append(

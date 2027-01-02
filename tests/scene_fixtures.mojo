@@ -135,6 +135,11 @@ def disk_write(path: String, data: List[UInt8]) raises:
     _ = external_call["close", Int32](fd)
 
 
+def put_u32[o: MutOrigin](data: Span[UInt8, o], at: Int, value: UInt32):
+    for i in range(4):
+        data[at + i] = UInt8((value >> UInt32(8 * i)) & 0xFF)
+
+
 def disk_remove_dir(dir: String, files: List[String]):
     for f in files:
         var c = dir + "/" + f + "\0"

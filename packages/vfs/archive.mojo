@@ -54,26 +54,6 @@ enum VfsStatus(TrivialRegisterPassable, Equatable):
         return vfs_status_from_i32(rc)
 
 
-enum MpakEntryMode(TrivialRegisterPassable, Equatable):
-    """Typed `.mpak` payload storage mode mirroring `MPAK_ENTRY_FLAG_*`."""
-
-    case raw
-    case compressed
-
-    @always_inline
-    def to_u32(self) -> UInt32:
-        match self:
-            case MpakEntryMode.raw: return MPAK_ENTRY_FLAG_RAW
-            case MpakEntryMode.compressed: return MPAK_ENTRY_FLAG_COMPRESSED
-
-    @staticmethod
-    @always_inline
-    def from_u32(flags: UInt32) -> Self:
-        if (flags & MPAK_ENTRY_FLAG_COMPRESSED) != 0:
-            return MpakEntryMode.compressed
-        return MpakEntryMode.raw
-
-
 def vfs_status_from_i32(rc: Int32) -> VfsStatus:
     match rc:
         case 0: return VfsStatus.ok
@@ -119,8 +99,6 @@ comptime MPAK_ENTRY_FLAG_COMPRESSED: UInt32 = 1
 
 
 @always_inline
-def vfs_align_up_8(v: UInt64) -> UInt64: return (v + 7) & ~UInt64(7)
-@always_inline
 def vfs_round_page_4k(v: UInt64) -> UInt64: return (v + 4095) & ~UInt64(4095)
 @always_inline
 def _vfs_ptr[T: AnyType](addr: UInt64) -> Pointer[T, MutUntrackedOrigin]:
@@ -135,13 +113,6 @@ def vfs_copy_bytes(dst_addr: UInt64, src_addr: UInt64, byte_len: UInt64):
     if byte_len == 0 or dst_addr == 0 or src_addr == 0:
         return
     unsafe_memcpy(dest=_vfs_ptr[UInt8](dst_addr), src=_vfs_ptr_imm[UInt8](src_addr), count=Int(byte_len))
-@always_inline
-def vfs_zero_bytes(dst_addr: UInt64, byte_len: UInt64):
-    if byte_len == 0 or dst_addr == 0:
-        return
-    var dst = _vfs_ptr[UInt8](dst_addr)
-    for i in range(Int(byte_len)):
-        dst[unsafe_offset=i] = 0
 # One unaligned little-endian load or store per field. Byte-wise forms stay byte-wise in the editor core,
 # which is lowered at -O0.
 @always_inline
@@ -175,13 +146,6 @@ def vfs_fnv1a_64_span[o: ImmOrigin](data: Span[UInt8, o]) -> UInt64:
 
 
 @always_inline
-def vfs_rd_u16_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt16]:
-    if off < 0 or off + 2 > len(data):
-        return None
-    return bitcast[DType.uint16, 1](data.unsafe_ptr().unsafe_load[width=2](off))
-
-
-@always_inline
 def vfs_rd_u32_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UInt32]:
     if off < 0 or off + 4 > len(data):
         return None
@@ -193,22 +157,6 @@ def vfs_rd_u64_span[o: ImmOrigin](data: Span[UInt8, o], off: Int) -> Optional[UI
     if off < 0 or off > len(data) - 8:
         return None
     return bitcast[DType.uint64, 1](data.unsafe_ptr().unsafe_load[width=8](off))
-
-
-@always_inline
-def vfs_wr_u16_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt16) -> Bool:
-    if off < 0 or off + 2 > len(data):
-        return False
-    data.unsafe_ptr().unsafe_store(off, bitcast[DType.uint8, 2](val))
-    return True
-
-
-@always_inline
-def vfs_wr_u32_span[o: MutOrigin](data: Span[UInt8, o], off: Int, val: UInt32) -> Bool:
-    if off < 0 or off + 4 > len(data):
-        return False
-    data.unsafe_ptr().unsafe_store(off, bitcast[DType.uint8, 4](val))
-    return True
 
 
 @always_inline
@@ -246,18 +194,6 @@ struct MpakTocEntry(TrivialRegisterPassable):
         return Self(0, 0, 0, 0, 0)
 
 @fieldwise_init
-struct MpakSlice(TrivialRegisterPassable):
-    var data_ptr: UInt64
-    var size: UInt64
-    var kind: UInt32
-    var flags: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, 0, 0)
-
-@fieldwise_init
 struct MpakReader(TrivialRegisterPassable):
     var base_ptr: UInt64
     var total_size: UInt64
@@ -280,160 +216,6 @@ struct MpakReader(TrivialRegisterPassable):
             return None
         var start = Int(entry.data_offset)
         return buf[start : start + Int(entry.data_size)]
-
-@fieldwise_init
-struct MpakWriter(TrivialRegisterPassable):
-    var out_buf_ptr: UInt64
-    var out_cap: UInt64
-    var write_pos: UInt64
-    var toc_scratch_ptr: UInt64
-    var toc_scratch_bytes: UInt64
-    var entry_count: UInt32
-    var max_entries: UInt32
-    var flags: UInt32
-    var active: UInt32
-
-    @staticmethod
-    @always_inline
-    def empty() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0)
-
-
-def _sift_down_toc(entries: Pointer[MpakTocEntry, MutUntrackedOrigin], start: Int, end: Int):
-    var root = start
-    while True:
-        var child = root * 2 + 1
-        if child > end:
-            break
-        var sw = root
-        if entries[unsafe_offset=sw].path_hash < entries[unsafe_offset=child].path_hash:
-            sw = child
-        if child + 1 <= end and entries[unsafe_offset=sw].path_hash < entries[unsafe_offset=child + 1].path_hash:
-            sw = child + 1
-        if sw == root:
-            break
-        var tmp = entries[unsafe_offset=root]
-        entries[unsafe_offset=root] = entries[unsafe_offset=sw]
-        entries[unsafe_offset=sw] = tmp
-        root = sw
-
-
-def _heapsort_toc(entries: Pointer[MpakTocEntry, MutUntrackedOrigin], count: Int):
-    if count <= 1:
-        return
-    var start = (count - 2) // 2
-    while start >= 0:
-        _sift_down_toc(entries, start, count - 1)
-        start -= 1
-    var end = count - 1
-    while end > 0:
-        var tmp = entries[unsafe_offset=end]
-        entries[unsafe_offset=end] = entries[unsafe_offset=0]
-        entries[unsafe_offset=0] = tmp
-        end -= 1
-        _sift_down_toc(entries, 0, end)
-
-
-def mpak_write_begin(
-    mut w: MpakWriter, out_buf: Pointer[UInt8, MutUntrackedOrigin], out_cap: UInt64,
-    max_entries: UInt32, alloc_fn: VfsAllocFn, flags: UInt32 = MPAK_FLAG_NONE,
-) -> Int32:
-    w = MpakWriter.empty()
-    var out_addr = UInt64(Int(out_buf))
-    if out_addr == 0:
-        return VFS_ERR_NULL
-    if out_cap < MPAK_HEADER_BYTES:
-        return VFS_ERR_CAPACITY
-    if max_entries > MPAK_MAX_ENTRIES:
-        return VFS_ERR_OVERFLOW
-    var scratch_ptr: UInt64 = 0
-    var scratch_bytes: UInt64 = 0
-    if max_entries > 0:
-        scratch_bytes = vfs_round_page_4k(UInt64(max_entries) * MPAK_TOC_ENTRY_BYTES)
-        var mem = alloc_fn(scratch_bytes, 64)
-        if not mem:
-            return VFS_ERR_ALLOC
-        scratch_ptr = UInt64(Int(mem.value()))
-        vfs_zero_bytes(scratch_ptr, scratch_bytes)
-    w = MpakWriter(out_addr, out_cap, MPAK_HEADER_BYTES, scratch_ptr, scratch_bytes, 0, max_entries, flags, 1)
-    return VFS_OK
-
-
-def mpak_write_abort(mut w: MpakWriter, free_fn: VfsFreeFn):
-    if w.toc_scratch_ptr != 0 and w.toc_scratch_bytes > 0:
-        free_fn(_vfs_ptr[NoneType](w.toc_scratch_ptr), w.toc_scratch_bytes)
-    w = MpakWriter.empty()
-
-
-def mpak_write_add_entry(
-    mut w: MpakWriter, path_hash: UInt64, kind: UInt32, entry_flags: UInt32,
-    data_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], data_size: UInt64,
-) -> Int32:
-    if w.active == 0:
-        return VFS_ERR_NULL
-    if w.entry_count >= w.max_entries:
-        return VFS_ERR_CAPACITY
-    if data_size > 0 and not data_ptr:
-        return VFS_ERR_NULL
-    var aligned_off = vfs_align_up_8(w.write_pos)
-    if aligned_off < w.write_pos or aligned_off > w.out_cap:
-        return VFS_ERR_OVERFLOW
-    if data_size > w.out_cap - aligned_off:
-        return VFS_ERR_CAPACITY
-    if aligned_off > w.write_pos:
-        vfs_zero_bytes(w.out_buf_ptr + w.write_pos, aligned_off - w.write_pos)
-    if data_size > 0:
-        vfs_copy_bytes(w.out_buf_ptr + aligned_off, UInt64(Int(data_ptr.value())), data_size)
-    var toc = _vfs_ptr[MpakTocEntry](w.toc_scratch_ptr)
-    toc[unsafe_offset=Int(w.entry_count)] = MpakTocEntry(path_hash, aligned_off, data_size, kind, entry_flags)
-    w.entry_count += 1
-    w.write_pos = aligned_off + data_size
-    return VFS_OK
-
-
-def mpak_write_add_entry_path(
-    mut w: MpakWriter, path: String, kind: UInt32, entry_flags: UInt32,
-    data_ptr: Optional[Pointer[UInt8, ImmAnyOrigin]], data_size: UInt64,
-) -> Int32:
-    return mpak_write_add_entry(w, vfs_fnv1a_64_span(path.as_bytes()), kind, entry_flags, data_ptr, data_size)
-
-
-def mpak_write_finish(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes: UInt64) -> Int32:
-    out_total_bytes = 0
-    if w.active == 0:
-        return VFS_ERR_NULL
-    var count = Int(w.entry_count)
-    var toc_offset = vfs_align_up_8(w.write_pos)
-    var toc_bytes = UInt64(count) * MPAK_TOC_ENTRY_BYTES
-    if toc_offset < w.write_pos or toc_offset > w.out_cap or toc_bytes > w.out_cap - toc_offset:
-        mpak_write_abort(w, free_fn)
-        return VFS_ERR_CAPACITY
-    var out_u8 = _vfs_ptr[UInt8](w.out_buf_ptr)
-    if toc_offset > w.write_pos:
-        vfs_zero_bytes(w.out_buf_ptr + w.write_pos, toc_offset - w.write_pos)
-    if count > 0:
-        var toc = _vfs_ptr[MpakTocEntry](w.toc_scratch_ptr)
-        _heapsort_toc(toc, count)
-        for i in range(1, count):
-            if toc[unsafe_offset=i].path_hash == toc[unsafe_offset=i - 1].path_hash:
-                mpak_write_abort(w, free_fn)
-                return VFS_ERR_DUPLICATE
-        vfs_copy_bytes(w.out_buf_ptr + toc_offset, w.toc_scratch_ptr, toc_bytes)
-    var total_size = toc_offset + toc_bytes
-    var toc_csum = vfs_fnv1a_64_bytes(out_u8.unsafe_offset(Int(toc_offset)), Int(toc_bytes))
-    vfs_wr_u64_le(out_u8, 0, MPAK_MAGIC)
-    vfs_wr_u32_le(out_u8, 8, MPAK_VERSION)
-    vfs_wr_u32_le(out_u8, 12, w.flags)
-    vfs_wr_u32_le(out_u8, 16, w.entry_count)
-    vfs_wr_u32_le(out_u8, 20, 0)
-    vfs_wr_u64_le(out_u8, 24, toc_offset)
-    vfs_wr_u64_le(out_u8, 32, MPAK_HEADER_BYTES)
-    vfs_wr_u64_le(out_u8, 40, total_size)
-    vfs_wr_u64_le(out_u8, 48, toc_csum)
-    vfs_wr_u64_le(out_u8, 56, 0)
-    out_total_bytes = total_size
-    mpak_write_abort(w, free_fn)
-    return VFS_OK
 
 
 @always_inline
@@ -488,7 +270,7 @@ def mpak_open(buf_ptr: Pointer[UInt8, ImmAnyOrigin], buf_len: UInt64, mut out_re
             return VFS_ERR_CORRUPT
         if e.data_offset < data_offset or e.data_offset > total_size:
             return VFS_ERR_OVERFLOW
-        if (e.data_offset & 7) != 0:  # parsers cast payloads, and both writers align them
+        if (e.data_offset & 7) != 0:  # parsers cast payloads, and the baker aligns them
             return VFS_ERR_CORRUPT
         if e.data_size > total_size - e.data_offset:
             return VFS_ERR_TRUNCATED
@@ -516,23 +298,6 @@ def mpak_find_hash(reader: MpakReader, path_hash: UInt64, mut out_entry: MpakToc
         else:
             hi = mid - 1
     return VFS_ERR_NOT_FOUND
-
-
-def mpak_read_slice_hash(reader: MpakReader, path_hash: UInt64, mut out_slice: MpakSlice) -> Int32:
-    out_slice = MpakSlice.empty()
-    var entry = MpakTocEntry.empty()
-    var rc = mpak_find_hash(reader, path_hash, entry)
-    if rc != VFS_OK:
-        return rc
-    if entry.data_offset > reader.total_size or entry.data_size > reader.total_size - entry.data_offset:
-        return VFS_ERR_OVERFLOW
-    var ptr = reader.base_ptr + entry.data_offset if entry.data_size > 0 else reader.base_ptr
-    out_slice = MpakSlice(ptr, entry.data_size, entry.kind, entry.flags)
-    return VFS_OK
-
-
-def mpak_read_slice(reader: MpakReader, path: String, mut out_slice: MpakSlice) -> Int32:
-    return mpak_read_slice_hash(reader, vfs_fnv1a_64_span(path.as_bytes()), out_slice)
 
 
 def mpak_entry_at(reader: MpakReader, index: UInt32, mut out_entry: MpakTocEntry) -> Int32:
@@ -578,27 +343,6 @@ def mpak_unload_io(free_fn: VfsFreeFn, mut alloc_ptr: UInt64, mut alloc_bytes: U
     alloc_ptr = 0; alloc_bytes = 0
 
 
-def mpak_write_begin_span[o: MutOrigin](
-    mut w: MpakWriter, out_buf: Span[UInt8, o], max_entries: UInt32,
-    alloc_fn: VfsAllocFn, flags: UInt32 = MPAK_FLAG_NONE,
-) -> VfsStatus:
-    var p = out_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    return vfs_status_from_i32(mpak_write_begin(w, p, UInt64(len(out_buf)), max_entries, alloc_fn, flags))
-
-
-def mpak_write_add_span[o: ImmOrigin](
-    mut w: MpakWriter, path: String, kind: UInt32, mode: MpakEntryMode, data: Span[UInt8, o],
-) -> VfsStatus:
-    var opt_p: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
-    if len(data) > 0:
-        opt_p = data.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
-    return vfs_status_from_i32(mpak_write_add_entry_path(w, path, kind, mode.to_u32(), opt_p, UInt64(len(data))))
-
-
-def mpak_write_finish_status(mut w: MpakWriter, free_fn: VfsFreeFn, mut out_total_bytes: UInt64) -> VfsStatus:
-    return vfs_status_from_i32(mpak_write_finish(w, free_fn, out_total_bytes))
-
-
 def mpak_open_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_reader: MpakReader) -> VfsStatus:
     if len(buf) == 0:
         out_reader = MpakReader.empty()
@@ -610,4 +354,3 @@ def mpak_open_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_reader: MpakReader
 def verify_mpak_layouts():
     comptime assert size_of[MpakHeader]() == 64, "MpakHeader must be 64 bytes"
     comptime assert size_of[MpakTocEntry]() == 32, "MpakTocEntry must be 32 bytes"
-    comptime assert size_of[MpakSlice]() == 24, "MpakSlice must be 24 bytes"

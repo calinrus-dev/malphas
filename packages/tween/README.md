@@ -1,6 +1,6 @@
 # `malphas_tween` (`packages/tween`)
 
-Standalone freestanding Mojo 1.3.0 motion library (depends only on `math`): easing curves, closed-form damped springs, fixed-capacity `TweenPool`, timelines, hit stop, and slow-motion time scaling.
+Standalone freestanding Mojo 1.3.0 motion library (depends only on `math`): easing curves, closed-form damped springs and a fixed-capacity `TweenPool`.
 
 ## Quick Start
 
@@ -19,9 +19,9 @@ recoil.advance(0.0, Spring(frequency_hz=6.0, damping_ratio=0.5).step(dt_s))
 
 ## Main Exports
 
-- Easing (`ease.mojo`): `Ease`, `CubicBezier`, `ease`, `ease_tile`.
-- Pools and timelines (`pool.mojo`): `TweenPool[capacity]`, `TweenDesc`, `TweenHandle`, `TweenEvent`, `Timeline` (`append[capacity]`, `join[capacity]`), `TimeScaleController`, `REPEAT_FOREVER`.
-- Damped springs (`spring.mojo`): `Spring`, `SpringStep`, `SpringFloat`, `SpringVec3`, `SpringQuat`, `springs_advance`.
+- Easing (`ease.mojo`): `Ease`, `ease`, `ease_tile`.
+- Pool (`pool.mojo`): `TweenPool[capacity]`, `TweenDesc`, `TweenHandle`, `TweenEvent`, `REPEAT_FOREVER`.
+- Damped springs (`spring.mojo`): `Spring`, `SpringStep`, `SpringFloat`.
 
 ## Test and Build
 

@@ -19,16 +19,12 @@ from math.xform import Quat
 from .dynamics import (
     WARM_ERROR, Motion, load_displacement, load_inv_inertia, load_motion, load_orientation, state_row, store_motion,
 )
-from .inertia import SymMat3f, integrate_quat, rotation_vector
+from .inertia import SymMat3f
 from .jobs import CrewPtr, LoopArgs
 from .joint_bank import (
-    JOINT_DISTANCE, JOINT_FIXED, JOINT_HINGE, JOINT_SLIDER, MIN_LENGTH, JointBlock, JointState, PhysicsJoint,
-    PhysicsJointBank, TreeSpan, joint_bodies, joints_at,
+    JOINT_HINGE, MIN_LENGTH, JointBlock, JointState, PhysicsJoint, PhysicsJointBank, TreeSpan, joint_bodies, joints_at,
 )
-from .joint_ops import (
-    _angular_error, _bend, _gyro_acceleration, _joint_block, _line_normal, _place_anchors, _refresh, _shift, _turn_between,
-    _turned_from,
-)
+from .joint_ops import _bend, _gyro_acceleration, _refresh, _shift
 from .joint_strips import cut_strips
 from .joint_tiles import (
     SPIN_KEPT2, aim_joint_tiles, fill_joint_tiles, pose_joint_tiles, relax_joint_tiles, warm_joint_tiles,
@@ -36,16 +32,11 @@ from .joint_tiles import (
 from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, is_line, settle_drives
 from .tree_order import order_trees
 from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
-from .types import BODY_FLAG_DIRTY_OUT, BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, _f32_finite
-from .world import (
-    PhysicsWorld, _refresh_body_aabb, _store_vec3, _wake_index, body_inv_inertia, body_quat, load_vec3,
-)
+from .types import BODY_FLAG_SLEEPING
+from .world import PhysicsWorld, body_quat
 
 comptime JOINT_HERTZ: Float32 = 30.0
 comptime JOINT_GRAIN: Int = 32  # Joints that one block sets up
-# `physics_solve_joints` leaves a sleeping body alone below these errors.
-comptime JOINT_REST_GAP: Float32 = 1e-3     # m, rad
-comptime JOINT_REST_SPEED: Float32 = 1e-2   # m/s, rad/s
 
 
 @always_inline
@@ -361,130 +352,3 @@ def _strike_tree(world: PhysicsWorld, bank: PhysicsJointBank, tree: TreeSpan, no
     var blow = world.u32_col(world.arrays.mark)
     for n in range(Int(tree.node), Int(tree.node_end)):
         blow[unsafe_offset=Int(bank.node_bodies()[unsafe_offset=n])] = now
-
-
-@always_inline
-def _world_inv_inertia(world: PhysicsWorld, idx: Int, q: Quat) -> SymMat3f:
-    var i = body_inv_inertia(world, idx)
-    var x = q.rotate_vec3(Vec3f(1.0, 0.0, 0.0))
-    var y = q.rotate_vec3(Vec3f(0.0, 1.0, 0.0))
-    var z = q.rotate_vec3(Vec3f(0.0, 0.0, 1.0))
-    return SymMat3f(
-        x.x * x.x * i.x + y.x * y.x * i.y + z.x * z.x * i.z,
-        x.y * x.y * i.x + y.y * y.y * i.y + z.y * z.y * i.z,
-        x.z * x.z * i.x + y.z * y.z * i.y + z.z * z.z * i.z,
-        x.x * x.y * i.x + y.x * y.y * i.y + z.x * z.y * i.z,
-        x.x * x.z * i.x + y.x * y.z * i.y + z.x * z.z * i.z,
-        x.y * x.z * i.x + y.y * y.z * i.y + z.y * z.z * i.z,
-    )
-
-
-@fieldwise_init
-struct _Pose(TrivialRegisterPassable):
-    """Position, orientation and motion of one body read from the SoA columns."""
-    var p: Vec3f
-    var q: Quat
-    var m: Motion
-    var i: SymMat3f
-
-
-def _read_pose(world: PhysicsWorld, idx: Int) -> _Pose:
-    var q = body_quat(world, idx)
-    return _Pose(
-        load_vec3(world, world.off_px, world.off_py, world.off_pz, idx),
-        q,
-        Motion(
-            load_vec3(world, world.off_vx, world.off_vy, world.off_vz, idx),
-            load_vec3(world, world.off_wx, world.off_wy, world.off_wz, idx),
-            world.f32_col(world.off_inv_mass)[unsafe_offset=idx],
-        ),
-        _world_inv_inertia(world, idx, q),
-    )
-
-
-def _write_pose(mut world: PhysicsWorld, idx: Int, s: _Pose):
-    if (world.u32_col(world.off_flags)[unsafe_offset=idx] & BODY_FLAG_DYNAMIC) == 0:
-        return
-    _store_vec3(world, idx, world.off_px, world.off_py, world.off_pz, s.p)
-    _store_vec3(world, idx, world.off_vx, world.off_vy, world.off_vz, s.m.v)
-    _store_vec3(world, idx, world.off_wx, world.off_wy, world.off_wz, s.m.w)
-    world.f32_col(world.off_qx)[unsafe_offset=idx] = s.q.x
-    world.f32_col(world.off_qy)[unsafe_offset=idx] = s.q.y
-    world.f32_col(world.off_qz)[unsafe_offset=idx] = s.q.z
-    world.f32_col(world.off_qw)[unsafe_offset=idx] = s.q.w
-    world.u32_col(world.off_flags)[unsafe_offset=idx] |= BODY_FLAG_DIRTY_OUT
-    _refresh_body_aabb(world, idx)
-
-
-def physics_solve_joints(mut world: PhysicsWorld, bank: PhysicsJointBank, dt: Float32, iterations: Int = 4):
-    """Projects joint errors out of positions and velocities without advancing time.
-
-    For assembling a mechanism, after teleports, or when bodies are stepped without their joint
-    bank. `stiffness` is the fraction of the position error removed per iteration. Momentum is
-    conserved. A sleeping joint within JOINT_REST_GAP and JOINT_REST_SPEED is left asleep. Sliders and
-    limits wait for the next step.
-    """
-    if world.storage_ptr == 0 or bank.joints_ptr == 0 or not _f32_finite(dt) or dt <= Float32(0.0):
-        return
-    var js = bank.joints()
-    var ss = bank.states()
-    var flags = world.u32_col(world.off_flags)
-    for it in range(max(iterations, 1)):
-        for i in range(bank.joint_count):
-            var k = i if it % 2 == 0 else bank.joint_count - 1 - i
-            var j = js[unsafe_offset=k]
-            var a, b, moves = joint_bodies(world, bank, k)
-            if not moves or j.kind == JOINT_SLIDER:
-                continue
-            var pa = _read_pose(world, a)
-            var pb = _read_pose(world, b)
-            var s = ss[unsafe_offset=k]
-            _capture_reference(j, s, pa.q, pb.q)
-            ss[unsafe_offset=k] = s
-            var anchor_a = Vec3f(j.anchor_ax, j.anchor_ay, j.anchor_az)
-            var anchor_b = Vec3f(j.anchor_bx, j.anchor_by, j.anchor_bz)
-            var axis = Vec3f(j.axis_x, j.axis_y, j.axis_z)
-            var axis_b = s.reference.conjugate().rotate_vec3(axis)
-            var asleep = ((flags[unsafe_offset=a] | flags[unsafe_offset=b]) & BODY_FLAG_SLEEPING) != 0
-
-            # Position first, then velocity at the corrected pose
-            for stage in range(2):
-                var ra = pa.q.rotate_vec3(anchor_a)
-                var rb = pb.q.rotate_vec3(anchor_b)
-                var gap = (pb.p - pa.p) + rb - ra
-                var ua = pa.q.rotate_vec3(axis)
-                var block = _joint_block(j, pa.m.inv_m, pb.m.inv_m, pa.i, pb.i, ra, rb, gap, ua)
-                var slip = (pb.m.v + pb.m.w.cross(rb)) - (pa.m.v + pa.m.w.cross(ra))
-                var spin = pb.m.w - pa.m.w
-                if stage == 1:
-                    var f, t = _impulse(block, slip, spin)
-                    _apply(pa.m, pb.m, pa.i, pb.i, ra, rb, f, t)
-                    continue
-                var turn = _angular_error(j, s.reference, pa.q, pb.q, ua, pb.q.rotate_vec3(axis_b))
-                if block.line > Float32(0.0):
-                    gap = block.normal * (gap.dot(block.normal) - j.rest_length)
-                    slip = block.normal * slip.dot(block.normal)
-                    spin = Vec3f(0.0, 0.0, 0.0)
-                elif j.kind == JOINT_HINGE:
-                    spin = spin - ua * spin.dot(ua)
-                elif j.kind == JOINT_DISTANCE:
-                    spin = Vec3f(0.0, 0.0, 0.0)
-                if asleep:
-                    if (
-                        max(gap.length_sq(), turn.length_sq()) <= JOINT_REST_GAP * JOINT_REST_GAP
-                        and max(slip.length_sq(), spin.length_sq()) <= JOINT_REST_SPEED * JOINT_REST_SPEED
-                    ):
-                        break
-                    _wake_index(world, a)
-                    _wake_index(world, b)
-                    asleep = False
-                var f, t = _impulse(block, gap * j.stiffness, turn * j.stiffness)
-                pa.p = pa.p - f * pa.m.inv_m
-                pb.p = pb.p + f * pb.m.inv_m
-                pa.q = integrate_quat(pa.q, pa.i.mul(ra.cross(f) + t), Float32(-1.0))
-                pb.q = integrate_quat(pb.q, pb.i.mul(rb.cross(f) + t), Float32(1.0))
-                pa.i = _world_inv_inertia(world, a, pa.q)
-                pb.i = _world_inv_inertia(world, b, pb.q)
-            if not asleep:
-                _write_pose(world, a, pa)
-                _write_pose(world, b, pb)

@@ -23,7 +23,7 @@ from scene.scene_components import (
     Collider, SceneLight,
 )
 from scene.scene_refs import ROLE_MOVE, ROLE_SPIN, AuthoredMeshRef, SceneRoleBindings, ecs_get_authored_mesh, ecs_resolve_role
-from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, name_scene, run, use_project
+from scene_fixtures import disk_io, disk_read, disk_remove_dir, disk_temp_dir, disk_write, name_scene, put_u32, run, use_project
 from sim_runtime import LogText, ProjectIo, SystemsTick, sim_load_mscene, sim_restart_authored, sim_world_destroy
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
 from test_workbench_inspect import _check
@@ -31,8 +31,8 @@ from test_workbench_inspector import _send, _tool
 from test_workbench_scene_safety import assert_saved_animation
 from vfs.archive import vfs_fnv1a_64_span
 from vfs.vfs import (
-    MSCENE_FLAG_FIELD_TABLE, VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK,MsceneCamera, MsceneView, mscene_load_span, vfs_rd_u32_span,
-    vfs_wr_u32_span, vfs_wr_u64_span,
+    MSCENE_FLAG_FIELD_TABLE, VFS_ERR_ALLOC, VFS_ERR_CORRUPT, VFS_OK, MsceneCamera, MsceneView, mscene_load, vfs_rd_u32_span,
+    vfs_wr_u64_span,
 )
 from workbench.app import editor_world_destroy, editor_world_init
 from workbench.commands import (
@@ -168,10 +168,15 @@ def _three_with[T: Copyable & Deinitable](mut s: EditorWorldState, mut f: FrameS
         assert_true(s.ecs.remove[Marked](e) and s.ecs.remove[Passing](e))
 
 
+def _view(file: List[UInt8]) raises -> MsceneView:
+    var view = MsceneView.empty()
+    assert_equal(mscene_load(file.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](), UInt64(len(file)), view), VFS_OK)
+    return view
+
+
 def _schema(file: List[UInt8], hash: UInt64) raises -> Optional[Tuple[Int, Int, String]]:
     """Id, size and name of the entry with a hash."""
-    var view = MsceneView.empty()
-    assert_true(mscene_load_span(Span(file), view).is_ok())
+    var view = _view(file)
     for i in range(view.header.schema_count):
         var entry = view.schema_at(i).value()
         if entry.schema_hash == hash:
@@ -224,8 +229,7 @@ def check_first_release(mut f: FrameState, dir: String) raises:
     var roles = _schema(raw, 0x4588A2E076F373A7).value()
     assert_equal(mesh[1], 8)
     assert_equal(roles[1], 128)
-    var view = MsceneView.empty()
-    assert_true(mscene_load_span(Span(raw), view).is_ok())
+    var view = _view(raw)
     assert_equal(view.header.field_count, UInt32(0))
     assert_equal(vfs_rd_u32_span(Span(raw), Int(view.header.payload_offset) + 24).value() & 0x20, UInt32(0))
     disk_write(dir + "/main.mscene", raw)
@@ -238,7 +242,7 @@ def check_first_release(mut f: FrameState, dir: String) raises:
     editor_world_destroy(s, _test_free_pages)
 
     var saved = disk_read(dir + "/main.mscene")
-    assert_true(mscene_load_span(Span(saved), view).is_ok())
+    view = _view(saved)
     assert_true((view.header.flags & MSCENE_FLAG_FIELD_TABLE) != 0)
     for i in range(view.header.schema_count):
         var entry = view.schema_at(i).value()
@@ -606,8 +610,7 @@ def check_refused(mut f: FrameState, dir: String) raises:
     _ = s.ecs.add_tag[Marked](Entity.from_raw(s.selected_entity_id))
     assert_true(run(s, f, CMD_SAVE_SCENE))
     var good = disk_read(dir + "/open.mscene")
-    var view = MsceneView.empty()
-    assert_true(mscene_load_span(Span(good), view).is_ok())
+    var view = _view(good)
     var payload = Int(view.header.payload_offset)
     var end = payload + Int(view.header.payload_size)
     # The bit of a tag without an entry: the first archetype follows the 32 bytes of the snapshot header.
@@ -623,7 +626,7 @@ def check_refused(mut f: FrameState, dir: String) raises:
     var count = s.ecs.entity_count()
     for case_ in cases:
         var bad = good.copy()
-        _ = vfs_wr_u32_span(Span(bad), case_[0], case_[1])
+        put_u32(Span(bad), case_[0], case_[1])
         _ = vfs_wr_u64_span(Span(bad), 88, vfs_fnv1a_64_span(Span(bad)[96:end].as_imm()))
         var covered = bad.copy()
         covered.resize(96, 0)
@@ -651,7 +654,7 @@ def check_refused(mut f: FrameState, dir: String) raises:
     var empty = good.copy()
     empty.resize(payload, 0)
     for at in [12, 68, 80, 84]:
-        _ = vfs_wr_u32_span(Span(empty), at, 0)
+        put_u32(Span(empty), at, 0)
     _ = vfs_wr_u64_span(Span(empty), 88, vfs_fnv1a_64_span(Span(empty)[96:].as_imm()))
     disk_write(dir + "/open.mscene", empty)
     var w = World.empty()

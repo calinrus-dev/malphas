@@ -17,11 +17,11 @@ from ecs.slab import (
 )
 from ecs.archetype import (
     INVALID_ENTITY, DEFAULT_MAX_ENTITIES, MAX_ARCHETYPES, ARCH_HASH_SLOTS, MAX_WORLD_HOOKS,
-    MAX_DEPTH_LEVELS, MAX_OBSERVERS, MAX_QUERY_CACHE_MATCHES, MAX_QUERY_CACHES,
+    MAX_DEPTH_LEVELS, MAX_OBSERVERS,
     MAX_WORKERS, CMDS_PER_WORKER, CMD_PAYLOAD_BYTES_PER_WORKER,
     OBS_ON_ADD, OBS_ON_REMOVE, OBS_ON_SET, HOOK_MASK_DYN_SENTINEL,
     ObserverFn, WorldHookFn, HierarchyNode, EntityRecord, WorldHookEntry, Archetype,
-    DeferredCommand, ObserverEntry, QueryCache, make_entity_id, entity_index,
+    DeferredCommand, ObserverEntry, make_entity_id, entity_index,
     entity_generation, verify_archetype_layouts,
 )
 from ecs.core_components import CORE_FIELD_COUNT, _init_core_comp_metadata
@@ -197,11 +197,6 @@ struct EcsWorld(Movable):
     @always_inline
     def arena_blocks(self) -> Pointer[UInt64, MutUntrackedOrigin]:
         return self._pool[UInt64](OFF_ARENA_BLOCKS)
-
-    @always_inline
-    def query_scratch(self, slot: Int) -> UInt64:
-        var clamped = slot if slot >= 0 and slot < MAX_QUERY_CACHES else (slot & (MAX_QUERY_CACHES - 1))
-        return self.archetypes_ptr + UInt64(OFF_QUERY_SCRATCH + clamped * MAX_QUERY_CACHE_MATCHES * 2)
 
     @always_inline
     def worker_cmd_count_ptr(self, worker_id: Int) -> Pointer[UInt32, MutUntrackedOrigin]:
@@ -502,18 +497,8 @@ def _release_unused_entity_slot(mut world: EcsWorld, idx: UInt32):
 
 
 # =========================================================================
-# Query Cache & Reactive Observers / Component Lifecycle Hooks
+# Reactive Observers / Component Lifecycle Hooks
 # =========================================================================
-def ecs_make_query_cache_256(
-    world: EcsWorld,
-    slot: Int,
-    include: CompMask256,
-    exclude: CompMask256 = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB),
-    any_of: CompMask256 = CompMask256.zero(),
-) -> QueryCache:
-    return QueryCache.create_256(include, exclude, any_of, world.query_scratch(slot))
-
-
 def ecs_register_observer_comp_id(
     mut world: EcsWorld,
     comp_id: Int,

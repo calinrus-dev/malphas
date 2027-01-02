@@ -86,7 +86,6 @@ from ecs.world_core import (
     ecs_register_world_hook,
     ecs_advance_epoch,
     ecs_is_alive,
-    ecs_make_query_cache_256,
     verify_ecs_layouts,
 )
 from ecs.world_storage import (
@@ -101,7 +100,6 @@ from ecs.world_storage import (
     ecs_register_event_channel,
     ecs_send_event,
     ecs_events_swap_frame,
-    ecs_read_events,
     ecs_set_sparse_component,
     ecs_get_sparse_component,
     ecs_remove_sparse_component,
@@ -149,24 +147,12 @@ from ecs.world_snapshot import (
 )
 from ecs.planar_meta import (
     EcsColdTag,
-    has_struct_annotation,
-)
-from ecs.typed_views import (
-    EcsStatus,
-    StorageClass,
     UiAngleTag,
     UiColorTag,
     UiReadOnlyTag,
-    ecs_for_each_planar,
-    ecs_for_each_planar_ctx,
-    planar_col_named,
-    planar_field_index,
-    planar_load_tile_named,
-    planar_read_row,
-    planar_span_named,
-    planar_store_tile_named,
-    planar_write_row,
+    has_struct_annotation,
 )
+from ecs.typed_views import StorageClass
 from ecs.world_runtime import (
     ecs_ensure_cmd_buffers,
     ecs_cmd_push_worker,
@@ -174,7 +160,6 @@ from ecs.world_runtime import (
     ecs_cmd_push_sparse_worker,
     ecs_cmd_push_relation_worker,
     ecs_cmd_push_event_worker,
-    ecs_cmd_push,
     ecs_cmd_flush,
     ecs_world_reset,
     ecs_get_telemetry,
@@ -185,17 +170,10 @@ from ecs.world_runtime import (
 from ecs.planar_meta import (
     Cold,
     GpuPlanarLayoutDesc,
-    SoATileView,
-    PlanarView,
     PlanarSchema,
     schema_hash_of,
     is_cold_type,
     leaf_dtype_code,
-    slab_load_blob_f32_tile,
-    slab_store_blob_f32_tile,
-    ecs_arch_blob_view,
-    ecs_arch_cold_view,
-    ecs_arch_planar_view,
 )
 from ecs.world_basis import KeepScale, LocalRotation, WorldBasis, ecs_basis_component
 from ecs.world_rotation import (
@@ -205,11 +183,8 @@ from ecs.world_rotation import (
 from ecs.planar_typed import (
     ecs_get_planar_fast,
     ecs_register_typed,
-    ecs_register_cold,
     ecs_set_typed,
     ecs_get_typed,
-    ecs_set_cold,
-    ecs_get_cold,
     ecs_get_inherited,
 )
 from ecs.access import (
@@ -236,7 +211,6 @@ from ecs.access import (
     Opt,
     access_is_disjoint,
     assert_disjoint_access,
-    ecs_make_query_typed,
 )
 from ecs.handle import (
     ChildOf,
@@ -248,7 +222,6 @@ from ecs.handle import (
     EventIter,
     EventWriter,
     OnDeletePolicy,
-    RelationId,
     Res,
     ResMut,
     Sparse,
@@ -265,7 +238,6 @@ from ecs.views import (
     ReadSlab,
     ReadTile,
 )
-from ecs.planar_views import add_col_4x, copy_col_4x, fma_col_4x, scale_col_4x
 from ecs.api import (
     EventReader,
     Query,

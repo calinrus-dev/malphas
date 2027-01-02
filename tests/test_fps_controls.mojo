@@ -1,4 +1,5 @@
-"""The CONTROLS screen of samples/fps_integration rebinds keys and gamepad buttons, and reads the settings of v0.8.0."""
+"""The CONTROLS screen of samples/fps_integration rebinds keys and gamepad buttons, and reads the settings of v0.8.0. An older save
+of the run is refused."""
 
 from std.ffi import external_call
 from std.memory import OpaquePointer
@@ -13,6 +14,7 @@ from input import (
 from scene.scene_runtime import scene_world_init
 from sim_runtime import GAMEPLAY_ACTION_JUMP
 from systems.controls import ACTION_FIRE, ACTION_RESTART, Bound, Controls
+from systems.run import Run
 
 
 def _alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
@@ -80,6 +82,20 @@ def test_a_row_takes_a_button_and_keeps_its_key() raises:
         _press(world, bound, 1, INPUT_EVENT_GAMEPAD_BTN, button)
         assert_equal(bound.waiting, 1)
     world.destroy_in_place()
+
+
+def test_a_save_from_before_the_waves_is_refused() raises:
+    """Its `fps.run` has 23 bytes, one fewer than now. The engine drops a state that reads past its end."""
+    var page = _alloc(64, 64).value()
+    var bytes = page.unsafe_bitcast[UInt8]()
+    var data = StateWriter(bytes, 64, 0)
+    Run().save(data)
+    assert_equal(data.size, 24)
+    for size in [24, 23]:
+        var reader = StateReader(bytes, size, True)
+        _ = Run(reader)
+        assert_equal(reader.ok, size == 24)
+    _free(page, 64)
 
 
 def main() raises:

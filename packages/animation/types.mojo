@@ -72,19 +72,6 @@ struct BoneTransform(Copyable, Movable, TrivialRegisterPassable):
         )
 
 
-@fieldwise_init
-struct RootMotionDelta(Copyable, Movable, TrivialRegisterPassable):
-    """Root bone motion over an interval, in the root's frame at its start (see `anim_extract_root_motion`)."""
-    var delta_pos: Vec3f
-    var delta_rot: Quat
-    var valid: Bool
-
-    @staticmethod
-    @always_inline
-    def zero() -> Self:
-        return Self(Vec3f(0.0, 0.0, 0.0), Quat.identity(), False)
-
-
 struct PoseBuffer(Copyable, Movable):
     """Zero-heap fixed-capacity local bone pose buffer (up to `MAX_ANIM_BONES`)."""
     var bones: Array[BoneTransform, MAX_ANIM_BONES]

@@ -14,8 +14,8 @@ from ecs.registry import (
     STORAGE_TABLE_PLANAR_SOA,
     STORAGE_SPARSE_SET,
     CompMask256,
+    EVENT_CHANNEL_CAP,
     EventRecord,
-    EventReader,
     FieldDesc,
 )
 from ecs.sparse_rel import (
@@ -73,6 +73,7 @@ from ecs.archetype import (
     CMD_SET_SPARSE,
     CMD_SPAWN,
     DeferredCommand,
+    QueryCache,
     archetype_matches,
     entity_index,
     entity_generation,
@@ -113,6 +114,7 @@ from ecs.world import (
     ecs_add_basis,
     ecs_basis_component,
     ecs_get_planar_fast,
+    ecs_get_planar_leaf_ptr,
     ecs_frame,
     ecs_get_rotation,
     ecs_has_component,
@@ -136,17 +138,9 @@ from ecs.world import (
     PlanarSchema,
     schema_hash_of,
     is_cold_type,
-    slab_load_blob_f32_tile,
-    slab_store_blob_f32_tile,
-    ecs_arch_blob_view,
-    ecs_arch_cold_view,
-    ecs_arch_planar_view,
     ecs_register_typed,
-    ecs_register_cold,
     ecs_set_typed,
     ecs_get_typed,
-    ecs_set_cold,
-    ecs_get_cold,
     ecs_get_comp_name,
     ecs_get_component_field_range,
     ecs_instantiate_prefab,
@@ -170,11 +164,9 @@ from ecs.world import (
     ecs_get_telemetry,
     ecs_has_relation,
     ecs_is_alive,
-    ecs_make_query_cache_256,
     ecs_propagate_waves,
     ecs_query_relation_sources,
     ecs_query_relation_targets,
-    ecs_read_events,
     ecs_register_component,
     ecs_register_event_channel,
     ecs_register_relation,
@@ -1685,12 +1677,12 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
         assert_equal(Int(gpu_desc.leaf_byte_offset(i)) & 63, 0)
     assert_true(gpu_desc.total_chunk_bytes >= UInt64(512 * size_of[StressKinematics]()))
 
-    # C. Typed registration (auto STORAGE_TABLE_PLANAR_SOA), FieldDesc introspection, lazy Cold sibling, PlanarView[T]
+    # C. Typed registration (auto STORAGE_TABLE_PLANAR_SOA), FieldDesc introspection, lazy Cold sibling
     var ecs = EcsWorld.empty()
     assert_equal(ecs_world_init(ecs, _stress_alloc, 2048, _stress_free), Int32(0))
 
     var cid_kin = ecs_register_typed[StressKinematics](ecs, _stress_alloc, _stress_free)
-    var cid_inv = ecs_register_cold[StressInventoryCold](ecs, _stress_alloc, _stress_free)
+    var cid_inv = ecs_register_typed[StressInventoryCold](ecs, _stress_alloc, _stress_free, STORAGE_TABLE_COLD)
     var cid_cold_auto = ecs_register_typed[Cold[StressInventoryCold]](ecs, _stress_alloc, _stress_free)
     assert_true(cid_kin >= 64 and cid_inv > cid_kin and cid_cold_auto > cid_inv)
     assert_equal(ecs.comp_descs()[unsafe_offset=cid_kin].storage_kind, STORAGE_TABLE_PLANAR_SOA)
@@ -1736,23 +1728,14 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
     # Still zero cold slab allocated after 16 hot typed writes!
     assert_equal(slab_header(rec0.slab_ptr)[].cold_slab_ptr, UInt64(0))
 
-    # Verify PlanarView[StressKinematics] true 1-instruction AVX2 SIMD tiles AND SoATileView compatibility!
-    var arch_kin = ecs.archetypes()[unsafe_offset=Int(rec0.archetype_idx)]
-    var p_view = ecs_arch_planar_view[StressKinematics](arch_kin, rec0.slab_ptr, cid_kin)
-    assert_true(p_view.is_valid())
-    assert_equal(p_view.entity_count, UInt32(16))
+    # Each leaf has a 64B-aligned column. A tile of one is eight rows of that field.
     for lf in range(8):
-        assert_equal(Int(p_view.leaf_col_addrs[lf]) & 63, 0)
-    var t0_x = p_view.load_f32_tile(0, 0)
+        assert_equal(Int(ecs_get_planar_leaf_ptr(ecs, eids[0], cid_kin, lf)) & 63, 0)
+    var xs = _leaf_f32(ecs, eids[0], cid_kin, 0)
+    var t0_x = xs.unsafe_load[width=TILE_WIDTH](0)
     assert_almost_equal(t0_x[0], Float32(0.0), atol=1e-5)
     assert_almost_equal(t0_x[7], Float32(10.5), atol=1e-5)
-    p_view.store_f32_tile(0, 0, t0_x + TileF32(100.0))
-    var hot_view = ecs_arch_blob_view(arch_kin, rec0.slab_ptr, cid_kin)
-    assert_true(hot_view.is_valid())
-    var direct_t0 = slab_load_blob_f32_tile(hot_view.col_base_addr, Int(hot_view.elem_bytes), 0, 0)
-    assert_almost_equal(direct_t0[5], Float32(107.5), atol=1e-5)
-    assert_almost_equal(p_view.col_f32(3)[unsafe_offset=5], Float32(15.0), atol=1e-5)
-    assert_equal(p_view.col_u32(4)[unsafe_offset=5], UInt32(105))
+    xs.unsafe_store(0, t0_x + TileF32(100.0))
 
     var got_kin = StressKinematics(StressVec3(0.0, 0.0, 0.0), 0.0, 0, 0, 0, 0)
     assert_true(ecs_get_typed[StressKinematics](ecs, eids[5], cid_kin, got_kin))
@@ -1762,18 +1745,16 @@ def test_planar_ecs_schema_reflection_cold_and_typed_api() raises:
 
     # Untouched cold read returns zeroed value without allocating cold_slab_ptr
     var got_inv = StressInventoryCold(999, 999.0, 999, 999)
-    assert_true(ecs_get_cold[StressInventoryCold](ecs, eids[3], cid_inv, got_inv))
+    assert_true(ecs_get_typed[StressInventoryCold](ecs, eids[3], cid_inv, got_inv))
     assert_equal(got_inv.gold, UInt64(0))
     assert_equal(slab_header(rec0.slab_ptr)[].cold_slab_ptr, UInt64(0))
 
     # First cold write lazily allocates sibling cold_slab_ptr
     var inv_val = StressInventoryCold(UInt64(0x123456789ABCDEF), 4200.25, -7, 88)
-    assert_true(ecs_set_cold[StressInventoryCold](ecs, _stress_alloc, _stress_free, eids[3], cid_inv, inv_val))
+    assert_true(ecs_set_typed[StressInventoryCold](ecs, _stress_alloc, _stress_free, eids[3], cid_inv, inv_val))
     assert_true(slab_header(rec0.slab_ptr)[].cold_slab_ptr != 0)
-    var cold_view = ecs_arch_cold_view(arch_kin, rec0.slab_ptr, cid_inv)
-    assert_true(cold_view.is_valid())
 
-    assert_true(ecs_get_cold[StressInventoryCold](ecs, eids[3], cid_inv, got_inv))
+    assert_true(ecs_get_typed[StressInventoryCold](ecs, eids[3], cid_inv, got_inv))
     assert_equal(got_inv.gold, UInt64(0x123456789ABCDEF))
     assert_almost_equal(got_inv.xp, Float64(4200.25), atol=1e-6)
     assert_equal(got_inv.item_a, Int32(-7))
@@ -2284,16 +2265,12 @@ def test_planar_ecs_16_worker_deferred_commands_full_opcodes() raises:
         assert_true(ecs_has_relation(ecs, eids[i], rel_id, eids[(i + 1) & 15]))
         assert_true(not ecs_has_relation(ecs, eids[i], rel_id, eids[16]))
 
-    var reader = EventReader(UInt32(ev_chan), 0)
-    var ev_out = List[EventRecord](capacity=32)
-    for _ in range(32):
-        ev_out.append(EventRecord(0, 0, 0, 0.0, 0.0))
-    var ev_out_p = Pointer[EventRecord, MutUntrackedOrigin](unsafe_from_address=Int(ev_out.unsafe_ptr()))
-    var n_ev = ecs_read_events(ecs, reader, ev_out_p, 32)
-    assert_equal(n_ev, 16)
+    var channel = ecs.event_channels()[unsafe_offset=Int(ev_chan)]
+    assert_equal(channel.cur_count, UInt32(16))
+    var sent = ecs.events().unsafe_offset((Int(ev_chan) * 2 + Int(channel.cur_bank)) * EVENT_CHANNEL_CAP)
     for i in range(16):
-        assert_equal(ev_out[i].payload_u64, UInt64(0xEE00 + i))
-        assert_equal(ev_out[i].entity_a, eids[i])
+        assert_equal(sent[unsafe_offset=i].payload_u64, UInt64(0xEE00 + i))
+        assert_equal(sent[unsafe_offset=i].entity_a, eids[i])
 
     ecs_events_swap_frame(ecs)
     ecs_world_destroy(ecs, _stress_free)
@@ -2641,13 +2618,17 @@ def test_planar_ecs_snapshot_command_typed_regressions() raises:
 # 15. Planar SoA Churn, AccessSpec, Unfragmented Prefabs,
 #     Reset + Exact Handles, Residency Filter, CompNames, Packed Aabb32
 # =========================================================================
+def _leaf_f32(world: EcsWorld, entity_id: UInt64, comp_id: Int, leaf: Int) -> Pointer[Float32, MutUntrackedOrigin]:
+    return Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(ecs_get_planar_leaf_ptr(world, entity_id, comp_id, leaf)))
+
+
 def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     # A. 1,024-entity STORAGE_TABLE_PLANAR_SOA multi-slab SIMD + 50% swap-remove + transition + binary snapshot
     var w = World.empty()
     assert_equal(scene_world_init(w, _stress_alloc, 0, 4096, _stress_free), Int32(0))
     assert_almost_equal(scene_state_get(w).cam_target_y, Float32(1.06), atol=1e-6)
     var cid_k = ecs_register_typed[StressKinematics](w.raw_mut(), _stress_alloc, _stress_free)
-    var cid_c = ecs_register_cold[StressInventoryCold](w.raw_mut(), _stress_alloc, _stress_free)
+    var cid_c = ecs_register_typed[StressInventoryCold](w.raw_mut(), _stress_alloc, _stress_free, STORAGE_TABLE_COLD)
     assert_equal(w.raw().comp_descs()[unsafe_offset=cid_k].storage_kind, STORAGE_TABLE_PLANAR_SOA)
 
     var m = CompMask256.zero()
@@ -2662,16 +2643,12 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
         var kv = StressKinematics(StressVec3(Float32(i), Float32(-i), 1.0), Float32(2.0), UInt32(500 + i), UInt16(i & 0xFF), UInt8(i & 7), 0)
         assert_true(ecs_set_typed[StressKinematics](w.raw_mut(), _stress_alloc, _stress_free, eids[i], cid_k, kv))
 
-    # AVX2 PlanarView loop over all 512-cap slabs: pos.x += speed * 4.0
-    var a0 = w.raw().archetypes()[unsafe_offset=0]
-    assert_equal(a0.slab_count, UInt32(2))
-    var s_arr = Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(a0.slab_ptrs_ptr))
-    for s in range(Int(a0.slab_count)):
-        var pv = ecs_arch_planar_view[StressKinematics](a0, s_arr[unsafe_offset=s], cid_k)
-        assert_true(pv.is_valid())
-        var n_tiles = (Int(pv.entity_count) + TILE_WIDTH - 1) // TILE_WIDTH
-        for t in range(n_tiles):
-            pv.store_f32_tile(0, t, pv.load_f32_tile(0, t) + pv.load_f32_tile(3, t) * TileF32(4.0))
+    # Both 512-cap slabs, a tile at a time: pos.x += speed * 4.0
+    assert_equal(w.raw().archetypes()[unsafe_offset=0].slab_count, UInt32(2))
+    for i in range(0, N_PSOA, TILE_WIDTH):
+        var x = _leaf_f32(w.raw(), eids[i], cid_k, 0)
+        var speed = _leaf_f32(w.raw(), eids[i], cid_k, 3)
+        x.unsafe_store(0, x.unsafe_load[width=TILE_WIDTH](0) + speed.unsafe_load[width=TILE_WIDTH](0) * TileF32(4.0))
 
     # 50% swap-remove + transition on surviving entities
     for i in range(0, N_PSOA, 2):
@@ -2696,7 +2673,7 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     for p in range(4):
         var pf = ecs_spawn_dynamic_archetype_256(w.raw_mut(), _stress_alloc, _stress_free, pm.w0, pm.w1, pm.w2, pm.w3)
         assert_true(ecs_set_typed[StressKinematics](w.raw_mut(), _stress_alloc, _stress_free, pf, cid_k, StressKinematics(StressVec3(Float32(p), 0, 0), Float32(10 + p), UInt32(p), 0, 0, 0)))
-        assert_true(ecs_set_cold[StressInventoryCold](w.raw_mut(), _stress_alloc, _stress_free, pf, cid_c, StressInventoryCold(UInt64(1000 + p), Float64(p), Int32(p), 0)))
+        assert_true(ecs_set_typed[StressInventoryCold](w.raw_mut(), _stress_alloc, _stress_free, pf, cid_c, StressInventoryCold(UInt64(1000 + p), Float64(p), Int32(p), 0)))
         pfs.append(pf)
     var insts = List[UInt64](capacity=1000)
     for _ in range(1000):
@@ -2737,7 +2714,9 @@ def test_planar_ecs_soa_access_prefabs_reset_residency_spatial() raises:
     assert_equal(ecs_get_comp_name(w.raw(), 0, Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(name_buf.unsafe_ptr())), 32), 9)
     assert_equal(name_buf[0], UInt8(ord("T")))
     var r_keep = w.raw().entities()[unsafe_offset=Int(entity_index(keep_eid))]
-    var moving = ecs_make_query_cache_256(w.raw(), 0, CompMask256.from_lo(COMP_TRANSFORM | COMP_VELOCITY))
+    var moving = QueryCache.create_256(
+        CompMask256.from_lo(COMP_TRANSFORM | COMP_VELOCITY), CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB), CompMask256.zero(), 0
+    )
     ref swarm = w.raw().archetypes()[unsafe_offset=Int(r_keep.archetype_idx)]
     assert_true(archetype_matches(swarm, moving))
     swarm.residency = RESIDENCY_GPU_SWARM

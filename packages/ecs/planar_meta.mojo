@@ -2,7 +2,6 @@ from std.builtin.rebind import downcast
 from std.reflection import reflect
 from std.sys import size_of, align_of
 from std.traits import is_trivially_copyable, is_trivially_deinitable
-from math.vec import TILE_WIDTH, TileF32
 from ecs.saved_state import SavedState
 from ecs.registry import (
     DTYPE_UNKNOWN,
@@ -29,21 +28,6 @@ from ecs.registry import (
     FIELD_FLAG_UI_CHECKBOX,
     FIELD_LEAF_SHIFT,
     FieldDesc,
-)
-from ecs.slab import (
-    align_up_64,
-    slab_header,
-    slab_blob_col_addr,
-    cold_slab_col_addr,
-)
-from ecs.archetype import Archetype
-from ecs.planar_views import (
-    PlanarView,
-    SoATileView,
-    ecs_arch_blob_view,
-    ecs_arch_cold_view,
-    slab_load_blob_f32_tile,
-    slab_store_blob_f32_tile,
 )
 
 comptime MAX_SCHEMA_LEAVES: Int = 32
@@ -143,25 +127,6 @@ struct GpuPlanarLayoutDesc(TrivialRegisterPassable):
     @always_inline
     def leaf_byte_offset(self, leaf_idx: Int) -> UInt64:
         return UInt64(self.col_offsets_64[leaf_idx]) << 6
-
-
-@always_inline
-def ecs_arch_planar_view[T: AnyType](arch: Archetype, slab_addr: UInt64, comp_id: Int) -> PlanarView[T]:
-    """Returns a zero-overhead PlanarView[T] with 64B-aligned per-leaf pointers for STORAGE_TABLE_PLANAR_SOA."""
-    var slot = arch.find_blob_slot(UInt8(comp_id))
-    if slot < 0 or slab_addr == 0 or ((arch.blob_planar_mask >> UInt32(slot)) & 1) == 0:
-        return PlanarView[T].empty()
-    var h = slab_header(slab_addr)[]
-    var cap = Int(h.entity_capacity)
-    var base = slab_blob_col_addr(slab_addr, h, slot, arch.blob_elem_sizes, arch.blob_planar_mask)
-    var addrs = SIMD[DType.uint64, 16](0)
-    var cur = base
-    comptime sizes = PlanarSchema[T].leaf_sizes()
-    comptime n_leaves = min(PlanarSchema[T].LEAF_COUNT, MAX_PLANAR_SOA_LEAVES)
-    comptime for k in range(n_leaves):
-        addrs[k] = cur
-        cur += UInt64(align_up_64(cap * Int(sizes[k])))
-    return PlanarView[T](slab_addr, base, UInt32(cap), UInt32(h.entity_count), addrs)
 
 
 # =========================================================================

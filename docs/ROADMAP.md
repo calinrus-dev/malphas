@@ -26,7 +26,7 @@ This page has the direction and the exit criteria of each release. The state of 
 - Multi-backend renderer sprawl: Vulkan 1.3 (+ MoltenVK on Apple Silicon) remains the single graphics contract.
 - Speculative GPU extensions (`VK_EXT_descriptor_heap`, `VK_AMDX_multi_level_acceleration_structure`, `VK_NV_cluster_acceleration_structure`) ahead of real game needs.
 - A public WASM demo and a macOS device report. `pixi run test-wasm` covers the wasm32 C ABI, and the macOS workflow builds the PAL and runs its C gates.
-- Engine integration of `packages/net`, which stays a standalone package.
+- Networking. No game has needed it, and the tag `v0.10.0` keeps the retired `net` package.
 - Expanding the engine/project self-updater (`docs/UPDATE.md`, `docs/PROJECT_UPDATES.md`) before signed release binaries exist.
 
 ## Workflow and verification

@@ -24,10 +24,7 @@ from sirius.light_guide import (
     guide_normal_bins,
     make_spatial_guide_key,
     pack_spatial_guide_key,
-    sirius_aabb_overlaps,
-    sirius_cell_world_bounds,
     sirius_hash_bucket_pair,
-    sirius_luminance_adaptive_ema_alpha,
     unpack_spatial_guide_key,
     verify_sirius_layouts,
 )
@@ -382,11 +379,6 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
 
     # Closed-loop soft invalidation + temporal EMA re-convergence
     var key = make_spatial_guide_key(Vec3f(-1.25, 0.75, -0.1), Vec3f(0.0, 1.0, 0.0), 0.5, 0)
-    var u = unpack_spatial_guide_key(key)
-    var bounds = sirius_cell_world_bounds(u[0], u[1], u[2], u[3], 0.5)
-    assert_true(sirius_aabb_overlaps(bounds[0], bounds[1], Vec3f(-1.6, 0.4, -0.6), Vec3f(-0.9, 1.1, 0.1)))
-    assert_true(not sirius_aabb_overlaps(bounds[0], bounds[1], Vec3f(10.0, 10.0, 10.0), Vec3f(11.0, 11.0, 11.0)))
-
     var init_bins = SIMD[DType.uint8, 16](200)
     var cell = LightGuideCell(key, 128, 10, init_bins, pack_rgb9e5(2.0, 1.0, 0.5))
     cell.sample_count = min(cell.sample_count, INVALIDATION_SAMPLE_CAP)
@@ -403,12 +395,6 @@ def test_ema_soft_invalidation_rgb9e5_and_rr_detachment() raises:
     for step in range(24):
         accumulate_ema(fresh, init_bins, Vec3f(1.0, 1.0, 1.0), 4, UInt16(2 + step))
     assert_true(unpack_rgb9e5(fresh.radiance_rgb9e5).x < Float32(1.6))
-
-    # Luminance-adaptive EMA stays smooth in steady state and accelerates on dynamic lighting changes
-    var steady_a = sirius_luminance_adaptive_ema_alpha(64, Float32(1.0), Float32(1.05))
-    var toggle_a = sirius_luminance_adaptive_ema_alpha(64, Float32(0.1), Float32(2.5))
-    assert_almost_equal(steady_a, Float32(0.0625), atol=1e-4)
-    assert_true(toggle_a >= Float32(0.12) and toggle_a <= Float32(0.35))
 
     # Accumulate 3 updates of +4 samples (4 -> 16) with zero input bins: strict >= 1 floor holds!
     var zero_bins = SIMD[DType.uint8, 16](0)

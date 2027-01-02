@@ -1,6 +1,6 @@
 from std.sys import size_of
 from abi.host import HostTable, MALPHAS_ABI_VERSION, verify_abi_sizes
-from animation import verify_anim_core_layouts, verify_cue_layouts, verify_curve_layouts
+from animation import verify_anim_core_layouts, verify_cue_layouts
 from audio import verify_audio_layouts
 from ecs.world import verify_ecs_layouts
 from hud_overlay import verify_hud_layouts
@@ -53,7 +53,6 @@ def malphas_init(host: Optional[Pointer[HostTable, MutUntrackedOrigin]]) abi("C"
     verify_physics_layouts()
     verify_constraint_layouts()
     verify_anim_core_layouts()
-    verify_curve_layouts()
     verify_cue_layouts()
     verify_hud_layouts()
     verify_ecs_layouts()

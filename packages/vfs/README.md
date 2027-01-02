@@ -1,20 +1,20 @@
 # `malphas_vfs` (`packages/vfs`)
 
-Standalone freestanding Mojo 1.3.0 virtual file system, MPAK archive reader/writer, and `.mscene` binary scene codec. Layer 0 package with zero internal dependencies.
+Standalone freestanding Mojo 1.3.0 virtual file system, MPAK archive reader, and `.mscene` binary scene codec. Layer 0 package with zero internal dependencies.
 
 ## Quick Start
 
 ```mojo
-from vfs import MpakReader, MpakWriter, VfsStatus, mpak_open_span, vfs_fnv1a_64_span
+from vfs import MpakReader, VfsStatus, mpak_open_span, vfs_fnv1a_64_span
 
 var key = vfs_fnv1a_64_span("meshes/hero.mesh".as_bytes())
 ```
 
 ## Main Exports
 
-- Binary spans and hashing: `vfs_fnv1a_64_span`, `vfs_rd_u16_span`, `vfs_rd_u32_span`, `vfs_rd_u64_span`, `vfs_wr_u16_span`, `vfs_wr_u32_span`, `vfs_wr_u64_span`, `VfsStatus`, `MpakEntryMode`.
-- MPAK archives: `MpakHeader`, `MpakTocEntry`, `MpakReader`, `MpakWriter`, `MpakSlice`, `mpak_open_span`, `mpak_find_hash`, `mpak_read_slice`, `mpak_write_begin_span`, `mpak_write_add_span`, `mpak_write_finish_status`.
-- Binary scenes and prefab overrides: `MsceneHeader`, `MsceneView`, `MsceneCamera`, `MsceneSchemaEntry`, `MsceneOverrideTable`, `MscenePrefabOverride`, `mscene_save_span`, `mscene_load_span`, `mscene_encode_overrides_span`, `mscene_load_overrides_span`.
+- Binary spans and hashing: `vfs_fnv1a_64_span`, `vfs_rd_u32_span`, `vfs_rd_u64_span`, `vfs_wr_u64_span`, `VfsStatus`.
+- MPAK archives: `MpakHeader`, `MpakTocEntry`, `MpakReader` (`slice_span_hash`), `mpak_open_span`, `mpak_find_hash`. `scripts/baker/mpak_writer.py` writes them.
+- Binary scenes and prefab overrides: `MsceneHeader`, `MsceneView`, `MsceneCamera`, `MsceneSchemaEntry`, `MsceneOverrideTable`, `MscenePrefabOverride`, `mscene_save`, `mscene_load`, `mscene_load_overrides_span`. Nothing here encodes an override section.
 
 ## Test and Build
 

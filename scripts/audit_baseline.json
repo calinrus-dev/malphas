@@ -1,109 +1,102 @@
 {
   "metrics": {
-    "demo_only_symbols": 110,
+    "demo_only_symbols": 0,
     "docs_truth_errors": 0,
-    "o3_werror_suites": 45,
+    "o3_werror_suites": 51,
     "project_boundary_o3": 3,
-    "raw_address_engine": 168,
+    "raw_address_engine": 147,
     "raw_address_sdk": 38,
-    "total_mojo_suites": 80,
+    "total_mojo_suites": 91,
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
-    "unused_symbols": 391,
+    "unused_symbols": 78,
     "user_raw_world_calls": 0,
     "visual_ci_skips": 0
   },
   "pillars": {
     "animation": {
-      "R": 4.96,
-      "gap": 4.57,
-      "prod_symbols": 114,
+      "R": 5.89,
+      "gap": 3.64,
+      "prod_symbols": 153,
       "rigor": 9.53,
-      "symbols": 154
+      "symbols": 159
     },
     "audio": {
-      "R": 7.23,
-      "gap": 1.64,
-      "prod_symbols": 77,
+      "R": 7.19,
+      "gap": 1.68,
+      "prod_symbols": 94,
       "rigor": 8.87,
-      "symbols": 77
+      "symbols": 94
     },
     "behavior": {
-      "R": 9.12,
-      "gap": 0.81,
-      "prod_symbols": 96,
+      "R": 10.0,
+      "gap": -0.07,
+      "prod_symbols": 134,
       "rigor": 9.93,
-      "symbols": 123
+      "symbols": 134
     },
     "ecs": {
-      "R": 8.54,
-      "gap": -0.07,
-      "prod_symbols": 430,
-      "rigor": 8.47,
-      "symbols": 615
+      "R": 9.64,
+      "gap": -1.07,
+      "prod_symbols": 539,
+      "rigor": 8.57,
+      "symbols": 592
     },
     "input": {
-      "R": 7.12,
-      "gap": 2.88,
-      "prod_symbols": 33,
-      "rigor": 10.0,
-      "symbols": 51
+      "R": 10.0,
+      "gap": -0.67,
+      "prod_symbols": 42,
+      "rigor": 9.33,
+      "symbols": 42
     },
     "nav": {
-      "R": 7.1,
-      "gap": 1.65,
-      "prod_symbols": 24,
-      "rigor": 8.75,
-      "symbols": 31
-    },
-    "net": {
-      "R": 0.0,
-      "gap": 8.75,
-      "prod_symbols": 0,
-      "rigor": 8.75,
-      "symbols": 25
+      "R": 8.0,
+      "gap": 2.0,
+      "prod_symbols": 37,
+      "rigor": 10.0,
+      "symbols": 37
     },
     "physics": {
-      "R": 7.92,
-      "gap": 0.08,
-      "prod_symbols": 433,
-      "rigor": 8.0,
-      "symbols": 495
+      "R": 8.77,
+      "gap": -0.26,
+      "prod_symbols": 631,
+      "rigor": 8.51,
+      "symbols": 635
     },
     "player": {
-      "R": 9.89,
-      "gap": -0.86,
-      "prod_symbols": 63,
-      "rigor": 9.03,
-      "symbols": 64
+      "R": 10.0,
+      "gap": -1.43,
+      "prod_symbols": 71,
+      "rigor": 8.57,
+      "symbols": 71
     },
     "procgen": {
-      "R": 0.0,
-      "gap": 8.75,
-      "prod_symbols": 0,
-      "rigor": 8.75,
-      "symbols": 19
+      "R": 7.0,
+      "gap": 1.25,
+      "prod_symbols": 37,
+      "rigor": 8.25,
+      "symbols": 37
     },
     "renderer": {
-      "R": 7.2,
-      "gap": 2.57,
-      "prod_symbols": 140,
-      "rigor": 9.77,
-      "symbols": 169
+      "R": 9.13,
+      "gap": 0.48,
+      "prod_symbols": 166,
+      "rigor": 9.61,
+      "symbols": 173
     },
     "vfs": {
-      "R": 5.62,
-      "gap": 3.44,
-      "prod_symbols": 92,
-      "rigor": 9.06,
-      "symbols": 143
+      "R": 7.4,
+      "gap": 0.78,
+      "prod_symbols": 60,
+      "rigor": 8.18,
+      "symbols": 60
     },
     "workbench": {
-      "R": 9.9,
-      "gap": -3.9,
-      "prod_symbols": 431,
-      "rigor": 6.0,
-      "symbols": 437
+      "R": 10.0,
+      "gap": -3.97,
+      "prod_symbols": 426,
+      "rigor": 6.03,
+      "symbols": 426
     }
   },
   "schema": 1

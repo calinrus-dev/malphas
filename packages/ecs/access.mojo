@@ -1,11 +1,6 @@
-"""Compile-time AccessSpec aliasing checker and typed query masks."""
+"""Access markers of a query and the compile-time AccessSpec aliasing check."""
 
 from std.reflection import reflect
-from ecs.registry import CompMask256
-from ecs.slab import COMP_DISABLED, COMP_PREFAB
-from ecs.archetype import QueryCache
-from ecs.world_core import EcsWorld, ecs_make_query_cache_256
-from ecs.world_storage import ecs_find_component_by_hash
 from ecs.planar_meta import _BuiltinMarker, schema_hash_of
 
 comptime ACCESS_READ: UInt8 = 1
@@ -173,41 +168,3 @@ def assert_disjoint_access[*Ts: AccessMarker]():
     comptime assert access_is_disjoint[*Ts](), (
         "AccessSpec aliasing violation: duplicate Mut[T], simultaneous Mut[T]+Read[T], or With[T]+Without[T]!"
     )
-
-
-def _resolve_marker_cid[M: AccessMarker](world: EcsWorld) -> Int:
-    comptime if M.BUILTIN_CID >= 0:
-        return M.BUILTIN_CID
-    else:
-        return ecs_find_component_by_hash(world, M.TARGET_HASH)
-
-
-def ecs_make_query_typed[*Ts: AccessMarker](
-    world: EcsWorld,
-    slot: Int,
-) -> QueryCache:
-    """
-    Builds a 256-bit cached QueryCache directly from typed Read/Mut/With/Without/Changed/Opt markers.
-    Enforces assert_disjoint_access[*Ts]() at comptime; excludes COMP_DISABLED | COMP_PREFAB unless requested.
-    """
-    assert_disjoint_access[*Ts]()
-    var inc = CompMask256.zero()
-    var exc = CompMask256.from_lo(COMP_DISABLED | COMP_PREFAB)
-    comptime n = len(Ts)
-    comptime for i in range(n):
-        comptime k = Ts[i].ACCESS_KIND
-        comptime if k == ACCESS_READ or k == ACCESS_MUT or k == ACCESS_WITH or k == ACCESS_WITHOUT or k == ACCESS_CHANGED:
-            var cid = _resolve_marker_cid[Ts[i]](world)
-            if cid >= 0:
-                comptime if k == ACCESS_WITHOUT:
-                    exc = exc.with_bit(cid)
-                else:
-                    inc = inc.with_bit(cid)
-                    if cid == 5 or cid == 6:
-                        exc = exc.without_bit(cid)
-            else:
-                comptime if k != ACCESS_WITHOUT:
-                    # Unregistered required component: force an unsatisfiable (inc & exc) match.
-                    inc.w0 |= 1
-                    exc.w0 |= 1
-    return ecs_make_query_cache_256(world, slot, inc, exc)

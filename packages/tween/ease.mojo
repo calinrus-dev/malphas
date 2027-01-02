@@ -19,8 +19,6 @@ comptime _BACK: UInt8 = 6
 comptime _ELASTIC: UInt8 = 7
 comptime _BOUNCE: UInt8 = 8
 
-comptime _BEZIER_STEPS: Int = 12
-
 
 struct Ease(TrivialRegisterPassable, Equatable):
     """A curve family and the end it eases, packed as `family * 4 + mode`."""
@@ -134,48 +132,3 @@ def ease_tile(codes: TileU8, t: TileF32) -> TileF32:
 def ease(curve: Ease, t: Float32) -> Float32:
     """One lane of `ease_tile`, with the same bits."""
     return ease_tile(TileU8(curve.code), TileF32(t))[0]
-
-
-struct CubicBezier(TrivialRegisterPassable):
-    """Timing curve from (0, 0) to (1, 1) with two control points, as in CSS `cubic-bezier(x1, y1, x2, y2)`."""
-
-    var ax: Float32
-    var bx: Float32
-    var cx: Float32
-    var ay: Float32
-    var by: Float32
-    var cy: Float32
-
-    def __init__(out self, x1: Float32, y1: Float32, x2: Float32, y2: Float32):
-        """`x1` and `x2` are clamped to `[0, 1]`, which keeps the curve a function of time."""
-        var x = _unit_tile(TileF32(x1, x2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-        self.cx = Float32(3.0) * x[0]
-        self.bx = Float32(3.0).fma(x[1], Float32(-6.0) * x[0])
-        self.ax = Float32(3.0).fma(x[0] - x[1], 1.0)
-        var sy1 = y1 if (y1 - y1) == 0.0 else Float32(0.0)
-        var sy2 = y2 if (y2 - y2) == 0.0 else Float32(0.0)
-        self.cy = Float32(3.0) * sy1
-        self.by = Float32(3.0).fma(sy2, Float32(-6.0) * sy1)
-        self.ay = Float32(3.0).fma(sy1 - sy2, 1.0)
-
-    def eval_tile(self, t: TileF32) -> TileF32:
-        """Height of the curve at time `t`. Newton steps that leave the bracket become bisections."""
-        var u = _unit_tile(t)
-        var lo = TileF32(0.0)
-        var hi = TileF32(1.0)
-        var s = u
-        for _ in range(_BEZIER_STEPS):
-            var err = s.fma(s.fma(s.fma(TileF32(self.ax), TileF32(self.bx)), TileF32(self.cx)), -u)
-            var slope = s.fma(s.fma(TileF32(3.0 * self.ax), TileF32(2.0 * self.bx)), TileF32(self.cx))
-            var above = err.gt(TileF32(0.0))
-            hi = above.select(s, hi)
-            lo = above.select(lo, s)
-            var newton = s - err / slope
-            var inside = newton.ge(lo) & newton.le(hi)
-            s = inside.select(newton, (lo + hi) * TileF32(0.5))
-        var y = s * s.fma(s.fma(TileF32(self.ay), TileF32(self.by)), TileF32(self.cy))
-        return _pin_ends(u, y)
-
-    @always_inline
-    def eval(self, t: Float32) -> Float32:
-        return self.eval_tile(TileF32(t))[0]

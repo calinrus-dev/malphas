@@ -5,10 +5,10 @@ from vfs.archive import (
     VFS_OK, VFS_ERR_NULL, VFS_ERR_MAGIC, VFS_ERR_VERSION, VFS_ERR_TRUNCATED,
     VFS_ERR_OVERFLOW, VFS_ERR_CAPACITY, VFS_ERR_CORRUPT, VFS_ERR_NOT_FOUND,
     VFS_ERR_ALLOC, VFS_ERR_IO, VFS_ERR_DUPLICATE,
-    VfsStatus, vfs_status_from_i32,
+    VfsStatus,
     vfs_copy_bytes, vfs_round_page_4k, vfs_rd_u16_le, vfs_rd_u32_le, vfs_rd_u64_le,
     vfs_wr_u32_le, vfs_wr_u64_le, vfs_fnv1a_64_bytes, vfs_fnv1a_64_span,
-    vfs_rd_u32_span, vfs_rd_u64_span, vfs_wr_u32_span, vfs_wr_u64_span,
+    vfs_rd_u32_span, vfs_rd_u64_span,
 )
 
 # .mscene binary scene envelope ("MSCENE01" little-endian).
@@ -236,17 +236,6 @@ def _override_section_bytes(count: UInt64, data_bytes: UInt64) -> UInt64:
     return (MSCENE_OVERRIDE_HEADER_BYTES + count * MSCENE_OVERRIDE_RECORD_BYTES + data_bytes + 15) & ~UInt64(15)
 
 
-def mscene_overrides_required_size[o: ImmOrigin, ro: ImmOrigin](
-    records: Span[MscenePrefabOverride[o], ro],
-) -> UInt64:
-    if len(records) == 0:
-        return 0
-    var data_bytes: UInt64 = 0
-    for i in range(len(records)):
-        data_bytes += UInt64(len(records[i].prefab_path) + len(records[i].target_path) + len(records[i].payload))
-    return _override_section_bytes(UInt64(len(records)), data_bytes)
-
-
 def mscene_open_overrides_span[o: ImmOrigin](
     section: Span[UInt8, o], mut out_table: MsceneOverrideTable[o],
 ) -> VfsStatus:
@@ -299,54 +288,6 @@ def mscene_open_overrides_span[o: ImmOrigin](
             return VfsStatus.corrupt
     out_table = MsceneOverrideTable[o](section, count)
     return VfsStatus.ok
-
-
-def mscene_encode_overrides_span[o: ImmOrigin, ro: ImmOrigin, oo: MutOrigin](
-    records: Span[MscenePrefabOverride[o], ro], out_buf: Span[UInt8, oo], mut out_written: UInt64,
-) -> VfsStatus:
-    """Encodes the section taken by `mscene_save*`. No records encode to zero bytes."""
-    out_written = 0
-    if len(records) == 0:
-        return VfsStatus.ok
-    var need = mscene_overrides_required_size(records)
-    if len(records) > Int(MSCENE_MAX_OVERRIDES) or need > 0xFFFFFFFF:
-        return VfsStatus.overflow
-    if need > UInt64(len(out_buf)):
-        return VfsStatus.capacity
-    var data_at = Int(MSCENE_OVERRIDE_HEADER_BYTES) + len(records) * Int(MSCENE_OVERRIDE_RECORD_BYTES)
-    var cursor = data_at
-    for i in range(len(records)):
-        var r = records[i]
-        var rec = Int(MSCENE_OVERRIDE_HEADER_BYTES) + i * Int(MSCENE_OVERRIDE_RECORD_BYTES)
-        _ = vfs_wr_u32_span(out_buf, rec, r.op.to_u32())
-        _ = vfs_wr_u32_span(out_buf, rec + 4, r.field_offset)
-        _ = vfs_wr_u64_span(out_buf, rec + 8, r.prefab_hash)
-        _ = vfs_wr_u64_span(out_buf, rec + 16, r.target_hash)
-        _ = vfs_wr_u64_span(out_buf, rec + 24, r.schema_hash)
-        _ = vfs_wr_u32_span(out_buf, rec + 32, UInt32(cursor - data_at))
-        _ = vfs_wr_u32_span(out_buf, rec + 36, UInt32(len(r.prefab_path)))
-        _ = vfs_wr_u32_span(out_buf, rec + 40, UInt32(len(r.target_path)))
-        _ = vfs_wr_u32_span(out_buf, rec + 44, UInt32(len(r.payload)))
-        for j in range(len(r.prefab_path)):
-            out_buf[cursor + j] = r.prefab_path[j]
-        cursor += len(r.prefab_path)
-        for j in range(len(r.target_path)):
-            out_buf[cursor + j] = r.target_path[j]
-        cursor += len(r.target_path)
-        for j in range(len(r.payload)):
-            out_buf[cursor + j] = r.payload[j]
-        cursor += len(r.payload)
-    _ = vfs_wr_u64_span(out_buf, 0, MSCENE_OVERRIDE_MAGIC)
-    _ = vfs_wr_u32_span(out_buf, 8, UInt32(len(records)))
-    _ = vfs_wr_u32_span(out_buf, 12, UInt32(cursor - data_at))
-    for i in range(cursor, Int(need)):
-        out_buf[i] = 0
-    var section = out_buf[0 : Int(need)].as_imm()
-    var table = MsceneOverrideTable(section, 0)
-    var status = mscene_open_overrides_span(section, table)
-    if status.is_ok():
-        out_written = need
-    return status
 
 
 def mscene_fields_valid(fields: Pointer[UInt8, ImmAnyOrigin], count: Int, component_bytes: Int) -> Bool:
@@ -620,34 +561,6 @@ def mscene_load_io(
     out_alloc_ptr = UInt64(Int(mem.value()))
     out_alloc_bytes = alloc_bytes
     return VFS_OK
-
-
-def mscene_save_span[so: ImmOrigin, po: ImmOrigin, oo: MutOrigin](
-    camera: MsceneCamera, sirius_flags: UInt32, env_flags: UInt32,
-    schemas: Span[MsceneSchemaEntry, so], payload: Span[UInt8, po],
-    out_buf: Span[UInt8, oo], mut out_written: UInt64,
-    flags: UInt32 = MSCENE_FLAG_NONE,
-    overrides: Span[UInt8, ImmAnyOrigin] = Span[UInt8, ImmAnyOrigin](),
-) -> VfsStatus:
-    var sp: Optional[Pointer[MsceneSchemaEntry, ImmAnyOrigin]] = None
-    if len(schemas) > 0:
-        sp = schemas.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
-    var pp: Optional[Pointer[UInt8, ImmAnyOrigin]] = None
-    if len(payload) > 0:
-        pp = payload.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
-    var out_p = out_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    return vfs_status_from_i32(mscene_save(
-        camera, sirius_flags, env_flags, sp, UInt32(len(schemas)),
-        pp, UInt64(len(payload)), out_p, UInt64(len(out_buf)), out_written, flags, overrides,
-    ))
-
-
-def mscene_load_span[o: ImmOrigin](buf: Span[UInt8, o], mut out_view: MsceneView) -> VfsStatus:
-    if len(buf) == 0:
-        out_view = MsceneView.empty()
-        return VfsStatus.truncated
-    var p = buf.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin]()
-    return vfs_status_from_i32(mscene_load(p, UInt64(len(buf)), out_view))
 
 
 def mscene_load_overrides_span[o: ImmOrigin](

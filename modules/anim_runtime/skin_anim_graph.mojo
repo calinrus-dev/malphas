@@ -6,7 +6,6 @@ from abi.host import AnimClipDesc, SkinDesc
 from math import Quat, Vec3f
 from math.vec import TILE_WIDTH, TileF32
 from animation import (
-    ANIM_TRIGGER_NONE,
     ANIM_VELOCITY_STEP_S,
     MAX_ANIM_BONES,
     MAX_ANIM_STATES,
@@ -139,7 +138,6 @@ struct SkinGraphSlot(Copyable, Movable):
     """Per-slot animation graph state (AnimStateMachine + blend space + partial-body layer + IK)."""
     var fsm: AnimStateMachine
     var fsm_enabled: UInt32
-    var default_clip_triggers: Bool
     var blend: SkinBlend
     var blend_before: SkinBlend  # That of the last tick, whose pose a transition starts from
     var layer: SkinLayerConfig
@@ -149,7 +147,6 @@ struct SkinGraphSlot(Copyable, Movable):
     def __init__(out self):
         self.fsm = AnimStateMachine()
         self.fsm_enabled = 0
-        self.default_clip_triggers = False
         self.blend = SkinBlend()
         self.blend_before = SkinBlend()
         self.layer = SkinLayerConfig.empty()
@@ -352,9 +349,8 @@ def skin_graph_moves_morphs(d: SkinDesc, g: SkinGraphSlot, clip: UInt32) -> Bool
 
 
 def skin_graph_init_default_fsm(mut g: SkinGraphSlot, clip_count: UInt32):
-    """Map trigger k to clip k unless an explicit transition takes priority."""
+    """One state for each clip, so that trigger k plays clip k."""
     g.fsm = AnimStateMachine()
-    g.default_clip_triggers = True
     var n = min(Int(clip_count) if clip_count > 0 else 1, MAX_ANIM_STATES)
     for ci in range(n):
         _ = g.fsm.add_state(ci, 1.0, True)
@@ -392,15 +388,14 @@ def skin_graph_rate(blend: SkinBlend, d: SkinDesc, clip: UInt32) -> Float32:
 
 
 def skin_graph_step(mut g: SkinGraphSlot, d: SkinDesc, dt: Float32, speed: Float32):
-    """Advances FSM state/transitions and the optional partial-body layer clock."""
+    """Advances the FSM, which a trigger moves to its clip, and the optional partial-body layer clock."""
     if g.fsm_enabled != 0 and g.fsm.state_count > 0:
         var cur = g.fsm.states.unsafe_ptr()[unsafe_offset=g.fsm.current_state]
         var cur_c = skin_get_clip_desc(d, UInt32(max(Int(cur.clip_idx), 0)))
         var rate = skin_graph_rate(g.blend, d, UInt32(max(Int(cur.clip_idx), 0)))
         var trigger = g.fsm.pending_trigger
-        var fired = g.fsm.step(dt, speed * rate, cur_c.duration, cur_c.looping != 0)
-        var waiting = g.fsm.pending_trigger != ANIM_TRIGGER_NONE
-        if not fired and not waiting and g.default_clip_triggers and trigger < UInt32(g.fsm.state_count):
+        g.fsm.step(dt, speed * rate, cur_c.duration, cur_c.looping != 0)
+        if trigger < UInt32(g.fsm.state_count):
             g.fsm.force_state(Int(trigger), 0.25)
 
     if g.layer.enabled != 0 and g.layer.weight > Float32(1e-4):
@@ -554,4 +549,4 @@ def verify_skin_graph_layouts():
     comptime assert size_of[SkinChannel]() == 16
     comptime assert size_of[SkinLayerConfig]() == 32
     comptime assert size_of[SkinIkConfig]() == 64
-    comptime assert size_of[SkinGraphSlot]() == 19936
+    comptime assert size_of[SkinGraphSlot]() == 19160

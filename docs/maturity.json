@@ -18,7 +18,7 @@
         { "label": "test_ecs_rejects", "path": "tests/test_ecs_rejects.py" },
         { "label": "test_wasm_target", "path": "tests/test_wasm_target.py" }
       ],
-      "known_limit": "Raw EcsWorld remains internal, but modules/ and runtime/ still reach it through World.raw() and World.raw_mut(); 44 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET).",
+      "known_limit": "Raw EcsWorld remains internal, but modules/ and runtime/ still reach it through World.raw() and World.raw_mut(); 43 typed-accessor raw-address sites remain (locked by ECS_RAW_ADDRESS_BUDGET).",
       "checks": {
         "file_exists": [
           "packages/ecs/slab.mojo",
@@ -29,7 +29,7 @@
         ],
         "symbol_regex": [
           { "path": "packages/ecs/registry.mojo", "pattern": "STORAGE_PLANAR_SOA" },
-          { "path": "packages/ecs/typed_views.mojo", "pattern": "def planar_span_named" },
+          { "path": "packages/ecs/views.mojo", "pattern": "struct ReadPlanar" },
           { "path": "packages/ecs/world_core.mojo", "pattern": "SNAPSHOT_MAGIC" }
         ],
         "test_file": [
@@ -141,7 +141,7 @@
         { "label": "test_skin_runtime", "path": "tests/test_skin_runtime.mojo" },
         { "label": "test_audio_host", "path": "tests/test_audio_host.mojo" }
       ],
-      "known_limit": "A scene stores the name of a custom cue as a hash, so Workbench lists it without its name, and an object holds 32 cues for all its clips. A pack plays at most 16 animated meshes and 16 clips.",
+      "known_limit": "A scene stores the name of a custom cue as a hash, so Workbench lists it without its name, and an object holds 32 cues for all its clips. A pack plays at most 16 animated meshes and 16 clips. A mesh keeps its rest pose if a joint that moves it stores a matrix or lies above the joints of the first skin.",
       "checks": {
         "file_exists": [
           "packages/animation/skeleton.mojo",
@@ -172,7 +172,7 @@
     },
     {
       "id": "standalone_packages_sdk",
-      "subsystem": "Standalone Packages (16) and SDK",
+      "subsystem": "Standalone Packages (15) and SDK",
       "status": "CI verified",
       "evidence": [
         { "label": "STANDALONE_PACKAGES", "path": "docs/STANDALONE_PACKAGES.md" },
@@ -180,7 +180,7 @@
         { "label": "check_standalone_packages", "path": "scripts/check_standalone_packages.py" },
         { "label": "sdk/wasm", "path": "sdk/wasm/README.md" }
       ],
-      "known_limit": "net is verified standalone and via SDK tests without an engine-runtime consumer yet.",
+      "known_limit": "No engine module uses procgen. Its only product is the samples/procgen_nav_terrain project.",
       "checks": {
         "file_exists": [
           "docs/STANDALONE_PACKAGES.md",
@@ -196,7 +196,6 @@
           "tests/test_tween_standalone.mojo",
           "tests/test_foley_standalone.mojo",
           "tests/test_behavior_standalone.mojo",
-          "tests/test_net_standalone.mojo",
           "tests/test_procgen_standalone.mojo",
           "tests/test_wasm_target.py"
         ],
@@ -330,7 +329,7 @@
         { "label": "test_win64_zip", "path": "tests/test_win64_zip.py" },
         { "label": "test_win32_pal_gates", "path": "tests/test_win32_pal_gates.c" }
       ],
-      "known_limit": "Win64 CI verifies MSVC /W4 /WX PAL build and extracted ZIP layout; physical Windows 11 GPU soak remains manual.",
+      "known_limit": "Win64 CI verifies MSVC /W4 /WX PAL build and extracted ZIP layout; physical Windows 11 GPU soak remains manual. An X11 server without XKEYBOARD repeats a held key as new presses.",
       "checks": {
         "file_exists": [
           "pal/pal_posix.c",

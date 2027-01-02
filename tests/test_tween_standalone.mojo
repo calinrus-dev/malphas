@@ -3,24 +3,8 @@
 from std.math import inf, isfinite, nan
 from std.memory import bitcast
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true, TestSuite
-from math import PI, Quat, TileF32, Vec3f
-from tween import (
-    REPEAT_FOREVER,
-    CubicBezier,
-    Ease,
-    Spring,
-    SpringFloat,
-    SpringQuat,
-    SpringVec3,
-    TimeScaleController,
-    Timeline,
-    TweenDesc,
-    TweenHandle,
-    TweenPool,
-    ease,
-    ease_tile,
-    springs_advance,
-)
+from math import TileF32
+from tween import REPEAT_FOREVER, Ease, Spring, SpringFloat, TweenDesc, TweenHandle, TweenPool, ease, ease_tile
 
 comptime NAN: Float32 = nan[DType.float32]()
 comptime INF: Float32 = inf[DType.float32]()
@@ -71,34 +55,6 @@ def test_ease_matches_reference() raises:
         assert_almost_equal(ease(Ease(UInt8(f), 1), 0.3), row[1], atol=1e-6)
         assert_almost_equal(ease(Ease(UInt8(f), 2), 0.3), row[2], atol=1e-6)
         assert_almost_equal(ease(Ease(UInt8(f), 2), 0.8), row[3], atol=1e-6)
-
-
-def test_bezier() raises:
-    var curves = [
-        CubicBezier(0.25, 0.1, 0.25, 1.0),
-        CubicBezier(0.42, 0.0, 0.58, 1.0),
-        CubicBezier(0.68, -0.6, 0.32, 1.6),
-        CubicBezier(-2.0, 1.0, NAN, 1.0),
-    ]
-    var expected: List[List[Float32]] = [
-        [0.0947963057, 0.802403388, 0.994316477],
-        [0.0197224535, 0.5, 0.980277546],
-        [-0.0728231808, 0.5, 1.07282318],
-        [0.846146243, 0.991220003, 0.999958898],
-    ]
-    for i in range(4):
-        assert_equal(curves[i].eval(NAN), 0.0)
-        assert_equal(curves[i].eval(2.0), 1.0)
-        assert_almost_equal(curves[i].eval(0.1), expected[i][0], atol=1e-6)
-        assert_almost_equal(curves[i].eval(0.5), expected[i][1], atol=1e-6)
-        assert_almost_equal(curves[i].eval(0.9), expected[i][2], atol=1e-6)
-    # Vertical in the middle, where Newton alone leaves the curve.
-    var steep = CubicBezier(1.0, 0.0, 0.0, 1.0)
-    var last = Float32(0.0)
-    for k in range(1001):
-        var y = steep.eval(Float32(k) / 1000.0)
-        assert_true(y >= last - 1e-6 and y <= 1.0)
-        last = y
 
 
 def test_spring_matches_reference() raises:
@@ -165,50 +121,17 @@ def test_spring_rejects_bad_input() raises:
     assert_true(isfinite(s.value) and isfinite(s.velocity))
 
 
-def test_spring_vec3_and_quat_do_not_depend_on_the_step() raises:
-    var aim = Quat.from_angles(0.3, -1.2, 0.1)
+def test_spring_does_not_depend_on_the_step() raises:
     for z in [Float32(0.25), 1.0, 2.5]:
         var spring = Spring(1.2, z)
         var fine = spring.step(0.001)
-        var pos = SpringVec3(Vec3f(1.0, -2.0, 3.0), Vec3f(4.0, 0.0, -6.0))
-        var pos_once = pos
-        var rot = SpringQuat(Quat.from_angles(-0.5, 0.9, 0.4), Vec3f(2.0, -3.0, 5.0))
-        var rot_once = rot
+        var many = SpringFloat(-2.0, 4.0)
+        var once = many
         for _ in range(500):
-            pos.advance(Vec3f(5.0, 5.0, 5.0), fine)
-            rot.advance(aim, fine)
-        pos_once.advance(Vec3f(5.0, 5.0, 5.0), spring.step(0.5))
-        rot_once.advance(aim, spring.step(0.5))
-        assert_true((pos.value - pos_once.value).length() < 2e-4)
-        assert_true((pos.velocity - pos_once.velocity).length() < 2e-3)
-        assert_true(abs(rot.value.dot(rot_once.value)) > 0.9999999)
-        assert_true((rot.velocity - rot_once.velocity).length() < 3e-3)
-
-
-def test_spring_quat_velocity_and_shortest_arc() raises:
-    var start = Quat.from_angles(-0.5, 0.9, 0.4)
-    var spin = Vec3f(2.0, -3.0, 5.0)
-    var aim = Quat.from_angles(0.3, -1.2, 0.1)
-    var step = Spring(0.5, 0.5).step(0.001)
-    var a = SpringQuat(start, spin)
-    a.advance(aim, step)
-    # The velocity is the angular velocity that the rotation shows.
-    var turn = a.value.mul(start.conjugate())
-    var sign: Float32 = 2000.0 if turn.w > 0.0 else -2000.0
-    assert_true((Vec3f(turn.x, turn.y, turn.z) * sign - spin).length() < 0.05)
-    # Both signs of a quaternion are the same target.
-    var b = a
-    var c = a
-    b.advance(aim, Spring(0.5).step(0.2))
-    c.advance(Quat(-aim.x, -aim.y, -aim.z, -aim.w), Spring(0.5).step(0.2))
-    assert_true(abs(b.value.dot(c.value)) > 0.999999)
-    # Rest at the target, and half a turn away from it.
-    var settle = Spring(2.0).step(0.05)
-    for angle in [Float32(0.0), 1e-5, 0.09, 0.11, 3.0, PI]:
-        var s = SpringQuat(Quat.from_axis_angle(Vec3f(1.0, 2.0, -1.0), angle).mul(aim))
-        for _ in range(100):
-            s.advance(aim, settle)
-        assert_true(abs(s.value.dot(aim)) > 0.9999999 and s.velocity.length() < 1e-4)
+            many.advance(5.0, fine)
+        once.advance(5.0, spring.step(0.5))
+        assert_almost_equal(many.value, once.value, atol=2e-4)
+        assert_almost_equal(many.velocity, once.velocity, atol=2e-3)
 
 
 def test_pool_handles() raises:
@@ -307,53 +230,6 @@ def test_pool_repeat_and_ping_pong() raises:
     assert_true(pool.is_alive(lamp))
 
 
-def test_timeline() raises:
-    var pool = TweenPool[8]()
-    var intro = Timeline()
-    var a = intro.append(pool, TweenDesc(0.0, 1.0, 1.0))
-    var b = intro.join(pool, TweenDesc(0.0, 1.0, 2.0))
-    _ = intro.join(pool, TweenDesc(0.0, 1.0, 0.5))
-    var c = intro.append(pool, TweenDesc(0.0, 1.0, 1.0), gap_s=0.5)
-    assert_equal(intro.end_s, 3.5)
-    pool.tick(1.5)
-    assert_false(pool.is_alive(a))
-    assert_equal(pool.value(b).value(), 0.75)
-    pool.tick(1.5)
-    assert_equal(pool.value(c).value(), 0.5)
-    assert_true(intro.append(pool, TweenDesc(0.0, 1.0, 1.0, repeat_count=REPEAT_FOREVER)).is_valid())
-    assert_false(intro.append(pool, TweenDesc(0.0, 1.0, 1.0)).is_valid())
-
-
-def test_time_scale() raises:
-    # 0.1 s frozen, 0.2 s ramp to 0.25, 0.5 s held, 0.4 s ramp to 1, then 0.8 s at full speed.
-    var expected = Float32(0.2 * 0.625 + 0.5 * 0.25 + 0.4 * 0.625 + 0.8)
-    for steps in [1, 7, 240, 2000]:
-        var clock = TimeScaleController()
-        assert_equal(clock.advance(0.016), 0.016)
-        assert_true(clock.slow_motion(0.25, 0.2, 0.5, 0.4))
-        clock.hit_stop(0.1)
-        clock.hit_stop(0.05)
-        assert_equal(clock.scale(), 0.0)
-        var game = Float32(0.0)
-        for _ in range(steps):
-            var dt = clock.advance(2.0 / Float32(steps))
-            assert_true(dt >= 0.0 and dt <= 2.0 / Float32(steps) + 1e-6)
-            game += dt
-        assert_almost_equal(game, expected, atol=2e-5)
-        assert_equal(clock.scale(), 1.0)
-    var clock = TimeScaleController()
-    clock.hit_stop(NAN)
-    clock.hit_stop(-1.0)
-    assert_false(clock.slow_motion(NAN, 0.1, 0.1, 0.1) or clock.slow_motion(0.5, -0.1, 0.1, 0.1))
-    assert_equal(clock.scale(), 1.0)
-    assert_equal(clock.advance(NAN), 0.0)
-    # A second slow motion starts from the current scale.
-    assert_true(clock.slow_motion(0.5, 0.0, 1.0, 1.0))
-    _ = clock.advance(0.5)
-    assert_true(clock.slow_motion(0.1, 1.0, 0.0, 0.0))
-    assert_equal(clock.scale(), 0.5)
-
-
 def test_batch_checksum() raises:
     comptime COUNT = 8192
     var pool = TweenPool[COUNT]()
@@ -364,13 +240,7 @@ def test_batch_checksum() raises:
             x / 64.0, -x / 32.0, 0.1 + Float32(i % 97) / 64.0, ease=_curve(i), delay_s=Float32(i % 5) / 16.0,
             repeat_count=i % 4, ping_pong=i % 3 == 0, tag=UInt32(i),
         )))
-    var values = List[Float32](length=COUNT + 3, fill=0.0)
-    var velocities = List[Float32](length=COUNT + 3, fill=1.5)
-    var targets = List[Float32](length=COUNT + 3, fill=2.0)
-    var lone = SpringFloat(0.0, 1.5)
-    var clock = TimeScaleController()
-    assert_true(clock.slow_motion(0.2, 0.3, 0.7, 0.6))
-    var curve = CubicBezier(0.68, -0.6, 0.32, 1.6)
+    var springs = Array[SpringFloat, COUNT](fill=SpringFloat(0.0, 1.5))
     var hash: UInt64 = 0xCBF29CE484222325
     for frame in range(120):
         pool.tick(1.0 / 60.0)
@@ -379,21 +249,11 @@ def test_batch_checksum() raises:
             if not event:
                 break
             hash = _mix(hash ^ UInt64(event.value().tag), event.value().value)
+        var step = Spring(2.0, 0.4 * Float32(frame % 4)).step(1.0 / 60.0)
         for i in range(COUNT):
             var target = pool.value(handles[i]).or_else(-1.0)
-            hash = _mix(hash, target)
-            targets[i] = target
-        hash = _mix(_mix(hash, clock.advance(1.0 / 60.0)), curve.eval(Float32(frame) / 120.0))
-        targets[0] = Float32(frame)
-        targets[COUNT + 2] = Float32(frame)
-        var step = Spring(2.0, 0.4 * Float32(frame % 4)).step(1.0 / 60.0)
-        springs_advance(Span(values), Span(velocities), Span(targets), step)
-        lone.advance(Float32(frame), step)
-        for i in range(COUNT):
-            hash = _mix(_mix(hash, values[i]), velocities[i])
-    for i in [0, COUNT + 2]:
-        assert_equal(values[i], lone.value)
-        assert_equal(velocities[i], lone.velocity)
+            springs[i].advance(target, step)
+            hash = _mix(_mix(_mix(hash, target), springs[i].value), springs[i].velocity)
     # Lanes that share a tile do not affect each other.
     for i in range(200):
         var codes = SIMD[DType.uint8, 8](0)
@@ -405,11 +265,10 @@ def test_batch_checksum() raises:
         for lane in range(8):
             assert_equal(y[lane], ease(_curve(i + 3 * lane), t[lane]))
     # The same value at -O0 and -O3.
-    assert_equal(hash, 1908269894357295503)
+    assert_equal(hash, 11545010606610295618)
 
 
-
-def test_repeat_precision_timeline_nan_bezier_spring_and_ease_code() raises:
+def test_repeat_precision_spring_limits_and_ease_code() raises:
     var pool = TweenPool[8]()
     assert_false(pool.play(TweenDesc(0.0, 1.0, 1.0, repeat_count=16777216)).is_valid())
     assert_false(pool.play(TweenDesc(0.0, 1.0, 1.0, repeat_count=16777217)).is_valid())
@@ -417,23 +276,6 @@ def test_repeat_precision_timeline_nan_bezier_spring_and_ease_code() raises:
     assert_true(max_ok.is_valid())
     pool.tick(1.0)
     assert_equal(pool._tiles[Int(max_ok._slot) // 8].plays_left[Int(max_ok._slot) % 8], Float32(16777215.0))
-
-    var tl = Timeline()
-    assert_true(tl.append(pool, TweenDesc(0.0, 1.0, 1.0)).is_valid())
-    var end_before = tl.end_s
-    var start_before = tl._group_start_s
-    assert_false(tl.append(pool, TweenDesc(0.0, 1.0, 1.0), gap_s=NAN).is_valid())
-    assert_false(tl.append(pool, TweenDesc(0.0, 1.0, 1.0), gap_s=INF).is_valid())
-    assert_equal(tl.end_s, end_before)
-    assert_equal(tl._group_start_s, start_before)
-
-    var cb_bad = CubicBezier(0.0, NAN, 0.0, INF)
-    for t in [Float32(0.0), Float32(0.25), Float32(0.5), Float32(0.75), Float32(1.0)]:
-        assert_true(isfinite(cb_bad.eval(t)))
-    assert_equal(cb_bad.eval(0.0), Float32(0.0))
-    assert_equal(cb_bad.eval(1.0), Float32(1.0))
-    var cb_zero = CubicBezier(0.0, 0.0, 0.0, 0.0)
-    assert_almost_equal(cb_zero.eval(0.5), Float32(0.5), atol=1e-3)
 
     var s1 = Spring(1000.0, 0.0).step(Float32(1.0e6))
     var s2 = Spring(1000.0, 1000.0).step(Float32(1.0e-6))

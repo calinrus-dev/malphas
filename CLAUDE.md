@@ -19,7 +19,7 @@
 | Names, layers, file sizes, doc links | `pixi run test-hygiene` |
 | Disk and token weight of tracked files, written to `build/repo_footprint/` | `pixi run update-footprint` |
 | C and Mojo ABI, PAL build, C tests under ASan and UBSan | `python3 scripts/verify_abi.py --compile-pal` |
-| Package isolation (`16/16`) | `python3 scripts/check_standalone_packages.py` |
+| Package isolation (`15/15`) | `python3 scripts/check_standalone_packages.py` |
 | README status table and evidence probes | `python3 scripts/update_status_charts.py --check` |
 | MCP server | `pixi run test-mcp` |
 | Shaders | `pixi run build-shaders` |

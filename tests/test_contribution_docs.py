@@ -110,7 +110,7 @@ pixi run bench-typo
                             result.stderr)
 
     def test_docs_truth_checks_counts_abi_cli_mcp_and_paths(self):
-        self.write("scripts/package_dist.py", "STANDALONE_PACKAGES = (\n" + "".join(f"    ('p{i}', 'packages', ()),\n" for i in range(16)) + ")\n")
+        self.write("scripts/package_dist.py", "STANDALONE_PACKAGES = (\n" + "".join(f"    ('p{i}', 'packages', ()),\n" for i in range(15)) + ")\n")
         self.write("pal/malphas_abi.h", "MALPHAS_STATIC_ASSERT(sizeof(MalphasHostIoTable) == 40, '');\n")
         self.write("scripts/malphas_cli.py", "def build_parser():\n    sub.add_parser('dev')\n    sub.add_parser('play')\n")
         self.write("scripts/malphas_mcp.py", "TOOLS = [{'name': 'malphas_status'}, {'name': 'malphas_inspect_scene'}]\n")
@@ -126,7 +126,7 @@ pixi run bench-typo
             self.assertTrue(any(token in err for err in errors), (token, errors))
 
         self.write("docs/guide.md", (
-            "Ships 16 standalone packages and a 40-byte I/O table (`MalphasHostIoTable` (40 B)).\n"
+            "Ships 15 standalone packages and a 40-byte I/O table (`MalphasHostIoTable` (40 B)).\n"
             "Exposes 2 MCP tools. Run `malphas dev` or inspect `packages/math/vec.mojo`.\n"
         ))
         _, clean_errors = check_docs.check_docs(self.root)
@@ -225,9 +225,10 @@ pixi run bench-typo
 
     def test_reachability_exceptions_expire_in_stages(self):
         """A version bump has to use or delete the symbols due by then, so no release can hold most of them."""
-        entries = json.loads((ROOT / "scripts/reach_exceptions.json").read_text(encoding="utf-8")).values()
+        entries = json.loads((ROOT / "scripts/reach_exceptions.json").read_text(encoding="utf-8"))
         due = Counter()
-        for entry in entries:
+        for owner, entry in entries.items():
+            self.assertTrue(owner.startswith("stable:"), f"{owner}: give its symbols a product or retire them")
             due[entry["until"]] += len(entry["symbols"])
             self.assertNotRegex(entry["reason"], r"\d+\.\d+\.\d+", "`until` holds the release")
         self.assertLessEqual(max(due.values()), 150, due)

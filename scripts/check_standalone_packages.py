@@ -35,10 +35,8 @@ from math import (
     QUARTER_PI,
     TILE_WIDTH,
     AabbTile,
-    FloatingOriginPos,
     FrustumSIMD,
     Mat3x4,
-    Mat3x4Tile,
     Mat4f,
     Quat,
     QuatTile,
@@ -46,19 +44,12 @@ from math import (
     Vec2f,
     Vec3f,
     aabb_overlap_tile,
-    aabb_sphere_overlap_tile,
-    aabb_transform_tile,
     clarberg_oct_decode,
     clarberg_oct_encode,
     frustum_test_aabb_tile,
-    mat3x4_mul_tile,
     pack_rgb9e5,
-    quat_from_yaw_tile,
     quat_mul_tile,
     quat_nlerp_tile,
-    quat_rotate_vec3_tile,
-    quat_to_mat3x4_tile,
-    remap_f32,
     sincos_tile_fast,
     smoothstep_f32,
     verify_xform_layouts,
@@ -69,15 +60,6 @@ def test_math_vec_and_oct_roundtrip() raises:
     verify_xform_layouts()
     assert_equal(TILE_WIDTH, 8)
     assert_almost_equal(FOUR_PI * INV_FOUR_PI, Float32(1.0), atol=1e-6)
-
-    var p = FloatingOriginPos(2, -1, 3, Vec3f(10.0, 5.0, -2.0))
-    var rel = p.relative_to_camera(1, -1, 3, Vec3f(4.0, 1.0, 2.0))
-    assert_almost_equal(rel.x, Float32(1006.0), atol=1e-4)
-    assert_almost_equal(rel.y, Float32(4.0), atol=1e-4)
-    assert_almost_equal(rel.z, Float32(-4.0), atol=1e-4)
-    # 1 mm past a sector border, seen from the last Float32 before it.
-    var border = FloatingOriginPos(1, 0, 0, Vec3f(0.001, 0.0, 0.0)).relative_to_camera(0, 0, 0, Vec3f(999.99994, 0.0, 0.0))
-    assert_almost_equal(border.x, Float32(0.0010610352), atol=1e-8)
 
     var dirs = [
         Vec3f(1.0, 0.0, 0.0),
@@ -105,10 +87,7 @@ def test_math_vec_and_oct_roundtrip() raises:
     assert_almost_equal(tp.z, Float32(-1.0), atol=1e-4)
 
 
-def test_math_ranges_in_either_order() raises:
-    assert_almost_equal(remap_f32(0.25, 1.0, 0.0, 0.0, 10.0), Float32(7.5), atol=1e-5)
-    assert_almost_equal(remap_f32(5e-8, 0.0, 1e-7, 0.0, 10.0), Float32(5.0), atol=1e-5)
-    assert_equal(remap_f32(2.0, 2.0, 2.0, 3.0, 9.0), Float32(3.0))
+def test_math_smoothstep_in_either_order() raises:
     assert_almost_equal(smoothstep_f32(1.0, 0.0, 0.25), Float32(0.84375), atol=1e-6)
     assert_equal(smoothstep_f32(2.0, 2.0, 1.5), Float32(0.0))
     assert_equal(smoothstep_f32(2.0, 2.0, 2.0), Float32(1.0))
@@ -138,13 +117,6 @@ def test_math_matrix_edge_cases() raises:
     var view = Mat4f.look_at(Vec3f(0.0, 5.0, 0.0), Vec3f(0.0, 0.0, 0.0))
     assert_almost_equal(view.c0.x, Float32(1.0), atol=1e-6)
     assert_almost_equal(view.c2.y, Float32(-1.0), atol=1e-6)
-    # Swapped near and far give reversed Z.
-    var proj = Mat4f.perspective_vk(1.0, 1.5, 100.0, 0.1)
-    assert_almost_equal(proj.transform_point(Vec3f(0.0, 0.0, -0.1)).z, Float32(1.0), atol=1e-5)
-    # w = 5e-7 still divides.
-    var w = Mat4f.perspective_vk(1.0, 1.5, 0.1, 100.0)
-    var near_eye = w.transform_point(Vec3f(1e-7, 0.0, -5e-7))
-    assert_almost_equal(near_eye.x, w.c0.x * Float32(0.2), atol=1e-6)
 
 
 def test_math_xform_lanes_and_slerp() raises:
@@ -166,50 +138,33 @@ def test_math_xform_simd_kernels() raises:
     for i in range(TILE_WIDTH):
         assert_true(unit_err[i] < Float32(1e-5))
 
-    var q_yaw = quat_from_yaw_tile(TileF32(HALF_PI))
-    var rot = quat_rotate_vec3_tile(q_yaw, TileF32(1.0), TileF32(0.0), TileF32(0.0))
-    assert_almost_equal(rot[0][0], Float32(0.0), atol=1e-5)
-    assert_almost_equal(rot[1][0], Float32(0.0), atol=1e-5)
-    assert_almost_equal(rot[2][0], Float32(-1.0), atol=1e-5)
-
+    var half_turn = sincos_tile_fast(TileF32(HALF_PI * 0.5))
+    var q_yaw = QuatTile(TileF32(0.0), half_turn[0], TileF32(0.0), half_turn[1])
     var q_id = QuatTile.identity()
     var q_mid = quat_nlerp_tile(q_id, q_yaw, TileF32(0.5))
     var q_full = quat_mul_tile(q_mid, q_mid)
     assert_almost_equal(abs(q_full.y[0]), abs(q_yaw.y[0]), atol=1e-4)
 
-    var parent = quat_to_mat3x4_tile(
-        q_id, TileF32(10.0), TileF32(0.0), TileF32(0.0),
-        TileF32(1.0), TileF32(1.0), TileF32(1.0),
+    var box = AabbTile(
+        TileF32(10.0), TileF32(1.0), TileF32(2.0),
+        TileF32(14.0), TileF32(5.0), TileF32(6.0),
     )
-    var child = quat_to_mat3x4_tile(
-        q_yaw, TileF32(2.0), TileF32(3.0), TileF32(4.0),
-        TileF32(2.0), TileF32(2.0), TileF32(2.0),
+    assert_true(aabb_overlap_tile(box, box)[0])
+    # Planes of the box from (0, -5, -5) to (20, 10, 10), with normals of length 2 that `from_planes` scales to 1.
+    var frustum = FrustumSIMD.from_planes(
+        2.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 40.0,
+        0.0, 2.0, 0.0, 10.0, 0.0, -2.0, 0.0, 20.0,
+        0.0, 0.0, 2.0, 10.0, 0.0, 0.0, -2.0, 20.0,
     )
-    var world = mat3x4_mul_tile(parent, child)
-    var lane0 = world.extract_lane(0)
-    assert_almost_equal(lane0.c3x, Float32(12.0), atol=1e-5)
-    assert_almost_equal(lane0.c3y, Float32(3.0), atol=1e-5)
-    assert_almost_equal(lane0.c3z, Float32(4.0), atol=1e-5)
-
-    var unit_box = AabbTile(
-        TileF32(-1.0), TileF32(-1.0), TileF32(-1.0),
-        TileF32(1.0), TileF32(1.0), TileF32(1.0),
-    )
-    var xf_box = aabb_transform_tile(world, unit_box)
-    assert_almost_equal(xf_box.min_x[0], Float32(10.0), atol=1e-4)
-    assert_almost_equal(xf_box.max_x[0], Float32(14.0), atol=1e-4)
-    assert_true(aabb_overlap_tile(xf_box, xf_box)[0])
-    assert_true(aabb_sphere_overlap_tile(xf_box, TileF32(12.0), TileF32(3.0), TileF32(4.0), TileF32(0.25))[0])
-
-    var frustum = FrustumSIMD.from_box(0.0, -5.0, -5.0, 20.0, 10.0, 10.0)
-    assert_true(frustum_test_aabb_tile(frustum, xf_box)[0])
+    assert_almost_equal(frustum.d[1], Float32(20.0), atol=1e-5)
+    assert_true(frustum_test_aabb_tile(frustum, box)[0])
     var far_box = AabbTile(
         TileF32(50.0), TileF32(50.0), TileF32(50.0),
         TileF32(52.0), TileF32(52.0), TileF32(52.0),
     )
     assert_true(not frustum_test_aabb_tile(frustum, far_box)[0])
 
-    # Scalar Vec4f, Mat4f (Vulkan RH 0..1), Quat.slerp, and smoothstep_f32
+    # Scalar Vec4f, Mat4f, Quat.slerp, and smoothstep_f32
     from math import Vec4f, verify_mat4_layout
     verify_mat4_layout()
     var v4 = (Vec4f(1.0, 2.0, 3.0, 4.0) + Vec4f(1.0, 0.0, -1.0, 0.0)) * Float32(0.5)
@@ -228,10 +183,13 @@ def test_math_xform_simd_kernels() raises:
     assert_almost_equal(back.x, orig.x, atol=1e-4)
     assert_almost_equal(back.y, orig.y, atol=1e-4)
     assert_almost_equal(back.z, orig.z, atol=1e-4)
-    var proj = Mat4f.perspective_vk(Float32(1.0471975), Float32(16.0 / 9.0), Float32(0.1), Float32(100.0))
+    # The target lies ahead on -Z, and the projection of a 90 degree lens keeps it in the middle.
     var view = Mat4f.look_at(Vec3f(0.0, 2.0, 5.0), Vec3f(0.0, 0.0, 0.0))
-    var clip = proj.mul(view).transform_vec4(Vec4f(0.0, 0.0, 0.0, 1.0))
-    assert_true(clip.w > Float32(0.0) and clip.z >= Float32(0.0) and clip.z <= clip.w)
+    var lens = Mat4f(Vec4f(1, 0, 0, 0), Vec4f(0, -1, 0, 0), Vec4f(0, 0, -1, -1), Vec4f(0, 0, -0.1, 0))
+    var clip = lens.mul(view).transform_vec4(Vec4f(0.0, 0.0, 0.0, 1.0))
+    assert_almost_equal(clip.x, Float32(0.0), atol=1e-5)
+    assert_almost_equal(clip.y, Float32(0.0), atol=1e-5)
+    assert_almost_equal(clip.w, Float32(5.3851648), atol=1e-5)
     assert_almost_equal(smoothstep_f32(0.0, 1.0, 0.5), Float32(0.5), atol=1e-5)
 
 
@@ -276,7 +234,6 @@ PACKAGES: tuple[StandalonePackage, ...] = (
     StandalonePackage("malphas_tween", "tween", ("math", "tween"), "tests/test_tween_standalone.mojo"),
     StandalonePackage("malphas_foley", "foley", ("math", "foley"), "tests/test_foley_standalone.mojo"),
     StandalonePackage("malphas_behavior", "behavior", ("math", "behavior"), "tests/test_behavior_standalone.mojo"),
-    StandalonePackage("malphas_net", "net", ("math", "net"), "tests/test_net_standalone.mojo"),
     StandalonePackage("malphas_procgen", "procgen", ("math", "procgen"), "tests/test_procgen_standalone.mojo"),
 )
 

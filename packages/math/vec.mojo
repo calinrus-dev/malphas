@@ -247,37 +247,6 @@ def smoothstep_f32(edge0: Float32, edge1: Float32, x: Float32) -> Float32:
 
 
 @always_inline
-def remap_f32(x: Float32, in_lo: Float32, in_hi: Float32, out_lo: Float32, out_hi: Float32) -> Float32:
-    """Maps in_lo..in_hi linearly onto out_lo..out_hi. Either range may decrease. An empty input range gives out_lo."""
-    if in_lo == in_hi:
-        return out_lo
-    return lerp_f32(out_lo, out_hi, (x - in_lo) / (in_hi - in_lo))
-
-
-@fieldwise_init
-struct FloatingOriginPos(TrivialRegisterPassable):
-    """1 km integer sector + local f32 offset for jitter-free planetary/room scale."""
-    var sector_x: Int64
-    var sector_y: Int64
-    var sector_z: Int64
-    var local: Vec3f
-
-    @always_inline
-    def relative_to_camera(self, cam_sx: Int64, cam_sy: Int64, cam_sz: Int64, cam_local: Vec3f) -> Vec3f:
-        """Camera-relative offset, rounded to Float32 once: a Float32 sum of the locals loses 30 um across a sector border."""
-        return Vec3f(
-            Self._axis_offset(self.sector_x - cam_sx, self.local.x, cam_local.x),
-            Self._axis_offset(self.sector_y - cam_sy, self.local.y, cam_local.y),
-            Self._axis_offset(self.sector_z - cam_sz, self.local.z, cam_local.z),
-        )
-
-    @staticmethod
-    @always_inline
-    def _axis_offset(sectors: Int64, local: Float32, cam_local: Float32) -> Float32:
-        return Float32(Float64(sectors) * 1000.0 + (Float64(local) - Float64(cam_local)))
-
-
-@always_inline
 def clarberg_oct_encode(dir: Vec3f) -> Vec2f:
     """
     Clarberg (2008) Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD.

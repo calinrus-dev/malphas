@@ -32,66 +32,6 @@ comptime BODY_SPEED_LIMIT: Float32 = 1e6
 comptime BODY_MASS_LIMIT: Float32 = 1e12
 
 
-enum BodyKind(TrivialRegisterPassable, Equatable):
-    """Typed Mojo 1.3 rigid-body motion kind mirroring BODY_* SoA tags."""
-
-    case static
-    case kinematic
-    case dynamic
-
-
-enum ShapeKind(TrivialRegisterPassable, Equatable):
-    """Typed Mojo 1.3 collider shape kind mirroring SHAPE_* SoA tags."""
-
-    case sphere
-    case box
-    case capsule
-    case plane
-
-
-enum JointKind(TrivialRegisterPassable, Equatable):
-    """Typed Mojo 1.3 constraint joint kind mirroring JOINT_* codes."""
-
-    case fixed
-    case distance
-    case hinge
-
-    @always_inline
-    def to_u32(self) -> UInt32:
-        match self:
-            case JointKind.fixed: return 0
-            case JointKind.distance: return 1
-            case JointKind.hinge: return 2
-
-    @staticmethod
-    @always_inline
-    def from_u32(raw: UInt32) -> Self:
-        match raw:
-            case 1: return JointKind.distance
-            case 2: return JointKind.hinge
-            case _: return JointKind.fixed
-
-
-enum PhysicsEventKind(TrivialRegisterPassable, Equatable):
-    """Typed Mojo 1.3 physics event kind mirroring PHYS_EVENT_* codes."""
-
-    case collision
-    case trigger
-
-    @always_inline
-    def to_u32(self) -> UInt32:
-        match self:
-            case PhysicsEventKind.collision: return 1
-            case PhysicsEventKind.trigger: return 2
-
-    @staticmethod
-    @always_inline
-    def from_u32(raw: UInt32) -> Self:
-        match raw:
-            case 2: return PhysicsEventKind.trigger
-            case _: return PhysicsEventKind.collision
-
-
 @fieldwise_init
 struct SphereShape(TrivialRegisterPassable, Equatable):
     var radius: Float32
@@ -122,14 +62,6 @@ union ColliderShape(Copyable, Movable):
     case plane(PlaneShape)
 
 
-def collider_shape_kind(shape: ColliderShape) -> ShapeKind:
-    match shape:
-        case ColliderShape.sphere(_): return ShapeKind.sphere
-        case ColliderShape.box(_): return ShapeKind.box
-        case ColliderShape.capsule(_): return ShapeKind.capsule
-        case ColliderShape.plane(_): return ShapeKind.plane
-
-
 def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
     """A hull or a mesh gives the box around it."""
     match kind:
@@ -140,28 +72,6 @@ def collider_shape_from_raw(kind: UInt32, half_extents: Vec3f) -> ColliderShape:
         case 3: return ColliderShape.plane(PlaneShape(half_extents))
         case _: return ColliderShape.sphere(SphereShape(half_extents.x))
 
-
-def body_kind_from_u32(raw: UInt32) -> BodyKind:
-    match raw:
-        case 1: return BodyKind.kinematic
-        case 2: return BodyKind.dynamic
-        case _: return BodyKind.static
-
-
-def shape_kind_to_u32(kind: ShapeKind) -> UInt32:
-    match kind:
-        case ShapeKind.sphere: return SHAPE_SPHERE
-        case ShapeKind.box: return SHAPE_BOX
-        case ShapeKind.capsule: return SHAPE_CAPSULE
-        case ShapeKind.plane: return SHAPE_PLANE
-
-
-def shape_kind_from_u32(raw: UInt32) -> ShapeKind:
-    match raw:
-        case 1: return ShapeKind.box
-        case 2: return ShapeKind.capsule
-        case 3: return ShapeKind.plane
-        case _: return ShapeKind.sphere
 
 # Per-body bitmask flags
 comptime BODY_FLAG_ALIVE: UInt32 = 1 << 0
