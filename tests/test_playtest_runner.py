@@ -36,6 +36,8 @@ class FakeEditor:
     def ask(self, request: dict) -> dict:
         self.requests.append(request)
         tool, done = request["tool"], {"ok": True, "tool": request["tool"]}
+        if tool == "play_replay" and request["name"] == "other":
+            return {"ok": False, "tool": tool, "error": "command_failed", "detail": "The recording started from another scene"}
         if tool == "play_replay":
             self.playing, self.x, self.tape = True, START_X, {"mode": "replaying", "ticks": 0, "mismatch_tick": 0}
         elif tool == "play_toggle" and self.tape["mode"] == "replaying":
@@ -207,6 +209,11 @@ class PlaytestRunnerTests(unittest.TestCase):
         editor.ending = "replaying"  # The host runs no more ticks.
         with mock.patch.object(self.runner, "STALL_S", 0.0), self.assertRaisesRegex(ValueError, "`walk` stalled at tick 120"):
             test.run(steps[-1])
+        with self.assertRaises(ValueError) as caught:
+            test.run({"replay": "other", "hashes": True})
+        self.assertEqual(
+            str(caught.exception), "the editor refused play_replay: command_failed (The recording started from another scene)"
+        )
 
     def test_stalled_ticks_time_out(self) -> None:
         import malphas_ctl

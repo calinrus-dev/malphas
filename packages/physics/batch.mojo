@@ -116,20 +116,6 @@ struct VectorizedWorld(Movable):
     def act_dim(self) -> Int:
         return self._controlled * ACT_PER_BODY
 
-    def obs_shape(self) -> Tuple[Int, Int]:
-        return self._envs, self.obs_dim()
-
-    def act_shape(self) -> Tuple[Int, Int]:
-        return self._envs, self.act_dim()
-
-    def obs_strides(self) -> Tuple[Int, Int]:
-        """In bytes, as NumPy counts them."""
-        return self.obs_dim() * 4, 4
-
-    def act_strides(self) -> Tuple[Int, Int]:
-        """In bytes, as NumPy counts them."""
-        return self.act_dim() * 4, 4
-
     def obs_data_ptr(ref self) -> Pointer[Float32, origin_of(self)]:
         return Pointer[Float32, origin_of(self)](unsafe_from_address=self._obs)
 

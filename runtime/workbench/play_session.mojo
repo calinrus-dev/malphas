@@ -252,6 +252,9 @@ def start_tape(
     elif tape.make_room(alloc_fn, free_fn): tape.mode = TapeMode.recording
     else: problem = "Out of memory for the recording"
     if not problem and not pie_enter(state, alloc_fn, free_fn, frame.render_table()): problem = "Play did not start"
+    if not problem and not tape.begin(state.ecs):
+        _ = pie_stop(state, frame, alloc_fn, free_fn)
+        problem = "The recording started from another scene"
     if problem:
         tape.release(free_fn)
     else:

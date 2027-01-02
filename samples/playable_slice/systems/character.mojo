@@ -10,8 +10,8 @@ from math.vec import Vec3f
 from physics import PhysicsWorld
 from scene.scene_state import scene_capture_pointer, scene_set_camera
 from sim_runtime import (
-    GAMEPLAY_ACTION_JUMP, LocomotionState, ThirdPersonController, ThirdPersonInput, find_role, get_position,
-    set_position, sim_cues, sim_physics, third_person_input_from_map,
+    LocomotionState, ThirdPersonController, ThirdPersonInput, find_role, get_position, set_position, sim_cues, sim_physics,
+    third_person_input_from_map,
 )
 
 from .arena import SliceArena
@@ -38,7 +38,6 @@ struct SlicePlayer(Hashable, Movable):
     var camera: SpringArmCamera
     var arena: SliceArena
     var sound: SliceSound
-    var jump_held: Bool
     var blocked: Bool
     var reported_arm: Float32
     var stamina: Float32
@@ -52,7 +51,6 @@ struct SlicePlayer(Hashable, Movable):
         self.camera = SpringArmCamera(position)
         self.arena = SliceArena(world, position)
         self.sound = SliceSound()
-        self.jump_held = False
         self.blocked = False
         self.reported_arm = self.camera.arm_length
         self.stamina = 1.0
@@ -148,8 +146,6 @@ def tick_character(mut world: World, keys: InputActionMap, dt: Float32, respawn:
         scene_capture_pointer(world, True)
     var player = kept.take()
     var inp = third_person_input_from_map(keys)
-    inp.jump_pressed = inp.jump_pressed and not player.jump_held  # X11 repeats a held key as a release and a press.
-    player.jump_held = keys.action_down(GAMEPLAY_ACTION_JUMP)
     inp.sprint = inp.sprint and not player.winded
     var running = inp.sprint and (inp.move_x != 0.0 or inp.move_y != 0.0)
     var change = -dt / SPRINT_TIME if running else dt / RECOVERY_TIME

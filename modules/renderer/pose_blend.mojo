@@ -148,10 +148,9 @@ struct PoseBlend(Movable):
         for i in range(self.moving):
             var index = list[unsafe_offset=i]
             ref e = self._entry(Int(index))[]
-            var moved = e.tick == self.tick
-            var rests = not moved or alpha >= 1.0
-            # Since an older tick, the slot may have gone to another entity.
-            if moved or _owns_slot(world, e):
+            var rests = e.tick != self.tick or alpha >= 1.0
+            # The slot may have gone to another entity, also since the last tick.
+            if _owns_slot(world, e):
                 if sent == len(ring): rests = False
                 else:  # Stored once and never read: the ring is write-combined memory.
                     ring[sent] = e.after if rests else _between(e.before, e.after, alpha)

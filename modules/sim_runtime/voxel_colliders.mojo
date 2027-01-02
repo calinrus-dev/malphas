@@ -3,10 +3,12 @@
 from std.math import isfinite
 from std.sys import size_of
 from ecs import Entity, World
+from ecs.slab import COL_SCALE_X
 from ecs.world import ecs_frame, ecs_has_component
+from ecs.world_rotation import _vec3_at
 from math.vec import Vec3f
 from scene.scene_components import COLLIDER_NONE, COLLIDER_TRIMESH, Collider, LevelColliderRef
-from sim_runtime.level_colliders import _alloc_of, _free_of, sim_own_geometry, sim_register_level_mesh
+from sim_runtime.level_colliders import _alloc_of, _free_of, sim_drop_geometry, sim_own_geometry, sim_register_level_mesh
 from sim_runtime.motion_resource import _VELOCITY_ID
 
 comptime MAX_CHUNK_SIDE: Int = 1 << 20  # The product of three still fits in an `Int`
@@ -22,8 +24,8 @@ def sim_set_voxel_collider(mut world: World, entity: Entity, solid: Span[UInt8, 
     voxel the entity has no collider. Call it again after a load, because the surface is not in the saved game.
 
     It takes time for each face, so set a chunk once per tick, after all of its edits. False, and no change, for a dead
-    entity, one with Velocity, a side below 1, another length of `solid`, a scale that physics refuses, without memory
-    or inside a loop over a query.
+    entity, one with Velocity, mirrored or with a negative scale, a side below 1, another length of `solid`, a scale that
+    physics refuses, without memory or inside a loop over a query.
     """
     guard (
         world.is_alive(entity) and world.raw().readers == 0
@@ -34,7 +36,12 @@ def sim_set_voxel_collider(mut world: World, entity: Entity, solid: Span[UInt8, 
         return False
     var axes = ecs_frame(world.raw(), entity.raw())
     var scale = Vec3f(axes.x.length(), axes.y.length(), axes.z.length())
-    if not isfinite(scale.x + scale.y + scale.z) or scale.x <= 0.0 or scale.y <= 0.0 or scale.z <= 0.0:
+    # The volume is negative for a mirrored entity, and 0 for one with a flat axis. Two negative axes keep it positive, but
+    # the lengths lose their signs.
+    if not isfinite(scale.x + scale.y + scale.z) or not (axes.x.cross(axes.y).dot(axes.z) > 0.0):
+        return False
+    var own = _vec3_at(world.raw(), entity.raw(), COL_SCALE_X, 1.0)
+    if own.x < 0.0 or own.y < 0.0 or own.z < 0.0:
         return False
     var id = UInt32(0)
     var faces = _write_faces(solid, nx, ny, nz, None)
@@ -53,13 +60,18 @@ def sim_set_voxel_collider(mut world: World, entity: Entity, solid: Span[UInt8, 
         _free_of(world)(pages.value(), bytes)
         if id == 0:
             return False
-    sim_own_geometry(world, entity.raw(), id)
     var look = world.get[Collider](entity).or_else(Collider(COLLIDER_TRIMESH, 1.0, 1.0, 1.0, 0.7, 0.2, 0.0))
     look.shape = COLLIDER_TRIMESH if id != 0 else COLLIDER_NONE
     look.size_x = 1.0
     look.size_y = 1.0
     look.size_z = 1.0
-    return world.insert(entity, look) and world.insert(entity, LevelColliderRef(id, 0))
+    # Only a component that the entity lacks needs memory. A reference without a collider changes nothing.
+    var bound = world.get[LevelColliderRef](entity).or_else(LevelColliderRef(0, 0))
+    if not (world.insert(entity, bound) and world.insert(entity, look)):
+        if id != 0: sim_drop_geometry(world, id)
+        return False
+    sim_own_geometry(world, entity.raw(), id)
+    return world.insert(entity, LevelColliderRef(id, 0))
 
 
 @always_inline

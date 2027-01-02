@@ -462,6 +462,15 @@ def sim_own_geometry(mut ecs: World, entity: UInt64, id: UInt32):
             if physics: _free_idle_shapes(geometry, physics.value()[], free_fn)
 
 
+def sim_drop_geometry(mut ecs: World, id: UInt32):
+    """Frees the geometry `id`, which no entity has bound."""
+    ref geometry = _bank_of(ecs).value()[].table.value()[unsafe_offset=Int(id - 1)]
+    var free_fn = _free_of(ecs)
+    var physics = sim_physics(ecs)
+    _retire(geometry, free_fn)
+    if physics: _free_idle_shapes(geometry, physics.value()[], free_fn)
+
+
 def sim_drop_mesh_geometries(mut ecs: World, file: GlbImport):
     """Forgets the geometries that the meshes of a file gave, before the host frees those. The next tick builds the bodies
     of their entities again, and frees each shape with its last body."""

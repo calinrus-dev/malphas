@@ -56,6 +56,9 @@
       "packages/ecs/typed_views.mojo:planar_span_named",
       "packages/ecs/typed_views.mojo:planar_store_tile_named",
       "packages/ecs/typed_views.mojo:planar_write_row",
+      "packages/ecs/views.mojo:MutRow.opt",
+      "packages/ecs/views.mojo:ReadRow.opt",
+      "packages/ecs/world_core.mojo:EcsWorld.query_scratch",
       "packages/ecs/world_core.mojo:ecs_make_query_cache_256",
       "packages/ecs/world_runtime.mojo:ecs_cmd_push",
       "packages/ecs/world_storage.mojo:ecs_read_events",
@@ -158,26 +161,9 @@
       "packages/net/transport.mojo:write_packet_header"
     ]
   },
-  "demo:sim-batch": {
-    "until": "0.10.0",
-    "reason": "Only examples/sim_batch uses vectorized batch physics, sphere helpers and a method named observe, which keeps the observers of World.",
-    "symbols": [
-      "packages/ecs/api.mojo:World.observe",
-      "packages/ecs/handle.mojo:TriggerKind",
-      "packages/ecs/handle.mojo:WorldRef",
-      "packages/ecs/world_core.mojo:ecs_register_observer_comp_id",
-      "packages/physics/batch.mojo:ActionKind",
-      "packages/physics/batch.mojo:VectorizedWorld",
-      "packages/physics/batch.mojo:physics_batch_destroy",
-      "packages/physics/batch.mojo:physics_batch_init",
-      "packages/physics/snapshot.mojo:physics_snapshot_load",
-      "packages/physics/snapshot.mojo:physics_snapshot_save",
-      "packages/physics/types.mojo:BodyDesc.dynamic_sphere"
-    ]
-  },
-  "methods:ecs": {
-    "until": "0.10.0",
-    "reason": "Public methods and helpers under ecs on product-live structs that no product calls yet. Wire to a product or retire.",
+  "stable:ecs": {
+    "until": "2.0.0",
+    "reason": "The stable Mojo ECS tier of docs/API_POLICY.md without a product that calls it yet. After the first major release, a symbol leaves it only with a major version.",
     "symbols": [
       "packages/ecs/api.mojo:Query.par_each_slab",
       "packages/ecs/api.mojo:Query.read_tiles",
@@ -212,17 +198,14 @@
       "packages/ecs/views.mojo:MutPlanar.load_tile",
       "packages/ecs/views.mojo:MutPlanar.scale_field",
       "packages/ecs/views.mojo:MutPlanar.store_tile",
-      "packages/ecs/views.mojo:MutRow.opt",
       "packages/ecs/views.mojo:MutSlab.add_field",
       "packages/ecs/views.mojo:MutSlab.blob",
       "packages/ecs/views.mojo:MutSlab.fma_all",
       "packages/ecs/views.mojo:MutSlab.mut_blob",
       "packages/ecs/views.mojo:MutSlab.scale_field",
       "packages/ecs/views.mojo:ReadPlanar.load_tile",
-      "packages/ecs/views.mojo:ReadRow.opt",
       "packages/ecs/views.mojo:ReadSlab.blob",
       "packages/ecs/views.mojo:ReadTile",
-      "packages/ecs/world_core.mojo:EcsWorld.query_scratch",
       "packages/ecs/world_hierarchy.mojo:ecs_propagate_planar_3f",
       "packages/ecs/world_runtime.mojo:ecs_cmd_push_relation_worker",
       "packages/ecs/world_spawn.mojo:ecs_spawn_planar_arch_0"

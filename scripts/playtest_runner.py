@@ -98,7 +98,8 @@ class Playtest:
     def send(self, tool: str, **arguments: Any) -> dict[str, Any]:
         reply = self.ask({"tool": tool, **arguments})
         if not reply.get("ok"):
-            raise ValueError(f"the editor refused {tool}: {reply.get('error')}")
+            detail = f" ({reply['detail']})" if reply.get("detail") else ""
+            raise ValueError(f"the editor refused {tool}: {reply.get('error')}{detail}")
         return reply
 
     def position(self, role: str) -> list[float]:

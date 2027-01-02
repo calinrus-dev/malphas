@@ -522,7 +522,7 @@ def rhi_keep_poses(mut world: World, mut blend: PoseBlend):
     blend.tick += 1
     var seen = scene_game_view(world)
     if seen:
-        blend.keep(_camera_pose(seen.value()), 1)
+        blend.keep(_camera_pose(seen.value()), seen.value().entity)
     else:
         blend.entries.value()[].entity = 0
     ref raw = world.raw_mut()

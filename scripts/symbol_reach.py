@@ -28,6 +28,7 @@ SOURCE_FOLDERS = ("packages", "modules", "runtime")
 # Files whose exports a host, a C program or the library of a project calls.
 EXPORT_FILES = (
     "runtime/player/entry_player.mojo", "runtime/workbench/entry_editor.mojo", "scripts/project_module.mojo", "sdk/capi/*.mojo",
+    "examples/sim_batch/sim_batch.mojo",
 )
 # A folder here with a malphas.project is a product. A console program here is a demo consumer.
 SAMPLE_FOLDERS = ("samples", "examples")

@@ -26,7 +26,8 @@ from sim_runtime.project_runtime import sim_load_snapshot
 comptime STATIC = COMP_TRANSFORM | COMP_WORLD | COMP_RENDER
 comptime DOWN = Vec3f(0.0, -1.0, 0.0)
 comptime FLAT = Vec3f(1.0, 0.5, 1.0)  # Size of a voxel
-comptime PAGES: StaticString = "MALPHAS_VOXEL_TEST_PAGES\0"  # Holds the address of the count of live pages
+# Holds the address of two counts: the live pages, and one more than the pages that `_alloc` still gives, or 0 for no limit.
+comptime PAGES: StaticString = "MALPHAS_VOXEL_TEST_PAGES\0"
 
 
 def _pages() -> Optional[Pointer[Int, MutUntrackedOrigin]]:
@@ -37,11 +38,15 @@ def _pages() -> Optional[Pointer[Int, MutUntrackedOrigin]]:
 
 
 def _alloc(size: UInt64, align: UInt32) abi("C") -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    var live = _pages()
+    if live:
+        ref left = live.value()[unsafe_offset=1]
+        if left == 1: return None
+        if left > 1: left -= 1
+        live.value()[] += 1
     var bytes = (size + 63) & ~63
     var p = external_call["aligned_alloc", OpaquePointer[MutUntrackedOrigin]](UInt64(max(align, UInt32(64))), bytes)
     _ = external_call["memset", Int](p, Int32(0), bytes)
-    var live = _pages()
-    if live: live.value()[] += 1
     return p
 
 
@@ -188,11 +193,48 @@ def test_fragment_falls_when_its_voxel_goes() raises:
     stage.close()
 
 
-def test_edits_keep_the_page_count() raises:
+def _count_pages() -> Pointer[Int, MutUntrackedOrigin]:
     var count = _alloc(64, 64).value().unsafe_bitcast[Int]()
     var address = String(Int(count), "\0")
     _ = external_call["setenv", Int32](PAGES.unsafe_ptr(), address.unsafe_ptr(), Int32(1))
     keep(address)
+    return count
+
+
+def _stop_counting(count: Pointer[Int, MutUntrackedOrigin]):
+    _ = external_call["unsetenv", Int32](PAGES.unsafe_ptr())
+    _free(count.unsafe_bitcast[NoneType](), 64)
+
+
+def test_set_without_memory_keeps_no_geometry() raises:
+    """Each page that a first call asks for is refused in turn. Once one succeeds, as many are live as without a refusal."""
+    var count = _count_pages()
+    var clean = 0
+    for refuse in [False, True]:
+        var stage = Stage()
+        var chunk = stage.spawn(Vec3f(0.0, 1.0, 0.0), FLAT)
+        stage.step(1)
+        var refusals = 0
+        while refuse:
+            count[unsafe_offset=1] = refusals + 1
+            var done = _set(stage.world, chunk, _block(64), 4, 4, 4)
+            count[unsafe_offset=1] = 0
+            if done: break
+            assert_false(stage.world.has[Collider](chunk), String("a collider after refusal ", refusals))
+            refusals += 1
+        if not refuse: assert_true(_set(stage.world, chunk, _block(64), 4, 4, 4))
+        assert_true(refusals > 3 or not refuse)
+        stage.step(2)
+        assert_almost_equal(stage.ray(Vec3f(2.0, 5.0, 2.0)).distance, 2.0, atol=1e-4)
+        if not refuse: clean = count[]
+        assert_equal(count[], clean)
+        stage.close()
+        assert_equal(count[], 0)
+    _stop_counting(count)
+
+
+def test_edits_keep_the_page_count() raises:
+    var count = _count_pages()
     var stage = Stage()
     var chunk = stage.spawn(Vec3f(0.0, 1.0, 0.0), FLAT)
     var solid = _block(512)
@@ -228,8 +270,7 @@ def test_edits_keep_the_page_count() raises:
     assert_equal(count[], first)
     stage.close()
     assert_equal(count[], 0)
-    _ = external_call["unsetenv", Int32](PAGES.unsafe_ptr())
-    _free(count.unsafe_bitcast[NoneType](), 64)
+    _stop_counting(count)
 
 
 def test_refused_chunks_change_nothing() raises:
@@ -250,8 +291,14 @@ def test_refused_chunks_change_nothing() raises:
     assert_false(stage.world.has[Collider](mover))
     assert_true(stage.world.despawn(mover))
     assert_false(_set(stage.world, mover, solid, 4, 4, 4))
-    var flat = stage.spawn(Vec3f(10.0, 1.0, 0.0), Vec3f(1.0, 0.0, 1.0))
-    assert_false(_set(stage.world, flat, solid, 4, 4, 4))
+    var sizes: List[Vec3f] = [
+        Vec3f(1.0, 0.0, 1.0), Vec3f(-1.0, 0.5, 1.0), Vec3f(-1.0, -0.5, 1.0), Vec3f(-1.0, -0.5, -1.0),
+        Vec3f(1.0, Float32(0.0) / Float32(0.0), 1.0),
+    ]
+    for size in sizes:
+        var bad = stage.spawn(Vec3f(10.0, 1.0, 0.0), size)
+        assert_false(_set(stage.world, bad, solid, 4, 4, 4))
+        assert_true(stage.world.despawn(bad))
     stage.close()
 
 

@@ -84,8 +84,7 @@ def tick(mut world: World, keys: InputActionMap, dt: Float32):
         _set_chunks(world, (UInt32(1) << UInt32(CHUNKS)) - 1)
         if sim_configure_voxels(world, SLOTS):  # Without a GPU the walkers still walk.
             _draw_terrain(world, world.resource[Trek]().value().get().terrain)
-    elif keys.action_just_pressed(ACTION_BLAST) and (keys.action_prev_mask >> UInt32(ACTION_BLAST)) & 1 == 0:
-        # X11 repeats a held key as a release and a press, an edge of an action that was already down.
+    elif keys.action_just_pressed(ACTION_BLAST):
         _blast(world)
     ref trek = world.resource_mut[Trek]().value().get()
     var arrived = trek.step(dt)
