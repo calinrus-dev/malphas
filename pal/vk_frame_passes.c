@@ -28,6 +28,7 @@ static void add_post_and_resolve_passes(
     uint32_t              r_hdr,
     uint32_t              r_swap,
     uint32_t              r_particles,
+    uint32_t              r_grid,
     MalphasVkFramePasses* out
 ) {
     out->p_resolve = malphas_rg_add_pass(
@@ -36,6 +37,7 @@ static void add_post_and_resolve_passes(
     malphas_rg_pass_use(rg, out->p_resolve, r_vis, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, out->p_resolve, r_hiz, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, out->p_resolve, r_sirius, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
+    if (r_grid != UINT32_MAX) malphas_rg_pass_use(rg, out->p_resolve, r_grid, MALPHAS_RG_USAGE_FRAGMENT_SAMPLED);
     malphas_rg_pass_use(rg, out->p_resolve, out->post_ready ? r_hdr : r_swap, MALPHAS_RG_USAGE_COLOR_WRITE);
     if (r_particles != UINT32_MAX) {
         malphas_rg_pass_use(rg, out->p_resolve, r_particles, MALPHAS_RG_USAGE_INDIRECT_READ);
@@ -170,7 +172,7 @@ void malphas_vk_build_frame_graph(
         malphas_rg_pass_use(rg, out->p_particles, r_particles, MALPHAS_RG_USAGE_COMPUTE_RW);
     }
 
-    add_post_and_resolve_passes(r, rg, r_vis, r_depth, r_hiz, r_sirius, r_motion, r_hdr, r_swap, r_particles, out);
+    add_post_and_resolve_passes(r, rg, r_vis, r_depth, r_hiz, r_sirius, r_motion, r_hdr, r_swap, r_particles, r_grid, out);
 
     out->p_present = malphas_rg_add_pass(rg, "Present", MALPHAS_RG_PASS_TRANSFER, 1u);
     malphas_rg_pass_use(
@@ -478,9 +480,13 @@ void malphas_vk_record_shading_and_ui_passes(
     r->cmd_begin_rendering(cb, &ri2);
     r->cmd_set_viewport(cb, 0u, 1u, &vp_full);
     r->cmd_set_scissor(cb, 0u, 1u, &sc_3d);
-    r->local_shadow_rt = r->resolve_rt_pipe && ray_slots && r->rt_tlas_instances == ray_slots &&
-                         needs_local_shadows(env);
-    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->local_shadow_rt ? r->resolve_rt_pipe : r->resolve_pipe);
+    const uint32_t shadows = needs_local_shadows(env);
+    r->local_shadow_rt = r->resolve_rt_pipe && ray_slots && r->rt_tlas_instances == ray_slots && shadows;
+    VkPipeline resolve = r->local_shadow_rt ? r->resolve_rt_pipe : r->resolve_pipe;
+    if (shadows && r->swarm_count > 0u && r->swarm_mode == MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) {
+        resolve = r->resolve_voxel_pipe[r->local_shadow_rt];
+    }
+    r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, resolve);
     r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, r->resolve_layout, 0u, 1u, &r->desc_set, 0u, NULL);
     r->cmd_push_constants(cb, r->resolve_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0u, 128u, pc);
     r->cmd_draw(cb, 3u, 1u, 0u, 0u);

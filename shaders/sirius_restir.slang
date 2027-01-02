@@ -322,11 +322,69 @@ float3 eval_light_tile_emissive_di(
     return min(win_rad * W, float3(48.0f, 48.0f, 48.0f));
 }
 
-// Light that leaves a voxel toward a bounce ray. No light tile samples the voxels, so their emission needs no MIS weight.
-// A surface without a cell in the World Cache yet gives its emission and the sun only.
-float3 voxel_bounce_radiance(uint voxel, float3 p, float3 n, float3 rd, float3 sun, float sun_scale) {
+// A point on an emissive voxel, the best of 8 by its light before shadows, and one ray to it. Returns L * cos(N, dir) with
+// the MIS weight against a cosine bounce, and in `W` the inverse PDF over PI. Both techniques start at ro, so the weights
+// of a pair of points add up to one.
+float3 sample_voxel_lamp(float3 ro, float3 N, inout uint rng, out float W, out float3 dir, out float dist, out float3 hit_n) {
+    W = 0.0f;
+    dir = N;
+    dist = 1e4f;
+    hit_n = -N;
+    uint64_t grid, xforms;
+    uint lamps = voxel_lamp_count(rpc.bda_sirius_globals, grid, xforms);
+    float3 rad = float3(0.0f);
+    float w_sum = 0.0f, win_tp = 0.0f;
+    // Keep every load of the grid inside `grid != 0ULL` (Lavapipe evaluates loads past failed loop guards).
+    if (grid != 0ULL) {
+        uint* ids = (uint*)(grid + VOXEL_GRID_LAMPS);
+        for (uint s = 0u; s < ((lamps != 0u) ? 8u : 0u); ++s) {
+            uint id = ids[min(uint(sirius_rand01(rng) * float(lamps)), lamps - 1u)];
+            float4 cube = voxel_cube(xforms, id);
+            float3 rel = ro - cube.yzw;
+            bool3 apart = abs(rel) > 0.5f * cube.x;
+            uint faces = uint(apart.x) + uint(apart.y) + uint(apart.z);
+            uint pick = uint(sirius_rand01(rng) * float(faces));
+            float2 uv = float2(sirius_rand01(rng), sirius_rand01(rng)) - 0.5f;
+            if (faces == 0u) continue;
+            uint axis = (apart.x && pick == 0u) ? 0u : ((apart.y && pick == uint(apart.x)) ? 1u : 2u);
+            float3 ne = float3(0.0f), at = float3(0.0f);
+            ne[axis] = (rel[axis] > 0.0f) ? 1.0f : -1.0f;
+            at[axis] = 0.5f * ne[axis];
+            at[(axis + 1u) % 3u] = uv.x;
+            at[(axis + 2u) % 3u] = uv.y;
+            float3 to_e = at * cube.x - rel;
+            float d2 = max(dot(to_e, to_e), 1e-8f), d = sqrt(d2);
+            float3 L = to_e / d;
+            float cos_s = dot(N, L), cos_e = -dot(ne, L);
+            if (cos_s <= 0.0f || cos_e <= 1e-4f) continue;
+            float pdf = voxel_lamp_pdf(lamps, cube, ro, d2, cos_e);
+            float3 em = voxel_instance_material(rpc.bda_inst_meta[SURFACE_CAPACITY_GPU + id]).emissive;
+            float3 f = em * (cos_s * sirius_mis_power2(pdf, cos_s * (1.0f / PI)));
+            float tp = dot(f, float3(0.2126f, 0.7152f, 0.0722f)), w = tp / pdf;
+            if (!(w > 0.0f)) continue;
+            w_sum += w;
+            if (sirius_rand01(rng) * w_sum <= w) {
+                win_tp = tp; rad = f; dir = L; dist = d; hit_n = ne;
+            }
+        }
+    }
+    if (win_tp <= 0.0f || !trace_visibility_ray(ro, dir, max(dist * 0.999f, 0.016f))) return float3(0.0f);
+    W = w_sum / (8.0f * win_tp * PI);
+    return rad;
+}
+
+// Light that leaves a voxel toward a bounce ray from ro. sample_voxel_lamp may find the same lamp, so its emission has the
+// MIS weight of the bounce. A surface without a cell in the World Cache yet gives its emission and the sun only.
+float3 voxel_bounce_radiance(uint voxel, float3 ro, float t, float3 primary_N, float3 n, float3 rd, float3 sun, float sun_scale) {
     if (dot(n, rd) > 0.0f) return float3(0.0f); // the back of a cube that holds the origin
+    float3 p = ro + rd * t;
     GpuMaterial32 mat = voxel_instance_material(rpc.bda_inst_meta[voxel]);
+    uint64_t grid, xforms;
+    uint lamps = voxel_lamp_count(rpc.bda_sirius_globals, grid, xforms);
+    if (lamps != 0u && any(mat.emissive > 0.0f)) {
+        float pdf_lamp = voxel_lamp_pdf(lamps, voxel_cube(xforms, voxel - SURFACE_CAPACITY_GPU), ro, t * t, -dot(n, rd));
+        mat.emissive *= sirius_mis_power2(max(dot(primary_N, rd), 0.0f) * (1.0f / PI), pdf_lamp);
+    }
     float3 lit = float3(0.0f);
     if (rpc.bda_light_guides != 0ULL) {
         float cell = max(rpc.bda_sirius_globals[0].base_cell_size, 0.1f);
@@ -491,7 +549,7 @@ bool trace_secondary_bounce(
     if (voxel != VOXEL_NONE) {
         out_dist = far_t;
         out_hit_n = voxel_n;
-        out_rad = voxel_bounce_radiance(voxel, ro + rd * far_t, voxel_n, rd, sun, sun_scale);
+        out_rad = voxel_bounce_radiance(voxel, ro, far_t, primary_N, voxel_n, rd, sun, sun_scale);
         return true;
     }
     out_rad = sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, rpc.bda_sirius_globals, false);
@@ -678,6 +736,20 @@ void cs_sirius_restir(uint3 tid : SV_DispatchThreadID, uint3 wg_id : SV_GroupID)
     float w_gi = max(dot(gi_est, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
     if (!(w_di >= 0.0f && w_di < 1e20f)) w_di = 0.0f;
     if (!(w_gi >= 0.0f && w_gi < 1e20f)) w_gi = 0.0f;
+    // A sampled lamp is in the terms of the bounce. One of the two stands for both, in proportion to their light.
+    float lamp_W, lamp_dist;
+    float3 lamp_dir, lamp_n;
+    float3 lamp_rad = sample_voxel_lamp(ro, N, rng, lamp_W, lamp_dir, lamp_dist, lamp_n);
+    float w_lamp = dot(lamp_rad, float3(0.2126f, 0.7152f, 0.0722f)) * lamp_W;
+    if (w_lamp > 0.0f) {
+        w_gi += w_lamp;
+        if (sirius_rand01(rng) * w_gi <= w_lamp) {
+            rad_cos = lamp_rad;
+            rd = lamp_dir;
+            dist = lamp_dist;
+            hit_n = lamp_n;
+        }
+    }
     float w_tot = w_di + w_gi;
 
     res.w_sum = w_tot;

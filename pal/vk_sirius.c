@@ -320,7 +320,12 @@ void malphas_vk_sirius_record_passes(
     /* Pass 7: Sirius Soft Invalidation + Optional Tier 0 SDF Clipmap */
     malphas_vk_rg_emit_pass_barriers(r, cb, rg, p_sir_inv);
     malphas_vk_rg_write_timestamp(r, cb, fi, rg->passes[p_sir_inv].ts_begin, 0u);
-    if (dirty_count > 0u && frame->sirius_guiding_enabled != 0u && r->sirius_invalidate_pipe != 0) {
+    const uint32_t voxel_boxes = r->voxel_boxes[fi];
+    if ((dirty_count > 0u || voxel_boxes > 0u) && frame->sirius_guiding_enabled != 0u && r->sirius_invalidate_pipe != 0) {
+        if (voxel_boxes > 0u) {
+            malphas_vk_swarm_record_boxes(r, cb, fi, dirty_count * 2u, voxel_boxes);
+            emit_compute_mem_barrier(r, cb);
+        }
         r->cmd_bind_pipe(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_invalidate_pipe);
         r->cmd_bind_desc(cb, VK_PIPELINE_BIND_POINT_COMPUTE, r->sirius_layout, 0u, 1u, &r->desc_set, 0u, NULL);
         r->cmd_push_constants(cb, r->sirius_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, 128u, pc);

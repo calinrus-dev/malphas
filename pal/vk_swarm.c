@@ -24,6 +24,8 @@ typedef struct SwarmRange {
 #define VOXEL_LATTICES    1024u /* a power of two. Two lattices that share an entry only make the choice of cells worse */
 #define VOXEL_GRID_MARGIN 8.0f  /* cells that the camera moves before the grid follows: one brick */
 
+#define CHANGED_BOX_SPAN  4.0f  /* metres that a box of joined cubes may span. The World Cache widens each by 1.5 m anyway */
+
 /* Visible voxels of one scale whose corners lie at the same fraction of a cell. */
 typedef struct VoxelLattice {
     uint32_t count;
@@ -52,7 +54,33 @@ struct MalphasVkSwarmExt {
     float     grid_phase[3];
     float     grid_origin[3];
     VoxelLattice lattices[VOXEL_LATTICES];
+    BdaBuffer buf_boxes[FRAMES_IN_FLIGHT];
+    uint32_t  box_count; /* one past the capacity if some are missing */
+    DirtyWorldAabb boxes[DIRTY_AABB_CAPACITY]; /* around the cubes that came, moved or went since the last frame */
 };
+
+/* Adds a cube to what the World Cache forgets. A moved voxel gives its old and its new cube in turn, so each one may join
+ * either of the last two boxes. */
+static void add_changed_box(struct MalphasVkSwarmExt* s, const MalphasVoxelInstance32* v) {
+    const float h = 0.5f * v->scale;
+    const DirtyWorldAabb b = {
+        v->pos[0] - h, v->pos[1] - h, v->pos[2] - h, 0u, v->pos[0] + h, v->pos[1] + h, v->pos[2] + h, 1u
+    };
+    if (s->box_count > DIRTY_AABB_CAPACITY) return;
+    for (uint32_t i = 1u; i <= 2u && i <= s->box_count; ++i) {
+        DirtyWorldAabb* const last = &s->boxes[s->box_count - i];
+        const DirtyWorldAabb u = {
+            fminf(last->min_x, b.min_x), fminf(last->min_y, b.min_y), fminf(last->min_z, b.min_z), 0u,
+            fmaxf(last->max_x, b.max_x), fmaxf(last->max_y, b.max_y), fmaxf(last->max_z, b.max_z), 1u
+        };
+        if (u.max_x - u.min_x > CHANGED_BOX_SPAN || u.max_y - u.min_y > CHANGED_BOX_SPAN ||
+            u.max_z - u.min_z > CHANGED_BOX_SPAN) continue;
+        *last = u;
+        return;
+    }
+    if (s->box_count < DIRTY_AABB_CAPACITY) s->boxes[s->box_count] = b;
+    ++s->box_count;
+}
 
 /* Counts a visible voxel in, or out with the bits it came in with. The grid takes its cells from the largest count. */
 static void count_voxel(struct MalphasVkSwarmExt* s, const MalphasVoxelInstance32* v, uint32_t in) {
@@ -164,6 +192,7 @@ void malphas_vk_swarm_destroy(MalphasVkRenderer* r) {
         malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_grid);
         for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_voxel_in[i]);
+            malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_boxes[i]);
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_control[i]);
             malphas_vk_destroy_bda_buffer(r, &r->swarm_ext->buf_event_ring[i]);
         }
@@ -265,6 +294,9 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
     if (count > MALPHAS_SWARM_MAX_ENTITIES) count = MALPHAS_SWARM_MAX_ENTITIES;
 
     if (r->device_wait_idle) r->device_wait_idle(r->device);
+    if (r->swarm_ext && r->swarm_mode == MALPHAS_SWARM_MODE_EXTERNAL_VOXEL && r->swarm_count > 0u) {
+        r->voxel_cache_reset = 1u;
+    }
     malphas_vk_swarm_destroy(r);
     if (count == 0u) return 0;
     if (!r->swarm_init_pipe || !r->swarm_step_pipe) return -2;
@@ -315,6 +347,7 @@ int32_t malphas_vk_swarm_configure(MalphasVkRenderer* r, uint32_t count, uint32_
     }
     for (uint32_t i = 0u; i < FRAMES_IN_FLIGHT; ++i) {
         if ((is_voxel_mode && malphas_vk_create_bda_buffer_ex(r, voxel_bytes, ssbo, rebar_pref, host_coh, 1u, &r->swarm_ext->buf_voxel_in[i]) != 0) ||
+            (is_voxel_mode && malphas_vk_create_bda_buffer_ex(r, sizeof(r->swarm_ext->boxes), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_coh, host_coh, 1u, &r->swarm_ext->buf_boxes[i]) != 0) ||
             malphas_vk_create_bda_buffer_ex(r, sizeof(GpuSwarmControl64), ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_control[i]) != 0 ||
             malphas_vk_create_bda_buffer_ex(r, ring_bytes, ssbo, host_pref, host_coh, 1u, &r->swarm_ext->buf_event_ring[i]) != 0) {
             malphas_vk_swarm_destroy(r);
@@ -372,9 +405,13 @@ int32_t malphas_vk_swarm_write_voxels(
             const MalphasVoxelInstance32* const old = s->voxels + slot + i;
             const uint32_t on = (visible >> (bit + i)) & 1u, off = (was >> (bit + i)) & 1u;
             /* The grid holds cubes. It reads their color from the instances, so a new color needs no build. */
-            if (on == off && (!on || memcmp(old, src + i, offsetof(MalphasVoxelInstance32, color_argb)) == 0)) continue;
-            if (off) count_voxel(s, old, 0u);
-            if (on)  count_voxel(s, src + i, 1u);
+            if (on == off && (!on || memcmp(old, src + i, offsetof(MalphasVoxelInstance32, color_argb)) == 0)) {
+                /* The grid also lists the lamps. */
+                if (on && ((old->flags ^ src[i].flags) & MALPHAS_VOXEL_FLAG_EMISSIVE)) s->grid_stale = 1u;
+                continue;
+            }
+            if (off) { count_voxel(s, old, 0u);     add_changed_box(s, old); }
+            if (on)  { count_voxel(s, src + i, 1u); add_changed_box(s, src + i); }
             s->grid_stale = 1u;
         }
         memcpy(s->voxels + slot, src, (size_t)n * sizeof(*src));
@@ -525,6 +562,7 @@ void malphas_vk_swarm_record_grid(MalphasVkRenderer* r, void* cmd_buf) {
     memset(&push, 0, sizeof(push));
     push.bda_grid   = s->buf_grid.bda;
     push.bda_xforms = r->buf_inst_xform.bda + (uint64_t)r->swarm_base_slot * sizeof(GpuInstanceXform);
+    push.bda_metas  = r->buf_inst_meta.bda + (uint64_t)r->swarm_base_slot * sizeof(GpuInstanceMeta);
     memcpy(push.origin, s->grid_origin, sizeof(push.origin));
     push.cell       = s->grid_cell;
     push.count      = r->swarm_count;
@@ -532,6 +570,26 @@ void malphas_vk_swarm_record_grid(MalphasVkRenderer* r, void* cmd_buf) {
     r->cmd_push_constants(cb, r->swarm_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, (uint32_t)sizeof(push), &push);
     r->cmd_dispatch(cb, (r->swarm_count + 63u) / 64u, 1u, 1u);
     s->grid_stale = 0u;
+}
+
+uint32_t malphas_vk_swarm_take_boxes(MalphasVkRenderer* r, uint32_t frame_slot, uint32_t first) {
+    if (r->voxel_cache_reset) {
+        r->voxel_cache_reset = 0u;
+        if (r->swarm_ext) r->swarm_ext->box_count = 0u;
+        return DIRTY_AABB_CAPACITY + 1u;
+    }
+    struct MalphasVkSwarmExt* const s = r->swarm_ext;
+    if (!s || s->box_count == 0u) return 0u;
+    const uint32_t count = s->box_count;
+    s->box_count = 0u;
+    if (first + count <= DIRTY_AABB_CAPACITY) memcpy(s->buf_boxes[frame_slot].mapped, s->boxes, count * sizeof(s->boxes[0]));
+    return count;
+}
+
+void malphas_vk_swarm_record_boxes(MalphasVkRenderer* r, void* cmd_buf, uint32_t frame_slot, uint32_t first, uint32_t count) {
+    if (count == 0u || first + count > DIRTY_AABB_CAPACITY) return;
+    const VkBufferCopy rows = { 0ULL, first * sizeof(DirtyWorldAabb), count * sizeof(DirtyWorldAabb) };
+    r->cmd_copy_buf((VkCommandBuffer)cmd_buf, r->swarm_ext->buf_boxes[frame_slot].buf, r->buf_dirty_aabbs.buf, 1u, &rows);
 }
 
 uint32_t malphas_vk_swarm_drain_events(

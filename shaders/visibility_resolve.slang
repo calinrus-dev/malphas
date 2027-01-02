@@ -12,6 +12,9 @@ Texture2D<uint2> g_vis_buffer;
 #include "alpha_mask.slang"
 #include "emission.slang"
 #include "half_res_lighting.slang"
+#ifdef VOXEL_SHADOWS // a variant of its own, because more code in the others makes the driver spill
+#include "voxel_grid.slang"
+#endif
 
 #ifdef USE_HW_RAY_QUERY
 [[vk::binding(5, 0)]]
@@ -228,8 +231,12 @@ void reconstruct_barycentric_surface(
     }
 }
 
-// Shadow occlusion test: Tier 1 hardware VK_KHR_ray_query with leaf-accurate ALPHA_MASK cutout, Tier 0 OBB fallback
+// Shadow occlusion test: Tier 1 hardware VK_KHR_ray_query with leaf-accurate ALPHA_MASK cutout. Without ray query only
+// voxels stop a local light.
 bool test_shadow_ray(float3 ro, float3 rd, float t_max_ray, uint ignore_inst, uint inst_cap) {
+#ifdef VOXEL_SHADOWS
+    if (voxels_occlude(pc.bda_sirius_globals, ro, rd, t_max_ray)) return true;
+#endif
 #ifdef USE_HW_RAY_QUERY
     RayDesc ray;
     ray.Origin    = ro;
@@ -394,7 +401,10 @@ float3 eval_multi_lights_bda(
     if (lh.light_count == 0u || bda_lights == 0ULL) return float3(0.0f, 0.0f, 0.0f);
     GpuLight64* lights = (GpuLight64*)bda_lights;
     uint n = min(lh.light_count, MAX_GPU_LIGHTS_GPU);
-    bool allow_rt = ((lh.flags & ENV_FLAG_LOCAL_RT_SHADOWS) != 0u) && ((entity_id & VIS_ENTITY_GPU_SWARM_BIT) == 0u);
+    bool allow_rt = (lh.flags & ENV_FLAG_LOCAL_RT_SHADOWS) != 0u;
+#ifndef VOXEL_SHADOWS
+    allow_rt = allow_rt && (entity_id & VIS_ENTITY_GPU_SWARM_BIT) == 0u;
+#endif
     uint shadow_rays_used = 0u;
     float3 acc = float3(0.0f, 0.0f, 0.0f);
 

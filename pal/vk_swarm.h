@@ -75,17 +75,20 @@ MALPHAS_STATIC_ASSERT(sizeof(SwarmPushConstantsGPU) == 120, "SwarmPushConstantsG
 /* Cells that the external voxels occupy around the camera, for shadow and GI rays. See shaders/voxel_grid.slang. */
 #define MALPHAS_VOXEL_GRID_DIM   128u
 #define MALPHAS_VOXEL_GRID_CELLS (64u + 4096u * 4u) /* offset of the cells, after the header and the brick flags */
-#define MALPHAS_VOXEL_GRID_BYTES (MALPHAS_VOXEL_GRID_CELLS + MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * 8u)
+#define MALPHAS_VOXEL_GRID_LAMPS (MALPHAS_VOXEL_GRID_CELLS + MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * MALPHAS_VOXEL_GRID_DIM * 8u)
+#define MALPHAS_VOXEL_MAX_LAMPS  1024u /* emissive voxels that GI samples. With more in the window, only bounces find them */
+#define MALPHAS_VOXEL_GRID_BYTES (MALPHAS_VOXEL_GRID_LAMPS + MALPHAS_VOXEL_MAX_LAMPS * 4u)
 
 typedef struct VoxelGridPushGPU {
     uint64_t bda_grid;
     uint64_t bda_xforms; /* instance rows of the first voxel */
+    uint64_t bda_metas;
     float    origin[3];  /* world position of the corner of the first cell */
     float    cell;       /* edge in metres */
     uint32_t count;
     uint32_t pad;
 } VoxelGridPushGPU;
-MALPHAS_STATIC_ASSERT(sizeof(VoxelGridPushGPU) == 40, "VoxelGridPushGPU must be 40 bytes");
+MALPHAS_STATIC_ASSERT(sizeof(VoxelGridPushGPU) == 48, "VoxelGridPushGPU must be 48 bytes");
 
 struct MalphasVkRenderer;
 
@@ -112,6 +115,10 @@ void     malphas_vk_swarm_record_pass(
 uint64_t malphas_vk_swarm_follow_grid(struct MalphasVkRenderer* r, const float camera[3]);
 uint32_t malphas_vk_swarm_grid_stale(const struct MalphasVkRenderer* r);
 void     malphas_vk_swarm_record_grid(struct MalphasVkRenderer* r, void* cmd_buf);
+/* Number of boxes around the cubes that changed since the last call, more than DIRTY_AABB_CAPACITY if some are missing.
+ * record_boxes copies them behind the first `first` boxes of the scene. */
+uint32_t malphas_vk_swarm_take_boxes(struct MalphasVkRenderer* r, uint32_t frame_slot, uint32_t first);
+void     malphas_vk_swarm_record_boxes(struct MalphasVkRenderer* r, void* cmd_buf, uint32_t frame_slot, uint32_t first, uint32_t count);
 uint32_t malphas_vk_swarm_drain_events(
     struct MalphasVkRenderer* r,
     uint32_t                  completed_slot,

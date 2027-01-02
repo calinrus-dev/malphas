@@ -100,15 +100,18 @@ Defined in [pal/malphas_abi.h](../pal/malphas_abi.h), verified in [pal/vk_swarm.
 
 ### 4.4 Voxels in Shadows and GI
 
-`shaders/voxel_grid.slang` keeps the voxels around the camera in a grid of `128 x 128 x 128` cells, with flags for bricks of `8 x 8 x 8` to skip empty space. Sun shadows, ray-traced AO, ReSTIR visibility and bounces, spatial reuse and the World Cache trace it beside the meshes. Each ray tests the exact cube of a voxel and reads its color, roughness and emission from the instance.
+`shaders/voxel_grid.slang` keeps the voxels around the camera in a grid of `128 x 128 x 128` cells, with flags for bricks of `8 x 8 x 8` to skip empty space. Sun shadows, ray-traced AO, ReSTIR visibility and bounces, spatial reuse, the World Cache, reflections, volumetric fog and the shadows of local lights trace it beside the meshes. Each ray tests the exact cube of a voxel and reads its color, roughness and emission from the instance.
 
 - **Cells.** The scale and the alignment that most visible voxels share set the edge and the corners of the cells. With voxels of 1 m, the window reaches 56 to 72 m from the camera, depending on its position in the window. It moves once the camera is 8 cells off its center.
-- **Cost.** 16 MiB for each pool. The `VoxelGrid` pass clears and fills the grid in a frame where a cube appears, moves, changes size or goes, or where the window moves. A new color or damage value needs no build. A pool with a voxel that moves in every tick rebuilds in every frame. Without a pool there is no buffer and no pass.
+- **Cost.** 16 MiB for each pool. The `VoxelGrid` pass clears and fills the grid in a frame where a cube appears, moves, changes size or goes, or where the window moves. A new color or damage value needs no build, but a change of `MALPHAS_VOXEL_FLAG_EMISSIVE` does. A pool with a voxel that moves in every tick rebuilds in every frame. Without a pool there is no buffer and no pass.
 - **Two voxels per cell.** A third one in the same cell is left out, the one that covers least of it. Voxels much smaller than most others can leave gaps that let light through. A voxel wider than 16 cells is left out.
 - **Shape.** The cube of a voxel stands for it, also with another `mesh_id`.
-- **Not covered.** Voxels outside of the window cast no shadow. Reflections, volumetric fog and local lights ignore all voxels. An emissive voxel lights its surroundings through bounces only, so small ones are noisy. After an edit, the World Cache takes some frames to forget the old light.
+- **Local lights.** Voxels stop the first six lights with shadows that reach a pixel, in both tiers. `visibility_resolve_voxel.frag.spv` and its ray-query variant do this, and only a frame with a pool and such a light uses them. Without ray query, meshes still let local lights through. A light inside a voxel lights nothing outside of it, so place it beside the cube.
+- **Lamps.** The grid lists up to 1,024 emissive voxels in the window. GI samples them directly and weights each sample against the bounces that meet the same lamp. With more of them in the window, only bounces find them, and small lamps are noisy.
+- **Edits.** The World Cache forgets the light within 1.5 m of a cube that appears, moves, changes size or goes. Cubes written one after another share boxes of up to 4 m. Past 8,192 boxes in a frame, the whole cache forgets. A new color or emission changes the cached light over some frames.
+- **Not covered.** Voxels outside of the window cast no shadow and appear in no reflection.
 
-`tests/test_voxel_grid.c` compares the rays with a test of every cube, and `tests/test_voxel_lighting.py` renders a closed room and a wall.
+`tests/test_voxel_grid.c` compares the rays with a test of every cube. `tests/test_voxel_lighting.py` renders closed rooms, one of them glossy and one with a lamp, and a wall in front of the sun and of a point light.
 
 ---
 
