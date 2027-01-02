@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
+### Added
+- Voxels: the external voxels of a project cast and receive sun shadows, and stop and reflect indirect light, with and without ray query. A closed cave is dark, and an emissive voxel lights what is near it. This covers 56 to 72 cells on each side of the camera (depending on window position), where a cell is as wide as most visible voxels. Nothing to change in a project. A voxel pool takes 16 MiB more of GPU memory.
+- Animation: bodies drive the bones of an animated object. Add `RagdollBone` to each limb, which names the bone, its place in the body and a weight from the clip to the body. Up to 16 objects are ragdolls at once, and one more stays on its clip. The foes of `fps_integration` now fall when they die. A corpse starts upright, so the chest of a foe killed in the middle of a strike jumps by up to 0.7 rad.
+
+### Changed
+- Voxel colliders: `sim_set_voxel_collider` refuses a mirrored entity or a negative scale, and a call that runs out of memory leaves the old surface in place.
+- Workbench: the command palette has **Record Play** and **Replay Recording**. A replay that compares hashes is refused at once over another scene, so record again the tapes of earlier versions or pass `"check":false`. `play_stop` returns a `detail` if the recording could not be written.
+- Gameplay: `NavAgents.send` returns the `NavPathStatus` of the path. Assign it, or write `_ =` before the call.
+- Renderer: a change of the active camera cuts at any distance. An object that is deleted between two ticks no longer leaves its pose in the GPU slot of another one.
+- API: part of the Mojo ECS has a stable tier, described in `docs/API_POLICY.md`.
+- Physics: `VectorizedWorld` no longer has `obs_shape`, `act_shape`, `obs_strides` and `act_strides`. Use `num_envs`, `obs_dim` and `act_dim`.
+
 ## [0.9.0] - 2027-01-01
 
 ### Added

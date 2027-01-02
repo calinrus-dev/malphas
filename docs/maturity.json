@@ -1,7 +1,7 @@
 {
-  "release": "0.9.0",
+  "release": "0.10.0",
   "published": "0.9.0",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "statuses": [
     "CI verified",
     "Measured manually",

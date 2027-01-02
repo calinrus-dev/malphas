@@ -2,6 +2,52 @@
 
 One section per release, the newest first. A pull request that breaks the API adds its note to `docs/migration.d/`, and the release commit moves the notes here ([API policy](API_POLICY.md#add-a-migration-note)).
 
+## v0.9 to v0.10
+
+### `animation`: `BlendWeights.sync_phase`, `RagdollBoneMap.unbind` and `RagdollBoneMap.bind_at_rest` are gone
+
+No product called them. Code that advances a shared phase, or that takes the offset of a bone from a rest pose, now does so itself. To leave a bone to the animation, give it weight 0 in the mask of `blend_ragdoll_poses`.
+
+Before:
+
+```mojo
+phase = weights.sync_phase(phase, dt)
+_ = bones.bind_at_rest(bone, body, bone_pos, bone_rot, body_pos, body_rot)
+bones.unbind(bone)
+```
+
+After:
+
+```mojo
+phase += dt / weights.duration_s
+phase -= floor(phase)
+var inv = body_rot.normalized().conjugate()
+_ = bones.bind(bone, body, inv.rotate_vec3(bone_pos - body_pos), inv.mul(bone_rot))
+mask.set_weight(bone, 0.0)
+```
+
+### physics, gameplay: array shapes of `VectorizedWorld` and the result of `NavAgents.send`
+
+`VectorizedWorld` loses `obs_shape`, `act_shape`, `obs_strides` and `act_strides`. The arrays are still C-contiguous `Float32`, so the sizes give both. `NavAgents.send` returns a `NavPathStatus`, and the compiler warns about a call that ignores it.
+
+Before:
+
+```mojo
+var shape = batch.obs_shape()
+var strides = batch.obs_strides()
+agents.send(key, goal, grid, scratch)
+```
+
+After:
+
+```mojo
+var shape = (batch.num_envs(), batch.obs_dim())
+var strides = (batch.obs_dim() * 4, 4)
+var status = agents.send(key, goal, grid, scratch)
+```
+
+A `.mlrp` recording of an earlier version has no hash of its first tick, so a replay with `check` refuses it. Record it again, or replay it with `"check":false`.
+
 ## v0.8 to v0.9
 
 Rebuild every project library together with the host. The host ABI stays on 7. Code from `v0.7` also needs the edits of the [next section](#v07-to-v08).

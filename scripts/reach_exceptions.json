@@ -131,7 +131,7 @@
     ]
   },
   "demo:net-loopback": {
-    "until": "0.10.0",
+    "until": "0.11.0",
     "reason": "Only samples/net_loopback exercises net links and bitstreams.",
     "symbols": [
       "packages/net/bitstream.mojo:BitReader",
