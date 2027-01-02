@@ -404,11 +404,26 @@ def pack_project(
     if out_dir.is_relative_to(assets_dir):
         raise ValueError(f"Refusing to pack into {out_dir}: output directory must not be inside assets ({assets_dir}).")
     _check_bundle_dir(out_dir, project_dir)
+    missing_parents: list[Path] = []
+    cur = out_dir.parent
+    while not cur.exists():
+        missing_parents.append(cur)
+        if cur == cur.parent:
+            break
+        cur = cur.parent
     out_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".malphas-pack-", dir=out_dir.parent) as td:
-        staged = Path(td) / "bundle"
-        manifest = _write_bundle(project_dir, fields, profile, staged, build_dir, skip_systems_build, target)
-        _replace_bundle_dir(staged, out_dir, project_dir)
+    try:
+        with tempfile.TemporaryDirectory(prefix=".malphas-pack-", dir=out_dir.parent) as td:
+            staged = Path(td) / "bundle"
+            manifest = _write_bundle(project_dir, fields, profile, staged, build_dir, skip_systems_build, target)
+            _replace_bundle_dir(staged, out_dir, project_dir)
+    except BaseException:
+        for created in missing_parents:
+            try:
+                created.rmdir()
+            except OSError:
+                break
+        raise
     return manifest
 
 
