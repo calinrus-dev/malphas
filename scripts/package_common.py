@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
-ENGINE_VERSION = "0.10.0"
+ENGINE_VERSION = "0.11.0"
 NOTICES = "THIRD_PARTY_NOTICES.md"  # In the root of a checkout, and in share/malphas of a release
 
 # Start of every POSIX launcher. `$0` may be a link, like the ones install.sh creates. A relative link can sit in a
