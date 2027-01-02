@@ -623,6 +623,12 @@ define i32 @malphas_system_tick(i64 %world, i64 %keys, i32 %dt, i64 %layout) {
         self.assertIn("is a directory", job.stderr)
         pack_project.verify_packed_bundle(earlier)
 
+    def test_output_inside_assets_is_refused(self) -> None:
+        inside = self.project_dir / "assets" / "bundle"
+        with self.assertRaisesRegex(ValueError, "must not be inside assets"):
+            pack_project.pack_project(self.project_dir, "release", inside, build_dir=self.build_dir, skip_systems_build=True)
+        self.assertFalse(inside.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

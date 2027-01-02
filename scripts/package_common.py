@@ -78,13 +78,17 @@ def _replace_bundle_dir(staged: Path, out_dir: Path, project_dir: Path) -> None:
     """Move `staged` to `out_dir`. An earlier bundle stays beside `staged`, and comes back if the move fails."""
     _check_bundle_dir(out_dir, project_dir)  # Again, because the build gave time to put files there.
     earlier = staged.with_name("earlier")
-    if out_dir.exists():
-        out_dir.rename(earlier)
     try:
+        if out_dir.exists():
+            out_dir.rename(earlier)
         staged.rename(out_dir)
-    except OSError:
-        if earlier.exists():
-            earlier.rename(out_dir)
+    except BaseException:
+        if earlier.exists() and not out_dir.exists():
+            try:
+                earlier.rename(out_dir)
+            except BaseException:
+                shutil.copytree(earlier, staged.parent.parent / f"{out_dir.name}.backup", symlinks=True, dirs_exist_ok=True)
+                raise
         raise
 
 

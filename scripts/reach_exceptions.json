@@ -1,7 +1,7 @@
 {
   "stable:animation": {
     "until": "2.0.0",
-    "reason": "The stable Mojo tier of docs/API_POLICY.md without a product that calls it yet. The CPU benchmark builds its rigs with these, and the package guide binds a skeleton.",
+    "reason": "The stable Mojo tier of docs/API_POLICY.md without a product that calls it yet. The CPU benchmark builds its rigs with these, the package guide binds a skeleton, and anim_clip_sample_pose completes the clip set (MIGRATION.md:36).",
     "symbols": [
       "packages/animation/skeleton.mojo:AnimClipAsset",
       "packages/animation/skeleton.mojo:anim_clip_destroy",

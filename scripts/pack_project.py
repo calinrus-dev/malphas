@@ -400,6 +400,9 @@ def pack_project(
     project_dir = project_dir.resolve()
     out_dir = out_dir.resolve()
     fields = validate_project(project_dir)
+    assets_dir = (project_dir / fields["assets"]).resolve()
+    if out_dir.is_relative_to(assets_dir):
+        raise ValueError(f"Refusing to pack into {out_dir}: output directory must not be inside assets ({assets_dir}).")
     _check_bundle_dir(out_dir, project_dir)
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".malphas-pack-", dir=out_dir.parent) as td:

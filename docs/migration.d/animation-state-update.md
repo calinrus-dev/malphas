@@ -13,6 +13,8 @@ After:
 ```mojo
 if fsm.inertia_pending:
     # Sample both clips, each at two times, and pass the poses to the offset.
+    # _sample_pose used the state's looping flag rather than clip.looping, and
+    # set source speed to 0 when prev_holding was true and the state did not loop.
     fsm.inertia.begin(source, source_other, source_dt, target, target_other, target_dt, fsm.blend_duration_s)
     fsm.inertia_pending = False
 var state = fsm.states[fsm.current_state]
