@@ -94,7 +94,7 @@ MALPHAS_DISABLE_IO_URING=1 mojo run -O3 --Werror -I packages -I modules -I runti
 -Xlinker build/test_stream_host.so tests/test_stream_host.mojo && \
 MUSIC_SECONDS=5 mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/phoenix/src \
 -Xlinker build/test_stream_host.so tests/test_stream_host.mojo"""
-test-skin-runtime = "mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ragdoll_bodies.mojo"
+test-skin-runtime = "mojo run -O0 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_skin_runtime.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_ragdoll_bodies.mojo && mojo run -O3 --Werror -I packages -I modules -I runtime -I deps/stolas/src -I deps/phoenix/src tests/test_body_contacts.mojo"
 test-core-reload = { cmd = """
 mkdir -p build/verify && cc -std=c11 -O2 -Wall -Wextra -Werror -Ipal -Ideps/stolas/pal \
 tests/test_core_reload.c -ldl -o build/verify/test_core_reload && \

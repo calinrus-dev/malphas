@@ -34,22 +34,12 @@ def physics_set_trigger(mut world: PhysicsWorld, handle: UInt64, is_trigger: Boo
 
 
 def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> Int:
-    """Collects solid collision manifolds and one event per overlapping trigger pair."""
+    """Collects one event per overlapping trigger pair, and then the solid collision manifolds that still fit."""
     bank.event_count = 0
     if world.storage_ptr == 0:
         return 0
     var ent = world.u64_col(world.off_entity)
-    var met = world.u64_col(world.off_contact_entity)
     var out = bank.events()
-    var contacts = world.contacts_ptr()
-    for i in range(min(Int(world.stats.contact_count), bank.event_cap)):
-        var c = contacts[unsafe_offset=i]
-        out[unsafe_offset=bank.event_count] = PhysicsEvent(
-            PHYS_EVENT_COLLISION, UInt32(1) if physics_contact_began(world, i) else UInt32(0),
-            met[unsafe_offset=Int(c.body_a)], met[unsafe_offset=Int(c.body_b)],
-            c.px, c.py, c.pz, c.nx, c.ny, c.nz, c.normal_impulse, c.penetration, c.body_a, c.body_b,
-        )
-        bank.event_count += 1
 
     # Triggers never enter the solver. For two triggers only the lower index emits.
     var fl = world.u32_col(world.off_flags)
@@ -92,4 +82,15 @@ def physics_collect_events(world: PhysicsWorld, mut bank: PhysicsJointBank) -> I
                     0.0, 1.0, 0.0, 0.0, 0.0, UInt32(t), UInt32(o),
                 )
                 bank.event_count += 1
+
+    var met = world.u64_col(world.off_contact_entity)
+    var contacts = world.contacts_ptr()
+    for i in range(min(Int(world.stats.contact_count), bank.event_cap - bank.event_count)):
+        var c = contacts[unsafe_offset=i]
+        out[unsafe_offset=bank.event_count] = PhysicsEvent(
+            PHYS_EVENT_COLLISION, UInt32(1) if physics_contact_began(world, i) else UInt32(0),
+            met[unsafe_offset=Int(c.body_a)], met[unsafe_offset=Int(c.body_b)],
+            c.px, c.py, c.pz, c.nx, c.ny, c.nz, c.normal_impulse, c.penetration, c.body_a, c.body_b,
+        )
+        bank.event_count += 1
     return bank.event_count

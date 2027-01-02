@@ -120,6 +120,12 @@ def _object(mut world: World, role: StaticString, at: Vec3f, size: Vec3f, mask: 
 
 
 def test_fragments_rest_in_the_crater_of_a_blast() raises:
+    var pages = _alloc(UInt64(size_of[_Host]()), 64).value()
+    ref host = pages.unsafe_bitcast[_Host]()[]
+    host.swarm = SwarmTable(pages, _configure, _write, 1 << 20, 32)
+    host.particles = ParticleTable(pages, _emit, 131072, 32)
+    var gpu = GpuTelemetry.empty()
+    gpu.swarm_table_ptr = UInt64(Int(pages))
     var world = World.empty()
     assert_equal(scene_world_init(world, _alloc, 1, 256, _free), Int32(0))
     _ = rhi_register_scene_components(world, _alloc, _free)
@@ -142,8 +148,11 @@ def test_fragments_rest_in_the_crater_of_a_blast() raises:
     for frame in range(400):
         _ = sim_step_physics_with_audio(world, physics, audio, UInt64(Int(scratch.unsafe_ptr())), 64, FIXED_DT)
         sim_bind_physics_resource(world, physics)
+        sim_bind_host_swarm_resource(world, UInt64(Int(Pointer(to=gpu))))
+        keep(gpu)
         keys.begin_frame(FIXED_DT, 0)
         if frame == 60:  # Walker 0 is on its way, and the ground has its bodies.
+            assert_equal(host.bursts, 0)  # No dust, and no walker has arrived yet.
             digs = world.resource[Trek]().value().get().walkers.places[0]
             before = physics_raycast(physics, Vec3f(digs.x, 20.0, digs.z), Vec3f(0.0, -1.0, 0.0), 30.0).point.y
             keys.push_event(INPUT_EVENT_KEY, INPUT_KEY_SPACE, 0.0, 0.0)
@@ -151,6 +160,9 @@ def test_fragments_rest_in_the_crater_of_a_blast() raises:
         tick(world, keys, FIXED_DT)
         _ = sim_take_input(world, keys)
         _ = ecs_propagate_waves(world.raw_mut())
+        if frame == 180:  # 2 s after the blast. A fragment can slide down a step without a hit that raises dust.
+            var thrown = world.resource[Trek]().value().get().thrown
+            assert_true(2 * host.bursts > thrown, String(host.bursts, " bursts for ", thrown, " fragments"))
     keep(scratch)
 
     ref trek = world.resource[Trek]().value().get()
@@ -178,6 +190,7 @@ def test_fragments_rest_in_the_crater_of_a_blast() raises:
     print("BENCH VOXEL |", slowest // 1000, "us for the slowest of 40 rebuilds of a 16 x 12 x 16 chunk")
     physics_world_destroy(physics, _free)
     sim_world_destroy(world, _free)
+    _free(pages, 0)
 
 
 def test_second_press_within_a_tick_blasts_again() raises:

@@ -257,7 +257,12 @@ destroying the world.
 | `mphys_move_character` | Pass a displacement in `desired_move`. Carry the returned position and grounded flag into the next call. Use `mphys_move_character_ignoring` when the character has its own body. |
 
 Rays and overlaps report triggers; sweeps and character movement skip them.
-Joints and contact events are not part of this API.
+Joints are not part of this API.
+
+`mphys_events` copies the events of the last step into a buffer of yours: first
+one per pair of a trigger and a body that overlaps it, then one per contact
+point. Triggers come first, so a short buffer drops contacts before them. After
+`mphys_advance` ran several steps, it only has those of the last one.
 
 **Collision geometry & broadphase.** Raycasts test exact sphere, AABB, plane,
 and vertical capsule (cylinder plus hemispherical end-caps) shapes. Sphere sweeps

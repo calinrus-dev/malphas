@@ -302,6 +302,18 @@ struct Collider(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
 
 
 @fieldwise_init
+struct CollisionLayers(Copyable, Movable, TrivialRegisterPassable, PersistedComponent):
+    """Two bodies touch if each is in a layer of the mask of the other. One bit per layer."""
+    comptime COMPONENT_NAME: StaticString = "malphas.CollisionLayers"
+    var layers: UInt32
+    var mask: UInt32
+
+    @staticmethod
+    def default() -> Self:
+        return Self(1, 0xFFFFFFFF)
+
+
+@fieldwise_init
 struct SurfaceDraw(TrivialRegisterPassable):
     var flags: UInt32
     var slot: UInt32
@@ -454,6 +466,7 @@ struct SceneCompIds(TrivialRegisterPassable):
     var morphs_cid: Int
     var blend_cid: Int
     var ragdoll_cid: Int
+    var layers_cid: Int
 
 
 def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
@@ -473,6 +486,7 @@ def rhi_lookup_scene_comp_ids(world: World) -> SceneCompIds:
         ecs_find_component_by_hash(raw, PlanarSchema[MorphWeights].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[AnimBlend].SCHEMA_HASH),
         ecs_find_component_by_hash(raw, PlanarSchema[RagdollBone].SCHEMA_HASH),
+        ecs_find_component_by_hash(raw, PlanarSchema[CollisionLayers].SCHEMA_HASH),
     )
 
 
@@ -498,9 +512,10 @@ def rhi_register_scene_components(
     var morphs = ecs_register_typed[MorphWeights](world.raw_mut(), alloc_fn, free_fn)
     var blend = ecs_register_typed[AnimBlend](world.raw_mut(), alloc_fn, free_fn)
     var ragdoll = ecs_register_typed[RagdollBone](world.raw_mut(), alloc_fn, free_fn)
+    var layers = ecs_register_typed[CollisionLayers](world.raw_mut(), alloc_fn, free_fn)
     var acoustic = ecs_register_typed[AcousticMaterial](world.raw_mut(), alloc_fn, free_fn)
     _ = world.register[LocalRotation](); _ = world.register[WorldBasis](); _ = world.register[KeepScale]()
-    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic, cues, morphs, blend, ragdoll)
+    return SceneCompIds(l_cid, m_cid, c_cid, e_cid, a_cid, coverage, collider, joint, acoustic, cues, morphs, blend, ragdoll, layers)
 
 
 def rhi_seed_sanctum_lighting(

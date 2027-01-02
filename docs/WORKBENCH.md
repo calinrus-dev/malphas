@@ -360,7 +360,7 @@ Without `role`, `play_state` lists every bound role. Scenes store role hashes, s
 
 ### Record and replay Play
 
-A recording has the mouse, keys, gamepads and HUD size that each tick read, so a fault found by hand can be played again tick by tick, also in another scene that the game enters. Play by hand after `play_record`, and Stop saves the file. Both tools take a `name` like that of a scene, and `"paused":true` to wait at tick 0 for `play_toggle`. Pausing keeps a tape going, and `play_step` answers `tape_active` until it ends. By hand, **Record Play** and **Replay Recording** in the command palette use the file with the name of the open scene.
+A recording has the mouse, keys, gamepads and HUD size that each tick read, so a fault found by hand can be played again tick by tick, also in another scene that the game enters. Play by hand after `play_record`, and Stop saves the file. Both tools take a `name` like that of a scene, and `"paused":true` to wait at tick 0 for `play_toggle` or `play_step`. Pausing keeps a tape going. An agent records its own session with `play_step`, whose keys go into the file. In a replay `play_step` advances without `keys`, and with them it answers `tape_active`. By hand, **Record Play** and **Replay Recording** in the command palette use the file with the name of the open scene.
 
 `tape` in `play_state` has the `mode` (`idle`, `recording`, `recorded`, `replaying`, `replayed` or `diverged`), the `file`, the `ticks` that ran, its `bytes` and `mismatch_tick`. The recording keeps a state hash at its start, every 60 ticks and at the end. `play_replay` refuses to start from another scene. The hash at the start leaves out the components of the project, which its first tick can move to newer types. A replay that differs later pauses there, and `mismatch_tick` is how many ticks had run. Hashes only hold for the build that recorded them: pass `"check":false` after a change to the engine or the project.
 
@@ -398,7 +398,7 @@ Use **+ Components** to attach a point light, camera, environment, animation, co
 
 An object with **Animation** also takes a **Blend space**, the component `AnimBlend`. It plays up to four clips by `param`, such as idle, walk and run by speed, wherever the base animation would play `clip0`. A layer does not blend: with `layer_clip` set to `clip0`, it plays that clip alone. A layer whose clip does not exist is ignored. Each `at` is the value of `param` at which its clip plays alone, in ascending order: `at0` 0 with `clip0`, `at1` 2 with `clip1`. A sample out of order, or whose clip does not exist, is ignored. With all fields at 0, `clip0` plays alone. The clips stay in phase. A cue of every clip keeps the times of `clip0`, and a cue of one clip acts at its own time while that clip weighs most. A project changes `param` in its systems.
 
-An object with **Animation**, and each object below it, also takes a **Ragdoll bone**, the component `RagdollBone`. In Play, the body of that object drives bone `bone` of the nearest animated object, from itself up. `x`, `y` and `z` are the place of the bone in the body in meters, and the four `turn` fields its rotation as a quaternion, where all zeros is none. `weight` goes from 0, the clip, to 1, the body. Give each limb a velocity, a collider and a [joint](#joints) without a target, which then holds on to its parent. A system can copy such an object with `sim_spawn`, push it with `sim_apply_impulse` and raise the weights, as the [first-person sample](../samples/fps_integration/README.md) does. Up to 16 objects are ragdolls at once. One more stays on its clip. Edit has no bodies and shows the clip.
+An object with **Animation**, and each object below it, also takes a **Ragdoll bone**, the component `RagdollBone`. In Play, the body of that object drives bone `bone` of the nearest animated object, from itself up. `x`, `y` and `z` are the place of the bone in the body in meters, and the four `turn` fields its rotation as a quaternion, where all zeros is none. `weight` goes from 0, the clip, to 1, the body. Give each limb a velocity, a collider and a [joint](#joints) without a target, which then holds on to its parent. A system can copy such an object with `sim_spawn`, push it with `sim_apply_impulse` and raise the weights. If it replaces an object that the same tick removes, `sim_hand_pose(world, dead, heir)` lets it go on from the pose of that one, as the [first-person sample](../samples/fps_integration/README.md) does. Up to 16 objects are ragdolls at once. One more stays on its clip. Edit has no bodies and shows the clip.
 
 For a camera, send `{"tool":"set_scene_choice","field":"proj_kind","value":1}` to choose orthographic projection. An optional `entity_id` targets a specific entity. Choose an integer from the table after attaching the component. Each change supports Undo and Redo. [Play and the Player](#camera-and-pointer-of-a-game) look through the camera, and the viewport in Edit does not.
 
@@ -445,6 +445,19 @@ Play and the Player grow the physics world and joint bank dynamically rather tha
 
 Agents send `{"tool":"add_collider"}` and then `{"tool":"set_scene_choice","field":"shape","value":2}`. `set_field` writes the numbers.
 
+### Layers and contacts
+
+**+ Components -> Collision layers** (`CollisionLayers`) says in which layers a body is and which ones it touches, one bit per layer: 1, 2, 4 and so on. Two bodies touch if each is in a layer of the **Mask** of the other. Without the component, a body is in layer 1 and touches all. The editor and `set_field` write whole numbers up to 2^24, and a system can use all 32 bits. `physics_raycast`, `nav_block_bodies` and `ThirdPersonController.step` take a mask of the layers that they see.
+
+A system reads which bodies began to touch in the physics step of its tick:
+
+```mojo
+for contact in sim_contacts(world):
+    if (contact.a == door or contact.b == door) and contact.speed > 2.0: open_door(contact.point)
+```
+
+`a` and `b` are in no particular order, and the ground plane is an entity that is not alive. `speed` is the change of speed of the lighter body. The list has up to 64 pairs and drops the weakest. What rests on something when the scene starts is in the list of the first tick.
+
 ### Joints
 
 A joint ties an object to another one or to the ground. One of the two needs **Velocity** to move. Choose **+ Components -> Joint**, then its kind:
@@ -452,7 +465,7 @@ A joint ties an object to another one or to the ground. One of the two needs **V
 | Kind | Holds | Leaves free |
 | --- | --- | --- |
 | Fixed | Position and rotation | Nothing |
-| Distance | The two anchors **Rest length** units apart. At 0 it is a ball joint | Rotation |
+| Distance | The two anchors **Rest length** units apart. At 0 it is a ball joint, and a **High limit** above 0 keeps its axis within that angle | Rotation |
 | Hinge | The two anchors together | Rotation about its axis |
 | Slider | Rotation | Movement along its axis |
 
@@ -514,7 +527,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 - At Play startup the editor adds a ground plane at Y = 0. Objects with Velocity are dynamic bodies. The rest are fixed obstacles when their world Y is above -0.2 or they have a [collider](#colliders-and-bodies). Disabled entities, prefab definitions, groups without a collider and the parts of an object with Velocity are skipped.
 - Bodies follow what the project does to its entities: a spawned, despawned, resized or moved entity has its new collider at the next physics step. A child with Velocity keeps the pose of its body, so moving its transform has no effect. The world holds 64 bodies more than the scene had entities at startup, and never fewer than 256.
 - A collider takes the rotation of its entity. An object with Velocity can tip over and roll. Its parts turn with it and keep their size. One that hangs from another object with Velocity shows only its yaw. The overlay checks at most the first 96 body slots.
-- With a skinned mesh in the asset pack, **+Cue** in the **Animation & Morphs** card of the Inspector marks the current time of the clip on screen, and the cue acts only while that clip plays. During Play the mark sounds as a footstep at the animated object each time the clip crosses it. With a name in the field below, it is a `custom` cue for the [systems of the project](#play-with-project-systems) instead. Each row shows the clip, or `all` for a cue of every clip. A cue of one clip also acts when a layer plays the clip, on the clock of the layer. The preview in Edit stays silent and leaves a saved `fsm_trigger` for Play. Play starts every clip from the beginning, as the Player does. The card has a button for each clip and a field for each of up to eight morph weights, which a clip can move. Editing one stores all of them on the object as they are on screen, and they stay there until you remove **Morph weights** with its bin. Cues and morph weights belong to the object that has **Animation**: the scene stores them, Undo covers them and the Player plays them. An object holds up to 32 cues. Removing **Animation** removes both and the blend space, and the card hides their controls while no object drives the skin. Cues of scenes from v0.5.0 and earlier act in every clip, and never for a layer.
+- With a skinned mesh in the asset pack, **+Cue** in the **Animation & Morphs** card of the Inspector marks the current time of the clip on screen, and the cue acts only while that clip plays. During Play the mark sounds as a footstep at the animated object each time the clip crosses it. With a name in the field below, it is a `custom` cue for the [systems of the project](#play-with-project-systems) instead. Each row shows the clip, or `all` for a cue of every clip. A cue of one clip also acts when a layer plays the clip, on the clock of the layer. The preview in Edit stays silent and leaves a saved `fsm_trigger` for Play. Play starts every clip from the beginning, as the Player does. The card has a button for each clip and a field for each of up to eight morph weights, which a clip can move. Editing one stores all of them on the object as they are on screen, and they stay there until you remove **Morph weights** with its bin. Cues and morph weights belong to the object that has **Animation**: the scene stores them, Undo covers them and the Player plays them. An object holds up to 32 cues. Removing **Animation** removes both, the blend space and the ragdoll bones of the limbs, and the card hides their controls while no object drives the skin. Cues of scenes from v0.5.0 and earlier act in every clip, and never for a layer.
 - Physics runs before the project's tick. While a text widget consumes the keyboard or the camera is being dragged, the project input map drops the presses, motion and scroll that no tick has read, and releases held keys, buttons and sticks. Release the drag or finish the edit, then press the key or move the stick again.
 
 ### Test a project with a script
@@ -541,6 +554,7 @@ To test physics on a scratch copy of `pedestal`, select the sphere in Edit, set 
 | `restart` | Stops and starts Play that many times. |
 | `capture` | Writes the viewport to a PNG file, relative to the current folder. |
 | `replay` | Starts Play with the [recording](#record-and-replay-play) of that name in the project folder and waits for its end. Play must be stopped before it. `"hashes": true` also compares the state hashes, for a run with the build that recorded them. |
+| `record` | Starts Play paused at tick 0 and records the `ticks` after it under that name, until `{"play": false}`. A later `replay` of the same script can play it. The file goes away with the run, and the name must be one that the project does not use. |
 | `tool` | Sends any other request to the editor. The starter scene binds no roles, so the example binds one. |
 
 The first failed step ends the run and prints the newest Console lines. A run also fails if the game crashes or the editor leaks memory pages. `scene` is optional and defaults to the first scene of the project. The editor opens the project through symlinks and refuses to save through them, so its scenes stay unchanged.

@@ -1,7 +1,8 @@
 """Hands the bodies with a `RagdollBone` to the pose of the animated object that they belong to, in each tick."""
 
 from std.math import atan2
-from anim_runtime.skin_instances import skin_runtime_pose
+from std.sys import size_of
+from anim_runtime.skin_instances import skin_runtime_hand_over, skin_runtime_pose
 from anim_runtime.skin_ragdoll import skin_ragdolls_drive
 from anim_runtime.skin_runtime import SkinRuntime, _slots, skin_runtime_ragdolls
 from ecs import Entity, World
@@ -9,11 +10,12 @@ from ecs.archetype import INVALID_ENTITY
 from ecs.planar_meta import schema_hash_of
 from ecs.planar_typed import ecs_get_planar_fast
 from ecs.world_rotation import _parent_of, ecs_frame, ecs_has_component
-from ecs.world_storage import ecs_find_component_by_hash
+from ecs.world_storage import ecs_find_component_by_hash, ecs_register_resource
 from math.vec import Vec3f
 from physics import BODY_FLAG_ALIVE, SHAPE_HULL, PhysicsWorld
 from physics.hull_bodies import body_hull
 from physics.world import body_quat, load_vec3
+from scene.gpu_slots import scene_resource
 from scene.scene_animation import RagdollBone
 from scene.scene_components import SceneAnimator
 
@@ -26,6 +28,52 @@ def sim_ragdoll_pose(world: World, entity: Entity, mut at: Vec3f, mut yaw: Float
     at = stood.at
     yaw = 2.0 * atan2(stood.turn.y, stood.turn.w)
     return True
+
+
+comptime RESOURCE_POSE_HANDOVERS_HASH: UInt64 = 0x4D4C5048484E4456  # "MLPHHNDV"
+comptime POSE_HANDOVER_CAPACITY: Int = 4
+
+
+@fieldwise_init
+struct PoseHandover(TrivialRegisterPassable):
+    var dead: UInt64
+    var heir: UInt64
+
+
+struct PoseHandovers(Copyable, Movable):
+    """Poses that change their object at the end of this tick."""
+
+    var count: Int
+    var pairs: Array[PoseHandover, POSE_HANDOVER_CAPACITY]
+
+    def __init__(out self):
+        self.count = 0
+        self.pairs = Array[PoseHandover, POSE_HANDOVER_CAPACITY](fill=PoseHandover(INVALID_ENTITY, INVALID_ENTITY))
+
+
+def _handovers(ref world: World) -> Optional[Pointer[PoseHandovers, origin_of(world)]]:
+    return scene_resource[PoseHandovers](world, RESOURCE_POSE_HANDOVERS_HASH)
+
+
+def sim_hand_pose(mut world: World, dead: Entity, heir: Entity) -> Bool:
+    """Lets the animated object `heir`, created in this tick, go on from the pose of `dead`, which this tick removes. It then
+    fades to its own clip. False when 4 of them wait already."""
+    if not _handovers(world):
+        if ecs_register_resource(world.raw_mut(), RESOURCE_POSE_HANDOVERS_HASH, size_of[PoseHandovers]()) < 0: return False
+        _handovers(world).value()[] = PoseHandovers()
+    ref queue = _handovers(world).value()[]
+    if queue.count == POSE_HANDOVER_CAPACITY: return False
+    queue.pairs[queue.count] = PoseHandover(dead.raw(), heir.raw())
+    queue.count += 1
+    return True
+
+
+def sim_drain_handovers(mut world: World, mut skin: SkinRuntime):
+    var found = _handovers(world)
+    if not found: return
+    ref queue = found.value()[]
+    for i in range(queue.count): skin_runtime_hand_over(skin, queue.pairs[i].dead, queue.pairs[i].heir)
+    queue.count = 0
 
 
 def sim_ragdoll_owner(world: World, entity: UInt64) -> UInt64:

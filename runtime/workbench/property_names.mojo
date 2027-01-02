@@ -160,6 +160,7 @@ def inspector_section_title(cid: Int, cids: SceneCompIds) -> String:
     if cid == cids.ragdoll_cid: return String("Ragdoll bone")
     if cid == cids.morphs_cid: return String("Morph weights")
     if cid == cids.collider_cid: return String("Collider")
+    if cid == cids.layers_cid: return String("Collision layers")
     if cid == cids.joint_cid: return String("Joint")
     if cid == cids.acoustic_cid: return String("Acoustic material")
     return String("")

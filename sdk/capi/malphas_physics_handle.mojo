@@ -7,6 +7,7 @@ from physics import (
     BODY_FLAG_DYNAMIC,
     BODY_FLAG_KINEMATIC,
     BODY_FLAG_SLEEPING,
+    PhysicsEvent,
     PhysicsWorld,
     body_handle_index,
     physics_is_alive,
@@ -161,6 +162,7 @@ def verify_physics_abi():
     comptime assert _is_packed[MphysBodyColumnsC](136)
     comptime assert _is_packed[MphysStatsC](32)
     comptime assert _is_packed[MphysBodyInfoC](56)
+    comptime assert _is_packed[PhysicsEvent](64)
     # Four bytes after `pad0` align `user_entity_id`.
     comptime assert size_of[MphysBodyDescC]() == 72
 

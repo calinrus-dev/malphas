@@ -17,8 +17,8 @@ from physics import PhysicsWorld, physics_raycast
 from scene.scene_components import SceneAnimator
 from scene.scene_state import scene_set_camera
 from sim_runtime import (
-    RagdollBone, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw,
-    sim_apply_impulse, sim_body_of, sim_change_scene, sim_crossed_cues, sim_hud, sim_physics, sim_ragdoll_pose,
+    CollisionLayers, RagdollBone, ThirdPersonController, cue_tag, find_role, get_position, set_position, set_yaw,
+    sim_apply_impulse, sim_body_of, sim_change_scene, sim_crossed_cues, sim_hand_pose, sim_hud, sim_physics, sim_ragdoll_pose,
     sim_spawn, sim_view_projection, third_person_input_from_map,
 )
 
@@ -36,9 +36,10 @@ comptime FOE_CENTER: Float32 = 0.9  # Half its height
 comptime REACH: Float32 = 1.6
 comptime WALK: UInt32 = 0  # Clips of a foe
 comptime STRIKE: UInt32 = 1
-comptime IDLE: UInt32 = 2  # Of a corpse, until its bodies have all of its bones
+comptime IDLE: UInt32 = 2  # Also of a corpse, until its bodies have all of its bones
 comptime CHEST: UInt32 = 1  # A bone of a foe
-comptime BONES: Int = 7  # Each has a body in `fallen`
+comptime CORPSES: UInt32 = 2  # The collision layer of their bodies, which fall on everything
+comptime SOLID: UInt32 = ~CORPSES  # What stops shots, the sight of a foe, the player and the paths of the foes
 comptime FALL_TIME: Float32 = 0.15  # From the clip to the bodies
 comptime PUSH: Float32 = 60.0  # Of the last shot, in N s
 comptime BLOW: UInt64 = cue_tag("blow")  # The cue of the strike that hits. Its value is the damage
@@ -244,18 +245,13 @@ def _move_foes(
 ) raises NavError:
     """Lets each foe choose what it does, and then moves all of them at once."""
     hunt.muster(world, squad, run.level)
-    var skip = Array[UInt64, MAX_FOES + 1 + BONES * MAX_CORPSES](fill=sim_body_of(bodies, player))
+    var skip = Array[UInt64, MAX_FOES + 1](fill=sim_body_of(bodies, player))
     for i in range(squad.count):
         skip[i] = sim_body_of(bodies, squad.foes[i])
-    var limbs = world.query[Read[RagdollBone]]()  # Foes walk over the corpses.
-    var next = squad.count
-    for row in limbs.read_iter(world):
-        skip[next] = sim_body_of(bodies, row.entity())
-        next += 1
     var cells = Array[UInt32, SIDE * SIDE](fill=0)
     var nodes = Array[NavNode, SIDE * SIDE](fill=NavNode.empty())
     var grid = NavGrid(Span(cells), SIDE, SIDE, CORNER, CELL)
-    nav_block_bodies(grid, bodies, FOE_SHAPE, Span(skip))
+    nav_block_bodies(grid, bodies, FOE_SHAPE, Span(skip), SOLID)
     grid.build()
     var scratch = NavScratch(Span(nodes))
 
@@ -267,7 +263,7 @@ def _move_foes(
         mind.clip = WALK
         mind.dt = dt
         var near = _flat_distance(at, mind.at) < REACH
-        var ray = physics_raycast(bodies, eye, mind.at - eye, RANGE)
+        var ray = physics_raycast(bodies, eye, mind.at - eye, RANGE, SOLID)
         var seen = ray.hit != 0 and Entity.from_raw(ray.user_entity_id) == mind.foe
         _ = mind.board.set_bool(NEAR, near)
         _ = mind.board.set_bool(SEEN, seen)
@@ -278,7 +274,6 @@ def _move_foes(
         if mind.board.take_dirty() & SENSES != 0: hunt.tree.halt(hunt.runtimes[m], mind, m)
         _ = hunt.tree.tick(hunt.runtimes[m], mind, m, 0)
         if mind.clip == STRIKE: run.health -= min(run.health, _blows(world, mind.foe))
-        _play_clip(world, mind.foe, mind.clip)
         mind.stuck = hunt.agents.send(UInt64(m + 1), mind.goal, grid, scratch) == NavPathStatus.unreachable
     hunt.agents.step(grid, dt)
 
@@ -289,9 +284,11 @@ def _move_foes(
         to.y = mind.at.y
         var moved = _flat_distance(to, mind.at)
         if moved > 0.0: set_position(world, mind.foe, to)
+        var walks = moved > 0.5 * FOE_SPEED * dt
+        _play_clip(world, mind.foe, IDLE if mind.clip == WALK and not walks else mind.clip)
         if mind.board.get_bool(NEAR) or mind.board.get_bool(SEEN):
             mind.yaw = atan2(at.x - mind.at.x, at.z - mind.at.z)
-        elif moved > 0.5 * FOE_SPEED * dt:
+        elif walks:
             mind.yaw = atan2(to.x - mind.at.x, to.z - mind.at.z)
         if mind.yaw: set_yaw(world, mind.foe, mind.yaw.value())
 
@@ -327,10 +324,11 @@ def _next_wave(mut world: World, mut run: Run, at: Vec3f):
         print("FOE", place.x, place.z, flush=True)
 
 
-def _fall(mut world: World, place: Vec3f, yaw: Float32, aim: Vec3f, kill: UInt32):
+def _fall(mut world: World, foe: Entity, place: Vec3f, yaw: Float32, aim: Vec3f, kill: UInt32):
     """Leaves a corpse in place of a foe, pushed along the shot, and removes the oldest one beyond `MAX_CORPSES`."""
     var body = sim_spawn(world, "fallen", place, yaw)
     if not body: return
+    _ = sim_hand_pose(world, foe, body.value())
     _play_clip(world, body.value(), IDLE)
     _ = world.insert(body.value(), Corpse(kill))
     var oldest = Entity.INVALID
@@ -345,10 +343,14 @@ def _fall(mut world: World, place: Vec3f, yaw: Float32, aim: Vec3f, kill: UInt32
             oldest = row.entity()
     if corpse_count <= MAX_CORPSES: oldest = Entity.INVALID
     var chest = Entity.INVALID
+    var commands = world.commands()
     var limbs = world.query[Read[RagdollBone]]()
     for row in limbs.read_iter(world):
         var bone = row.get[RagdollBone]()
-        if bone.bone == CHEST and bone.weight == 0.0: chest = row.entity()  # Those of older corpses have a weight.
+        if bone.weight != 0.0: continue  # Of an older corpse
+        _ = commands.insert(row.entity(), CollisionLayers(CORPSES, ~UInt32(0)))
+        if bone.bone == CHEST: chest = row.entity()
+    _ = world.flush_commands()
     if chest.is_valid(): _ = sim_apply_impulse(world, chest, aim * PUSH)
     if oldest.is_valid(): _ = world.despawn_recursive(oldest)
 
@@ -368,6 +370,7 @@ def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run, aim: 
     var left = Squad(world).count
     var places = Array[Vec3f, MAX_FOES](fill=Vec3f(0.0, 0.0, 0.0))
     var yaws = Array[Float32, MAX_FOES](fill=0.0)
+    var gone = Array[Entity, MAX_FOES](fill=Entity.INVALID)
     var dead = 0
     var commands = world.commands()
     for hit in hits.read(world):
@@ -376,13 +379,14 @@ def _take_hits(mut world: World, mut hits: EventReader[Hit], mut run: Run, aim: 
         if foe.health == 0:
             run.kills += 1
             left -= 1
+            gone[dead] = hit.foe
             if sim_ragdoll_pose(world, hit.foe, places[dead], yaws[dead]): dead += 1
             _ = commands.despawn_recursive(hit.foe)
         else:
             _ = commands.insert(hit.foe, foe)
         print("SHOT", foe.health, left, run.kills, flush=True)
     _ = world.flush_commands()
-    for i in range(dead): _fall(world, places[i], yaws[i], aim, run.kills - UInt32(dead - 1 - i))
+    for i in range(dead): _fall(world, gone[i], places[i], yaws[i], aim, run.kills - UInt32(dead - 1 - i))
 
 
 def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
@@ -416,7 +420,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     run.pitch = min(max(run.pitch + inp.orbit_pitch, -MAX_PITCH), MAX_PITCH)
     var s = sin(run.yaw)
     var c = cos(run.yaw)
-    hero.controller.step(bodies, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt)
+    hero.controller.step(bodies, Vec3f(-s, 0.0, -c), Vec3f(c, 0.0, -s), inp, dt, mask=SOLID)
     var at = hero.controller.body.position
     set_position(world, player.value(), at)
     var eye = at + Vec3f(0.0, EYE_HEIGHT, 0.0)
@@ -425,7 +429,7 @@ def tick_combat(mut world: World, keys: InputActionMap, dt: Float32):
     scene_set_camera(world, run.yaw, run.pitch, EYE_ARM, focus.x, focus.y, focus.z)
 
     if keys.action_just_pressed(ACTION_FIRE):
-        var hit = physics_raycast(bodies, eye, aim, RANGE)
+        var hit = physics_raycast(bodies, eye, aim, RANGE, SOLID)
         var struck = Entity.from_raw(hit.user_entity_id)
         if hit.hit != 0 and world.has[Foe](struck):
             _ = world.event_writer[Hit]().send(Hit(struck, 1))

@@ -4,9 +4,10 @@ The skin has a root and joint 1, 1 m above it. Clip 0 turns joint 1 by 90 degree
 """
 
 from std.memory import OpaquePointer
-from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
+from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
 
 from abi.host import FrameState
+from anim_runtime.skin_instances import skin_runtime_pose
 from anim_runtime.skin_ragdoll import SKIN_RAGDOLL_CAPACITY
 from anim_runtime.skin_runtime import (
     SkinRuntime, skin_runtime_ragdolls, skin_runtime_release, skin_runtime_sample_pose, skin_runtime_show, skin_runtime_sync,
@@ -22,18 +23,53 @@ from math import Quat, Vec3f
 from physics import INVALID_BODY, PhysicsWorld, SHAPE_HULL, physics_apply_impulse, physics_world_destroy
 from physics.world import body_handle_index, body_quat, load_vec3
 from renderer.pose_blend import PoseBlend
-from scene.scene_components import COLLIDER_BOX, Collider, Joint, SceneAnimator, rhi_register_scene_components
+from scene.scene_components import (
+    COLLIDER_BOX, Collider, Joint, SceneAnimator, rhi_register_scene_components,
+)
 from scene.scene_refs import ecs_bind_role, ecs_role_hash_bytes
 from scene.scene_runtime import scene_step_simulation, scene_world_init
 from scene.scene_state import scene_set_root
 from sim_runtime import (
-    FIXED_DT, RagdollBone, sim_body_of, sim_build_physics, sim_mark_synced_positions, sim_ragdoll_pose, sim_spawn,
+    FIXED_DT, RagdollBone, sim_body_of, sim_build_physics, sim_hand_pose, sim_mark_synced_positions, sim_ragdoll_pose, sim_spawn,
     sim_step_physics_with_audio, sim_sync_skins, sim_world_destroy,
 )
 from test_skin_runtime import OFF_ROWS, OFF_TAKES, OFF_TILT, STATE_BYTES, _f32p, _make_frame, _make_mock_state, _test_alloc, _test_free, _u32p
 
 comptime BODY = COMP_TRANSFORM | COMP_WORLD | COMP_HIERARCHY | COMP_VELOCITY
 comptime SCRATCH: UInt64 = 4096
+
+
+def _box(mut world: World, mask: UInt64, parent: UInt64, at: Vec3f, size: Vec3f) raises -> Entity:
+    var made = Entity.from_raw(ecs_spawn_archetype(
+        world.raw_mut(), _test_alloc, _test_free, mask, 0, parent, at.x, at.y, at.z))
+    assert_true(world.insert(made, Collider(COLLIDER_BOX, size.x, size.y, size.z, 0.6, 0.0, 1.0)))
+    return made
+
+
+def _doll(
+    mut world: World, root: UInt64, at: Vec3f, bone: Optional[RagdollBone], hidden: Bool = False
+) raises -> Tuple[Entity, Entity]:
+    """An animated body, and the limb that hangs from it at joint 1."""
+    var extra = UInt64(COMP_DISABLED) if hidden else UInt64(0)
+    var body = _box(world, BODY | COMP_RENDER | extra, root, at, Vec3f(0.4, 0.4, 0.4))
+    assert_true(world.insert(body, SceneAnimator.default(0)))
+    var limb = _box(world, BODY | extra, body.raw(), Vec3f(0.0, 1.5, 0.0), Vec3f(0.2, 0.9, 0.2))
+    assert_true(world.insert(limb, Joint.distance(0, Vec3f(0.0, 1.0, 0.0), Vec3f(0.0, -0.5, 0.0), 0.0)))
+    if bone: assert_true(world.insert(limb, bone.value()))
+    return (body, limb)
+
+
+def _rows(state: Int) -> Array[Float32, 24]:
+    """The last palette that the renderer got."""
+    var out = Array[Float32, 24](fill=0.0)
+    for i in range(24): out[i] = _f32p(state, OFF_ROWS)[unsafe_offset=i]
+    return out^
+
+
+def _owners(skin: SkinRuntime) -> Int:
+    var count = 0
+    for i in range(SKIN_RAGDOLL_CAPACITY): count += Int(skin_runtime_ragdolls(skin)[i].owner != INVALID_ENTITY)
+    return count
 
 
 struct Stage(Movable):
@@ -71,21 +107,8 @@ struct Stage(Movable):
         self.blend = PoseBlend()
         self.scratch = _test_alloc(SCRATCH, 64).value()
 
-    def box(mut self, mask: UInt64, parent: UInt64, at: Vec3f, size: Vec3f) raises -> Entity:
-        var made = Entity.from_raw(ecs_spawn_archetype(
-            self.world.raw_mut(), _test_alloc, _test_free, mask, 0, parent, at.x, at.y, at.z))
-        assert_true(self.world.insert(made, Collider(COLLIDER_BOX, size.x, size.y, size.z, 0.6, 0.0, 1.0)))
-        return made
-
     def doll(mut self, at: Vec3f, bone: Optional[RagdollBone], hidden: Bool = False) raises -> Tuple[Entity, Entity]:
-        """An animated body, and the limb that hangs from it at joint 1."""
-        var extra = UInt64(COMP_DISABLED) if hidden else UInt64(0)
-        var body = self.box(BODY | COMP_RENDER | extra, self.root, at, Vec3f(0.4, 0.4, 0.4))
-        assert_true(self.world.insert(body, SceneAnimator.default(0)))
-        var limb = self.box(BODY | extra, body.raw(), Vec3f(0.0, 1.5, 0.0), Vec3f(0.2, 0.9, 0.2))
-        assert_true(self.world.insert(limb, Joint.distance(0, Vec3f(0.0, 1.0, 0.0), Vec3f(0.0, -0.5, 0.0), 0.0)))
-        if bone: assert_true(self.world.insert(limb, bone.value()))
-        return (body, limb)
+        return _doll(self.world, self.root, at, bone, hidden)
 
     def start(mut self) raises:
         _ = scene_step_simulation(self.world, 0.0, 1, None, False)
@@ -107,15 +130,10 @@ struct Stage(Movable):
         return (load_vec3(self.physics, self.physics.off_px, self.physics.off_py, self.physics.off_pz, b), body_quat(self.physics, b))
 
     def rows(self) -> Array[Float32, 24]:
-        """The last palette that the renderer got."""
-        var out = Array[Float32, 24](fill=0.0)
-        for i in range(24): out[i] = _f32p(self.state, OFF_ROWS)[unsafe_offset=i]
-        return out^
+        return _rows(self.state)
 
     def owners(self) -> Int:
-        var count = 0
-        for i in range(SKIN_RAGDOLL_CAPACITY): count += Int(skin_runtime_ragdolls(self.skin)[i].owner != INVALID_ENTITY)
-        return count
+        return _owners(self.skin)
 
     def close(deinit self):
         skin_runtime_release(self.skin, self.frame, _test_free)
@@ -286,6 +304,41 @@ def test_unbound_hull_and_dead_pose_are_skipped() raises:
     assert_true(stage.world.despawn(doll[1]))
     assert_true(not sim_ragdoll_pose(stage.world, doll[1], at, yaw))
     stage^.close()
+
+
+def test_an_heir_goes_on_from_the_pose_of_the_dead() raises:
+    for handed in [True, False]:
+        var stage = Stage()
+        var foe = stage.doll(Vec3f(0.0, 3.0, 0.0), None)[0]
+        stage.start()
+        for _ in range(30):
+            stage.tick()
+            _ = skin_runtime_tick(stage.skin, stage.frame, FIXED_DT)
+        var pose = skin_runtime_pose(stage.skin, foe.raw())
+        var before = _f32p(stage.state, OFF_TILT)[unsafe_offset=pose]
+        assert_true(before > 0.3)
+
+        var heir = stage.doll(Vec3f(0.0, 3.0, 0.0), None)[0]
+        var animator = SceneAnimator.default(0)
+        animator.clip_index = 1  # It turns the joint the other way.
+        assert_true(stage.world.insert(heir, animator))
+        if handed: assert_true(sim_hand_pose(stage.world, foe, heir))
+        assert_equal(stage.world.despawn_recursive(foe), 2)
+        stage.tick()
+        _ = skin_runtime_show(stage.skin, stage.frame, 1.0)
+        pose = skin_runtime_pose(stage.skin, heir.raw())
+        var after = _f32p(stage.state, OFF_TILT)[unsafe_offset=pose]
+        assert_almost_equal(after, before if handed else Float32(0.0), atol=0.02)
+        for _ in range(30):
+            stage.tick()
+            _ = skin_runtime_tick(stage.skin, stage.frame, FIXED_DT)
+        assert_true(_f32p(stage.state, OFF_TILT)[unsafe_offset=pose] < -0.3)  # It plays its own clip.
+
+        for _ in range(4): assert_true(sim_hand_pose(stage.world, foe, heir))
+        assert_false(sim_hand_pose(stage.world, foe, heir))
+        stage.tick()
+        assert_true(sim_hand_pose(stage.world, foe, heir))
+        stage^.close()
 
 
 def main() raises:

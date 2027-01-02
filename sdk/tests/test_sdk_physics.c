@@ -399,6 +399,41 @@ static void test_queries(void)
     mphys_world_destroy(w);
 }
 
+static void test_events(void)
+{
+    /* A ball rests on the floor inside a trigger, which spawned last. */
+    MphysWorld* w = mphys_world_create(64, NULL, 0);
+    MphysBodyDesc floor = plane(0, 1, 0), d = ball(0, 0.5f, 0), zone = ball(0.2f, 0.5f, 0);
+    zone.motion_type = MPHYS_BODY_STATIC;
+    zone.user_entity_id = 88;
+    mphys_spawn_body(w, &floor);
+    mphys_spawn_body(w, &d);
+    OK(mphys_set_trigger(w, mphys_spawn_body(w, &zone), 1));
+    MphysEvent e[8];
+    CHECK(mphys_events(w, e, 8) >= 0);
+    OK(mphys_step(w, 1.0f / 60.0f));
+    int n = mphys_events(w, e, 8), contacts = 0;
+    for (int i = 0; i < n; i++) {
+        if (e[i].kind != MPHYS_EVENT_COLLISION) continue;
+        contacts++;
+        CHECK(e[i].began == 1 && e[i].impulse > 0 && e[i].user_entity_a + e[i].user_entity_b == 77);
+    }
+    CHECK(contacts == 1 && n > contacts && e[0].kind == MPHYS_EVENT_TRIGGER && e[n - 1].kind == MPHYS_EVENT_COLLISION);
+
+    /* A buffer without room for all of them keeps the triggers. */
+    memset(e, 0x5A, sizeof e);
+    MphysEvent untouched = e[1];
+    CHECK(mphys_events(w, e, 1) == 1 && e[0].kind == MPHYS_EVENT_TRIGGER && e[0].user_entity_a == 88);
+    CHECK(memcmp(&e[1], &untouched, sizeof untouched) == 0);
+    CHECK(mphys_events(w, e, 0) == 0);
+    OK(mphys_step(w, 1.0f / 60.0f));
+    n = mphys_events(w, e, 8);
+    CHECK(n > 0 && e[n - 1].kind == MPHYS_EVENT_COLLISION && e[n - 1].began == 0);
+    BAD(mphys_events(NULL, e, 8));
+    BAD(mphys_events(w, NULL, 8));
+    mphys_world_destroy(w);
+}
+
 int main(void)
 {
     test_world();
@@ -409,6 +444,7 @@ int main(void)
     test_fixed_step();
     test_interpolation_after_substeps();
     test_queries();
+    test_events();
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

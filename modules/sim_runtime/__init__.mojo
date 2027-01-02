@@ -1,7 +1,7 @@
 """Shared freestanding project & simulation runtime used identically by Workbench Play and Player."""
 
 from scene.scene_animation import RagdollBone, cue_tag
-from scene.scene_components import PRIM_CUBE, PRIM_SPHERE
+from scene.scene_components import PRIM_CUBE, PRIM_SPHERE, CollisionLayers
 from .clip_resource import (
     CLIP_CAPACITY,
     ClipPlay,
@@ -16,6 +16,7 @@ from .clip_resource import (
     sim_set_bus_mute,
     sim_stop_clip,
 )
+from .contact_resource import BODY_CONTACT_CAPACITY, BodyContact, BodyContacts, sim_contacts
 from .crossed_cue_resource import CROSSED_CUE_CAPACITY, CrossedCue, CrossedCues, sim_crossed_cues, sim_crossed_cues_overflowed
 from .cue_resource import CUE_CAPACITY, CueQueue, SoundCue, sim_bind_cue_resource, sim_cues
 from .frame_step import FIXED_DT, WORLD_FULL, SimClock, SimHost, sim_step_frame, sim_sync_skins, sim_tick, sim_world_full
@@ -86,7 +87,7 @@ from .project_runtime import (
     sim_tick_project_systems,
     sim_world_destroy,
 )
-from .ragdoll import sim_ragdoll_owner, sim_ragdoll_pose
+from .ragdoll import sim_hand_pose, sim_ragdoll_owner, sim_ragdoll_pose
 from .savegame import sim_write_save
 from .scene_change import AuthoredScene, sim_enter_scene
 from .scene_ids import LogText, component_note, match_scene_components, scene_note, sim_next_kept, sim_unbind_project_components

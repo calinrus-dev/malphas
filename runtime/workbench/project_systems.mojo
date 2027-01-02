@@ -1,9 +1,10 @@
 """Run an explicitly selected project's module on the disposable Play world."""
 
+from std.bit import count_trailing_zeros
 from abi.host import (
     FRAME_FLAG_POINTER_CAPTURE, AllocPagesFn, DispatchJobsFn, FrameState, FreePagesFn,
 )
-from input import RawInputEvent
+from input import INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP, RawInputEvent
 from hud_overlay import hud_draw_viewport
 from renderer.planner import SceneView
 from scene.scene_camera import scene_active_camera
@@ -127,31 +128,50 @@ def drop_closed_systems(mut state: EditorWorldState, frame: FrameState):
         sim_drop_closed_systems(state.ecs, launched.value(), state.systems_generation)
 
 
+def _hold_step_keys(mut state: EditorWorldState):
+    """Presses and releases the keys that a step changes, as events that a recording keeps. Presses go first, so that an
+    action with two keys stays down from one to the other."""
+    state.clock.open_input(state.play_keys, state.pie_step_mods)
+    # A step holds up to 8 keys, and the one before it as many.
+    var events = Array[RawInputEvent, 16](fill=RawInputEvent(INPUT_EVENT_KEY, 0, 0.0, 0.0))
+    var count = 0
+    for kind in [INPUT_EVENT_KEY, INPUT_EVENT_KEY_UP]:
+        for word in range(4):
+            var was = state.play_keys.keys_down[word]; var now = state.pie_step_keys[word]
+            var changed = now & ~was if kind == INPUT_EVENT_KEY else was & ~now
+            while changed != 0:
+                events[count] = RawInputEvent(kind, UInt32(word * 64) + UInt32(count_trailing_zeros(changed)), 0.0, 0.0)
+                count += 1
+                changed &= changed - 1
+    state.tape.ingest(state.play_keys, state.pie_step_mods, events.unsafe_ptr(), count)
+
+
 def play_frame(mut state: EditorWorldState, frame: FrameState, dispatch_jobs: Optional[DispatchJobsFn] = None):
     """Runs the ticks of a frame of Play, or exactly one while steps are left, also when paused."""
-    var stepping = state.pie_steps != 0
     # A key held by consecutive steps stays down in the paused frames between them.
-    if state.mode == EDITOR_MODE_EDIT or (state.mode == EDITOR_MODE_PAUSED and not stepping and state.pie_step_has_keys):
+    if state.mode == EDITOR_MODE_EDIT or (state.mode == EDITOR_MODE_PAUSED and state.pie_steps == 0 and state.pie_step_has_keys):
         return
     var full = state.tape.mode == TapeMode.recording and not state.tape.make_room(state.ecs._alloc, state.ecs._free)
+    if state.tape.over(): state.pie_steps = 0  # Without the tape they would play on.
     if full or state.tape.over(): end_tape(state, frame)
+    var stepping = state.pie_steps != 0
     var replaying = state.tape.mode == TapeMode.replaying
-    if state.tape.active() and state.mode == EDITOR_MODE_PAUSED:  # The tape only has the input of frames that play.
+    if state.tape.active() and state.mode == EDITOR_MODE_PAUSED and not stepping:  # The tape only has the input of ticks.
         drop_play_keys(state)
         state.clock.debt = 0.0
         return
     if replaying: scene_set_sim_running(state.ecs, 1)  # A game that stopped itself goes on where the recording did.
-    if stepping != state.pie_step_has_keys:  # Input switches between the user and a step.
+    if not replaying and stepping != state.pie_step_has_keys:  # Input switches between the user and a step.
         state.pie_step_has_keys = stepping
-        state.clock.drop_input(state.play_keys)
+        drop_play_keys(state)
     var single = state.mode == EDITOR_MODE_PAUSED and stepping
     if stepping:
         state.pie_steps -= 1
         state.clock.debt = 0.0
-        state.clock.open_input(state.play_keys, state.pie_step_mods)
-        state.play_keys.keys_down = state.pie_step_keys.copy()
-    elif replaying:
+    if replaying:
         pass  # The tape gives each tick its input.
+    elif stepping:
+        _hold_step_keys(state)
     elif state.ui_ctx.input.keyboard_consumed or state.vp_drag_mode != ViewportDrag.none:
         drop_play_keys(state)
     else:

@@ -150,6 +150,8 @@ Move = struct("Move", ("pos", F32 * 3), ("move", F32 * 3), ("radius", F32), ("ha
 MoveResult = struct("MoveResult", ("pos", F32 * 3), ("normal", F32 * 3), ("ground_body", U64),
                     ("grounded", U32), ("pad0", U32))
 SoaView = struct("SoaView", *[(f"c{i}", PTR) for i in range(6)], ("high_water", U32), ("body_count", U32))
+Event = struct("Event", ("kind", U32), ("began", U32), ("user_a", U64), ("user_b", U64), ("pos", F32 * 3), ("normal", F32 * 3),
+               ("impulse", F32), ("penetration", F32), ("row_a", U32), ("row_b", U32))
 Columns = struct("Columns", *[(f"c{i}", PTR) for i in range(16)], ("high_water", U32), ("body_count", U32))
 
 
@@ -207,6 +209,9 @@ def test_physics(m: dict) -> None:
     assert m["mphys_soa_view"](w, C.byref(soa)) == 0 and soa.body_count == 2
     assert m["mphys_body_columns"](w, C.byref(columns)) == 0 and columns.c0 == soa.c0
     assert m["mphys_get_stats"](w, C.byref(stats)) == 0 and stats.body == 2 and stats.awake == 1
+    events = (Event * 4)()
+    assert m["mphys_set_trigger"](w, b, 1) == 0 and m["mphys_set_pos"](w, b, zero) == 0
+    assert m["mphys_events"](w, events, 4) == 1 and events[0].kind == 2 and events[0].user_a == 9
     assert m["mphys_despawn_body"](w, b) == 0 and m["mphys_despawn_body"](w, b) == -2
     assert m["mphys_world_clear"](w) == 0 and m["mphys_is_alive"](w, f) == 0
     m["mphys_world_destroy"](w)

@@ -117,7 +117,7 @@ def _comp_icon(comp_id: Int, cids: SceneCompIds) -> UInt32:
         return ICON_SIRIUS
     if comp_id == cids.animator_cid or comp_id == cids.blend_cid or comp_id == cids.ragdoll_cid:
         return ICON_VELOCITY
-    if comp_id == cids.collider_cid:
+    if comp_id == cids.collider_cid or comp_id == cids.layers_cid:
         return ICON_CUBE
     if comp_id == cids.joint_cid:
         return ICON_CHILD

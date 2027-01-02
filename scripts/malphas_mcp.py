@@ -144,7 +144,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "malphas_play_step",
         "description": "Advance Play by 1 to 600 ticks of 1/60 s with keys held, and return the final play state. Keys: letters, "
         "digits, SPACE, ENTER, TAB, LEFT, RIGHT, UP, DOWN, SHIFT, CTRL, ALT. A key named in consecutive calls stays held. "
-        'Start Play with malphas_scene_command play_toggle, with {"paused": true} to begin at tick 0.',
+        'Start Play with malphas_scene_command play_toggle, with {"paused": true} to begin at tick 0. A recording keeps the '
+        "steps and their keys. A replay advances by steps without keys.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -157,7 +158,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "malphas_play_record",
         "description": "Start Play in the open scene and record its input. play_stop writes `name`.mlrp in the project folder, in "
-        "place of an older one. With `paused`, play_toggle starts tick 0.",
+        "place of an older one. With `paused`, it waits at tick 0 for malphas_play_step or play_toggle.",
         "inputSchema": _tape_schema(),
     },
     {

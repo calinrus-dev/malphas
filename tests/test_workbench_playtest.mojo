@@ -1,25 +1,40 @@
 """Agent tools of a Play session: `play_step` with ticks and held keys, `play_record`, `play_replay`, `play_state` and
-`read_log`."""
+`read_log`. Also ragdolls across Play, Stop and the removal of their animator."""
 
 from std.benchmark import keep
-from std.testing import assert_equal, assert_true
+from std.memory import OpaquePointer
+from std.testing import assert_equal, assert_false, assert_true
 from std.utils import StaticTuple
 from abi.host import FRAME_FLAG_PROJECT, VK_CAP_REBAR, FrameState, VkCaps
+from anim_runtime.skin_runtime import skin_runtime_release, skin_runtime_show, skin_runtime_sync
 from ecs import Entity, PersistedComponent
 from ecs.slab import COMP_HIERARCHY, COMP_RENDER, COMP_TRANSFORM, COMP_VELOCITY, COMP_WORLD
 from ecs.world import ecs_get_pos_checked, ecs_set_local_pos, ecs_spawn_archetype
 from input import INPUT_EVENT_KEY, INPUT_KEY_ENTER, INPUT_MOD_SHIFT, InputActionMap, RawInputEvent
+from math import Vec3f
+from physics import physics_apply_impulse
 from scene.gpu_slots import world_from_hook
+from scene.scene_components import rhi_lookup_scene_comp_ids
 from scene.scene_refs import ROLE_MOVE, ecs_resolve_role
+from scene.scene_runtime import scene_step_simulation
 from scene.scene_state import scene_root
 from scene_fixtures import WRITE_FAILS, disk_counter, disk_io, disk_remove_dir, disk_temp_dir, run, use_project
-from sim_runtime import GAMEPLAY_ACTION_JUMP, ProjectIo, SystemsTick, sim_unbind_project_components
+from sim_runtime import (
+    FIXED_DT, GAMEPLAY_ACTION_JUMP, ProjectIo, RagdollBone, SystemsTick, sim_body_of, sim_sync_skins,
+    sim_unbind_project_components,
+)
+from sim_runtime.replay import sim_state_hash
 from test_core import _make_empty_frame, _test_alloc_pages, _test_free_pages, _trk_begin, _trk_end
+from test_ragdoll_bodies import Stage, _doll, _limb_bone, _owners, _rows
+from test_skin_runtime import STATE_BYTES, _make_frame, _make_mock_state, _test_alloc, _test_free
 from test_workbench_inspect import _check
 from ui.ui import UIPrimitive
 from workbench.app import editor_world_destroy, editor_world_init, step_workbench_world
-from workbench.commands import CMD_NEW_SCENE
+from workbench.commands import CMD_NEW_SCENE, EditorCommand, editor_dispatch_command
+from workbench.inspector_values import remove_component
 from workbench.play_query import ai_serialize_play_state_json
+from workbench.play_session import pie_enter, pie_stop
+from workbench.project_systems import play_frame
 from workbench.state import (
     EDITOR_MODE_PAUSED, EDITOR_MODE_PLAY, LOG_ERR, LOG_INFO, EditorWorldState, editor_log,
 )
@@ -165,7 +180,7 @@ def check_state_hash(mut s: EditorWorldState, mut f: FrameState) raises:
 
 
 def check_tape(mut s: EditorWorldState, mut f: FrameState) raises:
-    """A key of the user comes back in a replay, which pauses at its end. Steps wait for the end of a tape."""
+    """A key of the user comes back in a replay, which pauses at its end."""
     for args in ['"name":"../walk"', '"paused":true', '"name":"walk","check":true']:
         var bad = String('{"tool":"play_record",') + String(args) + "}"
         _check(s, f, bad, '"error":"unknown_or_malformed_tool"', 0)
@@ -180,7 +195,6 @@ def check_tape(mut s: EditorWorldState, mut f: FrameState) raises:
     f.input_count = 0
     keep(press)
     _frames(s, f, 30)
-    _check(s, f, '{"tool":"play_step"}', '"error":"tape_active"', 0)
     _check(s, f, '{"tool":"play_record","name":"other"}', '"error":"pie_active"', 0)
     _frames(s, f, 40)
     _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"recording","file":"walk.mlrp","ticks":71,')
@@ -221,6 +235,39 @@ def check_tape(mut s: EditorWorldState, mut f: FrameState) raises:
     _check(s, f, '{"tool":"play_stop"}', '"ok":true,"tool":"play_stop","detail":"The recording was not written"}')
     disk_counter(WRITE_FAILS)[] = 0
     _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"idle","file":"lost.mlrp"')
+
+
+def check_stepped_tape(mut s: EditorWorldState, mut f: FrameState) raises:
+    """60 steps of an agent in a paused recording come back to the same hash, played through or stepped without keys."""
+    _check(s, f, '{"tool":"play_record","name":"steps","paused":true}', '"ok":true')
+    _frames(s, f, 3)
+    for step in ['20,"keys":["D"]', '3,"keys":["D","SPACE","SHIFT"]', '17,"keys":["J","A"]', '20']:
+        _check(s, f, String('{"tool":"play_step","ticks":') + String(step) + "}", '"ok":true')
+        _frames(s, f, 23)
+    _check(s, f, '{"tool":"play_state"}', '"paused":true,"tick":60,"pending_ticks":0,')
+    # 20 and 3 ticks to the right, the last ones twice as fast, and 17 back. Space and then J are one press.
+    _check(s, f, '{"tool":"play_state","role":"move"}', '"position":[1.3000,3.0000,1.0000]')
+    var recorded = sim_state_hash(s.ecs, s.physics, s.skin, s.clock.ticks)
+    _check(s, f, '{"tool":"play_stop"}', '"ok":true,"tool":"play_stop"}')
+    _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"recorded","file":"steps.mlrp","ticks":60,')
+
+    for stepped in [False, True]:
+        _check(s, f, '{"tool":"play_replay","name":"steps","paused":true}', '"ok":true')
+        for keys in ['["D"]', '["SHIFT"]']:
+            _check(s, f, String('{"tool":"play_step","keys":') + String(keys) + "}", '"error":"tape_active"', 0)
+        if stepped:
+            _check(s, f, '{"tool":"play_step","ticks":25}', '"ok":true')
+            _frames(s, f, 30)
+            _check(s, f, '{"tool":"play_state"}', '"paused":true,"tick":25,"pending_ticks":0,')
+            _check(s, f, '{"tool":"play_step","ticks":600}', '"ok":true')  # The steps end with the tape.
+        else:
+            _check(s, f, '{"tool":"play_toggle"}', '"ok":true')
+        _frames(s, f, 65)
+        _check(s, f, '{"tool":"play_state"}', '"paused":true,"tick":60,"pending_ticks":0,')
+        _check(s, f, '{"tool":"play_state"}', '"tape":{"mode":"replayed","file":"steps.mlrp","ticks":60,')
+        assert_equal(sim_state_hash(s.ecs, s.physics, s.skin, s.clock.ticks), recorded)
+        _check(s, f, '{"tool":"play_stop"}', '"ok":true')
+        _frames(s, f, 1)
 
 
 def check_migrating_tape(mut s: EditorWorldState, mut f: FrameState) raises:
@@ -296,6 +343,55 @@ def check_log(mut s: EditorWorldState, mut f: FrameState) raises:
     _check(s, f, '{"tool":"read_log","offset":68,"limit":64}', '],"next_offset":84}')
 
 
+def check_animator_removal_drops_ragdoll_bones() raises:
+    var stage = Stage()
+    var bare = stage.doll(Vec3f(0.0, 3.0, 0.0), _limb_bone(1.0))
+    var other = stage.doll(Vec3f(3.0, 3.0, 0.0), _limb_bone(1.0))
+    var cid = rhi_lookup_scene_comp_ids(stage.world).animator_cid
+    assert_true(remove_component(stage.world, bare[0].raw(), cid, _test_alloc, _test_free))
+    assert_false(stage.world.has[RagdollBone](bare[1]))
+    assert_true(stage.world.has[RagdollBone](other[1]))
+    stage.start()
+    stage.tick()
+    assert_equal(stage.owners(), 1)
+    stage^.close()
+
+
+def check_edit_shows_the_clip_after_ragdoll_play() raises:
+    var mock = _make_mock_state()
+    var tbl = 0
+    var addr = 0
+    var frame = _make_frame(mock, tbl, addr)
+    frame.dt_seconds = FIXED_DT
+    var state = EditorWorldState()
+    assert_equal(editor_world_init(state, _test_alloc, _test_free), Int32(0))
+    assert_true(editor_dispatch_command(state, frame, EditorCommand.make(CMD_NEW_SCENE), _test_alloc, _test_free).ok)
+    assert_equal(skin_runtime_sync(state.skin, frame, _test_alloc, _test_free), 1)
+    var limb = _doll(state.ecs, scene_root(state.ecs), Vec3f(0.0, 3.0, 0.0), _limb_bone(1.0))[1]
+    _ = scene_step_simulation(state.ecs, 0.0, 1, None, False)
+    var rest = Array[Float32, 24](fill=0.0)
+    for session in range(3):  # Edit, and again after each Stop
+        sim_sync_skins(state.ecs, state.skin, state.clock.blend, take_triggers=False)
+        _ = skin_runtime_show(state.skin, frame, 1.0)
+        var rows = _rows(mock)
+        if session == 0: rest = rows.copy()
+        for i in range(24): assert_equal(rows[i], rest[i], String("session ", session, " row ", i))
+        assert_equal(_owners(state.skin), 0)
+        if session == 2: break
+
+        assert_true(pie_enter(state, _test_alloc, _test_free))
+        physics_apply_impulse(state.physics, sim_body_of(state.physics, limb), Vec3f(1.5, 0.0, 0.5))
+        for _ in range(20): play_frame(state, frame)
+        assert_equal((state.clock.ticks, _owners(state.skin)), (UInt64(20), 1))
+        assert_true(pie_stop(state, frame, _test_alloc, _test_free))
+        assert_equal(state.ecs.get[RagdollBone](limb).value().weight, Float32(1.0))
+    skin_runtime_release(state.skin, frame, _test_free)
+    editor_world_destroy(state, _test_free)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=tbl), 64)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=addr), 48)
+    _test_free(OpaquePointer[MutUntrackedOrigin](unsafe_from_address=mock), UInt64(STATE_BYTES))
+
+
 def main() raises:
     var track = _trk_begin()
     var s = EditorWorldState()
@@ -320,11 +416,14 @@ def main() raises:
     check_state_hash(s, f)
     check_log(s, f)
     check_tape(s, f)
+    check_stepped_tape(s, f)
     check_migrating_tape(s, f)
     check_palette_tape(s, f)
     keep(root); keep(service)
     editor_world_destroy(s, _test_free_pages)
-    disk_remove_dir(folder, ["walk.mlrp", "scene.mlrp","+untitled.mscene.recovery"])
+    disk_remove_dir(folder, ["walk.mlrp", "steps.mlrp","scene.mlrp","+untitled.mscene.recovery"])
     _test_free_pages(prims, 16384 * 64)
     assert_equal(track[], track[unsafe_offset=1])
     _trk_end(track)
+    check_animator_removal_drops_ragdoll_bones()
+    check_edit_shows_the_clip_after_ragdoll_play()

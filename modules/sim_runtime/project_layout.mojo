@@ -19,6 +19,7 @@ from physics.joint_bank import JointState
 from physics.mesh import MeshNode, MeshTriangle
 from scene.scene_state import SceneState
 from .clip_resource import ClipQueue, ClipRequest
+from .contact_resource import BodyContact, BodyContacts
 from .crossed_cue_resource import CrossedCue, CrossedCues
 from .cue_resource import CueQueue, SoundCue
 from .hud_resource import HudOverlay, HudWorldAnchor
@@ -26,6 +27,7 @@ from .input_resource import InputRequest
 from .joint_resource import JointBankHandle, SceneJoints
 from .level_colliders import LevelColliderBank, LevelGeometry, LevelShape
 from .motion_resource import BodyMotion, MotionQueue
+from .ragdoll import PoseHandover, PoseHandovers
 from .scene_request import SceneRequest
 from .settings import SettingsLink
 from .swarm_resource import SwarmLink
@@ -70,6 +72,10 @@ def _shared_types() -> UInt64:
     hash = _fold[CrossedCues](hash)
     hash = _fold[CrossedCue](hash)
     hash = _fold[AnimCue](hash)
+    hash = _fold[BodyContacts](hash)
+    hash = _fold[BodyContact](hash)
+    hash = _fold[PoseHandovers](hash)
+    hash = _fold[PoseHandover](hash)
     hash = _fold[ClipQueue](hash)
     hash = _fold[ClipRequest](hash)
     hash = _fold[HudOverlay](hash)
