@@ -1,3 +1,0 @@
-- Workbench: a distance joint of length 0 shows the axis and the high limit of its cone in the Inspector.
-- Physics: `physics_joint_set_axis` turns the cone of a ball joint, and so does another axis in its `Joint` component during Play. Before, the joint kept the old axis.
-- C SDK: the comment of `mphys_events` says that trigger overlaps are tested against the poses at the time of the call, and contacts are those of the last step.

@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
+### Changed
+- Physics: the threads of a step share joint trees in contact, such as ragdolls or chains in a pile. Scenes with them no longer match v0.11.0 bit for bit, so record replays of them again. One thread and several still give the same bits. On the benchmark heap of 100 chains, eight threads on P-cores go from 4.785 to 1.404 ms (CPU time 6.925 to 11.2 ms), while one thread goes from 4.835 to 5.117 ms (+5.8%); see [`bench/PHYSICS.md`](bench/PHYSICS.md).
+- Voxels: the checks for lamp noise and for the World Cache reset after a voxel pool is replaced or removed are stricter (#823, closes #803). Rendering does not change.
+- Samples: Goetia passes its checks, tests, playtest and pack on the published `v0.11.0` archive. Its playtest records a dig session and replays it with matching hashes (`calinrus-dev/goetia#6`).
+
+### Removed
+- Animation: `AnimStateMachine.update` is gone, since no product used it. The migration guide has the replacement.
+
+### Fixed
+- Workbench: a distance joint of length 0 shows the axis and the high limit of its cone in the Inspector.
+- Physics: `physics_joint_set_axis` turns the cone of a ball joint, and so does another axis in its `Joint` component during Play. Before, the joint kept the old axis.
+- C SDK: the comment of `mphys_events` says that trigger overlaps are tested against the poses at the time of the call, and contacts are those of the last step.
+- Projects: `malphas pack` refuses a bad `--out` before it compiles the systems, and replaces an earlier bundle only after the new one passes its checks. `malphas dev` resolves `--core`, `--shaders` and `--resource-dir` from the folder where you run it.
+- Live reload: a resource follows the `SessionState` trait of the running build once a system calls `resource_mut`, so adding or removing the trait takes effect without a restart.
+
+### Known limits
+- Projects: a Linux bundle from `malphas pack` needs the Mojo runtime of the machine that packed it. Its systems library links `libKGENCompilerRTShared.so` through an absolute `RPATH`, and the bundle does not ship that file. Without it at the same path, the Player runs the game without its systems. Portable bundles are planned for `v0.13.0` (#824).
+
 ## [0.11.0] - 2027-01-02
 
 ### Added
