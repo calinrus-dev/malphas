@@ -175,6 +175,10 @@ trial in microseconds. Its Sirius column sums `SiriusInvalidate` and
 `SiriusUpdate`, which also times the shadow, specular and fog dispatches
 that run beside it. The step rate describes `GpuSwarmStep` alone.
 
+Each trial samples a pass time from one frame. If p99 is far above the
+average, another process may have used the GPU, and its time can land on
+any pass. Repeat the run on an idle GPU first.
+
 ### Ten-camera scene suite
 
 Prepare the packs once outside the timed run. Use a Python interpreter with
