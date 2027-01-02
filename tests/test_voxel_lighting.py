@@ -157,10 +157,11 @@ class VoxelLightingTests(unittest.TestCase):
         }
         for ray_query in (False, True):
             with self.subTest(ray_query=ray_query):
-                mean = {
-                    name: brightness(self.render(room, ray_query, 0, "0.5,0.7,0.5", VIEWS["-z"], ("--no-local-lights", "--no-sun")))
+                settled = {
+                    name: self.render(room, ray_query, 0, "0.5,0.7,0.5", VIEWS["-z"], ("--no-local-lights", "--no-sun"))
                     for name, room in rooms.items()
                 }
+                mean = {name: brightness(img) for name, img in settled.items()}
                 print(f"VOXEL LAMP | ray_query={ray_query} sampled={mean['sampled']:.2f} bounced={mean['bounced']:.2f}")
                 self.assertGreater(mean["bounced"], 10.0)
                 self.assertLess(abs(mean["sampled"] - mean["bounced"]), 0.1 * mean["bounced"])
@@ -168,9 +169,9 @@ class VoxelLightingTests(unittest.TestCase):
                     name: self.render(room, ray_query, 0, "0.5,0.7,0.5", VIEWS["-z"], ("--no-local-lights", "--no-sun"), frames=8)
                     for name, room in rooms.items()
                 }
-                spread = {name: self.neighbor_delta(img) for name, img in early.items()}
-                print(f"VOXEL LAMP NOISE | ray_query={ray_query} sampled={spread['sampled']:.2f} bounced={spread['bounced']:.2f}")
-                self.assertLess(spread["sampled"], spread["bounced"])
+                spread = {name: self.neighbor_delta(img, settled[name]) for name, img in early.items()}
+                print(f"VOXEL LAMP NOISE | ray_query={ray_query} sampled={spread['sampled']:.3f} bounced={spread['bounced']:.3f} ratio={spread['sampled'] / spread['bounced']:.3f}")
+                self.assertLess(spread["sampled"], 0.94 * spread["bounced"])
 
     def test_wall_darkens_the_ground_behind_it(self) -> None:
         # A wall of 4 m across the ground, from x = 212 to 213. The sun stands 45 degrees high on its +x side.
@@ -195,9 +196,10 @@ class VoxelLightingTests(unittest.TestCase):
                 self.assertLess(shadow, 0.1 * lit)
 
     @staticmethod
-    def neighbor_delta(image: PpmImage) -> float:
-        """Mean horizontal luminance difference between adjacent pixels."""
-        lum = [0.2126 * image.data[i] + 0.7152 * image.data[i + 1] + 0.0722 * image.data[i + 2] for i in range(0, len(image.data), 3)]
+    def neighbor_delta(image: PpmImage, settled: PpmImage) -> float:
+        """Mean horizontal luminance difference between adjacent pixels, without the edges of the settled image."""
+        rgb = [a - b for a, b in zip(image.data, settled.data)]
+        lum = [0.2126 * rgb[i] + 0.7152 * rgb[i + 1] + 0.0722 * rgb[i + 2] for i in range(0, len(rgb), 3)]
         diffs = [abs(lum[y * WIDTH + x + 1] - lum[y * WIDTH + x]) for y in range(HEIGHT) for x in range(WIDTH - 1)]
         return sum(diffs) / len(diffs)
 
