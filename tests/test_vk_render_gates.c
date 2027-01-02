@@ -835,8 +835,9 @@ static int test_voxel_gpu_swarm_hooks(void) {
     CHECK(g_ccap.dispatch_count > 1u && g_ccap.dispatch_count <= 32u, "a bounded number of dispatches");
     for (uint32_t i = 0u; i < 60u; ++i) CHECK(host_view(g_swarm_source)[i * 3000u].mesh_id == 7u, "no write is lost");
 
-    /* The World Cache forgets where cubes came, moved or went. Neighbors share a box, and a new color gives none. */
+    /* Cubes that came, moved or went mark the World Cache. Neighbors share a box, and a new color gives none. */
     CHECK(malphas_vk_swarm_take_boxes(r, 0u, 0u) > DIRTY_AABB_CAPACITY, "a replaced pool stands for the whole scene");
+    CHECK(malphas_vk_swarm_take_boxes(r, 0u, 0u) == 0u, "the reset drops pending boxes");
     v[1] = v[0];
     v[1].pos[0] += 1.0f;
     CHECK(malphas_vk_swarm_write_voxels(r, 100000u, v, 2u) == 0 && malphas_vk_swarm_take_boxes(r, 0u, 2u) == 1u, "neighbors share a box");
