@@ -1,2 +1,0 @@
-- Projects: `malphas pack` refuses a bad `--out` before it compiles the systems, and replaces an earlier bundle only after the new one passes its checks. `malphas dev` resolves `--core`, `--shaders` and `--resource-dir` from the folder where you run it.
-- Live reload: a resource follows the `SessionState` trait of the running build once a system calls `resource_mut`, so adding or removing the trait takes effect without a restart.
