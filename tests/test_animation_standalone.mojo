@@ -5,12 +5,15 @@ from std.math import cos, sin
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_true
 from math import HALF_PI, Mat3x4, Quat, Vec3f
 from animation import (
+    anim_velocity_sample,
+    ANIM_VELOCITY_STEP_S,
     WRAP_CLAMP,
     WRAP_LOOP,
     WRAP_PING_PONG,
     AnimClipAsset,
     AnimCue,
     AnimCueTrack,
+    AnimState,
     AnimStateMachine,
     BoneMask,
     BoneTransform,
@@ -55,12 +58,39 @@ def _random(mut state: UInt64) -> Float32:
     return Float32(Int(state >> 40)) / Float32(1 << 24)
 
 
+def _sample(state: AnimState, clips: Pointer[AnimClipAsset, ImmAnyOrigin], time_s: Float32, mut pose: PoseBuffer):
+    var clip = clips[unsafe_offset=Int(state.clip_idx)].copy()
+    clip.looping = UInt32(state.looping)
+    anim_clip_sample_pose(clip, time_s, pose)
+
+
+def _update(mut fsm: AnimStateMachine, dt: Float32, clips: Pointer[AnimClipAsset, ImmAnyOrigin]):
+    """What the owner of a machine does in a tick: measure the offset of a new transition, then step the clock."""
+    var state = fsm.states[fsm.current_state]
+    var duration = clips[unsafe_offset=Int(state.clip_idx)].duration
+    if fsm.inertia_pending:
+        fsm.inertia_pending = False
+        var left = fsm.states[fsm.prev_state]
+        var speed = Float32(0.0) if fsm.prev_holding and not left.looping else left.speed
+        var back = anim_velocity_sample(
+            fsm.prev_time_s, speed, clips[unsafe_offset=Int(left.clip_idx)].duration, left.looping, -ANIM_VELOCITY_STEP_S
+        )
+        var ahead = anim_velocity_sample(fsm.current_time_s, state.speed, duration, state.looping, ANIM_VELOCITY_STEP_S)
+        var source = PoseBuffer(0); var source_other = PoseBuffer(0); var target = PoseBuffer(0); var target_other = PoseBuffer(0)
+        _sample(left, clips, fsm.prev_time_s, source)
+        _sample(left, clips, back[0], source_other)
+        _sample(state, clips, fsm.current_time_s, target)
+        _sample(state, clips, ahead[0], target_other)
+        fsm.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], fsm.blend_duration_s)
+    fsm.step(dt, 1.0, duration, state.looping)
+
+
 def _show(fsm: AnimStateMachine, clips: Pointer[AnimClipAsset, ImmAnyOrigin], mut pose: PoseBuffer):
     """The pose on screen: a transition shows its source until the next update measures the offset."""
     var leaving = fsm.inertia_pending
     var state = fsm.states[fsm.prev_state if leaving else fsm.current_state]
     var time_s = fsm.prev_time_s if leaving else fsm.current_time_s
-    state._sample_pose(clips[unsafe_offset=Int(state.clip_idx)], time_s, pose)
+    _sample(state, clips, time_s, pose)
     fsm.inertia.apply(pose)
 
 
@@ -151,9 +181,9 @@ def test_masks_additive_and_fsm() raises:
     var s_aim = fsm.add_state(1, 1.0, True)
     assert_equal(fsm.current_state, s_walk)
     var cp = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(clips.unsafe_ptr()))
-    fsm.update(0.05, cp, 2)
+    _update(fsm, 0.05, cp)
     fsm.force_state(s_aim, 0.2)
-    fsm.update(0.10, cp, 2)
+    _update(fsm, 0.10, cp)
     assert_equal(fsm.current_state, s_aim)
     assert_true(fsm.is_blending())
     var pfsm = PoseBuffer(4)
@@ -177,7 +207,7 @@ def test_state_looping_on_shared_clip() raises:
             var fsm = AnimStateMachine()
             _ = fsm.add_state(0, looping=state_loops)
             _ = fsm.add_state(0, looping=not state_loops)
-            fsm.update(1.25, clips, 1)
+            _update(fsm, 1.25, clips)
             _show(fsm, clips, pose)
             assert_equal(pose.get_bone(0).pos.z, Float32(1.0 if state_loops else 4.0))
 
@@ -185,7 +215,7 @@ def test_state_looping_on_shared_clip() raises:
             # remains at half the fade.
             fsm.current_time_s = 0.5
             fsm.force_state(1, 2.5)
-            fsm.update(1.25, clips, 1)
+            _update(fsm, 1.25, clips)
             _show(fsm, clips, pose)
             assert_almost_equal(pose.get_bone(0).pos.z, Float32(5.0 if state_loops else 2.0), atol=1e-4)
         anim_clip_sample_pose(clip, 1.25, pose)
@@ -253,14 +283,14 @@ def test_interrupted_transitions_stay_continuous() raises:
     var e = Float32(1.0 / 1024.0)
     var shown = [PoseBuffer(3), PoseBuffer(3), PoseBuffer(3), PoseBuffer(3), PoseBuffer(3)]
 
-    fsm.update(0.5, cp, 4)
+    _update(fsm, 0.5, cp)
     for interruption in range(40):
         # Land anywhere in the running fade, then take samples 2e and e before the request.
-        fsm.update(e + _random(rng) * 0.3, cp, 4)
+        _update(fsm, e + _random(rng) * 0.3, cp)
         _show(fsm, cp, shown[0])
-        fsm.update(e, cp, 4)
+        _update(fsm, e, cp)
         _show(fsm, cp, shown[1])
-        fsm.update(e, cp, 4)
+        _update(fsm, e, cp)
         _show(fsm, cp, shown[2])
         # Every third request is replaced before any update.
         for _ in range(2 if interruption % 3 == 0 else 1):
@@ -269,9 +299,9 @@ def test_interrupted_transitions_stay_continuous() raises:
         _show(fsm, cp, shown[3])
         for b in range(3):
             assert_true(shown[3].get_bone(b).pos.distance(shown[2].get_bone(b).pos) < 1e-6)
-        fsm.update(e, cp, 4)
+        _update(fsm, e, cp)
         _show(fsm, cp, shown[3])
-        fsm.update(e, cp, 4)
+        _update(fsm, e, cp)
         _show(fsm, cp, shown[4])
         for b in range(3):
             var a2 = shown[0].get_bone(b); var a1 = shown[1].get_bone(b); var at = shown[2].get_bone(b)
@@ -287,7 +317,7 @@ def test_interrupted_transitions_stay_continuous() raises:
             var grow_after = (c1.scale * 4.0 - at.scale * 3.0 - c2.scale) * (0.5 / e)
             assert_true(grow_before.distance(grow_after) < 0.05)
 
-    fsm.update(0.5, cp, 4)
+    _update(fsm, 0.5, cp)
     assert_true(not fsm.is_blending())
     var expected = PoseBuffer(3)
     anim_clip_sample_pose(clips[fsm.current_state], fsm.current_time_s, expected)
@@ -321,16 +351,16 @@ def test_transition_velocity_from_a_one_shot_end() raises:
         _ = fsm.add_state(0, speeds[i], False)
         _ = fsm.add_state(1, 1.0, False)
         for _ in range(steps[i]):
-            fsm.update(0.5, cp, 2)
+            _update(fsm, 0.5, cp)
         fsm.force_state(1, 0.25)
         var e = Float32(1.0 / 8192.0)
-        fsm.update(e, cp, 2)
+        _update(fsm, e, cp)
         _show(fsm, cp, pose)
         assert_almost_equal((pose.get_bone(0).pos.x - shows[i]) / e, rates[i], atol=0.05)
         if rates[i] == 0.0:
             # The offset starts at rest, so it only shrinks: no step outside [0, 10].
             for _ in range(32):
-                fsm.update(1.0 / 128.0, cp, 2)
+                _update(fsm, 1.0 / 128.0, cp)
                 _show(fsm, cp, pose)
                 assert_true(pose.get_bone(0).pos.x >= -1e-5 and pose.get_bone(0).pos.x <= shows[i] + 1e-5)
     _ = buf.unsafe_ptr()
@@ -345,9 +375,9 @@ def test_looping_clock_keeps_time_after_nine_hours() raises:
     var clips = Pointer[AnimClipAsset, ImmAnyOrigin](unsafe_from_address=Int(Pointer(to=clip)))
     var fsm = AnimStateMachine()
     _ = fsm.add_state(0)
-    fsm.update(32766.0, clips, 1)
+    _update(fsm, 32766.0, clips)
     for _ in range(600):
-        fsm.update(1.0 / 60.0, clips, 1)
+        _update(fsm, 1.0 / 60.0, clips)
     var pose = PoseBuffer(1)
     _show(fsm, clips, pose)
     # (32766 + 10) mod 3 = 1.

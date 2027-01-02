@@ -103,14 +103,22 @@ class AuditEngineTest(unittest.TestCase):
         worse = copy.deepcopy(current)
         worse["metrics"]["unused_symbols"] += 1
         worse["pillars"]["physics"]["R"] -= 1.0
-        errors = audit_engine.check_baseline_integrity(current, worse, base, set())
+        errors = audit_engine.check_baseline_integrity(current, worse, base, set(), ROOT, {})
         self.assertEqual(len(errors), 2, errors)
 
     def test_pillar_of_a_retired_package_leaves_the_baseline(self):
         current = audit_engine.collect_audit(ROOT)
         base = copy.deepcopy(current)
         base["pillars"]["retired"] = {"R": 0.0, "rigor": 8.75, "gap": 8.75, "symbols": 25, "prod_symbols": 0}
-        self.assertEqual(audit_engine.check_baseline_integrity(current, current, base, set()), [])
+        for dirs, count in ((("packages/retired",), 0), (("packages/retired", "packages/ecs"), 1)):
+            with self.subTest(dirs=dirs):
+                errors = audit_engine.check_baseline_integrity(current, current, base, set(), ROOT, {"retired": dirs})
+                self.assertEqual(len(errors), count, errors)
+        self.assertIn("packages/ecs remains", errors[0])
+
+    def test_pillar_folders_come_from_the_base(self):
+        dirs = audit_engine.load_pillar_dirs_from_ref(ROOT, "HEAD")
+        self.assertEqual(dirs["animation"], ("packages/animation", "modules/anim_runtime"))
 
     def test_base_ratchet_blocks_self_certified_baseline_inflation(self):
         """A PR cannot hide a metric regression by inflating scripts/audit_baseline.json in HEAD."""

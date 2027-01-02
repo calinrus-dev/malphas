@@ -196,7 +196,7 @@ Inside the project folder, `malphas pack` alone writes the release bundle to `di
 
 In a source checkout, build the PAL, shaders and Player first, and run `pixi run --frozen python3 scripts/malphas_cli.py pack` with the same arguments.
 
-`--out` must be a new or empty directory, or an earlier bundle, which is replaced. A name that ends in `.tar.gz`, or in `.zip` with `--target win64`, writes an archive and replaces an earlier file only after the new bundle passes its checks. Other archive suffixes are an error. `v0.6.0` and earlier write a directory with that name instead, which `malphas pack` does not delete.
+`--out` must be a new or empty directory, or an earlier bundle. A name that ends in `.tar.gz`, or in `.zip` with `--target win64`, writes an archive. Both replace an earlier bundle or file only after the new one passes its checks. Other archive suffixes are an error. `v0.6.0` and earlier write a directory with that name instead, which `malphas pack` does not delete.
 
 `malphas pack` validates `malphas.project`, verifies zero editor leakage, writes `manifest.json`, `MANIFEST.txt`, and `SHA256SUMS`, and verifies archive integrity before returning. To ship your own scene pack, add `pak=level` to `malphas.project` and put `level.mpak` in the assets folder ([manifest fields](WORKBENCH.md#project-files-and-startup-order)). The Player opens that pack, other packs and WAV files where they are, and never unpacks the archive with the other assets.
 

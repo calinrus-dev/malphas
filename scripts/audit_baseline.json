@@ -9,17 +9,17 @@
     "total_mojo_suites": 91,
     "unowned_exceptions": 0,
     "unused_pal_headers": 0,
-    "unused_symbols": 78,
+    "unused_symbols": 80,
     "user_raw_world_calls": 0,
     "visual_ci_skips": 0
   },
   "pillars": {
     "animation": {
-      "R": 5.89,
-      "gap": 3.64,
-      "prod_symbols": 153,
+      "R": 5.83,
+      "gap": 3.7,
+      "prod_symbols": 148,
       "rigor": 9.53,
-      "symbols": 159
+      "symbols": 156
     },
     "audio": {
       "R": 7.19,

@@ -52,10 +52,12 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _clear_bundle_dir(out_dir: Path, project_dir: Path) -> None:
-    """Remove an earlier project bundle. Refuse to delete any other directory."""
+def _check_bundle_dir(out_dir: Path, project_dir: Path) -> None:
+    """Refuse an output path that is neither free, nor an empty directory, nor an earlier project bundle."""
     if not out_dir.exists():
         return
+    if not out_dir.is_dir():
+        raise ValueError(f"Refusing to replace {out_dir}: it is not a directory.")
     bundle_entries = {"bin", "libexec", "lib", "share", "manifest.json", "MANIFEST.txt", "SHA256SUMS"}
     earlier_bundle = any((out_dir / "libexec" / pal).is_file() for pal in ("malphas_pal", "pal_win32.exe")) and \
         {p.name for p in out_dir.iterdir()} <= bundle_entries
@@ -63,7 +65,31 @@ def _clear_bundle_dir(out_dir: Path, project_dir: Path) -> None:
     if project_dir.is_relative_to(out_dir) or (holds_files and not earlier_bundle):
         raise ValueError(f"Refusing to delete {out_dir}: it is not an earlier project bundle. "
                          "Choose an empty or new output directory.")
-    shutil.rmtree(out_dir)
+
+
+def _clear_bundle_dir(out_dir: Path, project_dir: Path) -> None:
+    """Remove an earlier project bundle. Refuse to delete any other directory."""
+    _check_bundle_dir(out_dir, project_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+
+
+def _replace_bundle_dir(staged: Path, out_dir: Path, project_dir: Path) -> None:
+    """Move `staged` to `out_dir`. An earlier bundle stays beside `staged`, and comes back if the move fails."""
+    _check_bundle_dir(out_dir, project_dir)  # Again, because the build gave time to put files there.
+    earlier = staged.with_name("earlier")
+    try:
+        if out_dir.exists():
+            out_dir.rename(earlier)
+        staged.rename(out_dir)
+    except BaseException:
+        if earlier.exists() and not out_dir.exists():
+            try:
+                earlier.rename(out_dir)
+            except BaseException:
+                shutil.copytree(earlier, staged.parent.parent / f"{out_dir.name}.backup", symlinks=True, dirs_exist_ok=True)
+                raise
+        raise
 
 
 def _anonymous(member: tarfile.TarInfo) -> tarfile.TarInfo:

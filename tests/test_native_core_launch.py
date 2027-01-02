@@ -141,6 +141,24 @@ class NativeCoreLaunchTests(unittest.TestCase):
             self.assertEqual(json.loads(capture.read_text(encoding="utf-8")),
                              ["--project", "My Game", "--systems-stage", str(stage)])
 
+    def test_project_editor_resolves_paths_from_the_folder_of_the_caller(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="malphas_paths_") as td:
+            stage, capture = Path(td), Path(td) / "args.json"
+            (stage / "game_systems").mkdir()
+            host = f"import json, sys; open({str(capture)!r}, 'w').write(json.dumps(sys.argv[5:]))"
+            words = ["--core", "my.so", "--shaders", "spv", "--resource-dir", "data", "--pak", "@builtin", "--width", "640"]
+            with (
+                mock.patch.object(platform, "system", return_value="Darwin"),
+                mock.patch.object(project_editor, "EDITOR", [sys.executable, "-c", host]),
+                mock.patch.object(project_editor, "build_project_systems",
+                                  return_value=subprocess.CompletedProcess([], 0, "", "")),
+            ):
+                self.assertEqual(project_editor.run_editor(Path("My Game"), stage, None, words), 0)
+            here = Path.cwd()
+            self.assertEqual(json.loads(capture.read_text(encoding="utf-8")), [
+                "--core", str(here / "my.so"), "--shaders", str(here / "spv"), "--resource-dir", str(here / "data"),
+                "--pak", "@builtin", "--width", "640"])
+
     def test_pixi_tasks_do_not_hardcode_linux_core_so(self) -> None:
         with (ROOT / "pixi.toml").open("rb") as fh:
             manifest = tomllib.load(fh)

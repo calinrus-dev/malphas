@@ -1,9 +1,7 @@
 """Zero-heap Animation State Machine with inertialized transitions."""
 
 from std.math import floor
-from .inertia import ANIM_VELOCITY_STEP_S, PoseInertializer, anim_velocity_sample
-from .skeleton import AnimClipAsset, anim_clip_sample_pose
-from .types import PoseBuffer
+from .inertia import PoseInertializer
 
 comptime MAX_ANIM_STATES: Int = 16
 comptime ANIM_TRIGGER_NONE: UInt32 = 0xFFFFFFFF
@@ -19,13 +17,6 @@ struct AnimState(Copyable, Movable, TrivialRegisterPassable):
     @always_inline
     def empty() -> Self:
         return Self(-1, 1.0, True)
-
-    @always_inline
-    def _sample_pose(self, clip: AnimClipAsset, time_s: Float32, mut out_pose: PoseBuffer):
-        """Override looping on a local descriptor while sharing the keyframes."""
-        var state_clip = clip.copy()
-        state_clip.looping = UInt32(1 if self.looping else 0)
-        anim_clip_sample_pose(state_clip, time_s, out_pose)
 
 
 struct AnimStateMachine(Copyable, Movable):
@@ -157,49 +148,3 @@ struct AnimStateMachine(Copyable, Movable):
             else:
                 self.current_time_s = min(max(end, Float32(0.0)), duration)
         self.pending_trigger = ANIM_TRIGGER_NONE
-
-    def _measure_pending(mut self, clips: Pointer[AnimClipAsset, ImmAnyOrigin], clip_count: Int):
-        if not self.inertia_pending:
-            return
-        self.inertia_pending = False
-        var src = self.states.unsafe_ptr()[unsafe_offset=self.prev_state]
-        var dst = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
-        var sidx = Int(src.clip_idx)
-        var didx = Int(dst.clip_idx)
-        if sidx < 0 or sidx >= clip_count or didx < 0 or didx >= clip_count:
-            return
-        var time_s = self.prev_time_s
-        var speed = Float32(0.0) if self.prev_holding and not src.looping else src.speed
-        var back = anim_velocity_sample(
-            time_s, speed, clips[unsafe_offset=sidx].duration, src.looping, -ANIM_VELOCITY_STEP_S
-        )
-        var ahead = anim_velocity_sample(
-            self.current_time_s, dst.speed, clips[unsafe_offset=didx].duration, dst.looping, ANIM_VELOCITY_STEP_S
-        )
-        var source = PoseBuffer(0)
-        var source_other = PoseBuffer(0)
-        var target = PoseBuffer(0)
-        var target_other = PoseBuffer(0)
-        src._sample_pose(clips[unsafe_offset=sidx], time_s, source)
-        src._sample_pose(clips[unsafe_offset=sidx], back[0], source_other)
-        dst._sample_pose(clips[unsafe_offset=didx], self.current_time_s, target)
-        dst._sample_pose(clips[unsafe_offset=didx], ahead[0], target_other)
-        self.inertia.begin(source, source_other, back[1], target, target_other, ahead[1], self.blend_duration_s)
-
-    def update(
-        mut self,
-        dt_seconds: Float32,
-        clips: Pointer[AnimClipAsset, ImmAnyOrigin],
-        clip_count: Int,
-    ):
-        if self.state_count <= 0 or self.current_state < 0 or self.current_state >= self.state_count:
-            return
-        self._measure_pending(clips, clip_count)
-        var st = self.states.unsafe_ptr()[unsafe_offset=self.current_state]
-        var curr_dur: Float32 = 1.0
-        var looping = False
-        var cidx = Int(st.clip_idx)
-        if cidx >= 0 and cidx < clip_count:
-            curr_dur = clips[unsafe_offset=cidx].duration
-            looping = st.looping
-        self.step(max(dt_seconds, Float32(0.0)), 1.0, curr_dur, looping)
