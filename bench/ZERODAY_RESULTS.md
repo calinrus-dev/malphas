@@ -1,6 +1,6 @@
 # Synthetic emissive hall: headless Vulkan
 
-2026-12-26 UTC, NVIDIA GeForce RTX 3070 Ti Laptop GPU, commit `dcb7fe74`, driver 620.85.02, 1920 x 1080, Linux-7.4.0-3-cachyos-x86_64-with-glibc2.44
+2027-01-02 UTC, NVIDIA GeForce RTX 3070 Ti Laptop GPU, commit `a7b8ba3f`, driver 620.85.02, 1920 x 1080, Linux-7.4.0-3-cachyos-x86_64-with-glibc2.44
 
 141 instances reference 4 packed meshes and 8 materials. The meshes contain 260 triangles. Counting every instance gives 11,896 triangles before culling. 0 packed vertices have negative tangent handedness. The loaded pool adds 2 reserve meshes and 2 reserve materials. Automatic exposure. Player lights and swarm disabled. The SDF path traces boxes, spheres and one distance volume per imported mesh.
 
@@ -8,16 +8,16 @@ Median of 3 runs per camera and path. Each run measured 120 frames after 20 warm
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cam1_hall_hero` | RT | 5.583 | 5.602 | 5.895 | 8.222 | 5.637 | 10.611 | 5.473, 5.583, 5.671 |
-| `cam1_hall_hero` | SDF | 7.550 | 7.348 | 7.886 | 13.825 | 7.584 | 14.046 | 7.473, 7.578, 7.550 |
-| `cam2_emissive_core` | RT | 5.554 | 5.499 | 5.775 | 10.539 | 5.586 | 10.974 | 5.448, 5.554, 5.580 |
-| `cam2_emissive_core` | SDF | 7.788 | 7.556 | 8.148 | 16.589 | 7.818 | 16.591 | 7.718, 7.838, 7.788 |
-| `cam3_gallery_wide` | RT | 5.416 | 5.423 | 5.661 | 9.052 | 5.467 | 10.871 | 5.416, 5.414, 5.500 |
-| `cam3_gallery_wide` | SDF | 7.381 | 7.216 | 7.734 | 13.488 | 7.413 | 14.535 | 7.381, 7.379, 7.459 |
-| `cam4_ring_open` | RT | 5.639 | 5.633 | 5.889 | 9.214 | 5.721 | 10.660 | 5.583, 5.639, 5.725 |
-| `cam4_ring_open` | SDF | 7.780 | 7.555 | 8.235 | 13.085 | 7.814 | 13.314 | 7.674, 7.782, 7.780 |
+| `cam1_hall_hero` | RT | 4.711 | 4.659 | 5.024 | 5.387 | 4.745 | 5.375 | 4.779, 4.687, 4.711 |
+| `cam1_hall_hero` | SDF | 6.916 | 6.850 | 7.357 | 7.508 | 6.949 | 7.473 | 6.697, 6.916, 6.963 |
+| `cam2_emissive_core` | RT | 4.690 | 4.587 | 5.097 | 5.308 | 4.725 | 5.362 | 4.629, 4.696, 4.690 |
+| `cam2_emissive_core` | SDF | 7.029 | 6.954 | 7.511 | 7.689 | 7.059 | 7.795 | 7.029, 6.981, 7.100 |
+| `cam3_gallery_wide` | RT | 4.579 | 4.577 | 4.653 | 4.670 | 4.610 | 4.816 | 4.541, 4.732, 4.579 |
+| `cam3_gallery_wide` | SDF | 6.726 | 6.614 | 7.252 | 7.348 | 6.756 | 7.473 | 6.726, 6.616, 6.816 |
+| `cam4_ring_open` | RT | 4.744 | 4.735 | 4.805 | 4.865 | 4.774 | 4.994 | 4.704, 4.826, 4.744 |
+| `cam4_ring_open` | SDF | 7.099 | 7.022 | 7.674 | 7.815 | 7.123 | 7.933 | 7.099, 7.080, 7.162 |
 
-The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU. Under load the GPU runs at its power limit, between 97 and 104 W. On this GPU the SDF path is slower than ray queries in all four cameras, at 7.38 to 7.79 ms against 5.42 to 5.64 ms. With [#528](https://github.com/calinrus-dev/malphas/pull/528) its means drop by 6 to 7% from the `v0.2.0` run of the same day (`b4a43936`). On 22 December it took 4.82 to 5.27 ms.
+The SDF path is slower than ray queries in all four cameras, at 6.73 to 7.10 ms against 4.58 to 4.74 ms. Against the run of 26 December 2026 on the same laptop (`dcb7fe74`), the ray query means drop by 15 to 16% and the SDF means by 8 to 10%. The two runs were not interleaved.
 
 The four source meshes include shared emitters. The studio reserves are unused by the packed instances.
 

@@ -2,7 +2,7 @@
 
 ## NVIDIA GeForce RTX 3070 Ti Laptop GPU
 
-2026-12-26 UTC, commit `dcb7fe74`, driver 620.85.02, 1920 x 1080, Linux-7.4.0-3-cachyos-x86_64-with-glibc2.44
+2027-01-02 UTC, commit `a7b8ba3f`, driver 620.85.02, 1920 x 1080, Linux-7.4.0-3-cachyos-x86_64-with-glibc2.44
 
 1,591 instances reference 1,591 packed meshes and 132 materials. The meshes contain 2,829,226 triangles. Counting every instance gives 2,829,226 triangles before culling. 550,768 packed vertices have negative tangent handedness. The loaded pool adds 0 reserve meshes and 0 reserve materials. Automatic exposure. Player lights and swarm disabled. The SDF path traces boxes, spheres and one distance volume per imported mesh.
 
@@ -10,18 +10,16 @@ Median of 3 runs per camera and path. Each run measured 120 frames after 20 warm
 
 | Camera | Path | GPU mean | GPU p50 | GPU p95 | GPU p99 | Wall mean | Wall p99 | GPU means by trial |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cam1_street` | RT | 11.187 | 10.931 | 11.394 | 21.255 | 11.226 | 22.241 | 10.917, 11.187, 11.204 |
-| `cam1_street` | SDF | 8.596 | 8.461 | 8.892 | 13.641 | 8.636 | 14.688 | 8.307, 8.596, 8.748 |
-| `cam2_boulevard` | RT | 10.003 | 9.731 | 10.468 | 17.689 | 9.999 | 17.480 | 9.733, 10.094, 10.003 |
-| `cam2_boulevard` | SDF | 7.400 | 7.179 | 7.681 | 11.968 | 7.432 | 12.888 | 7.088, 7.466, 7.400 |
-| `cam3_intersection` | RT | 12.067 | 11.948 | 12.383 | 19.744 | 12.058 | 19.516 | 11.779, 12.067, 12.081 |
-| `cam3_intersection` | SDF | 8.435 | 8.285 | 8.762 | 13.595 | 8.502 | 13.840 | 8.212, 8.435, 8.555 |
+| `cam1_street` | RT | 10.003 | 9.873 | 10.689 | 10.983 | 10.029 | 11.014 | 9.791, 10.092, 10.003 |
+| `cam1_street` | SDF | 7.973 | 7.914 | 8.198 | 8.337 | 8.000 | 8.453 | 7.751, 8.056, 7.973 |
+| `cam2_boulevard` | RT | 8.897 | 8.866 | 9.399 | 9.493 | 8.933 | 9.610 | 8.587, 8.956, 8.897 |
+| `cam2_boulevard` | SDF | 6.821 | 6.797 | 7.366 | 7.532 | 6.851 | 7.559 | 6.797, 6.821, 6.910 |
+| `cam3_intersection` | RT | 10.622 | 10.542 | 10.944 | 11.233 | 10.656 | 11.269 | 10.566, 10.642, 10.622 |
+| `cam3_intersection` | SDF | 7.730 | 7.715 | 7.945 | 8.151 | 7.752 | 8.154 | 7.661, 7.730, 7.891 |
 
-The laptop ran on AC power with the `balanced` power profile and its desktop session open on the same GPU. Under load the GPU runs at its power limit, between 97 and 104 W. Each sample uses about 824 MiB of VRAM with ray queries and 697 MiB without.
+Each sample uses about 869 MiB of VRAM with ray queries and 715 MiB without.
 
-Against the `v0.2.0` run of the same day (`b4a43936`), the SDF means drop by 13 to 16%, from 10.19, 8.53 and 10.02 ms in camera order, and the ray query means stay within 1%. Between the two, [#528](https://github.com/calinrus-dev/malphas/pull/528) made that path refill the SDF clipmap only after a change, skip the spatial reuse pass, which only copied its input without ray queries, take march steps of at least half a voxel and end the BVH walk of a World Cache ray at the first mesh with a distance volume.
-
-Against the run of 22 December on the same laptop, the ray query means drop by 23 to 28% and the SDF means by 5 to 29%, although that path now traces distance volumes instead of the boxes of the meshes and reads the material at each bounce.
+Against the run of 26 December 2026 on the same laptop (`dcb7fe74`), the ray query means drop by 11 to 12% and the SDF means by 7 to 8%. The p99 falls from 17.69-21.25 to 9.49-11.23 ms with ray queries and from 11.97-13.64 to 7.53-8.34 ms without. The two runs were not interleaved, so the difference can include the state of the machine.
 
 Ten MASK materials cover 173 instances. Two BLEND materials cover ten instances. The live Vose table indexed 20,638 triangles from eight uniform maps and two textured shop signs. Six materials use scalar transmission on 46 instances (896 triangles).
 
@@ -29,7 +27,7 @@ Pack SHA-256 `d722998ecefa10d6f15683bc134799b7707b1277ed052845026de77350c1b097`.
 
 Reproduce with `pixi run bench-scenes --write-md` after [scene preparation](SCENES.md). Earlier partial RT timings are withdrawn.
 
-The captures come from a separate run of the same build, encoded as WebP at quality 88. T0 differs visibly from T1 in contact shadows, foliage, reflections and the archway, because its distance volumes approximate the triangles. On that path imported meshes do not occlude beyond 30 m from the camera, and the far street comes out too bright. In `cam1_street` it leaves in shadow most of the pavement that the sun reaches with ray queries.
+The captures come from a separate run of the same build. T0 differs visibly from T1 in contact shadows, foliage, reflections and the archway, because its distance volumes approximate the triangles. On that path imported meshes do not occlude beyond 30 m from the camera, and the far street and the archway come out too bright. In `cam1_street` the scooter and the planters are darker than with ray queries, and the glass of the door is brighter.
 
 ```sh
 python3 bench/run_bistro_bench.py --headless --include-tier0 --frames 120 --warmup 20
