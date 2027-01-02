@@ -166,10 +166,10 @@ def scene(mut w: PhysicsWorld, mut bank: PhysicsJointBank, mesh: PhysicsMesh, me
     hang_strings(w, bank, 60, 6, True)
 
 
-def drop_chain(mut w: PhysicsWorld, mut bank: PhysicsJointBank, at: Vec3f):
-    """Six capsules on end, tied to each other."""
+def drop_chain(mut w: PhysicsWorld, mut bank: PhysicsJointBank, at: Vec3f, links: Int = 6):
+    """Capsules on end, tied to each other."""
     var link = UInt64(0)
-    for i in range(6):
+    for i in range(links):
         var next = physics_spawn_body(w, BodyDesc.dynamic_capsule(at + Vec3f(0.01 * Float32(i % 2), 0.5 * Float32(i), 0), 0.1, 0.13, 1))
         if i > 0:
             _ = physics_joint_add(bank, JOINT_DISTANCE, link, next, Vec3f(0, 0.25, 0), Vec3f(0, -0.25, 0))
@@ -406,17 +406,87 @@ def processor_time(clock: Int32) -> Int:
     return Int(t[0]) * 1_000_000_000 + Int(t[1])
 
 
+def drop_heap(mut w: PhysicsWorld, mut bank: PhysicsJointBank):
+    """25 chains that fall over each other."""
+    _ = physics_world_init(w, alloc, 400)
+    _ = physics_joint_bank_init(bank, alloc, 200, 16)
+    _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
+    for i in range(25):
+        drop_chain(w, bank, Vec3f(0.5 * Float32(i % 5), 0.3, 0.5 * Float32(i // 5)))
+
+
+comptime KEPT: UInt32 = 1 << 24
+
+
+def count_kept(function: UInt64, context: UInt64, items: UInt32, grain: UInt32) abi("C"):
+    """A host without threads that leaves the jobs at the end of each phase in the statistics of the world."""
+    var crew = CrewPtr(unsafe_from_address=Int(context))
+    in_turn(function, context, items, grain)
+    crew[].world()[].stats.ccd_hits = UInt32(crew[].jobs) * KEPT
+
+
+def test_chains_in_a_heap_keep_their_threads() raises:
+    var host: DispatchJobsFn = count_kept
+    var w = PhysicsWorld.empty()
+    var bank = PhysicsJointBank.empty()
+    drop_heap(w, bank)
+    for _ in range(60):
+        physics_step(w, bank, DT)
+    assert_true(w.stats.contact_count > 100)
+    physics_step(w, bank, DT, host)
+    assert_true(w.stats.ccd_hits // KEPT >= 4, String("jobs: ", w.stats.ccd_hits // KEPT))
+    physics_joint_bank_destroy(bank, free)
+    physics_world_destroy(w, free)
+
+
+def test_a_heap_of_chains_keeps_its_bits() raises:
+    """Loose boxes that several chains push, cones and motors that let go under a contact, and a chain from a moving body."""
+    var serial: DispatchJobsFn = in_turn
+    var two: DispatchJobsFn = on_threads[2]
+    var eight: DispatchJobsFn = on_threads[8]
+    var sixteen: DispatchJobsFn = on_threads[16]
+    var expected = List[UInt64]()
+    for host in [
+        Optional[DispatchJobsFn](None), Optional(serial), Optional(two), Optional(eight), Optional(sixteen),
+    ]:
+        var w = PhysicsWorld.empty()
+        var bank = PhysicsJointBank.empty()
+        drop_heap(w, bank)
+        w.sleep_delay_sec = 1e9
+        for k in range(0, 125, 3):
+            _ = physics_joint_set_axis(bank, Int32(k), Vec3f(0, 1, 0))
+            _ = physics_joint_set_cone(bank, Int32(k), 0.3)
+        for i in range(40):
+            var p = Vec3f(0.25 + 0.5 * Float32(i % 5), 0.3 + 0.5 * Float32(i // 20), 0.25 + 0.5 * Float32(i // 5 % 4))
+            _ = physics_spawn_body(w, BodyDesc.dynamic_box(p, Vec3f(0.1, 0.1, 0.1), 0.5, 0.4))
+        for i in range(8):
+            var p = Vec3f(0.3 * Float32(i), 4, 1)
+            var hub = physics_spawn_body(w, BodyDesc.dynamic_box(p, Vec3f(0.1, 0.1, 0.1), 1))
+            var bar = physics_spawn_body(w, BodyDesc.dynamic_box(p + Vec3f(0, 0.3, 0), Vec3f(0.05, 0.2, 0.05), 1))
+            var k = physics_joint_add(bank, JOINT_HINGE, hub, bar, Vec3f(0, 0.1, 0), Vec3f(0, -0.2, 0))
+            _ = physics_joint_set_motor(bank, k, 6, 2)
+        for i in range(120):
+            physics_step(w, bank, DT, host)
+            if i % 20 == 19:
+                if not host:
+                    expected.append(digest(w, bank))
+                else:
+                    assert_equal(digest(w, bank), expected[i // 20])
+        assert_true(w.stats.contact_count > 200)
+        physics_joint_bank_destroy(bank, free)
+        physics_world_destroy(w, free)
+
+
 def test_threads_leave_while_one_solves_joints() raises:
-    """Chains in a heap give one thread most of a step. A second one that waited for its next loop would take as much
-    processor time as the first, and the same goes for the fifteen of a full crew."""
+    """A long chain in contact gives one thread most of a step. A second one that waited for its next loop would take as
+    much processor time as the first, and the same goes for the fifteen of a full crew."""
     var two: DispatchJobsFn = on_threads[2]
     var w = PhysicsWorld.empty()
     var bank = PhysicsJointBank.empty()
     _ = physics_world_init(w, alloc, 200)
     _ = physics_joint_bank_init(bank, alloc, 200, 16)
     _ = physics_spawn_body(w, BodyDesc.static_plane(Vec3f(0, 0, 0), Vec3f(0, 1, 0)))
-    for i in range(25):
-        drop_chain(w, bank, Vec3f(0.5 * Float32(i % 5), 0.3, 0.5 * Float32(i // 5)))
+    drop_chain(w, bank, Vec3f(0, 0.2, 0), 150)
     for _ in range(30):
         physics_step(w, bank, DT)
     assert_true(calls_for_threads(w, bank) > 0)

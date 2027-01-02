@@ -487,20 +487,23 @@ def physics_joint_set_spring(mut bank: PhysicsJointBank, joint: Int32, stiffness
 
 
 def physics_joint_set_axis(mut bank: PhysicsJointBank, joint: Int32, axis: Vec3f) -> Bool:
-    """Gives a hinge or slider another axis, in the frame of body A. The next step wakes its bodies. A hinge counts its angle
-    from where they are then: after a turn about the old axis, the new one would not point the same way in both."""
-    if not _holds(bank, joint) or bank.joints()[unsafe_offset=Int(joint)].kind < JOINT_HINGE:
+    """Gives a hinge, a slider or the cone of a ball joint another axis, in the frame of body A. The next step wakes its
+    bodies. A hinge counts its angle from where they are then: after a turn about the old axis, the new one would not point
+    the same way in both. A cone still counts from where they were when the joint was first solved."""
+    if not _holds(bank, joint):
+        return False
+    ref j = bank.joints()[unsafe_offset=Int(joint)]
+    if j.kind == JOINT_FIXED or (j.kind == JOINT_DISTANCE and j.rest_length > Float32(0.0)):
         return False
     if not _vec3_within(axis, BODY_COORD_LIMIT):
         return False
     var u = _unit_axis(axis)
-    ref now = bank.joints()[unsafe_offset=Int(joint)]
-    if u.x != now.axis_x or u.y != now.axis_y or u.z != now.axis_z:
-        now.axis_x = u.x
-        now.axis_y = u.y
-        now.axis_z = u.z
+    if u.x != j.axis_x or u.y != j.axis_y or u.z != j.axis_z:
+        j.axis_x = u.x
+        j.axis_y = u.y
+        j.axis_z = u.z
         ref s = bank.states()[unsafe_offset=Int(joint)]
-        s.captured = s.captured and now.kind == JOINT_SLIDER
+        s.captured = s.captured and j.kind != JOINT_HINGE
         s.enabled = False
         s.drive = DRIVE_FREE
     return True

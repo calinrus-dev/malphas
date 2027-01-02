@@ -1,6 +1,6 @@
 # Physics engines on the same scenes
 
-One program builds 33 scenes on each engine through the seven calls of [backend.h](physics/backend.h) and prints a table. Eight rows time a step. The others measure an answer that is known: how far a box slides, what a chain stretches, what a collision leaves.
+One program builds 34 scenes on each engine through the seven calls of [backend.h](physics/backend.h) and prints a table. Eight rows time a step. The others measure an answer that is known: how far a box slides, what a chain stretches, what a collision leaves.
 
 ```sh
 bash bench/physics/build.sh
@@ -165,7 +165,7 @@ Eight threads (`-t 8`), not pinned:
 | With 40 boxes of 5 kg and 1 kg in turn, mm | 0 | 190.9 | 948.8 | 20215 | 1708 |
 | Balls at 200 m/s that cross a 2 cm wall, % | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
 
-With eight threads Malphas is the fastest of the four on the block only. Box3D is faster on the other seven timed rows, and Malphas is the slowest on the net and on the heap of chains. The heap goes from 4.895 ms with one thread on the P-core to 11.9 ms with eight, where Jolt takes 0.349 ms and Box3D 0.393. On 28 December 2026 the same row took 4.739 ms with eight threads pinned to the P-cores (see the next section). The slowdown is tracked in [#817](https://github.com/calinrus-dev/malphas/issues/817). The pit, the net, the block, the pyramid and the column of 40 boxes give the same bits with one and eight threads, and that column drifts 108.4 mm.
+With eight threads Malphas is the fastest of the four on the block only. Box3D is faster on the other seven timed rows, and Malphas is the slowest on the net and on the heap of chains. The heap goes from 4.895 ms with one thread on the P-core to 11.9 ms with eight, where Jolt takes 0.349 ms and Box3D 0.393. On 28 December 2026 the same row took 4.739 ms with eight threads pinned to the P-cores (see the next section). The 11.9 ms match a process that starts on an E-core, where one thread takes 12.2 ms: at that revision one thread solved the whole heap. [Joint trees in contact](#joint-trees-in-contact) has the row after [#817](https://github.com/calinrus-dev/malphas/issues/817). The pit, the net, the block, the pyramid and the column of 40 boxes give the same bits with one and eight threads, and that column drifts 108.4 mm.
 
 ```sh
 bash bench/physics/build.sh malphas
@@ -189,7 +189,7 @@ A thread that waits for the next loop of a step spins. It costs the renderer, th
 | Heap of 100 chains of 6 capsules, ms | 4.736 / 4.736 | 5.623 / 4.739 | 41.9 / 6.944 | 6.336 / 4.976 | 106.7 / 8.808 |
 | 4096 boxes that touch nothing, ms | 0.550 / 0.548 | 0.228 / 0.218 | 1.853 / 1.729 | 0.248 / 0.237 | 3.050 / 3.727 |
 
-The solver now keeps only the threads that find something to do. In the heap of chains, whose joints and contacts are work for one thread, the others used to spin next to it and slowed it down. With sixteen threads the block, the pyramid and the pit keep seven or eight, or eleven, and lose nothing. With eight threads most of their processor time goes into waiting for each other at the end of 160 or more short loops per step, which has not changed. The net runs on one thread before and after.
+The solver now keeps only the threads that find something to do. In the heap of chains, whose joints and contacts were work for one thread at this revision, the others used to spin next to it and slowed it down. With sixteen threads the block, the pyramid and the pit keep seven or eight, or eleven, and lose nothing. With eight threads most of their processor time goes into waiting for each other at the end of 160 or more short loops per step, which has not changed. The net runs on one thread before and after.
 
 Before the sorting or the coloring of a very large step the threads leave too. A pile of 27,000 balls, which is not among the scenes, went from 37.3 to 32.7 ms with eight threads and from 297 to 207 ms of processor time. Below about 800 us of work for one thread they stay; at the measured revision the job pool woke all of its threads at once.
 
@@ -201,6 +201,36 @@ taskset -c 0-11 ./scenes -t 8 -r 10 -s ms ./malphas.so
 taskset -c 0-11 ./scenes -t 8 -r 10 -s ms -c ./malphas.so
 ./scenes -t 16 -r 10 -s ms ./malphas.so
 ./scenes -t 16 -r 10 -s ms -c ./malphas.so
+```
+
+## Joint trees in contact
+
+Threads share the joint trees that touch since [#817](https://github.com/calinrus-dev/malphas/issues/817). Each cell has Malphas at `f79b7104` and the commit that added this section. Recorded on 2 January 2027 on the i7-12700H, the best of five rounds taken in turns, with one thread on `taskset -c 0` and eight on `taskset -c 0-11`. A second copy of the first library ran in the same rounds as a control, and the last two columns have it.
+
+| | 1 thread | 8 threads | Control, 1 thread | Control, 8 threads |
+| --- | ---: | ---: | ---: | ---: |
+| Block of 1000 boxes, ms | 2.872 / 2.855 | 1.037 / 1.082 | 2.875 | 1.074 |
+| Pyramid of 465 boxes, ms | 1.060 / 1.047 | 0.489 / 0.480 | 1.058 | 0.489 |
+| Pile of 4096 balls, ms | 6.764 / 6.839 | 3.349 / 3.323 | 6.787 | 3.328 |
+| 2000 mixed bodies in a pit, ms | 3.906 / 3.874 | 2.242 / 2.276 | 3.877 | 2.259 |
+| Their worst step as they fall in, ms | 4.270 / 4.208 | 2.544 / 2.611 | 4.270 | 2.578 |
+| Net of 870 balls and 1711 joints, ms | 0.754 / 0.760 | 0.514 / 0.536 | 0.755 | 0.542 |
+| Heap of 100 chains of 6 capsules, ms | 4.835 / 5.117 | 4.785 / 1.404 | 4.834 | 4.893 |
+| 4096 boxes that touch nothing, ms | 0.549 / 0.551 | 0.221 / 0.223 | 0.548 | 0.221 |
+
+With eight threads the heap takes 3.4 times less than before and 3.6 times less than with one. The processor time of all threads goes from 6.925 to 11.2 ms, because the helpers stay and wait for each other between colors. In ten launches without `taskset` the median goes from 11.9 to 1.880 ms and the worst from 11.9 to 2.007 ms.
+
+With one thread the heap takes 5.8 % longer. A build that visits the trees in the order of the bank instead of by color took 4.896 ms next to 4.835 and 5.084 ms in the same rounds, so most of the difference comes with the new order. Whether that is the cache or the other way in which the chains fall was not measured. Box3D, Jolt and Rapier still take a fraction of that time (see [v0.11.0](#results-of-v0110-on-the-i7-12700h)).
+
+The heap of chains gives the same bits with one and eight threads, and so do the other five scenes with that row. Every accuracy row prints the same number as before.
+
+```sh
+bash bench/physics/build.sh malphas  # Once per revision: keep the first library as base.so and copy it to base2.so
+cd bench/build/physics
+taskset -c 0 ./scenes -r 5 -s ms ./base.so ./malphas.so ./base2.so
+taskset -c 0-11 ./scenes -t 8 -r 5 -s ms ./base.so ./malphas.so ./base2.so
+taskset -c 0-11 ./scenes -t 8 -c -r 3 -s Heap ./base.so ./malphas.so
+for i in $(seq 10); do ./scenes -t 8 -r 1 -s "6 capsules, ms" ./base.so ./malphas.so; done
 ```
 
 ## Limits

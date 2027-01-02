@@ -266,6 +266,7 @@ def sim_sync_joints(
             taken &= physics_joint_set_limits(joints.bank, k, comp.low_limit, comp.high_limit)
             taken &= physics_joint_set_motor(joints.bank, k, comp.motor_speed, comp.motor_force)
         elif comp.kind == JOINT_DISTANCE and joints.bank.joints()[unsafe_offset=Int(k)].rest_length == 0.0:
+            taken &= physics_joint_set_axis(joints.bank, k, axis)
             taken &= physics_joint_set_cone(joints.bank, k, max(comp.high_limit, Float32(0.0)))
         refused |= not taken
     if refused:

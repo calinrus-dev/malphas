@@ -265,7 +265,7 @@ After each physics step, the Velocity component of an object holds the speed of 
 
 The host applies them in the order of the calls and wakes the body. A call returns `False` and does nothing if the entity has no Velocity, the value is not finite or 128 motions already wait for the step. The log reports the first one that did not fit. An object whose [collider](#colliders-and-bodies) is **None** has no body, so neither call moves it. In the `third-person` template, the avatar slides the objects that it walks into and kicks them away at a run.
 
-`sim_set_joint(world, entity, joint)` ties the body of an entity to that of another one, or to the ground, as a [joint in the Inspector](#joints) does. Build the `Joint` of `scene.scene_components` with `fixed`, `distance` or `hinge`. A slider takes the same values as a hinge: set the `kind` of one to `JOINT_COMP_SLIDER`. Call `sim_set_joint` again with other values while the game runs, and the next physics step applies them and wakes both bodies. A hinge keeps its angle through a new stiffness, damping, limit or motor. With another axis, anchor or target it counts from where the bodies are then. `world.remove[Joint](Entity.from_raw(entity))` lets go of them. The log reports the first joint that could not be applied, because a value is out of range or memory ran out.
+`sim_set_joint(world, entity, joint)` ties the body of an entity to that of another one, or to the ground, as a [joint in the Inspector](#joints) does. Build the `Joint` of `scene.scene_components` with `fixed`, `distance` or `hinge`. A slider takes the same values as a hinge: set the `kind` of one to `JOINT_COMP_SLIDER`. Call `sim_set_joint` again with other values while the game runs, and the next physics step applies them and wakes both bodies. A hinge keeps its angle through a new stiffness, damping, limit or motor. With another axis, anchor or target it counts from where the bodies are then. The cone of a ball joint takes another axis and still counts from the pose at the start. `world.remove[Joint](Entity.from_raw(entity))` lets go of them. The log reports the first joint that could not be applied, because a value is out of range or memory ran out.
 
 A system plays WAV files of the project and sets the volume of the buses with these functions of `sim_runtime`. `AudioBus` comes from `audio`:
 
@@ -465,7 +465,7 @@ A joint ties an object to another one or to the ground. One of the two needs **V
 | Kind | Holds | Leaves free |
 | --- | --- | --- |
 | Fixed | Position and rotation | Nothing |
-| Distance | The two anchors **Rest length** units apart. At 0 it is a ball joint, and a **High limit** above 0 keeps its axis within that angle | Rotation |
+| Distance | The two anchors **Rest length** units apart. At 0 it is a ball joint, which shows its **Axis** and under **Cone** a **High limit**. Above 0, that keeps the axis within that angle | Rotation |
 | Hinge | The two anchors together | Rotation about its axis |
 | Slider | Rotation | Movement along its axis |
 

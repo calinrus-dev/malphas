@@ -16,7 +16,7 @@ from .box_contact import CLIP_SLACK, GRAZE
 from .bounds import pair_margin, settle_bounds, stretch_bounds
 from .broadphase import sort_pairs, sweep_pairs
 from .ccd import keep_start_positions, stop_fast_bodies
-from .coloring import GROUPS, MARK_CONSTRAINED, SERIAL_GROUP, color_patches
+from .coloring import GROUPS, MARK_CONSTRAINED, SERIAL_GROUP, color_patches, color_trees
 from .contact import ContactPatch, ContactSet, PatchF32
 from .contact_cache import carry_impulses, index_cache, patches_at, thaw_patches, was_pressed
 from .contact_solver import solve_contacts, warm_start_contacts
@@ -39,9 +39,9 @@ from .joints import JOINT_GRAIN, joints_prepare, joints_solve, joints_warm_start
 from .mesh_contact import MeshContacts, repeat_mesh_pairs
 from .narrowphase import collide_bodies
 from .storage import CONTACT_TILE_ROWS
-from .tree_contact import solve_tree_contacts
+from .tree_contact import solve_tree_contacts, warm_start_tree_contacts
 from .tree_order import fill_tile, find_free_trees, is_in_free_tree, list_tree_runs
-from .tree_steps import step_free_trees
+from .tree_steps import count_tree_jobs, step_free_trees
 from .types import BODY_FLAG_DYNAMIC, BODY_FLAG_SLEEPING, SHAPE_MESH, _f32_finite
 from .world import PhysicsWorld, _wake_index, body_inv_inertia, load_vec3
 
@@ -368,6 +368,7 @@ def _order_solve(crew: CrewPtr):
         bank.tile_count = 0
     var lone_tiles = count_loop_jobs(bank)
     color_patches(world, bank, patches_at(world, world.arrays.cache_b), plan.patches, plan.starts)
+    color_trees(world, bank, patches_at(world, world.arrays.cache_b), plan.tree_starts)
     var free_joints = find_free_trees(world, bank)
     plan.joined = joints > free_joints
     # A sweep waits at the end of each color. As many threads as the widest one has blocks would find none in most
@@ -384,8 +385,14 @@ def _order_solve(crew: CrewPtr):
     var split = (loops - bank.single_joints) * (bank.tile_count - lone_tiles) // max(bank.tile_count, 1)
     var shared = plan.starts[SERIAL_GROUP] * TILE_WIDTH + 16 * free_joints + plan.moving // 8 + split // 2
     var alone = (loops - split) // 2 + 20 * (bank.tile_link - free_joints)
+    var loose_joints = Int(bank.trees()[unsafe_offset=bank.loose_trees - 1].link_end) if bank.loose_trees > 0 else 0
+    var bound = loose_joints - free_joints
+    plan.tree_jobs = count_tree_jobs(bank, bound)
+    if plan.tree_jobs > 1:
+        shared += 20 * bound
+        alone -= 20 * bound
     plan.jobs = min(
-        max(sweep_jobs, bank.loop_jobs, free_joints // JOINTS_PER_JOB, plan.moving // BODIES_PER_JOB),
+        max(sweep_jobs, bank.loop_jobs, plan.tree_jobs, free_joints // JOINTS_PER_JOB, plan.moving // BODIES_PER_JOB),
         jobs_worth(shared, alone),
     )
     dismiss(crew, plan.jobs)
@@ -410,7 +417,7 @@ def _move(crew: CrewPtr):
     var listed = world.u32_col(world.arrays.active)
     for i in range(active * TILE_WIDTH):
         mark[unsafe_offset=Int(listed[unsafe_offset=i])] = 1
-    var free_jobs = max(runs, bank.loop_jobs, max(plan.moving - all * TILE_WIDTH, 0) // BODIES_PER_JOB)
+    var free_jobs = max(runs, bank.loop_jobs, plan.tree_jobs, max(plan.moving - all * TILE_WIDTH, 0) // BODIES_PER_JOB)
     var clock = UInt32(1)
     for _ in range(plan.substeps if active > 0 else 0):
         if bouncy:
@@ -419,15 +426,16 @@ def _move(crew: CrewPtr):
         if joined:
             joints_warm_start(crew, world, bank, h)
         warm_start_contacts(crew, world, plan.starts, h)
+        warm_start_tree_contacts(crew, world, h)
         if joined:
             joints_solve(crew, world, bank, h, True)
         solve_contacts[True](crew, world, plan.starts, h)
-        solve_tree_contacts[True](world, bank, plan.starts, h)
+        solve_tree_contacts[True](crew, world, bank, h)
         _ = run_loop[integrate_positions](crew, world, active, BODY_GRAIN, args)
         if joined:
             joints_solve(crew, world, bank, h, False)
         solve_contacts[False](crew, world, plan.starts, h)
-        solve_tree_contacts[False](world, bank, plan.starts, h)
+        solve_tree_contacts[False](crew, world, bank, h)
     var bank_args = LoopArgs.of(h, plan.substeps, Int(crew[].bank_address))
     if bank.tile_count > 0:
         _ = run_loop[follow_tile_turns](crew, world, bank.tile_bodies, BODY_GRAIN, args)

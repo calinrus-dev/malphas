@@ -286,6 +286,7 @@ static double same_bits(void (*build)(void))
 
 static double pit_same_bits(void) { return same_bits(build_pit); }
 static double net_same_bits(void) { return same_bits(build_net); }
+static double heap_same_bits(void) { return same_bits(build_heap); }
 static double block_same_bits(void) { return same_bits(build_block); }
 static double pyramid_same_bits(void) { return same_bits(build_pyramid); }
 static double column_same_bits(void) { return same_bits(build_column_40); }
@@ -493,6 +494,7 @@ static const Row rows[] = {
     {"Worst joint of the net after 5 s, mm", "0", net_error, 0},
     {"Same bits in the pit with 1 and 8 threads", "1", pit_same_bits, 0},
     {"Same bits in the net with 1 and 8 threads", "1", net_same_bits, 0},
+    {"Same bits in the heap of chains with 1 and 8 threads", "1", heap_same_bits, 0},
     {"Same bits in the block with 1 and 8 threads", "1", block_same_bits, 0},
     {"Same bits in the pyramid with 1 and 8 threads", "1", pyramid_same_bits, 0},
     {"Same bits in a column of 40 boxes with 1 and 8 threads", "1", column_same_bits, 0},

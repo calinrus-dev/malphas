@@ -8,6 +8,7 @@ from ecs.registry import (
 )
 from ecs.slab import COL_GPU_SLOT, COL_PACKED_META, unpack_material_id
 from ecs.world import ecs_get_component_field_range
+from physics.joint_bank import MIN_LENGTH
 from scene.scene_components import (
     JOINT_COMP_DISTANCE, JOINT_COMP_HINGE, SceneCompIds, LIGHT_FLAG_ENABLED, LIGHT_FLAG_CAST_SHADOWS,
 )
@@ -150,8 +151,12 @@ def _hidden(state: EditorWorldState, row: FieldRow) -> Bool:
         var kind = joint.value().kind if joint else UInt32(0)
         if field_named(row.fd, "rest_length"):
             return kind != JOINT_COMP_DISTANCE
-        # Only a hinge and a slider have a free axis, with its limits and motor.
-        return field_named(row.fd, "flags") or (kind < JOINT_COMP_HINGE and (9 <= row.index <= 11 or row.index >= 15))
+        # A hinge and a slider have a free axis, with its limits and motor. A distance joint of length 0 is a ball joint,
+        # whose cone takes the axis and the high limit.
+        var ball = kind == JOINT_COMP_DISTANCE and joint and joint.value().rest_length <= MIN_LENGTH
+        var of_axis = 9 <= row.index <= 11 or row.index >= 15
+        var of_cone = 9 <= row.index <= 11 or row.index == 16
+        return field_named(row.fd, "flags") or (kind < JOINT_COMP_HINGE and of_axis and not (ball and of_cone))
     var light = row.cid == row.ids.light_cid
     var env = row.cid == row.ids.env_cid
     if not light and not env and row.cid != row.ids.camera_cid:
@@ -311,7 +316,7 @@ def draw_component_fields(
         if _hidden(state, row):
             i += 1
             continue
-        group_field(state, cids, comp_id, i)
+        group_field(state, eid, cids, comp_id, i)
         var widget = field_widget(state.ecs, start, count, i)
         var rgb = not state.inspector_input.filtering and ((material and (i == 0 or i == 6)) or (light and i == 1))
         if rgb:

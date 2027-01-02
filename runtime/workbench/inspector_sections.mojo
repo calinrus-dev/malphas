@@ -5,7 +5,7 @@ from ecs import Entity
 from ecs.archetype import INVALID_ENTITY, entity_index
 from ecs.registry import CompMask256
 from ecs.world import ecs_get_telemetry, ecs_has_component
-from scene.scene_components import JOINT_COMP_HINGE, SceneCompIds
+from scene.scene_components import JOINT_COMP_DISTANCE, JOINT_COMP_HINGE, SceneCompIds
 from scene.scene_refs import MAX_SCENE_ROLE_SLOTS, ecs_role_bindings
 from sim_runtime import joint_holder, sim_has_body, sim_joint_travel
 from ui.ui import (
@@ -127,7 +127,7 @@ def property_group(mut state: EditorWorldState, label: String, icon: UInt32):
         ui_panel(state.ui_ctx, UiRect(line, y, row.x1() - line, 1), th.border, 0, 0, 0)
 
 
-def group_field(mut state: EditorWorldState, ids: SceneCompIds, cid: Int, index: Int):
+def group_field(mut state: EditorWorldState, eid: UInt64, ids: SceneCompIds, cid: Int, index: Int):
     if state.inspector_input.filtering:
         return
     if cid == ids.material_cid:
@@ -149,6 +149,8 @@ def group_field(mut state: EditorWorldState, ids: SceneCompIds, cid: Int, index:
         if index == 9: property_group(state, String("Axis"), ICON_TRANSFORM)
         if index == 13: property_group(state, String("Spring"), ICON_GRID)
         if index == 15: property_group(state, String("Limits"), ICON_GRID)
+        if index == 16 and joint_of(state.ecs, eid).value().kind == JOINT_COMP_DISTANCE:
+            property_group(state, String("Cone"), ICON_GRID)
         if index == 17: property_group(state, String("Motor"), ICON_VELOCITY)
 
 

@@ -20,7 +20,7 @@ from .dynamics import (
     WARM_ERROR, Motion, load_displacement, load_inv_inertia, load_motion, load_orientation, state_row, store_motion,
 )
 from .inertia import SymMat3f
-from .jobs import CrewPtr, LoopArgs
+from .jobs import CrewPtr, LoopArgs, run_loop
 from .joint_bank import (
     JOINT_HINGE, MIN_LENGTH, JointBlock, JointState, PhysicsJoint, PhysicsJointBank, TreeSpan, joint_bodies, joints_at,
 )
@@ -31,7 +31,7 @@ from .joint_tiles import (
 )
 from .joint_tree import HIT, JOINT_MAX_PUSH, arc_share, capped, close_limits, is_line, settle_drives
 from .tree_order import order_trees
-from .tree_steps import bend_tree, refresh_tree, solve_joint_tree
+from .tree_steps import bend_trees, refresh_tree, solve_joint_trees, tree_grain
 from .types import BODY_FLAG_SLEEPING
 from .world import PhysicsWorld, body_quat
 
@@ -150,10 +150,9 @@ def joints_warm_start(crew: CrewPtr, world: PhysicsWorld, bank: PhysicsJointBank
     """
     var js = bank.joints()
     var ss = bank.states()
-    for t in range(bank.tree_count):
-        var tree = bank.trees()[unsafe_offset=t]
-        if not tree.free:
-            bend_tree(world, bank, tree, h, bank.refreshed)
+    var args = LoopArgs(h, 0, Int(crew[].bank_address), Int(bank.refreshed))
+    _ = run_loop[bend_trees](crew, world, bank.loose_trees, tree_grain(bank), args)
+    _ = bend_trees(world, args, bank.loose_trees, bank.tree_count)
     pose_joint_tiles(crew, world, h)
     var singles = bank.joint_count if bank.single_joints > 0 else 0
     for k in range(singles):
@@ -297,9 +296,14 @@ def joints_solve(crew: CrewPtr, world: PhysicsWorld, mut bank: PhysicsJointBank,
         ss[unsafe_offset=k] = s
     if not use_bias:
         relax_joint_tiles(crew, world, h)
-    for t in range(bank.tree_count):
-        if not bank.trees()[unsafe_offset=t].free:
-            solve_joint_tree(world, bank, bank.trees()[unsafe_offset=t], h, use_bias)
+    # The joints of loops after the loose trees share bodies
+    var args = LoopArgs.of(h, at=Int(crew[].bank_address))
+    if use_bias:
+        _ = run_loop[solve_joint_trees[True]](crew, world, bank.loose_trees, tree_grain(bank), args)
+        _ = solve_joint_trees[True](world, args, bank.loose_trees, bank.tree_count)
+    else:
+        _ = run_loop[solve_joint_trees[False]](crew, world, bank.loose_trees, tree_grain(bank), args)
+        _ = solve_joint_trees[False](world, args, bank.loose_trees, bank.tree_count)
     bank.refreshed = not use_bias
 
 

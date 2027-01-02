@@ -2,12 +2,13 @@
 
 from math.vec import Vec3f
 from .dynamics import integrate_positions, integrate_velocities, load_motion
-from .jobs import LoopArgs
+from .jobs import JOINTS_PER_JOB, LoopArgs
 from .joint_bank import JOINT_DISTANCE, JOINT_SLIDER, PhysicsJointBank, TreeSpan, joints_at
 from .joint_tree import (
     AIM, CLOSE, NODE_MOTION, NODE_SENT, STOP, _row, fold_tree, is_line, move_tree, settle_drives, solve_tree,
 )
 from .joint_ops import _bend, _gyro_acceleration, _line_normal, _place_anchors, _refresh, _shift
+from .joint_tiles import MAX_LOOP_JOBS
 from .tree_order import tree_runs
 from .world import PhysicsWorld
 
@@ -109,6 +110,41 @@ def solve_joint_tree(world: PhysicsWorld, bank: PhysicsJointBank, mut tree: Tree
         fold_tree(world, bank, tree, False)
     solve_tree[STOP](world, bank, tree, h)
     move_tree(world, bank, tree)
+
+
+@always_inline
+def tree_grain(bank: PhysicsJointBank) -> Int:
+    """Trees of one block of a loop over `loose_trees`. Among many, most can be free and take no time."""
+    return max(bank.loose_trees // 64, 1)
+
+
+def bend_trees(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """`bend_tree` for some trees but the free ones. `args.mask` is 1 if their joints are refreshed."""
+    ref bank = joints_at(args.at)[]
+    for t in range(begin, end):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if not tree.free:
+            bend_tree(world, bank, tree, args.h, args.mask != 0)
+    return 0
+
+
+def solve_joint_trees[use_bias: Bool](world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    for t in range(begin, end):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if not tree.free:
+            solve_joint_tree(world, bank, tree, args.h, use_bias)
+    return 0
+
+
+def count_tree_jobs(bank: PhysicsJointBank, bound: Int) -> Int:
+    """Threads for the `bound` joints of the trees that are not free. The largest tree is work for one."""
+    var longest = 1
+    for t in range(bank.loose_trees):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if not tree.free:
+            longest = max(longest, Int(tree.link_end - tree.link))
+    return min(MAX_LOOP_JOBS, bound // JOINTS_PER_JOB, bound // longest)
 
 
 def step_free_trees(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:

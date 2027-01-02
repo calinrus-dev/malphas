@@ -13,7 +13,7 @@ loop reads or writes, so one thread and sixteen give the same bits.
 from std.atomic import Atomic, Ordering
 from std.sys import CompilationTarget
 from std.sys.intrinsics import llvm_intrinsic
-from .coloring import GroupStarts
+from .coloring import GroupStarts, TreeStarts
 from .joint_bank import PhysicsJointBank
 from .types import LoopArgs
 from .world import PhysicsWorld
@@ -95,6 +95,8 @@ struct StepPlan:
     var wake_passes: Int
     var patches: Int
     var starts: GroupStarts
+    var tree_starts: TreeStarts
+    var tree_jobs: Int  # Threads for which the trees that take part in every substep have work
     var joined: Bool  # One thread has joints to solve in every substep
     var contact_end: Int  # `block_end` of `store_patches`
 
@@ -109,6 +111,8 @@ struct StepPlan:
         self.wake_passes = 0
         self.patches = 0
         self.starts = GroupStarts(fill=0)
+        self.tree_starts = TreeStarts(fill=0)
+        self.tree_jobs = 0
         self.joined = False
         self.contact_end = 0
 

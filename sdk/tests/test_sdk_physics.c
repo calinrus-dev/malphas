@@ -399,6 +399,14 @@ static void test_queries(void)
     mphys_world_destroy(w);
 }
 
+/* Events of one kind with the body of entity 77. */
+static int ball_events(const MphysEvent* e, int n, uint32_t kind)
+{
+    int found = 0;
+    for (int i = 0; i < n; i++) found += e[i].kind == kind && (e[i].user_entity_a == 77 || e[i].user_entity_b == 77);
+    return found;
+}
+
 static void test_events(void)
 {
     /* A ball rests on the floor inside a trigger, which spawned last. */
@@ -407,7 +415,7 @@ static void test_events(void)
     zone.motion_type = MPHYS_BODY_STATIC;
     zone.user_entity_id = 88;
     mphys_spawn_body(w, &floor);
-    mphys_spawn_body(w, &d);
+    uint64_t mover = mphys_spawn_body(w, &d);
     OK(mphys_set_trigger(w, mphys_spawn_body(w, &zone), 1));
     MphysEvent e[8];
     CHECK(mphys_events(w, e, 8) >= 0);
@@ -429,6 +437,11 @@ static void test_events(void)
     OK(mphys_step(w, 1.0f / 60.0f));
     n = mphys_events(w, e, 8);
     CHECK(n > 0 && e[n - 1].kind == MPHYS_EVENT_COLLISION && e[n - 1].began == 0);
+    /* Triggers look at the poses of now, contacts at those of the last step. */
+    CHECK(ball_events(e, n, MPHYS_EVENT_TRIGGER) == 1);
+    OK(mphys_set_pos(w, mover, (float[]){20, 5, 0}));
+    n = mphys_events(w, e, 8);
+    CHECK(ball_events(e, n, MPHYS_EVENT_TRIGGER) == 0 && ball_events(e, n, MPHYS_EVENT_COLLISION) == 1);
     BAD(mphys_events(NULL, e, 8));
     BAD(mphys_events(w, NULL, 8));
     mphys_world_destroy(w);

@@ -12,7 +12,7 @@ from std.memory import bitcast
 from std.sys import size_of
 from math.vec import PI, TILE_WIDTH, TileF32, Vec3Lanes, Vec3Tile
 from math.xform import QuatTile, TileBool, TileU32
-from .coloring import GROUPS, SERIAL_GROUP, TREE_GROUP, GroupStarts
+from .coloring import SERIAL_GROUP, TREE_GROUP, GroupStarts
 from .contact import MAX_PATCH_POINTS, ContactPatch
 from .contact_common import (
     ARM_A, ARM_CENTERS, ARM_SEP, ARM_TILE_ROWS, CONTACT_DAMPING_RATIO, CONTACT_HERTZ, CONTACT_STIFFNESS_LIMIT,
@@ -505,9 +505,9 @@ def _warm_block(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> In
 
 
 def warm_start_contacts(crew: CrewPtr, world: PhysicsWorld, starts: GroupStarts, h: Float32):
-    """Applies the impulses of the previous substep."""
+    """Applies the impulses of the previous substep but those of joint trees."""
     _sweep_colors[_warm_block](crew, world, starts, h)
-    for t in range(starts[SERIAL_GROUP], starts[GROUPS]):
+    for t in range(starts[SERIAL_GROUP], starts[TREE_GROUP]):
         for lane in range(TILE_WIDTH):
             if is_point_tile(world, t):
                 warm_point_tile[True](world, t, h, lane)
