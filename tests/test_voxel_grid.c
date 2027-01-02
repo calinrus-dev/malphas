@@ -12,6 +12,7 @@ typedef struct {
     uint64_t ext[48]; /* FrameExt320GPU, then LutBankHeaderGPU, whose last word is the address of the grid */
     uint32_t grid[MALPHAS_VOXEL_GRID_BYTES/4];
     GpuInstanceXform xform[N];
+    GpuInstanceMeta meta[N];
     float rays[Rays][2][4];
     Hit hits[Rays];
 } Scene;
@@ -85,8 +86,8 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
     memset(s, 0, sizeof(*s));
     s->globals.bda_radiance_staging = address + offsetof(Scene, ext);
     s->ext[47] = address + offsetof(Scene, grid);
-    Push push = {.build={.bda_grid=s->ext[47], .bda_xforms=address+offsetof(Scene,xform)}, .globals=address,
-        .rays=address+offsetof(Scene,rays), .hits=address+offsetof(Scene,hits)};
+    Push push = {.build={.bda_grid=s->ext[47], .bda_xforms=address+offsetof(Scene,xform),
+        .bda_metas=address+offsetof(Scene,meta)}, .globals=address, .rays=address+offsetof(Scene,rays), .hits=address+offsetof(Scene,hits)};
 
     static const struct { const char *name; float cell, lift, move; int edit; } cases[] = {
         {"on the cells", 1, 0, 0, 0}, {"between two cells", 1, 0.5f, 0, 0}, {"cells of 0.3", 0.3f, 0, 0, 0},
@@ -149,17 +150,23 @@ int probe_scene(void *mapped, uint64_t address, ProbeDispatch dispatch) {
         if (met < Rays/16 || met == Rays) return 1;
     }
 
-    /* A cell holds two voxels. Of three, the ones that fill most of it stay. */
+    /* A cell holds two voxels. Of three, the ones that fill most of it stay. The fourth is out of the window. */
     put(s, 0, 0.5f, 0.5f, 0.5f, 0.5f);
     put(s, 1, 0.9f, 0.5f, 0.5f, 0.5f);
     put(s, 2, 0.7f, 0.5f, 0.5f, 0.5f);
-    push.build = (VoxelGridPushGPU){.bda_grid=push.build.bda_grid, .bda_xforms=push.build.bda_xforms, .cell=1, .count=3};
+    put(s, 3, 1.0f, -9.5f, 0.5f, 0.5f);
+    s->meta[1].flags = s->meta[3].flags = MALPHAS_VOXEL_META_FLAG_EMISSIVE;
+    push.build.cell = 1;
+    push.build.count = 4;
+    memset(push.build.origin, 0, sizeof(push.build.origin));
     memset(s->grid, 0, sizeof(s->grid));
     push.trace = 0;
     dispatch(&push, 1, 1, 1);
     const uint32_t *pair = s->grid + MALPHAS_VOXEL_GRID_CELLS/4;
     printf("crowded cell: voxels %u and %u, lost=%u\n", pair[0] & 0x1FFFFF, pair[1] & 0x1FFFFF, s->grid[6]);
     if ((pair[0] & 0x1FFFFF) != 2 || (pair[1] & 0x1FFFFF) != 3 || s->grid[6] != 1) return 1;
+    printf("lamps=%u, the first is voxel %u\n", s->grid[7], s->grid[MALPHAS_VOXEL_GRID_LAMPS/4]);
+    if (s->grid[7] != 1 || s->grid[MALPHAS_VOXEL_GRID_LAMPS/4] != 1) return 1;
 
     s->ext[47] = 0; /* No voxel pool. */
     push.trace = 1;

@@ -623,12 +623,16 @@ static uint32_t tlas_holds_previous(const MalphasVkRenderer* r, uint32_t fi, uin
     return r->rt_tlas_built == cnt && r->rt_tlas_slot != fi && r->frame_submitted[r->rt_tlas_slot];
 }
 
+/* Boxes of the instances that moved. The scatter emits two per packet. */
+static uint32_t instance_boxes(const MalphasVkRenderer* r, uint32_t fi) {
+    return ((const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped)->dirty_aabb_count - r->voxel_boxes[fi];
+}
+
 /* Whether over 1/64 of the slots changed that were at rest in the previous frame. They may have spawned or
- * jumped anywhere, and the old tree would trace them slowly. The scatter emits two boxes per packet. */
+ * jumped anywhere, and the old tree would trace them slowly. */
 static uint32_t tlas_layout_changed(const MalphasVkRenderer* r, uint32_t fi, uint32_t cnt) {
-    const uint32_t boxes = ((const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped)->dirty_aabb_count;
-    return boxes > cnt / 32u &&
-           boxes - cnt / 32u > ((const SiriusGlobalsGPU*)r->buf_sirius_globals[fi ^ 1u].mapped)->dirty_aabb_count;
+    const uint32_t boxes = instance_boxes(r, fi);
+    return boxes > cnt / 32u && boxes - cnt / 32u > instance_boxes(r, fi ^ 1u);
 }
 
 void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, uint32_t active_instances) {
@@ -641,7 +645,7 @@ void malphas_vk_rt_record_tlas_build(MalphasVkRenderer* r, VkCommandBuffer cb, u
     const uint32_t fi      = cb == r->cmd_buf[1] ? 1u : 0u;
     const uint32_t held    = tlas_holds_previous(r, fi, cnt);
     const uint32_t rows    = !held || (r->swarm_count > 0u && r->swarm_base_slot < cnt) ||
-                             ((const SiriusGlobalsGPU*)r->buf_sirius_globals[fi].mapped)->dirty_aabb_count > 0u;
+                             instance_boxes(r, fi) > 0u;
     const uint32_t changed = rows || r->rt_blas_refitted;
     const uint32_t age     = (changed || r->rt_tlas_updates > 0u) ? r->rt_tlas_updates + 1u : 0u;
     const uint32_t update  = held && age <= TLAS_MAX_UPDATES && !tlas_layout_changed(r, fi, cnt);

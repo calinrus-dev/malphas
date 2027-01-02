@@ -397,6 +397,7 @@ typedef struct MalphasVkRenderer {
     VkPipeline        vis_pipe;
     VkPipeline        resolve_pipe;
     VkPipeline        resolve_rt_pipe;
+    VkPipeline        resolve_voxel_pipe[2]; /* voxels stop local lights, [1] with ray queries for the meshes */
     VkPipeline        ui_pipe;
     VkPipeline        ui_blur_pipe;
     VkPipeline        sirius_pipe_on;
@@ -441,6 +442,8 @@ typedef struct MalphasVkRenderer {
     uint32_t          rt_blas_refitted; /* a BLAS moved after the TLAS last read it */
     uint32_t          sdf_instances, scene_frames, last_partial_frame;
     uint32_t          no_local_lights, last_light_count, local_shadow_rt;
+    uint32_t          voxel_boxes[FRAMES_IN_FLIGHT]; /* of dirty_aabb_count, those of external voxels, which no TLAS holds */
+    uint8_t           voxel_cache_reset; /* set when an external voxel pool is dropped or replaced */
     MalphasBenchExposure exposure;
     VkPipelineLayout  rt_tlas_inst_layout;
     VkPipeline        rt_tlas_inst_pipe;

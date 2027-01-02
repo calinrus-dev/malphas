@@ -12,21 +12,26 @@ static const uint VOXEL_ID_MASK   = 0x1FFFFFu; // the slot plus one. The other 1
 static const uint VOXEL_NONE      = 0xFFFFFFFFu;
 static const float VOXEL_MAX_SPAN = 16.0f;     // cells along a side. Wider voxels stay out, to bound the writes of a thread
 
-// Followed by 16^3 brick flags of 8^3 cells each, then 128^3 cells of two entries.
+static const uint VOXEL_MAX_LAMPS = 1024u;     // MALPHAS_VOXEL_MAX_LAMPS in pal/vk_swarm.h
+
+// Followed by 16^3 brick flags of 8^3 cells each, 128^3 cells of two entries, then the emissive voxels in any order.
 struct VoxelGridHeader64 {
     float3   origin; // world position of the corner of cell (0, 0, 0)
     float    cell;   // edge in metres
     uint64_t xforms; // instance rows of the first voxel
     uint     lost;   // voxel and cell pairs without a free entry
-    uint     pad[9];
+    uint     lamps;  // emissive voxels in the window, also those past VOXEL_MAX_LAMPS
+    uint     pad[8];
 };
 static const uint64_t VOXEL_GRID_BRICKS = 64ULL;
 static const uint64_t VOXEL_GRID_CELLS  = 64ULL + 4096ULL * 4ULL;
+static const uint64_t VOXEL_GRID_LAMPS  = VOXEL_GRID_CELLS + 128ULL * 128ULL * 128ULL * 8ULL;
 
 // Match VoxelGridPushGPU in pal/vk_swarm.h.
-struct VoxelGridPush40 {
+struct VoxelGridPush48 {
     uint64_t grid;
     uint64_t xforms;
+    uint64_t metas;
     float3   origin;
     float    cell;
     uint     count;
@@ -40,7 +45,7 @@ uint voxel_cell_index(int3 c)  { return uint(c.x | (c.y << 7) | (c.z << 14)); }
 float4 voxel_cube(uint64_t xforms, uint id) { return loadAligned<16>((float4*)xforms + id * 4u + 2u); }
 
 // Adds a voxel to each cell that its cube touches. The grid is zero before the dispatch.
-void voxel_grid_insert(VoxelGridPush40 b, uint id) {
+void voxel_grid_insert(VoxelGridPush48 b, uint id) {
     VoxelGridHeader64* head = (VoxelGridHeader64*)b.grid;
     if (id == 0u) {
         head[0].origin = b.origin;
@@ -56,6 +61,11 @@ void voxel_grid_insert(VoxelGridPush40 b, uint id) {
     int3 last  = int3(clamp(floor(hi - 1e-3f), float3(-1.0f), float3(127.0f)));
     uint* bricks = (uint*)(b.grid + VOXEL_GRID_BRICKS);
     uint* cells  = (uint*)(b.grid + VOXEL_GRID_CELLS);
+    if (all(first <= last) && (((GpuInstanceMeta*)b.metas)[id].flags & INSTANCE_VOXEL_EMISSIVE) != 0u) {
+        uint lamp;
+        InterlockedAdd(head[0].lamps, 1u, lamp);
+        if (lamp < VOXEL_MAX_LAMPS) ((uint*)(b.grid + VOXEL_GRID_LAMPS))[lamp] = id;
+    }
     for (int z = first.z; z <= last.z; ++z) {
         for (int y = first.y; y <= last.y; ++y) {
             for (int x = first.x; x <= last.x; ++x) {
@@ -79,14 +89,15 @@ void voxel_grid_insert(VoxelGridPush40 b, uint id) {
 
 #ifdef VOXEL_GRID_BUILD
 [[vk::push_constant]]
-ConstantBuffer<VoxelGridPush40> grid_pc;
+ConstantBuffer<VoxelGridPush48> grid_pc;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_voxel_grid(uint3 tid : SV_DispatchThreadID) {
-    VoxelGridPush40 b;
+    VoxelGridPush48 b;
     b.grid   = grid_pc.grid;
     b.xforms = grid_pc.xforms;
+    b.metas  = grid_pc.metas;
     b.origin = grid_pc.origin;
     b.cell   = grid_pc.cell;
     b.count  = grid_pc.count;
@@ -166,6 +177,27 @@ bool voxels_occlude(SiriusGlobalsGPU* scene, float3 ro, float3 rd, float t_max) 
     float3 n;
     float to = t_max;
     return voxel_grid_trace(voxel_grid_address(scene), ro, rd, true, to, n) != VOXEL_NONE;
+}
+
+// Number of emissive voxels to sample, with the grid and the instance rows that hold them. 0 if the list is not complete.
+uint voxel_lamp_count(SiriusGlobalsGPU* scene, out uint64_t grid, out uint64_t xforms) {
+    uint lamps = 0u;
+    xforms = 0ULL;
+    grid = voxel_grid_address(scene);
+    if (grid != 0ULL) {
+        // The globals stand in for a missing grid, as in voxel_grid_address.
+        VoxelGridHeader64 head = ((VoxelGridHeader64*)((grid != 0ULL) ? grid : uint64_t(scene)))[0];
+        xforms = head.xforms;
+        if (head.lamps <= VOXEL_MAX_LAMPS) lamps = head.lamps;
+    }
+    return lamps;
+}
+
+// Solid angle PDF of a point on a lamp: one of `lamps`, then one of its faces that look toward ro, then a uniform point.
+float voxel_lamp_pdf(uint lamps, float4 cube, float3 ro, float d2, float cos_e) {
+    bool3 apart = abs(ro - cube.yzw) > 0.5f * cube.x;
+    uint faces = uint(apart.x) + uint(apart.y) + uint(apart.z);
+    return d2 / max(cos_e * float(lamps * faces) * cube.x * cube.x, 1e-12f);
 }
 
 GpuMaterial32 voxel_instance_material(GpuInstanceMeta meta) {

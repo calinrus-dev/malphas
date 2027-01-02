@@ -454,7 +454,7 @@ int32_t malphas_vk_build_gfx_pipeline(
     return r->create_gfx_pipes(r->device, 0, 1u, &gp, NULL, out_pipe) == VK_SUCCESS ? 0 : -1;
 }
 
-enum { CORE_COMPUTE_PIPES = 8u, PIPELINE_JOBS = CORE_COMPUTE_PIPES + 10u };
+enum { CORE_COMPUTE_PIPES = 8u, PIPELINE_JOBS = CORE_COMPUTE_PIPES + 12u };
 
 typedef struct PipelineWork {
     MalphasVkRenderer*          r;
@@ -467,6 +467,15 @@ typedef struct PipelineWork {
     int32_t                     rc[PIPELINE_JOBS];
 } PipelineWork;
 
+static int32_t resolve_variant(const PipelineWork* w, const char* file, VkPipeline* out) {
+    MalphasVkRenderer* r = w->r;
+    VkShaderModule fs = malphas_vk_load_spv_module(r, w->shader_dir, file);
+    if (!fs) return -1;
+    const int32_t rc = malphas_vk_build_gfx_pipeline(r, w->res_vs, fs, r->resolve_layout, w->res_fmt, 0, 0u, 0u, out);
+    r->destroy_shader_module(r->device, fs, NULL);
+    return rc;
+}
+
 /* Vulkan needs no lock around pipeline creation. Each job writes only its own pipelines, layouts and result. */
 static void pipeline_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worker_id) {
     PipelineWork* w = (PipelineWork*)ctx;
@@ -478,20 +487,15 @@ static void pipeline_job(void* ctx, uint32_t begin, uint32_t end, uint32_t worke
         case 0u: (void)malphas_vk_sirius_create_pipelines(r, w->caps, w->shader_dir); break;
         case 1u: (void)malphas_vk_spec_create_pipelines(r, w->shader_dir); break;
         case 2u: (void)malphas_vk_taa_create_pipelines(r, w->shader_dir); break;
-        case 3u:
-            if (r->rt_enabled) {
-                VkShaderModule fs = malphas_vk_load_spv_module(r, w->shader_dir, "visibility_resolve_rt.frag.spv");
-                if (!fs || malphas_vk_build_gfx_pipeline(r, w->res_vs, fs, r->resolve_layout, w->res_fmt,
-                                                          0, 0u, 0u, &r->resolve_rt_pipe) != 0) rc = -31;
-                if (fs) r->destroy_shader_module(r->device, fs, NULL);
-            }
-            break;
+        case 3u: if (r->rt_enabled && resolve_variant(w, "visibility_resolve_rt.frag.spv", &r->resolve_rt_pipe) != 0) rc = -31; break;
         case 4u: if (malphas_vk_build_gfx_pipeline(r, w->res_vs, w->res_fs, r->resolve_layout, w->res_fmt, 0, 0u, 0u, &r->resolve_pipe) != 0) rc = -20; break;
         case 5u: if (malphas_vk_build_gfx_pipeline(r, w->vis_vs, w->vis_fs, r->vis_layout, VK_FORMAT_R32G32_UINT, VK_FORMAT_D32_SFLOAT, 1u, 0u, &r->vis_pipe) != 0) rc = -19; break;
         case 6u: if (malphas_vk_build_gfx_pipeline(r, w->ui_vs, w->ui_fs, r->ui_layout, r->swap_format, 0, 0u, 1u, &r->ui_pipe) != 0) rc = -21; break;
         case 7u: if (malphas_vk_swarm_create_pipelines(r, w->shader_dir) != 0) rc = -29; break;
         case 8u: (void)malphas_vk_skin_create_pipeline(r, w->shader_dir); break;
         case 9u: (void)malphas_vk_particles_create_pipelines(r, w->shader_dir); break;
+        case 10u: if (resolve_variant(w, "visibility_resolve_voxel.frag.spv", &r->resolve_voxel_pipe[0]) != 0) rc = -32; break;
+        case 11u: if (r->rt_enabled && resolve_variant(w, "visibility_resolve_voxel_rt.frag.spv", &r->resolve_voxel_pipe[1]) != 0) rc = -33; break;
         default: {
             const uint32_t c = i - (PIPELINE_JOBS - CORE_COMPUTE_PIPES);
             if (w->comp[c].stage.module &&
@@ -665,6 +669,9 @@ void malphas_vk_destroy_pipelines(MalphasVkRenderer* r) {
     if (r->vis_pipe)               { r->destroy_pipe(r->device, r->vis_pipe, NULL);               r->vis_pipe = 0; }
     if (r->resolve_pipe)           { r->destroy_pipe(r->device, r->resolve_pipe, NULL);           r->resolve_pipe = 0; }
     if (r->resolve_rt_pipe)        { r->destroy_pipe(r->device, r->resolve_rt_pipe, NULL);        r->resolve_rt_pipe = 0; }
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (r->resolve_voxel_pipe[i]) { r->destroy_pipe(r->device, r->resolve_voxel_pipe[i], NULL); r->resolve_voxel_pipe[i] = 0; }
+    }
     if (r->ui_pipe)                { r->destroy_pipe(r->device, r->ui_pipe, NULL);                r->ui_pipe = 0; }
     if (r->ui_blur_pipe)           { r->destroy_pipe(r->device, r->ui_blur_pipe, NULL);           r->ui_blur_pipe = 0; }
     if (r->sirius_pipe_on)         { r->destroy_pipe(r->device, r->sirius_pipe_on, NULL);         r->sirius_pipe_on = 0; }
@@ -746,6 +753,7 @@ int32_t malphas_vk_renderer_reload_shaders(void* renderer, const MalphasVkCaps* 
         "visibility.frag.spv",
         "visibility_resolve.vert.spv",
         "visibility_resolve.frag.spv",
+        "visibility_resolve_voxel.frag.spv",
         "ui_sdf.vert.spv",
         "ui_sdf.frag.spv",
         "sirius_invalidate.comp.spv",

@@ -835,6 +835,21 @@ static int test_voxel_gpu_swarm_hooks(void) {
     CHECK(g_ccap.dispatch_count > 1u && g_ccap.dispatch_count <= 32u, "a bounded number of dispatches");
     for (uint32_t i = 0u; i < 60u; ++i) CHECK(host_view(g_swarm_source)[i * 3000u].mesh_id == 7u, "no write is lost");
 
+    /* The World Cache forgets where cubes came, moved or went. Neighbors share a box, and a new color gives none. */
+    (void)malphas_vk_swarm_take_boxes(r, 0u, 0u);
+    v[1] = v[0];
+    v[1].pos[0] += 1.0f;
+    CHECK(malphas_vk_swarm_write_voxels(r, 100000u, v, 2u) == 0 && malphas_vk_swarm_take_boxes(r, 0u, 2u) == 1u, "neighbors share a box");
+    v[0].color_argb ^= 0xFFu;
+    CHECK(malphas_vk_swarm_write_voxels(r, 100000u, v, 1u) == 0 && malphas_vk_swarm_take_boxes(r, 0u, 0u) == 0u, "a color keeps the cache");
+    v[0].pos[0] += 50.0f;
+    CHECK(malphas_vk_swarm_write_voxels(r, 100000u, v, 1u) == 0 && malphas_vk_swarm_take_boxes(r, 0u, 0u) == 2u, "a move gives both places");
+    for (uint32_t i = 0u; i <= DIRTY_AABB_CAPACITY; ++i) {
+        v[0].pos[0] = 10.0f * (float)i;
+        CHECK(malphas_vk_swarm_write_voxels(r, 100010u + i, v, 1u) == 0, "write a far cube");
+    }
+    CHECK(malphas_vk_swarm_take_boxes(r, 0u, 0u) > DIRTY_AABB_CAPACITY, "too many boxes stand for the whole scene");
+
     /* Zero-count teardown leaves zero VRAM state */
     CHECK(malphas_vk_swarm_configure(r, 0u, MALPHAS_SWARM_MODE_EXTERNAL_VOXEL) == 0, "configure count=0 tears down");
     CHECK(r->swarm_count == 0u && r->swarm_ext == NULL, "zero-tax teardown complete");

@@ -11,6 +11,7 @@ Texture2D<uint2> g_vis_buffer;
 #include "emission.slang"
 #include "sirius_common.slang"
 #include "sdf_surface.slang"
+#include "voxel_grid.slang"
 
 [[vk::binding(4, 0)]]
 [[vk::image_format("rgba16f")]]
@@ -134,6 +135,7 @@ bool spec_cached_light(float3 p, float3 n, out float3 light) {
 
 #ifdef USE_HW_RAY_QUERY
 bool spec_sun_visible(float3 ro, float3 sun) {
+    if (voxels_occlude(spc.bda_sirius_globals, ro, sun, 128.0f)) return false;
     RayDesc ray;
     ray.Origin = ro; ray.Direction = sun; ray.TMin = 0.02f; ray.TMax = 128.0f;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
@@ -152,6 +154,7 @@ float3 spec_emissive_nee(SiriusLightSample32* tiles, uint tile_idx, float3 P, fl
     ray.Origin    = P + N * 0.03f;
     ray.Direction = sirius_shadow_dir(ray.Origin, P, win_L, win_dist, ray.TMax);
     ray.TMin      = 0.015f;
+    if (voxels_occlude(spc.bda_sirius_globals, ray.Origin, ray.Direction, ray.TMax)) return float3(0.0f, 0.0f, 0.0f);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0x01u, ray);
     q.Proceed();
@@ -159,8 +162,12 @@ float3 spec_emissive_nee(SiriusLightSample32* tiles, uint tile_idx, float3 P, fl
 }
 
 float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, uint tile_idx, inout uint rng) {
+    // The ray through the meshes ends at the closest voxel.
+    float far_t = 64.0f;
+    float3 voxel_n;
+    uint voxel = voxel_grid_trace(voxel_grid_address(spc.bda_sirius_globals), ro, rd, false, far_t, voxel_n);
     RayDesc ray;
-    ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = 64.0f;
+    ray.Origin = ro; ray.Direction = rd; ray.TMin = 0.02f; ray.TMax = max(far_t, 0.021f);
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0x01u, ray);
     commit_masked_run(q, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
@@ -210,6 +217,17 @@ float3 trace_specular_ray_rt(float3 ro, float3 rd, float3 sun, float sun_scale, 
         float3 safe_alb = min(hit_s.albedo, float3(0.95f, 0.95f, 0.95f));
         return hit_s.emissive + safe_alb * (SUN_RADIANCE * sun_scale * (nds * svis * (1.0f / PI)) + em_nee + cache_rad);
     }
+    if (voxel != VOXEL_NONE) {
+        if (dot(voxel_n, rd) > 0.0f) return float3(0.0f, 0.0f, 0.0f); // the back of a cube that holds the origin
+        float3 p = ro + rd * far_t, light;
+        GpuMaterial32 mat = voxel_instance_material(spc.bda_inst_meta[voxel]);
+        if (!spec_cached_light(p, voxel_n, light) && spc.bda_aux0 != 0ULL) {
+            light = spec_emissive_nee((SiriusLightSample32*)spc.bda_aux0, tile_idx, p, voxel_n, rng);
+        }
+        float nds = dot(voxel_n, sun);
+        if (nds > 0.02f && spec_sun_visible(p + voxel_n * 0.03f, sun)) light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+        return mat.emissive + mat.albedo * light;
+    }
     return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
 #else
@@ -256,29 +274,47 @@ float3 trace_specular_sdf(
     uint inst, float3 P, float3 N, float3 rd, float3 sun, float sun_scale, bool outdoor, uint sky_mode, FrameExt320* ext, float vp_x, float vp_y, float vp_w, float vp_h
 ) {
     // Light of the surface that the ray meets: as the camera sees it or, off the screen, as the World Cache holds it.
+    SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
+    float3 ro = P;
+    if (spc.bda_sdf_clipmap != 0ULL) ro = scene_origin(scene, inst, P, N);
+    // The ray through the meshes ends at the closest voxel.
+    float far_t = 64.0f, t = 0.0f;
+    float3 voxel_n, raw_n = -rd;
+    uint voxel = voxel_grid_trace(voxel_grid_address(spc.bda_sirius_globals), ro, rd, false, far_t, voxel_n), slot = BVH_NONE;
+    bool met = false;
     if (spc.bda_sdf_clipmap != 0ULL) {
-        SdfScene scene = sdf_scene(spc.bda_sdf_clipmap, spc.bda_instances, spc.bda_inst_meta, spc.bda_mesh_assets, spc.bda_sirius_globals);
-        float3 ro = scene_origin(scene, inst, P, N);
-        float t = 0.0f;
-        uint slot;
-        float3 raw_n;
-        if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u && scene_trace(scene, ro, rd, 64.0f, t, slot, raw_n)) {
-            float3 p, n, light;
+        if (((SdfClipmapHeader64*)spc.bda_sdf_clipmap)[0].flags != 0u) met = scene_trace(scene, ro, rd, far_t, t, slot, raw_n);
+    }
+    if (met || voxel != VOXEL_NONE) {
+        float3 p, n, up, albedo, emissive, light;
+        if (met) {
             SiriusSurfaceHit surface = sdf_surface(scene, ro, rd, t, slot, spc.bda_sirius_globals, p, raw_n);
             if (!sirius_resolve_hit_normal(raw_n, rd, surface.mat_flags, n)) return float3(0.0f, 0.0f, 0.0f);
-            if ((spc.flags & 4u) != 0u && ext != nullptr) {
-                if (ext[0].bda_half_gbuf_curr != 0ULL && ext[0].bda_half_gbuf_prev != 0ULL) {
-                    float3 seen;
-                    if (spec_on_screen(p, n, ext, vp_x, vp_y, vp_w, vp_h, seen)) return seen;
-                }
-            }
-            spec_cached_light(p, n, light);
-            float nds = max(dot(n, sun), 0.0f);
-            if (nds > 0.02f && scene_visible(scene, scene_origin(scene, slot, p, n), sun, 64.0f)) {
-                light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
-            }
-            return surface.emissive + surface.albedo * light;
+            albedo = surface.albedo;
+            emissive = surface.emissive;
+            up = scene_origin(scene, slot, p, n);
+        } else {
+            n = voxel_n;
+            if (dot(n, rd) > 0.0f) return float3(0.0f, 0.0f, 0.0f); // the back of a cube that holds the origin
+            // llvmpipe may run this load in lanes without a voxel, so they read row 0.
+            GpuMaterial32 mat = voxel_instance_material(spc.bda_inst_meta[(voxel != VOXEL_NONE) ? voxel : 0u]);
+            albedo = mat.albedo;
+            emissive = mat.emissive;
+            p = ro + rd * far_t;
+            up = p + n * 0.02f;
         }
+        if ((spc.flags & 4u) != 0u && ext != nullptr) {
+            if (ext[0].bda_half_gbuf_curr != 0ULL && ext[0].bda_half_gbuf_prev != 0ULL) {
+                float3 seen;
+                if (spec_on_screen(p, n, ext, vp_x, vp_y, vp_w, vp_h, seen)) return seen;
+            }
+        }
+        spec_cached_light(p, n, light);
+        float nds = max(dot(n, sun), 0.0f);
+        if (nds > 0.02f && !voxels_occlude(spc.bda_sirius_globals, up, sun, 64.0f) && scene_visible(scene, up, sun, 64.0f)) {
+            light += SUN_RADIANCE * sun_scale * (nds * (1.0f / PI));
+        }
+        return emissive + albedo * light;
     }
     return sirius_eval_miss_radiance(rd, sun, sun_scale, outdoor, sky_mode, spc.bda_sirius_globals, true);
 }
@@ -314,7 +350,8 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     SpecTriangle tri;
     float2 suv;
     GpuInstanceXform xf = spc.bda_instances[inst_idx];
-    if (!load_spec_triangle(xf, spc.bda_inst_meta[inst_idx].mesh_asset_id,
+    GpuInstanceMeta meta = spc.bda_inst_meta[inst_idx];
+    if (!load_spec_triangle(xf, meta.mesh_asset_id,
                             vis.y & 0x003FFFFFu, vp_uv * 2.0f - 1.0f, tri, suv)) {
         g_storage_images[NonUniformResourceIndex(spc.dst_img_slot)][int2(tid.xy)] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
@@ -329,7 +366,9 @@ void cs_specular_trace(uint3 tid : SV_DispatchThreadID) {
     bool mapped = false;
     float2 nxy = float2(0.0f, 0.0f);
     bool has_g = (spc.bda_sirius_globals != nullptr);
-    if (has_g && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
+    if ((meta.flags & INSTANCE_VOXEL_ARGB) != 0u) {
+        roughness = voxel_instance_material(meta).roughness; // the visibility buffer holds no material for a voxel
+    } else if (has_g && spc.bda_sirius_globals[0].bda_materials != 0ULL) {
         uint mcnt = max(spc.bda_sirius_globals[0].pad.x, 1u);
         uint midx = (material_id > 0u) ? ((material_id - 1u) % mcnt) : 0u;
         GpuMaterial32 mat = ((GpuMaterial32*)spc.bda_sirius_globals[0].bda_materials)[midx];

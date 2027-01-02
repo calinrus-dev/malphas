@@ -204,7 +204,8 @@ static void pack_frame_constants(
     sg->inv_base_cell_size      = 1.0f / 0.45f;
     sg->ema_min_alpha           = 0.04f;
     sg->defensive_bsdf_prob     = 0.25f;
-    sg->dirty_aabb_count        = dirty_count * 2u; /* exceeds DIRTY_AABB_CAPACITY above 4096 moved instances */
+    r->voxel_boxes[fi]          = malphas_vk_swarm_take_boxes(r, fi, dirty_count * 2u);
+    sg->dirty_aabb_count        = dirty_count * 2u + r->voxel_boxes[fi]; /* past DIRTY_AABB_CAPACITY some are missing */
     sg->staging_count           = frame->sirius_guiding_enabled ? malphas_vk_sirius_denoised_slot(r) : MALPHAS_BINDLESS_INVALID_SLOT;
     sg->active_instance_count   = draw_instances;
     sg->total_cell_count        = GUIDE_BUFFER_CAP;

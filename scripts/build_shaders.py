@@ -32,6 +32,8 @@ TARGETS = (
     ("shaders/visibility_resolve.slang", "vs_resolve", "vertex", "visibility_resolve.vert.spv", (), False),
     ("shaders/visibility_resolve.slang", "fs_resolve", "fragment", "visibility_resolve.frag.spv", (), False),
     ("shaders/visibility_resolve.slang", "fs_resolve", "fragment", "visibility_resolve_rt.frag.spv", ("-DUSE_HW_RAY_QUERY=1",), True),
+    ("shaders/visibility_resolve.slang", "fs_resolve", "fragment", "visibility_resolve_voxel.frag.spv", ("-DVOXEL_SHADOWS=1",), False),
+    ("shaders/visibility_resolve.slang", "fs_resolve", "fragment", "visibility_resolve_voxel_rt.frag.spv", ("-DVOXEL_SHADOWS=1", "-DUSE_HW_RAY_QUERY=1"), True),
     ("shaders/motion_gbuf.slang", "vs_motion", "vertex", "motion_gbuf.vert.spv", (), False),
     ("shaders/motion_gbuf.slang", "fs_motion", "fragment", "motion_gbuf.frag.spv", (), False),
     ("shaders/motion_gbuf.slang", "cs_build_half_gbuf", "compute", "half_gbuf.comp.spv", (), False),

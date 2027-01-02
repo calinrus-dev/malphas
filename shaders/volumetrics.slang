@@ -4,7 +4,7 @@
 
 #include "scene_common.slang"
 #include "sdf_sample.slang"
-#include "lut_bank.slang"
+#include "voxel_grid.slang"
 
 struct TaaPostPush128 {
     uint64_t bda_camera;
@@ -61,6 +61,7 @@ float henyey_greenstein(float cos_theta, float g) {
 }
 
 float trace_vol_sun_vis(float3 p, float3 sun_dir) {
+    if (voxels_occlude((SiriusGlobalsGPU*)tpc.bda_sirius_globals, p, sun_dir, 96.0f)) return 0.0f;
 #ifdef USE_HW_RAY_QUERY
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> rq;
     RayDesc ray;

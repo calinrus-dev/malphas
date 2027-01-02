@@ -644,7 +644,7 @@ static void test_reload_keeps_ray_tracing(void) {
         "visibility.vert.spv", "visibility.frag.spv", "visibility_resolve.vert.spv", "visibility_resolve.frag.spv",
         "ui_sdf.vert.spv", "ui_sdf.frag.spv", "sirius_invalidate.comp.spv", "scene_scatter.comp.spv",
         "hiz_build.comp.spv", "cull_hiz_p1.comp.spv", "cull_hiz_p2.comp.spv", "sirius_guide.comp.spv",
-        "sirius_guide_commit.comp.spv",
+        "sirius_guide_commit.comp.spv", "visibility_resolve_voxel.frag.spv",
     };
     static const char* const rt[] = { "sirius_guide_rt.comp.spv", "rt_tlas_instances.comp.spv" };
     const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
@@ -729,6 +729,7 @@ static void test_failed_reload_keeps_the_pipelines(void) {
         "bloom_down.frag.spv", "bloom_up.frag.spv", "exposure_hist.comp.spv", "exposure_adapt.comp.spv",
         "gpu_swarm_init.comp.spv", "gpu_swarm_step.comp.spv", "skinning.comp.spv", "particles_emit.comp.spv",
         "particles_step.comp.spv", "particles.vert.spv", "particles.frag.spv", "voxel_grid.comp.spv",
+        "visibility_resolve_voxel.frag.spv",
     };
     const uint32_t spv[5] = { 0x07230203u, 0x00010500u, 0u, 1u, 0u };
     char dir[] = "/tmp/malphas_reload_XXXXXX", path[128];

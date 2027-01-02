@@ -8,7 +8,7 @@ struct Hit {
 };
 
 struct ProbePush {
-    VoxelGridPush40   build;
+    VoxelGridPush48   build;
     SiriusGlobalsGPU* globals;
     float4*           rays; // origin and length, then direction
     Hit*              hits;
