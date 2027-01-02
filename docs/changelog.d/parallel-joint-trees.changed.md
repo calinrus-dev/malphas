@@ -1,0 +1,1 @@
+- Physics: the threads of a step share joint trees in contact, such as ragdolls or chains in a pile. Scenes with them no longer match v0.11.0 bit for bit, so record replays of them again. One thread and several still give the same bits.

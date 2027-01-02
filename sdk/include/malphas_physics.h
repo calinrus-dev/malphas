@@ -206,8 +206,9 @@ MPHYS_API int32_t mphys_get_fixed_step(const MphysWorld* world, float* out_fixed
  * max_substeps steps is dropped. out_alpha may be NULL, else it receives the
  * leftover fraction of a step in [0, 1). */
 MPHYS_API int32_t mphys_advance(MphysWorld* world, float frame_dt, float* out_alpha);
-/* Returns how many events of the last step were written, at most max_events. Bodies that overlap
- * a trigger come first, one event per pair, then one event per contact point. */
+/* Returns how many events were written, at most max_events. Bodies that overlap a trigger come
+ * first, one event per pair, then one event per contact point. Contacts are those of the last
+ * step. Overlaps are tested against the poses at the time of the call. */
 MPHYS_API int32_t mphys_events(const MphysWorld* world, MphysEvent* out_events, uint32_t max_events);
 
 /* ---- Bodies ------------------------------------------------------------ */

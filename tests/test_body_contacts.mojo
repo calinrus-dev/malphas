@@ -155,5 +155,28 @@ def test_high_limit_is_the_cone_of_a_ball_joint() raises:
         room^.close()
 
 
+def test_a_ball_joint_takes_another_axis_during_play() raises:
+    var room = Room()
+    var post = room.box(Vec3f(0.0, 3.0, 0.0), Vec3f(0.1, 0.1, 0.1))
+    var limb = room.box(Vec3f(0.0, 3.5, 0.0), Vec3f(0.1, 1.0, 0.1), COMP_VELOCITY)
+    var joint = Joint.distance(post.raw(), Vec3f(0.0, 0.0, 0.0), Vec3f(0.0, -0.5, 0.0), 0.0)
+    joint.axis_y = 1.0; joint.axis_z = 0.0
+    joint.high_limit = 0.3
+    assert_true(room.world.insert(limb, joint))
+    room.start()
+    physics_apply_impulse(room.physics, sim_body_of(room.physics, limb), Vec3f(0.0, 0.0, 0.3))
+    room.tick(120)
+    assert_true(room.height(limb) > 3.45)
+    joint.axis_x = 1.0; joint.axis_y = 0.0
+    assert_true(room.world.insert(limb, joint))
+    var lowest = Float32(4.0)
+    for _ in range(240):
+        room.tick()
+        lowest = min(lowest, room.height(limb))
+    assert_true(lowest < 2.6, String("the limb stays at ", lowest))
+    assert_false(sim_joints_refused(room.world))
+    room^.close()
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

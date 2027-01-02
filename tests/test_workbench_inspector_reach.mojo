@@ -163,8 +163,16 @@ def check_joint(
     _send(ui, f1, EVENT_POINTER_MOV, 0)
     _press(ui, f1, "Anchor here")
     assert_equal(joint_of(ui.ecs, _door(ui)).value().anchor_ax, Float32(2.5))
-    # A distance joint keeps its length, up from the door and then on the side where the other anchor was.
-    assert_true(_set(ui, f1, "Joint", "kind", "1") and _set(ui, f1, "Joint", "rest_length", "2"))
+    # Without a length a distance joint is a ball joint, whose cone has an axis and an angle.
+    for field, value in [("kind", "1"), ("rest_length", "2")]:
+        assert_true(_set(ui, f1, "Joint", String(field), String(value)))
+        _send(ui, f1, EVENT_POINTER_MOV, 0)
+        for label in ["Axis", "Cone", "High limit"]:
+            var shown = _label_at(ui, f1, label, Float32(f1.fb_width) - ui.right_w)
+            assert_equal(Bool(shown), field == "kind", String(label))
+        for label in ["Limits", "Low limit", "Motor speed"]:
+            assert_true(not _label_at(ui, f1, label, Float32(f1.fb_width) - ui.right_w), String(label))
+    # It keeps its length, up from the door and then on the side where the other anchor was.
     for y in [Float32(2), Float32(0)]:
         _send(ui, f1, EVENT_POINTER_MOV, 0)
         _press(ui, f1, "Anchor here")

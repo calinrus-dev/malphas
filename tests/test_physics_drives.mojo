@@ -154,6 +154,32 @@ def test_a_cone_holds_a_swinging_limb() raises:
     assert_false(physics_joint_set_cone(bank, rope, 0.6))
 
 
+def test_a_cone_takes_another_axis() raises:
+    """The cone of a level axis counts from the start too: a limb that fell off it may turn about its own length alone."""
+    var w, bank = rig(-9.81)
+    var hip = physics_spawn_body(w, BodyDesc.static_box(Vec3f(0, 0, 0), Vec3f(0.05, 0.05, 0.05)))
+    var leg = physics_spawn_body(w, box(Vec3f(0, 0.5, 0), Vec3f(0.05, 0.5, 0.05), 3))
+    var k = physics_joint_add(bank, JOINT_DISTANCE, hip, leg, Vec3f(0, 0, 0), Vec3f(0, -0.5, 0), axis=Vec3f(0, 1, 0))
+    assert_true(physics_joint_set_cone(bank, k, 0.3))
+    physics_set_velocity(w, leg, Vec3f(0, 0, 0.5))
+    for _ in range(120):
+        physics_step(w, bank, DT)
+    assert_true(physics_get_position(w, leg).y > 0.45)
+    assert_true(physics_joint_set_axis(bank, k, Vec3f(2, 0, 0)))
+    var lowest = Float32(1)
+    var past = Float32(0)
+    for i in range(240):
+        physics_step(w, bank, DT)
+        lowest = min(lowest, physics_get_position(w, leg).y)
+        if i > 30:
+            past = max(past, physics_joint_travel(bank, k) - 0.3)
+    assert_true(lowest < -0.4, String("lowest: ", lowest))
+    assert_true(past < 5e-3, String("past the cone: ", past))
+    var rope = physics_joint_add(bank, JOINT_DISTANCE, hip, leg, Vec3f(0, 0, 0), Vec3f(0, 0.5, 0), 2)
+    var weld = physics_joint_add(bank, JOINT_FIXED, hip, leg, Vec3f(0, 0, 0), Vec3f(0, -0.5, 0))
+    assert_false(physics_joint_set_axis(bank, rope, Vec3f(1, 0, 0)) or physics_joint_set_axis(bank, weld, Vec3f(1, 0, 0)))
+
+
 def test_a_motor_wakes_its_door_only_when_it_changes() raises:
     var w, bank = rig(0)
     w.sleep_delay_sec = 0.45

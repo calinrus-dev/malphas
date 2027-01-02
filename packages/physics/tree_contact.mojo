@@ -7,26 +7,31 @@ tree hung from it, which `fold_tree` works out, so one sweep settles a contact o
 A sweep goes through the bodies from the root down, branch by branch. Before it leaves a branch it tells
 the body above what the contacts did there, so each contact sees the velocities that all before it left.
 The impulses then join those of the joints in another solution of the tree.
+
+Threads share the trees of one color, which do not touch and push no common body (see `color_trees`).
 """
 
+from std.atomic import Atomic, Ordering
 from std.math import sqrt
 from math.vec import TILE_WIDTH, Vec3f
 from .bounds import scratch_column
-from .coloring import GROUPS, TREE_GROUP, GroupStarts
+from .coloring import GROUPS, TREE_COLORS, TREE_GROUP, GroupStarts, sorted_trees
 from .contact import MAX_PATCH_POINTS
 from .contact_solver import (
     ARM_A, ARM_CENTERS, ARM_ROWS, ARM_SEP, MAX_PUSH_SPEED, POINT_ROWS, PT_IMPACT_N, PT_IMPACT_T, PT_IMPACT_U, PT_JN,
     PT_JT, PT_JU, PT_SUM, RESTITUTION_THRESHOLD, ROW_A, ROW_B, ROW_COUNT, ROW_FRICTION, ROW_N, ROW_POINTS,
-    ROW_RESTITUTION, ROW_T, ROW_U, Softness, _arms, _cone, _get, _pose_tile, _put, _tile,
+    ROW_RESTITUTION, ROW_ROUND_A, ROW_ROUND_B, ROW_T, ROW_U, Softness, _arms, _cone, _get, _pose_tile, _put, _tile,
 )
-from .dynamics import Motion, RowPtr, load_motion, store_motion
-from .joint_bank import PhysicsJointBank, Row, RowsPtr, TreeSpan
+from .dynamics import WARM_ERROR, Motion, RowPtr, load_inv_inertia, load_motion, store_motion
+from .jobs import TILE_GRAIN, CrewPtr, LoopArgs, LoopBody, run_loop
+from .joint_bank import PhysicsJointBank, Row, RowsPtr, TreeSpan, joints_at
 from .joint_tree import (
     AIM, CHANGE, HOLD, KEEP, NODE_CHANGE, NODE_MOTION, NODE_SENT, NODE_STRUCK, STOP, _dot, _give, _give_alone, _row,
     ease, follow_above, move_tree, send_above, settle_drives, solve_tree,
 )
 from .point_contact import ARM_B, is_point_tile
 from .tree_order import NODE_COLUMN, NONE, TREE_COLUMN
+from .tree_steps import tree_grain
 from .world import PhysicsWorld
 
 # A body that its joints hold still gives no less than this share of what it would on its own. The rest
@@ -89,7 +94,9 @@ struct _Side(TrivialRegisterPassable):
             rows[unsafe_offset=NODE_SENT] = rows[unsafe_offset=NODE_SENT] + self.push
             rows[unsafe_offset=NODE_STRUCK] = rows[unsafe_offset=NODE_STRUCK] + self.push
             var tree = world.u32_col(scratch_column(world, TREE_COLUMN))[unsafe_offset=self.body]
-            bank.trees()[unsafe_offset=Int(tree)].stirred = True
+            # Two threads can push different bodies of a tree of another color
+            ref stirred = bank.trees()[unsafe_offset=Int(tree)].stirred
+            Pointer(to=stirred).unsafe_bitcast[Atomic[UInt8]]()[].store[ordering=Ordering.relaxed](1)
         elif self.free:
             var m = self.motion
             store_motion(world, self.body, Motion(
@@ -257,6 +264,75 @@ def _solve_contact[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, 
     b.store(world, bank)
 
 
+def _warm_contact(world: PhysicsWorld, lane: Int, h: Float32):
+    """The same as `_warm_tile` for one contact, in the axes of the world. Every thread reads the bodies without mass, so
+    none writes them."""
+    var t = _tile(world, lane // TILE_WIDTH).unsafe_offset(lane % TILE_WIDTH)
+    var ints = t.unsafe_bitcast[UInt32]()
+    var a = Int(ints[unsafe_offset=ROW_A * TILE_WIDTH])
+    var b = Int(ints[unsafe_offset=ROW_B * TILE_WIDTH])
+    var ma = load_motion(world, a)
+    var mb = load_motion(world, b)
+    var ia = load_inv_inertia(world, a)
+    var ib = load_inv_inertia(world, b)
+    var tt = _vec(t, ROW_T); var uu = _vec(t, ROW_U); var n = _vec(t, ROW_N)
+    var push = Vec3f(0.0, 0.0, 0.0)
+    var turn_a = push
+    var turn_b = push
+    var lost_a = push
+    var lost_b = push
+    var points = Int(ints[unsafe_offset=ROW_COUNT * TILE_WIDTH])
+    for k in range(points):
+        var j = _vec(t, ROW_POINTS + k * POINT_ROWS + PT_JN)  # Along n, t and u
+        var p = n * j.x + tt * j.y + uu * j.z
+        var ra, rb = _arms_at(world, lane, k)
+        push = push + p
+        turn_a = turn_a + ra.cross(p)
+        turn_b = turn_b + rb.cross(p)
+        lost_a = lost_a + ma.w.cross(ra - n * t[unsafe_offset=ROW_ROUND_A * TILE_WIDTH]).cross(p)
+        lost_b = lost_b + mb.w.cross(rb + n * t[unsafe_offset=ROW_ROUND_B * TILE_WIDTH]).cross(p)
+    var error = (lost_a.dot(ia.mul(lost_a)) + lost_b.dot(ib.mul(lost_b))) * (h * h)
+    var room = push.dot(push) * (ma.inv_m + mb.inv_m) * WARM_ERROR
+    if error > room:
+        var keep = room / error
+        for k in range(points):
+            comptime for row in range(PT_JN, PT_JU + 1):
+                t[unsafe_offset=(ROW_POINTS + k * POINT_ROWS + row) * TILE_WIDTH] *= keep
+        push = push * keep
+        turn_a = turn_a * keep
+        turn_b = turn_b * keep
+    store_motion(world, a, Motion(ma.v - push * ma.inv_m, ma.w - ia.mul(turn_a), ma.inv_m))
+    if mb.inv_m > Float32(0.0):
+        store_motion(world, b, Motion(mb.v + push * mb.inv_m, mb.w + ib.mul(turn_b), mb.inv_m))
+
+
+def _warm_trees(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    ref bank = joints_at(args.at)[]
+    for i in range(args.first + begin, args.first + end):
+        ref tree = bank.trees()[unsafe_offset=Int(sorted_trees(world)[unsafe_offset=i])]
+        var lanes = bank.node_lanes()
+        for lane in range(Int(lanes[unsafe_offset=Int(tree.node)]), Int(lanes[unsafe_offset=Int(tree.node_end)])):
+            _warm_contact(world, lane, args.h)
+    return 0
+
+
+def _sweep_trees[body: LoopBody](crew: CrewPtr, world: PhysicsWorld, h: Float32, may: Int = CHANGE):
+    """Runs `body` over the trees of one color after another, and on this thread over the rest."""
+    ref starts = crew[].plan.tree_starts
+    for c in range(TREE_COLORS + 1):
+        var args = LoopArgs(h, starts[c], Int(crew[].bank_address), may)
+        var count = starts[c + 1] - starts[c]
+        if c < TREE_COLORS:
+            _ = run_loop[body](crew, world, count, 1, args)
+        else:
+            _ = body(world, args, 0, count)
+
+
+def warm_start_tree_contacts(crew: CrewPtr, world: PhysicsWorld, h: Float32):
+    """The rest of `warm_start_contacts`."""
+    _sweep_trees[_warm_trees](crew, world, h)
+
+
 def _solve_contacts_of[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, node: Int, h: Float32):
     for lane in range(Int(bank.node_lanes()[unsafe_offset=node]), Int(bank.node_lanes()[unsafe_offset=node + 1])):
         _solve_contact[use_bias](world, bank, lane, h)
@@ -295,17 +371,35 @@ def _settle[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, mut tre
     tree.stirred = False
 
 
-def _tour_trees[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, h: Float32, may: Int):
-    var lanes = bank.node_lanes()
-    for t in range(bank.loose_trees):
-        ref tree = bank.trees()[unsafe_offset=t]
-        if lanes[unsafe_offset=Int(tree.node)] == lanes[unsafe_offset=Int(tree.node_end)]:
-            continue
-        if may == KEEP and not tree.redo:
+def _tour_trees[use_bias: Bool](world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """`args.mask` is what drives may do."""
+    ref bank = joints_at(args.at)[]
+    for i in range(args.first + begin, args.first + end):
+        ref tree = bank.trees()[unsafe_offset=Int(sorted_trees(world)[unsafe_offset=i])]
+        if args.mask == KEEP and not tree.redo:
             continue
         if tree.stirred:  # By a contact with another tree
-            _settle[use_bias](world, bank, tree, h, may)
-        _tour[use_bias](world, bank, tree, h)
+            _settle[use_bias](world, bank, tree, args.h, args.mask)
+        _tour[use_bias](world, bank, tree, args.h)
+    return 0
+
+
+def _settle_trees[use_bias: Bool](world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    """Settles the trees that the sweep left stirred. Returns how many start again."""
+    ref bank = joints_at(args.at)[]
+    var again = 0
+    for t in range(begin, end):
+        ref tree = bank.trees()[unsafe_offset=t]
+        if tree.stirred:
+            _settle[use_bias](world, bank, tree, args.h, CHANGE)
+        again += Int(use_bias and tree.redo)
+    return again
+
+
+def _pose_tiles(world: PhysicsWorld, args: LoopArgs, begin: Int, end: Int) -> Int:
+    for t in range(args.first + begin, args.first + end):
+        _pose_tile(world, t)
+    return 0
 
 
 def _keep_impulses(world: PhysicsWorld, starts: GroupStarts):
@@ -349,9 +443,10 @@ def _starts_again(world: PhysicsWorld, bank: PhysicsJointBank, side: _Side) -> B
     ].redo
 
 
-def solve_tree_contacts[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointBank, starts: GroupStarts, h: Float32):
+def solve_tree_contacts[use_bias: Bool](crew: CrewPtr, world: PhysicsWorld, bank: PhysicsJointBank, h: Float32):
     """One sweep over the contacts of all trees, after `joints_solve` with the same `use_bias`. If a limit or a motor lets
     go under it, another one takes its place, with that joint loose."""
+    ref starts = crew[].plan.starts
     if starts[TREE_GROUP] == starts[GROUPS]:
         return
     comptime if use_bias:
@@ -363,16 +458,11 @@ def solve_tree_contacts[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointB
         if driven:
             _keep_impulses(world, starts)
     else:
-        for t in range(starts[TREE_GROUP], starts[GROUPS]):
-            _pose_tile(world, t)
-    _tour_trees[use_bias](world, bank, h, CHANGE)
-    var again = False
-    for t in range(bank.loose_trees):
-        ref tree = bank.trees()[unsafe_offset=t]
-        if tree.stirred:
-            _settle[use_bias](world, bank, tree, h, CHANGE)
-        again = again or (use_bias and tree.redo)
-    if not again:
+        var tiles = starts[GROUPS] - starts[TREE_GROUP]
+        _ = run_loop[_pose_tiles](crew, world, tiles, TILE_GRAIN, LoopArgs.of(h, starts[TREE_GROUP]))
+    _sweep_trees[_tour_trees[use_bias]](crew, world, h)
+    var args = LoopArgs.of(h, at=Int(crew[].bank_address))
+    if run_loop[_settle_trees[use_bias]](crew, world, bank.loose_trees, tree_grain(bank), args) == 0:
         return
     var nodes = Int(bank.trees()[unsafe_offset=bank.loose_trees - 1].node_end)
     for lane in range(Int(bank.node_lanes()[unsafe_offset=0]), Int(bank.node_lanes()[unsafe_offset=nodes])):
@@ -382,7 +472,7 @@ def solve_tree_contacts[use_bias: Bool](world: PhysicsWorld, bank: PhysicsJointB
         tree.redo = tree.redo or tree.stirred
         if tree.stirred:
             _settle[use_bias](world, bank, tree, h, KEEP)
-    _tour_trees[use_bias](world, bank, h, KEEP)
+    _sweep_trees[_tour_trees[use_bias]](crew, world, h, KEEP)
     for t in range(bank.loose_trees):
         ref tree = bank.trees()[unsafe_offset=t]
         if tree.stirred:
